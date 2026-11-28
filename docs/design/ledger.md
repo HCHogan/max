@@ -274,7 +274,8 @@ the old one said.
   the conversation's actor, which enters it: what tools say, send or
   retract. A `Post` names no turn. Every tool is called from the VM, where
   the host doesn't tell a turn's program from any other, so the row has no
-  `turn_id` and is marked as a program's, `程序发的`; nothing is refused for
+  `turn_id` and is marked with the tool that said it, `maxx say发的`
+  (see "Marked in the record" in [jobs.md](jobs.md)); nothing is refused for
   coming from a turn that has ended, and a turn killed while its program
   runs may see one more thing said before the program's unit stops.
   - Where the caller needs to know whether the send worked, the `Post`

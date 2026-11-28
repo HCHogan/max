@@ -19,6 +19,7 @@ use max_core::intent::Verdict;
 use max_core::item::{ModelOutput, Timing, ToolOutput};
 use max_core::limits::Setting;
 use max_core::message::{Draft, Message, Platform};
+use max_core::render::Via;
 use max_core::segment::Segment;
 use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc::UnboundedSender;
@@ -238,8 +239,8 @@ impl Request {
 
 /// What Max says or does that isn't the model's text, which a tool
 /// called from the VM asked for: committed by the actor and sent like a
-/// segment. Its row is no turn's, and marked as a program's: the host
-/// doesn't know what in the VM called. See "Sending via `Post`".
+/// segment. Its row is no turn's, and marked with the tool that said it:
+/// the host doesn't know what in the VM called. See "Sending via `Post`".
 #[derive(Debug)]
 pub struct Post {
     /// What to say or do.
@@ -252,11 +253,11 @@ pub struct Post {
 #[derive(Debug)]
 pub enum Act {
     /// Say it, and tell the receipt once it is sent.
-    Say(Draft),
+    Say(Draft, Via),
     /// Say, but the receipt hears once the row is committed: it goes out
     /// after what was said before it, and the records show if it didn't.
     /// For a file, whose upload can take minutes.
-    Queue(Draft),
+    Queue(Draft, Via),
     /// Take back an earlier message of the timeline.
     Unsend(MessageId),
 }
@@ -318,35 +319,36 @@ impl Poster {
         self.request(|reply| Request::Wake { text, reply }).await
     }
 
-    /// Says `draft`, and waits until it is sent.
+    /// Says `draft` with the tool `via`, and waits until it is sent.
     ///
     /// # Errors
     ///
     /// [`Refused`]: the conversation is gone or stopped, nothing in the draft
     /// could be said, or the platform didn't take it.
-    pub async fn post(&self, draft: Draft) -> Result<MessageId, Refused> {
-        self.say(draft)?.sent().await
+    pub async fn post(&self, draft: Draft, via: Via) -> Result<MessageId, Refused> {
+        self.say(draft, via)?.sent().await
     }
 
-    /// Hands `draft` to the conversation, which says it whether or not
-    /// anyone waits: what comes back is how the sending went.
+    /// Hands `draft`, from the tool `via`, to the conversation, which
+    /// says it whether or not anyone waits: what comes back is how the
+    /// sending went.
     ///
     /// # Errors
     ///
     /// [`Refused::Gone`] if the conversation's actor has stopped.
-    pub fn say(&self, draft: Draft) -> Result<Sending, Refused> {
-        self.act(Act::Say(draft))
+    pub fn say(&self, draft: Draft, via: Via) -> Result<Sending, Refused> {
+        self.act(Act::Say(draft, via))
     }
 
-    /// Hands `draft` to the conversation, and waits only until it is
-    /// committed, not sent: the row.
+    /// Hands `draft`, from the tool `via`, to the conversation, and waits
+    /// only until it is committed, not sent: the row.
     ///
     /// # Errors
     ///
     /// [`Refused`]: the conversation is gone or stopped, or nothing in the
     /// draft could be said.
-    pub async fn queue(&self, draft: Draft) -> Result<MessageId, Refused> {
-        self.act(Act::Queue(draft))?.sent().await
+    pub async fn queue(&self, draft: Draft, via: Via) -> Result<MessageId, Refused> {
+        self.act(Act::Queue(draft, via))?.sent().await
     }
 
     /// Takes back `target`, and waits until the platform has.

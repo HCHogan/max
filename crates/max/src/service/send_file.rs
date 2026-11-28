@@ -7,6 +7,7 @@ use std::path::Path;
 use chrono::Utc;
 use max_core::limits::SENT_FILE_BYTES;
 use max_core::message::{Draft, DraftNode, Sha256};
+use max_core::render::Via;
 use max_db::media::{self, Blob};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -104,7 +105,7 @@ async fn send(context: &Context, Args { path, name }: Args) -> Result<Sent, Fail
         nodes: vec![DraftNode::File { sha256, name, size }],
     };
     let id = poster
-        .queue(draft)
+        .queue(draft, Via::SendFile)
         .await
         .map_err(|error| Failure::new("not_sent", format!("not sent: {error}")))?;
     Ok(Sent {

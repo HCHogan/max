@@ -11,6 +11,7 @@ use tracing::warn;
 
 use super::{Conversation, Does, Outgoing};
 use crate::conversation::ingest::{self, By};
+use crate::conversation::project;
 use crate::conversation::{Act, Post, Receipt, Refused};
 
 impl Conversation {
@@ -25,11 +26,14 @@ impl Conversation {
             return Ok(());
         }
         match act {
-            Act::Say(draft) => {
-                self.say(draft, None, None, By::Program, receipt).await?;
+            Act::Say(draft, via) => {
+                self.say(draft, None, None, By::Program(Some(via)), receipt)
+                    .await?;
             }
-            Act::Queue(draft) => {
-                let said = self.say(draft, None, None, By::Program, None).await?;
+            Act::Queue(draft, via) => {
+                let said = self
+                    .say(draft, None, None, By::Program(Some(via)), None)
+                    .await?;
                 if let Some(receipt) = receipt {
                     let row = said.map(|(id, _)| id);
                     let _ = receipt.send(row.ok_or(Refused::NothingToSay));
@@ -43,9 +47,10 @@ impl Conversation {
     }
 
     /// Commits what Max's account says, `by` whom, and hands it to the
-    /// sender; the row and when it was committed, if it was. The running core isn't fed it: its own words are in its
-    /// transcript, and words from outside it, such as a command's answer,
-    /// are in the next core's tail.
+    /// sender; the row and when it was committed, if it was. A running
+    /// core is fed what a tool from the VM said, as it is others' rows:
+    /// the chat has it. Its own words are in its transcript, and a
+    /// command's answer, like the command, is in the next core's tail.
     pub(super) async fn say(
         &mut self,
         draft: Draft,
@@ -67,7 +72,13 @@ impl Conversation {
         )
         .await?;
         drop(conn);
-        Ok(self.hand_over(said, receipt, Refused::NothingToSay))
+        let Some(message) = self.hand_over(said, receipt, Refused::NothingToSay) else {
+            return Ok(None);
+        };
+        if matches!(by, By::Program(_)) {
+            self.feed(&[(&message, project::by_mark(by))]).await?;
+        }
+        Ok(Some((message.id, message.at)))
     }
 
     /// Takes back `target`, as `say` says something.
@@ -87,35 +98,35 @@ impl Conversation {
         )
         .await?;
         drop(conn);
-        Ok(self.hand_over(unsend, receipt, Refused::NoSuchMessage))
+        let unsent = self.hand_over(unsend, receipt, Refused::NoSuchMessage);
+        Ok(unsent.map(|message| (message.id, message.at)))
     }
 
-    /// A row of Max's that was committed, for the sender: the row and
-    /// when it was committed; if none was, the receipt hears `why` at once.
+    /// A row of Max's that was committed, for the sender: the row; if
+    /// none was, the receipt hears `why` at once.
     pub(super) fn hand_over(
         &mut self,
         committed: Option<Message>,
         receipt: Option<Receipt>,
         why: Refused,
-    ) -> Option<(MessageId, DateTime<Utc>)> {
+    ) -> Option<Arc<Message>> {
         let Some(message) = committed else {
             if let Some(receipt) = receipt {
                 let _ = receipt.send(Err(why));
             }
             return None;
         };
-        let (id, at) = (message.id, message.at);
         let message = Arc::new(message);
         self.committed(&message);
         let outgoing = Outgoing {
             place: Arc::clone(&self.place),
-            message,
+            message: Arc::clone(&message),
             receipt,
         };
         let sender = self.shared.outbound.get(&self.place.platform);
         if sender.is_none_or(|sender| sender.send(outgoing).is_err()) {
-            warn!(message = %id, "the platform's sender is gone");
+            warn!(message = %message.id, "the platform's sender is gone");
         }
-        Some((id, at))
+        Some(message)
     }
 }

@@ -296,13 +296,19 @@ pub fn own_mark(row: &Row) -> Mark {
     match row.delivery {
         Some(Delivery::Failed) => Mark::NotSent,
         Some(Delivery::Unknown) => Mark::MaybeNotSent,
-        Some(Delivery::Sent) | None => match ingest::by(&row.message) {
-            By::Max => Mark::None,
-            By::Program => Mark::Program,
-            By::Host => Mark::Host,
-            By::Wake => Mark::Wake,
-            By::Vm => Mark::Vm,
-        },
+        Some(Delivery::Sent) | None => by_mark(ingest::by(&row.message)),
+    }
+}
+
+/// How a row of Max's account is marked for who said it.
+#[must_use]
+pub fn by_mark(by: By) -> Mark {
+    match by {
+        By::Max => Mark::None,
+        By::Program(via) => Mark::Program(via),
+        By::Host => Mark::Host,
+        By::Wake => Mark::Wake,
+        By::Vm => Mark::Vm,
     }
 }
 

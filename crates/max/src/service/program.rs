@@ -6,6 +6,7 @@
 
 use max_core::ids::PrincipalId;
 use max_core::project;
+use max_core::render::Via;
 use max_core::segment::Segmenter;
 use max_db::platform;
 use schemars::JsonSchema;
@@ -81,7 +82,7 @@ impl Tool for Say {
         // waiting for it. Each message still says how it went.
         let sendings: Vec<_> = segments
             .into_iter()
-            .map(|segment| poster.say(segment.draft))
+            .map(|segment| poster.say(segment.draft, Via::Say))
             .collect();
         let mut messages = Vec::new();
         let (mut unsent, mut why) = (0, None);

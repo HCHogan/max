@@ -90,9 +90,11 @@ Handling an event does two things, in this order:
      so `/model` is no input to the model and `/kill` doesn't wait behind
      a tool batch. The command's message is still entered, and the next
      core and intent see it. See [Commands](context.md#commands).
-   - If there is a core, the entry is fed to it, except what Max's own
-     account said or did through a tool, which isn't fed back to the core
-     whoever called the tool.
+   - If there is a core, the entry is fed to it. Of what Max's own
+     account says, only what a tool from the VM said is: the chat has it,
+     whoever called the tool (see "Marked in the record" in
+     [jobs.md](jobs.md)). The core's own segments are in its transcript,
+     and a command's answer, like the command, reaches the next core.
    - Every entry goes to `intent.observe`, and verdicts to
      `intent.verdict`. A returned `Wake` is dropped if none of its
      messages is past `seen`; otherwise it is fed to the core as
@@ -337,7 +339,8 @@ of shutdown has to be asked again.
   and ends: an @ that is answered, a tool's result going back to the model,
   chatter that wakes nobody, rows that reach a running core, a call that
   fails, `/kill`, a stop that outlasts its grace, `/stop` and `/start`, a
-  wake by the classifier's verdict, what a program says, and what a stopped
+  wake by the classifier's verdict, what a program says, what a program
+  says reaching a running core, and what a stopped
   conversation refuses. Actor tests use real time, not `start_paused`:
   while the actor waits on Postgres a paused clock jumps to the next
   deadline, so the idle window would come early. Their

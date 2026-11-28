@@ -5,6 +5,7 @@
 use chrono::Utc;
 use max_core::limits::SENT_VOICE_BYTES;
 use max_core::message::{Draft, DraftNode};
+use max_core::render::Via;
 use max_db::media::{self, Blob};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -87,7 +88,7 @@ async fn send(context: &Context, Args { path }: Args) -> Result<Sent, Failure> {
         nodes: vec![DraftNode::Voice { sha256, size }],
     };
     let id = poster
-        .queue(draft)
+        .queue(draft, Via::SendVoice)
         .await
         .map_err(|error| Failure::new("not_sent", format!("not sent: {error}")))?;
     Ok(Sent {

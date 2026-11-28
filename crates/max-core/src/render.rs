@@ -86,8 +86,9 @@ pub enum Mark {
     /// Max said it and crashed before hearing back from the platform.
     MaybeNotSent,
     /// A tool called from the group's VM said it: a program Max keeps
-    /// there, or a turn's own, which the host doesn't tell apart.
-    Program,
+    /// there, or a turn's own, which the host doesn't tell apart. Which
+    /// tool, for a row that recorded it.
+    Program(Option<Via>),
     /// maxx said it on Max's account: a command's answer, or a notice
     /// that a trigger went unanswered.
     Host,
@@ -96,6 +97,46 @@ pub enum Mark {
     Wake,
     /// The VM service told Max of the group's VM, as a wake does.
     Vm,
+}
+
+/// Which of Max's tools said a row from the group's VM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    Say,
+    SendImage,
+    SendFile,
+    SendVoice,
+}
+
+impl Via {
+    const ALL: [Self; 4] = [Self::Say, Self::SendImage, Self::SendFile, Self::SendVoice];
+
+    /// The tool's name, as a row records it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Say => "say",
+            Self::SendImage => "send_image",
+            Self::SendFile => "send_file",
+            Self::SendVoice => "send_voice",
+        }
+    }
+
+    /// The tool a row recorded by name.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|via| via.name() == name)
+    }
+
+    /// What its row's line says of it: the command a program runs.
+    fn note(self) -> &'static str {
+        match self {
+            Self::Say => " maxx say发的",
+            Self::SendImage => " maxx send-image发的",
+            Self::SendFile => " maxx send-file发的",
+            Self::SendVoice => " maxx send-voice发的",
+        }
+    }
 }
 
 /// Renders rows as the model reads them.
@@ -179,7 +220,9 @@ impl<P: People> Render<'_, P> {
         let note = match mark {
             Mark::MentionsYou => " @你",
             Mark::RepliesToYou => " 回复你",
-            Mark::Program => " 程序发的",
+            Mark::Program(Some(via)) => via.note(),
+            // The ledger's older rows don't name the tool.
+            Mark::Program(None) => " VM里发的",
             Mark::Host => " 系统发的",
             _ => "",
         };

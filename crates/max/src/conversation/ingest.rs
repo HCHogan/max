@@ -10,7 +10,7 @@ use max_core::ids::{IdentityId, MessageId, PrincipalId, TurnId};
 use max_core::message::{
     Content, Draft, DraftNode, MediaKind, MediaMeta, MediaRef, MentionTarget, Message, Node, Sender,
 };
-use max_core::render::{Mark, Render};
+use max_core::render::{Mark, Render, Via};
 use max_db::ledger::{self, NewMessage};
 use max_db::media::{self, Stored};
 use max_db::platform::{self, Account, ConversationKind};
@@ -245,8 +245,9 @@ pub const VM: &str = "vm";
 pub enum By {
     /// Max: a segment of a turn's output, or a tool's.
     Max,
-    /// A program Max keeps in the group's VM.
-    Program,
+    /// A tool called from the group's VM: a program Max keeps there, or
+    /// a turn's own. Which tool, for a row that recorded it.
+    Program(Option<Via>),
     /// maxx itself: a command's answer, or a notice that a trigger went
     /// unanswered. Max didn't write it, and mustn't take it for its own.
     Host,
@@ -270,7 +271,13 @@ impl By {
 #[must_use]
 pub fn by(message: &Message) -> By {
     match message.raw.get(ledger::SAID_BY).and_then(|by| by.as_str()) {
-        Some(PROGRAM) => By::Program,
+        Some(PROGRAM) => By::Program(
+            message
+                .raw
+                .get(ledger::TOOL)
+                .and_then(|tool| tool.as_str())
+                .and_then(Via::named),
+        ),
         Some(HOST) => By::Host,
         Some(WAKE) => By::Wake,
         Some(VM) => By::Vm,
@@ -387,7 +394,10 @@ pub async fn said(
     .content(&content);
     let raw = match by {
         By::Max => serde_json::Value::Null,
-        By::Program => serde_json::json!({ ledger::SAID_BY: PROGRAM }),
+        By::Program(None) => serde_json::json!({ ledger::SAID_BY: PROGRAM }),
+        By::Program(Some(via)) => {
+            serde_json::json!({ ledger::SAID_BY: PROGRAM, ledger::TOOL: via.name() })
+        }
         By::Host => serde_json::json!({ ledger::SAID_BY: HOST }),
         By::Wake => serde_json::json!({ ledger::SAID_BY: WAKE }),
         By::Vm => serde_json::json!({ ledger::SAID_BY: VM }),

@@ -4,6 +4,7 @@
 use chrono::Utc;
 use image::ImageFormat;
 use max_core::message::{Draft, DraftNode};
+use max_core::render::Via;
 use max_db::media::{self, Blob};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -120,7 +121,7 @@ async fn send(context: &Context, Args { path, caption }: Args) -> Result<Sent, F
         nodes,
     };
     let id = poster
-        .post(draft)
+        .post(draft, Via::SendImage)
         .await
         .map_err(|error| Failure::new("not_sent", format!("not sent: {error}")))?;
     Ok(Sent {

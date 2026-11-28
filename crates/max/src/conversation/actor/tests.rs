@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use max_core::item::ItemKind;
 use max_core::message::{Content, Draft, DraftNode, Node};
+use max_core::render::Via;
 use max_core::run::Outcome;
 use max_db::PgPool;
 use tokio::sync::{mpsc, oneshot};
@@ -258,6 +259,33 @@ async fn later_rows_reach_the_running_core(pool: PgPool) {
     assert_eq!(h.turns().await.len(), 1, "one core took both");
 }
 
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn what_a_program_says_reaches_the_running_core(pool: PgPool) {
+    let mut h = Harness::unprompted(pool, 300).await;
+    h.script.push(Answer::says("嗯"));
+    h.script.push(Answer::says("看到了"));
+    h.send(at_max(0, " 第一句"));
+    assert_eq!(h.said().await.1, "嗯");
+    let draft = Draft {
+        reply_to: None,
+        nodes: vec![DraftNode::Text {
+            text: "CI 全绿".into(),
+        }],
+    };
+    let _sent = h.poster().say(draft, Via::Say).unwrap();
+    let (said, _) = h.said().await;
+    h.send(at_max(2, " 第二句"));
+    assert_eq!(h.said().await.1, "看到了");
+    // Shown with the next trigger: it starts no model call by itself.
+    let tail = h.request_tail(1);
+    let line = format!(" #{} maxx say发的]: CI 全绿\n", said.id);
+    assert!(tail.contains(&line), "{tail}");
+    assert!(tail.ends_with(" 第二句"), "{tail}");
+    h.stop().await;
+    assert_eq!(h.script.calls(), 2);
+    assert_eq!(h.turns().await.len(), 1, "one core took both");
+}
+
 /// Until the model has been called `n` times.
 async fn calls_reach(h: &Harness, n: usize) {
     let deadline = Instant::now() + PATIENCE;
@@ -447,7 +475,7 @@ async fn a_program_says_things_marked_as_its_own(pool: PgPool) {
     let marked = "select count(*) from messages where raw->>'said_by' = 'program'";
     assert_eq!(h.count(marked).await, 2);
 
-    // Max sees them as a program's.
+    // Max sees them as said with maxx say.
     h.script.push(Answer::says("嗯"));
     h.send(from_xiaoming(0, vec![me(), text(" 刚才谁说的")]));
     h.said().await;
@@ -459,7 +487,7 @@ async fn a_program_says_things_marked_as_its_own(pool: PgPool) {
             _ => None,
         })
         .collect();
-    let line = format!(" #{} 程序发的]: 早", ids[0]);
+    let line = format!(" #{} maxx say发的]: 早", ids[0]);
     assert!(shown.contains(&line), "{shown}");
     h.stop().await;
 }
@@ -504,7 +532,7 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
         stopped.to_string(),
         "Max is stopped here (/stop), so this wasn't done"
     );
-    let (say, sent) = post(Act::Say(draft));
+    let (say, sent) = post(Act::Say(draft, Via::Say));
     h.mailbox.send(Event::Post(say)).unwrap();
     assert_eq!(sent.await.unwrap(), Err(stopped.clone()));
     assert_eq!(
