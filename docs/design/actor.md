@@ -224,8 +224,9 @@ No status is shown while Max works: the official QQ API has no reactions.
 - `/kill` gets no reply: someone stopped the turn on purpose. `/stop` ends
   the turn the same way, and its reply says only that Max is stopped.
 - The line is entered in the ledger and doesn't go into the core. Its
-  `raw` is `{"said_by": "host"}`, and its header renders with
-  `系统发的` (`Mark::Host`): `[12:00 maxx #45 系统发的]: error: …`, so the
+  `raw` is `{"said_by": "host"}`, and its header renders with `sent by
+  the system` (`Mark::Host`): `[12:00 maxx #45 sent by the system]: error:
+  …`, so the
   next core doesn't take it for its own words and carry on in its tone.
   Command responses are marked the same way, and the prompt explains the
   mark. In `maxx events` its `by` is still `max`, since Max's account sent

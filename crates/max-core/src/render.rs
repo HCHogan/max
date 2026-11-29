@@ -223,7 +223,7 @@ impl<P: People> Render<'_, P> {
             Mark::Program(Some(via)) => via.note(),
             // The ledger's older rows don't name the tool.
             Mark::Program(None) => " sent from the VM",
-            Mark::Host => " 系统发的",
+            Mark::Host => " sent by the system",
             _ => "",
         };
         format!("[{time} {name} #{}{note}]: ", message.id)

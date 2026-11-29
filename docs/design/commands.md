@@ -33,7 +33,7 @@ and replies are entered in the ledger like any other. The parser is
   The tone is brief and mechanical, in English: `switched to …`,
   `error: …`, `refused: Max's owners only`. A fence inside the content (a
   persona, say) lengthens the block's fence.
-- Replies are marked `系统发的` like the host's error lines (see
+- Replies are marked `sent by the system` like the host's error lines (see
   [What the group sees](actor.md#what-the-group-sees)), so the next core
   doesn't take their tone for its own.
 - A change that a running turn doesn't see says when it takes effect: with
