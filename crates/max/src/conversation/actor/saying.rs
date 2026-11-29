@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use color_eyre::eyre::Result;
 use max_core::ids::{MessageId, TurnId};
 use max_core::message::{Draft, Message};
+use max_core::render::Mark;
 use tracing::warn;
 
 use super::{Conversation, Does, Outgoing};
@@ -80,7 +81,8 @@ impl Conversation {
         Ok(Some((message.id, message.at)))
     }
 
-    /// Takes back `target`, as `say` says something.
+    /// Takes back `target`, as `say` says something, and shows a running
+    /// core that it went.
     pub(super) async fn unsend(
         &mut self,
         target: MessageId,
@@ -97,8 +99,12 @@ impl Conversation {
         )
         .await?;
         drop(conn);
-        let unsent = self.hand_over(unsend, receipt, Refused::NoSuchMessage);
-        Ok(unsent.map(|message| (message.id, message.at)))
+        let Some(message) = self.hand_over(unsend, receipt, Refused::NoSuchMessage) else {
+            return Ok(None);
+        };
+        // The chat sees the message go.
+        self.feed(&[(&message, Mark::None)]).await?;
+        Ok(Some((message.id, message.at)))
     }
 
     /// A row of Max's that was committed, for the sender: the row; if

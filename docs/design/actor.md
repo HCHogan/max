@@ -89,11 +89,14 @@ Handling an event does two things, in this order:
    - Commands are handled by the actor itself, not the core, so `/model`
      is no request to the model and `/kill` doesn't wait behind a tool
      batch. See [Commands](context.md#commands).
-   - If there is a core, the entry is fed to it, a command's too. Of what
-     Max's own account says, what a tool from the VM said is fed, whoever
-     called the tool (see "Marked in the record" in [jobs.md](jobs.md)),
-     and what the host said, a command's answer: the chat has them, and
-     they trigger nothing. The core's own segments are in its transcript.
+   - If there is a core, the entry is fed to it, a command's too. A
+     running core sees what the group sees, and besides only what is
+     Max's own: wakes, VM notices and the marks on its rows. So of what
+     Max's own account says or does, what a tool from the VM said or
+     took back is fed, whoever called the tool (see "Marked in the
+     record" in [jobs.md](jobs.md)), and what the host said, a command's
+     answer; they trigger nothing. The core's own segments are in its
+     transcript.
    - Every entry goes to `intent.observe`, and verdicts to
      `intent.verdict`. A returned `Wake` is dropped if none of its
      messages is past `seen`; otherwise it is fed to the core as

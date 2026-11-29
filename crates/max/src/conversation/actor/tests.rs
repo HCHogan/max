@@ -284,6 +284,27 @@ async fn a_command_and_its_answer_reach_the_running_core(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn what_a_tool_takes_back_reaches_the_running_core(pool: PgPool) {
+    let mut h = Harness::unprompted(pool, 300).await;
+    h.script.push(Answer::says("嗯"));
+    h.script.push(Answer::says("看到了"));
+    h.send(at_max(0, " 第一句"));
+    let (said, _) = h.said().await;
+    let (unsend, _) = post(Act::Unsend(said.id));
+    h.mailbox.send(Event::Post(unsend)).unwrap();
+    tokio::time::timeout(PATIENCE, h.outbound.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    h.send(at_max(2, " 第二句"));
+    assert_eq!(h.said().await.1, "看到了");
+    let tail = h.request_tail(1);
+    assert!(tail.contains(&format!("[unsend#{}]", said.id)), "{tail}");
+    h.stop().await;
+    assert_eq!(h.script.calls(), 2);
+}
+
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn what_a_program_says_reaches_the_running_core(pool: PgPool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.script.push(Answer::says("嗯"));
