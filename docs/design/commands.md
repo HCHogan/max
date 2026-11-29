@@ -1,8 +1,9 @@
 # Commands
 
-Commands are run by the conversation actor itself and never reach the core
-(see [The conversation actor](actor.md#state-and-events)); their messages
-and replies are entered in the ledger like any other. The parser is
+Commands are run by the conversation actor itself, not by the core (see
+[The conversation actor](actor.md#state-and-events)); their messages and
+replies are entered in the ledger like any other, and a running core is
+shown both, as it is shown other rows. The parser is
 `crates/max/src/command.rs`, the commands are in
 `conversation/actor/commands.rs`.
 

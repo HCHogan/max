@@ -86,15 +86,14 @@ Handling an event does two things, in this order:
    `Said` is handed to the platform sender after it is entered, without
    waiting for a receipt; see [Outbound](ledger.md#outbound).
 2. **Routing it.**
-   - Commands are handled by the actor itself and never reach the core,
-     so `/model` is no input to the model and `/kill` doesn't wait behind
-     a tool batch. The command's message is still entered, and the next
-     core and intent see it. See [Commands](context.md#commands).
-   - If there is a core, the entry is fed to it. Of what Max's own
-     account says, only what a tool from the VM said is: the chat has it,
-     whoever called the tool (see "Marked in the record" in
-     [jobs.md](jobs.md)). The core's own segments are in its transcript,
-     and a command's answer, like the command, reaches the next core.
+   - Commands are handled by the actor itself, not the core, so `/model`
+     is no request to the model and `/kill` doesn't wait behind a tool
+     batch. See [Commands](context.md#commands).
+   - If there is a core, the entry is fed to it, a command's too. Of what
+     Max's own account says, what a tool from the VM said is fed, whoever
+     called the tool (see "Marked in the record" in [jobs.md](jobs.md)),
+     and what the host said, a command's answer: the chat has them, and
+     they trigger nothing. The core's own segments are in its transcript.
    - Every entry goes to `intent.observe`, and verdicts to
      `intent.verdict`. A returned `Wake` is dropped if none of its
      messages is past `seen`; otherwise it is fed to the core as

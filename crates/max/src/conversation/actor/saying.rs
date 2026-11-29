@@ -48,9 +48,8 @@ impl Conversation {
 
     /// Commits what Max's account says, `by` whom, and hands it to the
     /// sender; the row and when it was committed, if it was. A running
-    /// core is fed what a tool from the VM said, as it is others' rows:
-    /// the chat has it. Its own words are in its transcript, and a
-    /// command's answer, like the command, is in the next core's tail.
+    /// core is fed what a tool from the VM or the host said, as it is
+    /// others' rows: the chat has it. Its own words are in its transcript.
     pub(super) async fn say(
         &mut self,
         draft: Draft,
@@ -75,7 +74,7 @@ impl Conversation {
         let Some(message) = self.hand_over(said, receipt, Refused::NothingToSay) else {
             return Ok(None);
         };
-        if matches!(by, By::Program(_)) {
+        if matches!(by, By::Program(_) | By::Host) {
             self.feed(&[(&message, project::by_mark(by))]).await?;
         }
         Ok(Some((message.id, message.at)))

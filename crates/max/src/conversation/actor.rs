@@ -450,14 +450,17 @@ impl Conversation {
         };
         if bound {
             self.bound(continued).await?;
-        } else if let Some(command) = command {
-            self.command(&committed, command).await?;
         } else {
+            // A command too: the core is shown it, as it is shown the
+            // answer, though only the actor acts on it.
             let mark = committed
                 .direct
                 .map_or(Mark::None, super::ingest::Direct::mark);
             self.feed(&[(&committed.message, mark)]).await?;
-            self.follow_up(&committed).await?;
+            match command {
+                Some(command) => self.command(&committed, command).await?,
+                None => self.follow_up(&committed).await?,
+            }
         }
         // Stopped, intent doesn't see it: no classifier call, and no wake.
         // It is in the next core's tail all the same.

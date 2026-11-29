@@ -260,6 +260,30 @@ async fn later_rows_reach_the_running_core(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_command_and_its_answer_reach_the_running_core(pool: PgPool) {
+    let mut h = Harness::unprompted(pool, 300).await;
+    h.script.push(Answer::says("嗯"));
+    h.script.push(Answer::says("看到了"));
+    h.send(at_max(0, " 第一句"));
+    assert_eq!(h.said().await.1, "嗯");
+    h.send(from_xiaoming(1, vec![me(), text("/status")]));
+    let (answer, _) = h.said().await;
+    h.send(at_max(2, " 第二句"));
+    assert_eq!(h.said().await.1, "看到了");
+    let tail = h.request_tail(1);
+    let command = tail.find("/status").unwrap_or_else(|| panic!("{tail}"));
+    let answered = tail.find(&format!(" #{} sent by the system]: ", answer.id));
+    assert!(
+        answered.is_some_and(|answered| command < answered),
+        "{tail}"
+    );
+    assert!(tail.ends_with(" 第二句"), "{tail}");
+    h.stop().await;
+    assert_eq!(h.script.calls(), 2);
+    assert_eq!(h.turns().await.len(), 1, "one core took both");
+}
+
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn what_a_program_says_reaches_the_running_core(pool: PgPool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.script.push(Answer::says("嗯"));
