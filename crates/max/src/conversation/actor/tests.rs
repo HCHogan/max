@@ -278,7 +278,7 @@ async fn what_a_program_says_reaches_the_running_core(pool: PgPool) {
     assert_eq!(h.said().await.1, "看到了");
     // Shown with the next trigger: it starts no model call by itself.
     let tail = h.request_tail(1);
-    let line = format!(" #{} maxx say发的]: CI 全绿\n", said.id);
+    let line = format!(" #{} sent by maxx say]: CI 全绿\n", said.id);
     assert!(tail.contains(&line), "{tail}");
     assert!(tail.ends_with(" 第二句"), "{tail}");
     h.stop().await;
@@ -487,7 +487,7 @@ async fn a_program_says_things_marked_as_its_own(pool: PgPool) {
             _ => None,
         })
         .collect();
-    let line = format!(" #{} maxx say发的]: 早", ids[0]);
+    let line = format!(" #{} sent by maxx say]: 早", ids[0]);
     assert!(shown.contains(&line), "{shown}");
     h.stop().await;
 }

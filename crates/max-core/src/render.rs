@@ -131,10 +131,10 @@ impl Via {
     /// What its row's line says of it: the command a program runs.
     fn note(self) -> &'static str {
         match self {
-            Self::Say => " maxx say发的",
-            Self::SendImage => " maxx send-image发的",
-            Self::SendFile => " maxx send-file发的",
-            Self::SendVoice => " maxx send-voice发的",
+            Self::Say => " sent by maxx say",
+            Self::SendImage => " sent by maxx send-image",
+            Self::SendFile => " sent by maxx send-file",
+            Self::SendVoice => " sent by maxx send-voice",
         }
     }
 }
@@ -222,7 +222,7 @@ impl<P: People> Render<'_, P> {
             Mark::RepliesToYou => " 回复你",
             Mark::Program(Some(via)) => via.note(),
             // The ledger's older rows don't name the tool.
-            Mark::Program(None) => " VM里发的",
+            Mark::Program(None) => " sent from the VM",
             Mark::Host => " 系统发的",
             _ => "",
         };
