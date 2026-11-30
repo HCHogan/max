@@ -44,7 +44,7 @@ Non-goals:
 | Command line, configuration | clap (derive), toml | 4.6 / 1.1 | One source: the TOML file; see [Configuration](design/config.md). |
 | Database | sqlx (postgres, runtime-tokio, macros, migrate, chrono, json), Postgres 19 with pg_trgm and btree_gist | 0.9.0 | SQL is checked at compile time; the `.sqlx` offline metadata is committed; migrations use sqlx's own mechanism. No TLS: the database is max's own cluster, on a socket of the same host; see [NixOS](design/config.md#nixos). |
 | Time | chrono | 0.4 | sqlx 0.9 doesn't support jiff. |
-| LLM | in-house, on reqwest and sse-stream | 0.13 / 0.2.6 | Only in `max-llm`. Small structs for the dozen or so fields that are read; everything else stays raw JSON and is passed through. sse-stream only splits the byte stream into events. Why not a client library: [decisions/own-llm-client.md](decisions/own-llm-client.md). |
+| LLM | [avouch](https://github.com/HCHogan/avouch), in-house: Responses, Chat and Messages, sans-I/O, and a client on reqwest and sse-stream | by commit | Only in `max-llm`. Small structs for the dozen or so fields that are read; everything else stays raw JSON and is passed through. Why a crate of our own: [decisions/own-llm-client.md](decisions/own-llm-client.md). |
 | HTTP server | axum | 0.8.9 | max's service to the VMs; see [The guest's calls](design/tools.md#the-guests-calls). |
 | The official QQ bot | [qqbot](https://github.com/HCHogan/qqbot), in-house: tokio-tungstenite (rustls) for the gateway, reqwest for REST | by commit | Official SDKs exist only for Go, Python and Node; see [The official QQ bot](design/qq.md). |
 | Agent loop | in-house, sans-I/O | — | See [The core](design/core.md). |
@@ -59,7 +59,7 @@ Non-goals:
 | Build | crane | — | Dependencies are cached separately. |
 | Toolchain | stable, edition 2024 | pinned in `rust-toolchain.toml` | No nightly; see [Toolchain](../AGENTS.md#toolchain). |
 
-`max-llm` and `qqbot` both use reqwest 0.13, so it is compiled once.
+`max`, `avouch` and `qqbot` all use reqwest 0.13, so it is compiled once.
 
 ## Runtime structure
 
@@ -244,15 +244,17 @@ and a web of dependencies while blocking nothing.
 | [`qqbot`](https://github.com/HCHogan/qqbot) | The official QQ bot API: tokens, the gateway (heartbeat, Resume, reconnection), event and REST types, sending, retracting and uploads, and QQ's markup, read and written: mentions, faces, the transcripts of forwards and Markdown as QQ renders it. It knows nothing of Max. | Dependency direction: the protocol layer mustn't grow into Max's shape. It is also the one part worth reusing. |
 | `max-core` | All pure logic: the Node, Message, Draft and Item types, the two state machines (the core and intent), request construction, the segmenter, rendering for the model, the prompt and `limits`. Depends only on serde, serde_json, thiserror and chrono without its `clock` feature. | Dependency direction: sans-I/O is the compiler's to guarantee. |
 | `max-db` | The schema, migrations, all sqlx queries and row types. | Compile time; the `.sqlx` metadata in one place. |
-| `max-llm` | The Responses, Chat and Messages adapters, stream parsing, reasoning pass-through, multimodal downgrading. | Protocol details in one place, tested alone against recorded responses. |
+| [`avouch`](https://github.com/HCHogan/avouch) | The Responses, Chat and Messages protocols, each a request's lowering and a parser fed one event at a time, and a client that streams them: reasoning passed back as it came, pictures and videos downgraded where a protocol can't carry them, the cache marks a request asks for. It knows nothing of Max. | Dependency direction, as `qqbot`'s; tested alone against recorded responses. |
+| `max-llm` | Max's side of a model call: the core's request lowered to avouch's, with its pictures placed by their rows, its cache marks and Max's wording for what is left out; the answer back as the core's items, the tokens shared among them. | Dependency direction: avouch knows nothing of the core. |
 | `max` | Configuration, services, the conversation actor and its tasks, what a platform's adapter implements, projection, the workers, the VMs, max's service to them, the tools, commands. It names no platform. | Everything else is business logic and belongs together. |
 | `max-qq` | QQ's adapter: QQ's events as `Inbound`s, the sender with QQ's rates and uploads, the gateway's session across restarts, QQ's rules for recalling and muting, `[platforms.qq]`. | Dependency direction: platform code can't reach into `max`; see [Platforms](design/platforms.md). |
 | `max-cli` | The `max` binary: the command line, reading the platforms' sections, starting and stopping the rest, and `max vm-check`. | `max-qq` depends on `max`, so what starts both can't be in `max`. |
 
-- Dependencies point only downwards: `qqbot` and `max-core` are at the
-  bottom and don't depend on each other; `max-db` and `max-llm` depend on
-  `max-core`; `max` depends on those three; `max-qq` on `max` and
-  `qqbot`; and `max-cli` on `max` and `max-qq`. QQ's markup is `qqbot`'s
+- Dependencies point only downwards: `qqbot`, `avouch` and `max-core` are
+  at the bottom and don't depend on each other; `max-db` depends on
+  `max-core`, and `max-llm` on `max-core` and `avouch`; `max` depends on
+  those three; `max-qq` on `max` and `qqbot`; and `max-cli` on `max` and
+  `max-qq`. QQ's markup is `qqbot`'s
   to read and write, and mapping it to Max's types is `max-qq`'s.
 - `max-core`'s dependency allowlist is a CI check: only those four
   libraries may appear in `cargo tree -p max-core -e normal`. CI also

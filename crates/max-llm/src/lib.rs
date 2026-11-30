@@ -1,32 +1,23 @@
-//! Adapters between Max's core and the model providers: Responses, Chat
-//! Completions and Anthropic's Messages, streaming, reasoning passthrough
-//! and multimodal lowering.
+//! Max's model calls, which avouch makes: the core's request lowered to
+//! avouch's items, with the pictures `max` read for it, the marks where
+//! its prefix stays the same and the model's settings; and what the
+//! provider answered, back in the core's items.
 //!
-//! Each protocol has two halves without I/O: lowering a core request to the
-//! wire, and a parser fed one server-sent event at a time. Only the fields
-//! Max reads get types; everything the provider sends back for itself is
-//! kept as raw JSON in an item's `opaque` and replayed as it came.
+//! The protocols themselves, Responses, Chat Completions and Anthropic's
+//! Messages, are avouch's; see docs/decisions/own-llm-client.md.
 
-pub mod chat;
 mod client;
-mod error;
-pub mod messages;
-pub mod responses;
+mod lower;
 
-pub use client::{ANTHROPIC_VERSION, Call, Client, Provider};
-pub use error::{Cause, Error};
+pub use avouch::messages::ANTHROPIC_VERSION;
+pub use avouch::{Cause, Error, Media};
+pub use client::{Call, Client, Endpoint};
 
-use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fmt;
 
-use base64::display::Base64Display;
-use base64::engine::general_purpose::STANDARD;
-use max_core::item::{Image, Item, ItemKind, Part, ToolOutput, Usage};
-use max_core::message::{MediaRef, Sha256};
-use max_core::tools::ToolSpec;
-use serde::{Serialize, Serializer};
-use serde_json::value::RawValue;
+use max_core::ids::CallId;
+use max_core::item::{Image, Item, ItemKind, ModelOutput, ModelTag, ToolCall, Usage};
+use max_core::message::Sha256;
 
 /// Per-call settings the core's request doesn't carry.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,20 +55,20 @@ pub enum CacheTtl {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pictures {
     /// Rows' pictures, each by which medium of which row it is.
-    rows: HashMap<Image, Medium>,
+    rows: HashMap<Image, Media>,
     /// The pictures and videos tool results show, each by its file.
-    files: HashMap<Sha256, Medium>,
+    files: HashMap<Sha256, Media>,
 }
 
 impl Pictures {
     /// A row's picture.
-    pub fn add_row(&mut self, image: Image, medium: Medium) {
-        self.rows.insert(image, medium);
+    pub fn add_row(&mut self, image: Image, media: Media) {
+        self.rows.insert(image, media);
     }
 
     /// A picture or a video a tool result shows.
-    pub fn add_file(&mut self, sha256: Sha256, medium: Medium) {
-        self.files.insert(sha256, medium);
+    pub fn add_file(&mut self, sha256: Sha256, media: Media) {
+        self.files.insert(sha256, media);
     }
 
     #[must_use]
@@ -86,158 +77,42 @@ impl Pictures {
     }
 }
 
-/// A picture's or a video's file. It goes out as a data URL, base64'd as
-/// the body is written: no copy of it is made for the request.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Medium {
-    pub mime: &'static str,
-    pub bytes: Vec<u8>,
-}
-
-/// A piece of a user item's content.
-enum Piece<'a> {
-    Text(Cow<'a, str>),
-    Picture(&'a Medium),
-    /// An MP4.
-    Video(&'a Medium),
-}
-
-/// A medium as its data URL.
-struct DataUrl<'a>(&'a Medium);
-
-impl Serialize for DataUrl<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let Medium { mime, bytes } = self.0;
-        let base64 = Base64Display::new(bytes, &STANDARD);
-        serializer.collect_str(&format_args!("data:{mime};base64,{base64}"))
-    }
-}
-
-/// Texts joined as they are written, not into a string first.
-struct Joined<T>(Vec<T>, &'static str);
-
-impl<T: AsRef<str>> fmt::Display for Joined<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (n, text) in self.0.iter().enumerate() {
-            if n > 0 {
-                f.write_str(self.1)?;
-            }
-            f.write_str(text.as_ref())?;
-        }
-        Ok(())
-    }
-}
-
-impl<T: AsRef<str>> Serialize for Joined<T> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-/// A user item's content: its text, with each picture after its handle
-/// right after the line of its row, so that it is next to who sent it; at
-/// the end if no line names it. With all of them at the end, the model
-/// has to match handles to rows to tell whose is whose.
-/// None when there are no pictures to send, so the content stays a plain
-/// string, as it was before pictures.
-fn pieces<'a>(
-    text: &'a str,
-    images: &'a [Image],
-    pictures: &'a Pictures,
-) -> Option<Vec<Piece<'a>>> {
-    let mut placed: Vec<(usize, String, &Medium)> = images
-        .iter()
-        .filter_map(|image| {
-            let medium = pictures.rows.get(image)?;
-            let handle = image.handle();
-            let at = after_line(text, &handle).unwrap_or(text.len());
-            Some((at, handle, medium))
+/// What a call came to, in the core's terms: its items from `model`, each
+/// with its share of the output's tokens.
+fn output(output: avouch::Output, model: &ModelTag) -> ModelOutput {
+    let usage = Usage {
+        input: output.usage.input,
+        cached: output.usage.cache_read,
+        output: output.usage.output,
+        reasoning: output.usage.reasoning.unwrap_or(0),
+    };
+    let mut items: Vec<Item> = output
+        .items
+        .into_iter()
+        .filter_map(|item| {
+            let kind = match item.kind {
+                avouch::ItemKind::Assistant { text } => ItemKind::Assistant { text },
+                avouch::ItemKind::Reasoning { text } => ItemKind::Reasoning { text },
+                avouch::ItemKind::ToolCall(call) => ItemKind::ToolCall(ToolCall {
+                    id: CallId::new(call.id),
+                    name: call.name,
+                    arguments: call.arguments,
+                }),
+                // A parser gives only what the model wrote.
+                avouch::ItemKind::System { .. }
+                | avouch::ItemKind::User { .. }
+                | avouch::ItemKind::ToolResult { .. } => return None,
+            };
+            Some(Item {
+                kind,
+                source: Some(model.clone()),
+                opaque: item.opaque,
+                tokens: 0,
+            })
         })
         .collect();
-    if placed.is_empty() {
-        return None;
-    }
-    placed.sort_by_key(|(at, ..)| *at);
-    let mut pieces = Vec::new();
-    let mut from = 0;
-    for (at, handle, medium) in placed {
-        if at > from {
-            pieces.push(Piece::Text(text[from..at].into()));
-            from = at;
-        }
-        pieces.push(Piece::Text(format!("[{handle}]").into()));
-        pieces.push(Piece::Picture(medium));
-    }
-    if from < text.len() {
-        pieces.push(Piece::Text(text[from..].into()));
-    }
-    Some(pieces)
-}
-
-/// Where the last line naming `handle` ends, after its newline: rows come
-/// after the memory, which could name one too.
-fn after_line(text: &str, handle: &str) -> Option<usize> {
-    let named = format!("[{handle}");
-    let at = text
-        .rmatch_indices(&named)
-        .map(|(at, _)| at)
-        .find(|at| text[at + named.len()..].starts_with([']', ':']))?;
-    Some(text[at..].find('\n').map_or(text.len(), |end| at + end + 1))
-}
-
-/// A tool's parameter schema, as max-core writes it. max-core's tests
-/// check that each parses.
-fn schema(tool: &ToolSpec) -> &'static RawValue {
-    serde_json::from_str(tool.parameters).expect("max-core's tool schemas are JSON")
-}
-
-/// What a tool result says where a picture was that the request doesn't
-/// carry: an old one, past the budget, or one gone from the store.
-const LEFT_OUT: &str = "[这张图省略了，要看再 tools.show]";
-/// And where a video was.
-const VIDEO_LEFT_OUT: &str = "[这段视频省略了，要看再 tools.video]";
-/// What a protocol that takes no video says where one was.
-const NO_VIDEO: &str = "[这里有一段视频，这个模型看不了]";
-
-/// A tool result's pieces: its text, and the pictures and videos it shows.
-fn tool_pieces<'a>(output: &'a ToolOutput, pictures: &'a Pictures) -> Vec<Piece<'a>> {
-    output
-        .parts
-        .iter()
-        .map(|part| match part {
-            Part::Text { text } => Piece::Text(text.into()),
-            Part::Media {
-                media: MediaRef::Blob(sha256),
-            } => pictures
-                .files
-                .get(sha256)
-                .map_or(Piece::Text(LEFT_OUT.into()), Piece::Picture),
-            Part::Media { .. } => Piece::Text(LEFT_OUT.into()),
-            Part::Video {
-                media: MediaRef::Blob(sha256),
-                ..
-            } => pictures
-                .files
-                .get(sha256)
-                .map_or(Piece::Text(VIDEO_LEFT_OUT.into()), Piece::Video),
-            Part::Video { .. } => Piece::Text(VIDEO_LEFT_OUT.into()),
-        })
-        .collect()
-}
-
-/// The pieces' texts, if there is no picture or video among them; else
-/// the pieces.
-fn plain(pieces: Vec<Piece<'_>>) -> Result<Vec<Cow<'_, str>>, Vec<Piece<'_>>> {
-    if !pieces.iter().all(|piece| matches!(piece, Piece::Text(_))) {
-        return Err(pieces);
-    }
-    Ok(pieces
-        .into_iter()
-        .filter_map(|piece| match piece {
-            Piece::Text(text) => Some(text),
-            Piece::Picture(_) | Piece::Video(_) => None,
-        })
-        .collect())
+    share_tokens(&mut items, &usage);
+    ModelOutput { items, usage }
 }
 
 /// Spreads the provider's output count over the items it produced, by the

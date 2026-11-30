@@ -1,173 +1,206 @@
-use std::collections::BTreeSet;
+//! Responses recorded from real providers with avouch's
+//! `examples/record.rs`: the model is asked for 2⁶⁴, calls `run_code`,
+//! gets the number back and answers. Each one is read the way a live call
+//! would be, and the first step's items are lowered again to check what
+//! would be sent back.
 
-use max_core::item::{ItemKind, ModelTag};
-use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use max_core::item::{Item, ItemKind, Protocol, ToolOutput};
+use max_core::tools::TOOLS;
+use serde_json::Value;
 
 use super::*;
 
-/// How long a test's provider pauses: long against the rest of a call
-/// on localhost.
-const PAUSE: Duration = Duration::from_millis(30);
+/// What a recorded response said as it streamed, and what it came to.
+struct Replayed {
+    said: String,
+    output: ModelOutput,
+}
 
-fn request() -> Request {
-    Request {
-        model: ModelTag {
-            protocol: Protocol::Chat,
-            model: "deepseek-pro".into(),
+async fn replay(model: &ModelTag, name: &str) -> Replayed {
+    let path = format!("{}/recorded/{name}.sse", env!("CARGO_MANIFEST_DIR"));
+    let recorded = std::fs::read(&path).unwrap();
+    let mut call = Call::replay(model.clone(), recorded);
+    let mut said = String::new();
+    while let Some(text) = call.next().await.unwrap() {
+        said.push_str(&text);
+    }
+    let output = call.finish().unwrap();
+    let tokens: u32 = output.items.iter().map(|item| item.tokens).sum();
+    let reasons = output
+        .items
+        .iter()
+        .any(|item| matches!(item.kind, ItemKind::Reasoning { .. }));
+    let hidden = if reasons { 0 } else { output.usage.reasoning };
+    assert_eq!(tokens, output.usage.output - hidden, "{name}");
+    assert!(
+        output
+            .items
+            .iter()
+            .all(|item| item.source.as_ref() == Some(model))
+    );
+    Replayed { said, output }
+}
+
+/// Replays both steps of an exchange and returns the first step's items
+/// lowered back for the same model.
+async fn exchange(model: &ModelTag, name: &str) -> (ModelOutput, Value) {
+    let first = replay(model, &format!("{name}-1")).await;
+    let calls: Vec<_> = first
+        .output
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::ToolCall(call) => Some(call.clone()),
+            _ => None,
+        })
+        .collect();
+    let [call] = calls.as_slice() else {
+        panic!("{name}: expected one call, got {calls:?}");
+    };
+    assert_eq!(call.name, "run_code");
+    let arguments: Value = serde_json::from_str(&call.arguments).unwrap();
+    assert!(arguments["code"].as_str().unwrap().contains("64"));
+    assert_eq!(first.said, "");
+
+    let second = replay(model, &format!("{name}-2")).await;
+    let answers: Vec<&str> = second
+        .output
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::Assistant { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let [answer] = answers.as_slice() else {
+        panic!("{name}: expected one answer, got {answers:?}");
+    };
+    assert_eq!(second.said, *answer);
+    assert!(answer.replace(',', "").contains("18446744073709551616"));
+
+    let mut items = vec![Item::new(
+        ItemKind::user("[1] 小明：2 的 64 次方是多少？"),
+        20,
+    )];
+    items.extend(first.output.items.iter().cloned());
+    items.push(Item::new(
+        ItemKind::ToolResult {
+            call: call.id.clone(),
+            output: ToolOutput::text("18446744073709551616", false, 8),
         },
-        items: Vec::new(),
-        tools: &[],
+        8,
+    ));
+    let request = Request {
+        model: model.clone(),
+        items: items.into_iter().map(Arc::new).collect(),
+        tools: &*TOOLS,
         max_output: None,
         roster: BTreeSet::new(),
-    }
-}
-
-async fn serve() -> (TcpListener, Client) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let provider = Provider {
-        base_url: format!("http://{}/v1/", listener.local_addr().unwrap()),
-        api_key: Some("sk-test".into()),
-        headers: vec![("x-team".into(), "max".into())],
-        idle_timeout: Duration::from_millis(300),
     };
-    (listener, Client::new(provider).unwrap())
-}
-
-/// Accepts one request: its head and its JSON body.
-async fn accept(listener: &TcpListener) -> (TcpStream, String, Value) {
-    let (mut socket, _) = listener.accept().await.unwrap();
-    let mut seen = Vec::new();
-    let mut buffer = [0; 4096];
-    let head_end = loop {
-        let n = socket.read(&mut buffer).await.unwrap();
-        seen.extend_from_slice(&buffer[..n]);
-        if let Some(end) = seen.windows(4).position(|w| w == b"\r\n\r\n") {
-            break end + 4;
-        }
-    };
-    let head = String::from_utf8_lossy(&seen[..head_end]).to_lowercase();
-    let length: usize = head
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length: "))
-        .unwrap()
-        .trim()
-        .parse()
+    let (options, pictures) = (Options::default(), Pictures::default());
+    let lowered = Lowered::new(&request, &options, &pictures);
+    let body = codec(model.protocol)
+        .body(&lowered.request(&request, &options))
         .unwrap();
-    while seen.len() < head_end + length {
-        let n = socket.read(&mut buffer).await.unwrap();
-        seen.extend_from_slice(&buffer[..n]);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    (first.output, body)
+}
+
+fn chat_model(name: &str) -> ModelTag {
+    ModelTag {
+        protocol: Protocol::Chat,
+        model: name.into(),
     }
-    let body = serde_json::from_slice(&seen[head_end..]).unwrap();
-    (socket, head, body)
-}
-
-async fn respond(socket: &mut TcpStream, status: &str, content_type: &str) {
-    let head =
-        format!("HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\nconnection: close\r\n\r\n");
-    socket.write_all(head.as_bytes()).await.unwrap();
-}
-
-async fn send(socket: &mut TcpStream, text: &str) {
-    socket.write_all(text.as_bytes()).await.unwrap();
-    socket.flush().await.unwrap();
-}
-
-fn data(chunk: &Value) -> String {
-    format!("data: {chunk}\n\n")
 }
 
 #[tokio::test]
-async fn a_streamed_call() {
-    let (listener, client) = serve().await;
-    let server = async {
-        let (mut socket, head, body) = accept(&listener).await;
-        assert!(head.starts_with("post /v1/chat/completions "), "{head}");
-        assert!(head.contains("authorization: bearer sk-test"));
-        assert!(head.contains("x-team: max"));
-        assert!(head.contains("x-session-id: max-7"));
-        assert_eq!(body["stream"], true);
-        respond(&mut socket, "200 OK", "text/event-stream").await;
-        // A keep-alive comment, a pause, then an event split across writes.
-        send(&mut socket, ": keep-alive\n\n").await;
-        tokio::time::sleep(PAUSE).await;
-        let delta = json!({ "choices": [{ "index": 0, "delta": { "content": "早" } }] });
-        let text = data(&delta);
-        let (first, second) = text.split_at(10);
-        send(&mut socket, first).await;
-        send(&mut socket, second).await;
-        let finish = json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] });
-        send(&mut socket, &data(&finish)).await;
-        send(&mut socket, "data: [DONE]\n\n").await;
+async fn gpt_through_cliproxy() {
+    let luna = ModelTag {
+        protocol: Protocol::Responses,
+        model: "gpt-5.6-luna".into(),
     };
-    let call = async {
-        let options = Options {
-            session: Some("max-7".into()),
-            ..Options::default()
-        };
-        let mut call = client
-            .call(&request(), &options, &Pictures::default())
-            .await
-            .unwrap();
-        let mut events = Vec::new();
-        while let Some(event) = call.next().await.unwrap() {
-            events.push(event);
-        }
-        let timing = call.timing();
-        (events, timing, call.finish().unwrap())
-    };
-    let ((events, timing, output), ()) = tokio::join!(call, server);
-    assert_eq!(events, ["早".to_owned()]);
-    // The keep-alive isn't output, and the pause is the longest quiet.
-    let first = timing.first.unwrap();
-    assert!(first >= PAUSE && timing.quiet >= PAUSE, "{timing:?}");
+    let (first, body) = exchange(&luna, "responses-luna").await;
+    let reasoning = &first.items[0];
     assert!(
-        timing.took >= first && timing.took >= timing.quiet,
-        "{timing:?}"
+        matches!(&reasoning.kind, ItemKind::Reasoning { text: Some(text) } if !text.is_empty())
     );
-    assert_eq!(
-        output.items[0].kind,
-        ItemKind::Assistant { text: "早".into() }
-    );
+    assert_eq!(first.usage.reasoning, reasoning.tokens);
+    // Back exactly as it came, encrypted reasoning and all.
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(Some(&input[1]), reasoning.opaque.as_ref());
+    assert!(input[1]["encrypted_content"].as_str().is_some());
+    assert_eq!(input[2]["type"], "function_call");
+    assert_eq!(input[3]["type"], "function_call_output");
 }
 
 #[tokio::test]
-async fn silence_and_cut_offs() {
-    let (listener, client) = serve().await;
-    let delta = json!({ "choices": [{ "index": 0, "delta": { "content": "早" } }] });
-    let server = async {
-        // Stops sending, without closing.
-        let (mut socket, ..) = accept(&listener).await;
-        respond(&mut socket, "200 OK", "text/event-stream").await;
-        send(&mut socket, &data(&delta)).await;
-        let silent = socket;
-        // Closes before the response completes.
-        let (mut socket, ..) = accept(&listener).await;
-        respond(&mut socket, "200 OK", "text/event-stream").await;
-        send(&mut socket, &data(&delta)).await;
-        drop(socket);
-        // Open until the test is done with it.
-        silent
+async fn claude_haiku() {
+    let haiku = ModelTag {
+        protocol: Protocol::Messages,
+        model: "claude-haiku-5-5".into(),
     };
-    let calls = async {
-        let mut silent = client
-            .call(&request(), &Options::default(), &Pictures::default())
-            .await
-            .unwrap();
-        assert_eq!(silent.next().await.unwrap(), Some("早".to_owned()));
-        let idle = silent.next().await.unwrap_err();
+    let (first, body) = exchange(&haiku, "messages-haiku").await;
+    let thinking = &first.items[0];
+    assert!(matches!(&thinking.kind, ItemKind::Reasoning { text: Some(text) } if !text.is_empty()));
+    assert_eq!(first.usage.reasoning, thinking.tokens);
+    // Back exactly as it came, signature and all, then the call and its
+    // result.
+    let messages = body["messages"].as_array().unwrap();
+    let said = messages[1]["content"].as_array().unwrap();
+    assert_eq!(Some(&said[0]), thinking.opaque.as_ref());
+    assert!(
+        said[0]["signature"]
+            .as_str()
+            .is_some_and(|sig| !sig.is_empty())
+    );
+    assert_eq!(said[1]["type"], "tool_use");
+    assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+    // The second step read what the first wrote at its end.
+    let second = replay(&haiku, "messages-haiku-2").await;
+    assert!(second.output.usage.cached > 0);
+}
 
-        let mut cut = client
-            .call(&request(), &Options::default(), &Pictures::default())
-            .await
-            .unwrap();
-        assert_eq!(cut.next().await.unwrap(), Some("早".to_owned()));
-        assert_eq!(cut.next().await.unwrap(), None);
-        (idle, cut.finish().unwrap_err())
-    };
-    let ((idle, cut), _socket) = tokio::join!(calls, server);
-    assert!(matches!(idle, Error::Idle(_)), "{idle:?}");
-    assert!(matches!(cut, Error::Truncated), "{cut:?}");
-    assert!(idle.is_retryable() && cut.is_retryable());
+#[tokio::test]
+async fn deepseek() {
+    let (first, body) = exchange(&chat_model("deepseek-v4-pro"), "chat-deepseek").await;
+    assert!(matches!(
+        first.items[0].kind,
+        ItemKind::Reasoning { text: Some(_) }
+    ));
+    let message = &body["messages"][1];
+    assert_eq!(message["role"], "assistant");
+    assert!(
+        message["reasoning_content"]
+            .as_str()
+            .unwrap()
+            .contains("64")
+    );
+    assert_eq!(message["tool_calls"][0]["function"]["name"], "run_code");
+}
+
+#[tokio::test]
+async fn gemini_through_cliproxy() {
+    let (first, body) = exchange(&chat_model("gemini-3.8-flash-high"), "chat-gemini").await;
+    assert!(matches!(
+        first.items[0].kind,
+        ItemKind::Reasoning { text: Some(_) }
+    ));
+    assert!(body["messages"][1]["reasoning_content"].is_string());
+}
+
+#[tokio::test]
+async fn qwen_on_vllm() {
+    let qwen = chat_model("qwen3.8-27b");
+    let (first, body) = exchange(&qwen, "chat-qwen").await;
+    assert!(matches!(
+        first.items[0].kind,
+        ItemKind::Reasoning { text: Some(_) }
+    ));
+    assert_eq!(body["messages"][2]["role"], "tool");
+    // The second step reused the cached prefix.
+    let second = replay(&qwen, "chat-qwen-2").await;
+    assert!(second.output.usage.cached > 0);
 }

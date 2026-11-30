@@ -51,12 +51,9 @@ tokio = "1.54"
 # without aborting it mid-await, and a whole subtree at once.
 tokio-util = "0.7.20"
 
-# HTTP for max-llm's model calls, streamed, and the rest of max's. Its
-# default TLS is rustls with the system's roots.
+# HTTP for max's calls other than the model's, which are avouch's, on the
+# same version. Its default TLS is rustls with the system's roots.
 reqwest = { version = "0.13", features = ["json", "stream"] }
-# Splits max-llm's model responses into server-sent events. Only that: the
-# wire types are max-llm's own.
-sse-stream = "0.2.6"
 # StreamExt and SinkExt, for the WebSocket stream.
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # Logging from library crates; max sets up the subscriber.
@@ -105,9 +102,6 @@ sha2 = "0.11"
 # the original is large. Only the four formats QQ sends; no rayon, so it
 # keeps to the blocking thread it is given.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-# Pictures go to the model as data URLs. 0.23 is in the tree already,
-# through reqwest.
-base64 = "0.23"
 # Opening a file in a group's /work on the host one component at a time
 # with openat and O_NOFOLLOW: the guest writes /work, symlinks included,
 # and must not make max read anything outside it. And asking a connection

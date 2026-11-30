@@ -345,7 +345,7 @@ extracted, on models that can (`video = true`; the Gemini models on tank).
 - **Tests**: `service/runner_tests.rs` makes a Matroska clip with the dev
   shell's ffmpeg and goes through the runner and `maxx`, checking the
   conversion, the length, the 10-minute limit and models that don't watch;
-  `max-llm` checks both downgrades; vm-check makes a clip with the VM's ffmpeg
+  avouch checks both downgrades; vm-check makes a clip with the VM's ffmpeg
   and runs `maxx video`.
 
 ## Web search

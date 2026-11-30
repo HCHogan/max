@@ -92,8 +92,8 @@ download worker's (`media/caption.rs`).
   message is shown as soon as it is entered, usually before its picture has
   downloaded. Before each model call `max` looks up `message_media` and
   `media` for the model's version, reads it from the content store and
-  hands it to `max-llm`, which encodes it as a base64 data URL straight into
-  the request body, keeping no other copy: `input_image` for Responses,
+  hands it through `max-llm` to avouch, which encodes it as base64 straight
+  into the request body, keeping no other copy: `input_image` for Responses,
   `image_url` for Chat, each after a text part with its handle. A picture
   entered less than 10 seconds ago and still downloading is waited for,
   within the model call's task; older ones, and those that can't be

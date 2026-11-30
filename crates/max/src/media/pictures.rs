@@ -14,7 +14,7 @@ use max_core::item::{Image, ItemKind, Part};
 use max_core::message::{MediaRef, Sha256};
 use max_core::run::Request;
 use max_db::media;
-use max_llm::Medium;
+use max_llm::Media;
 use sqlx::PgPool;
 use tokio::fs;
 use tracing::warn;
@@ -53,8 +53,9 @@ impl Pictures {
         for sha256 in videos(request) {
             match fs::read(self.store.path(sha256)).await {
                 Ok(bytes) => {
-                    let mime = "video/mp4";
-                    pictures.add_file(sha256.clone(), Medium { mime, bytes });
+                    let mime = "video/mp4".into();
+                    let data = bytes.into();
+                    pictures.add_file(sha256.clone(), Media { mime, data });
                 }
                 Err(error) => warn!(%sha256, %error, "reading a tool's video for a model call"),
             }
@@ -122,12 +123,12 @@ impl Pictures {
         }
     }
 
-    async fn picture(&self, sha256: &Sha256) -> io::Result<Medium> {
+    async fn picture(&self, sha256: &Sha256) -> io::Result<Media> {
         let bytes = fs::read(self.store.path(sha256)).await?;
         let format = image::guess_format(&bytes).map_err(io::Error::other)?;
-        Ok(Medium {
-            mime: format.to_mime_type(),
-            bytes,
+        Ok(Media {
+            mime: format.to_mime_type().into(),
+            data: bytes.into(),
         })
     }
 }

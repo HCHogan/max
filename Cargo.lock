@@ -168,6 +168,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "avouch"
+version = "0.1.0"
+source = "git+https://github.com/HCHogan/avouch?rev=acb02feb25999a9cdab21fb9f495242ba79bb258#acb02feb25999a9cdab21fb9f495242ba79bb258"
+dependencies = [
+ "base64 0.23.1",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sse-stream",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "aws-lc-rs"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1893,16 +1909,10 @@ dependencies = [
 name = "max-llm"
 version = "1.1.0"
 dependencies = [
- "base64 0.23.1",
- "futures-util",
+ "avouch",
  "max-core",
- "reqwest",
- "serde",
  "serde_json",
- "sse-stream",
- "thiserror",
  "tokio",
- "tracing",
 ]
 
 [[package]]

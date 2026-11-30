@@ -10,7 +10,7 @@ got so is in git's history.
 ## The agent and its context
 
 - [The agent loop is written in-house, sans-I/O](own-agent-loop.md)
-- [The LLM client is written in-house](own-llm-client.md)
+- [The LLM client is our own crate, avouch](own-llm-client.md)
 - [The tail is split into messages by turn](tail-split-by-turn.md)
 - [Memory is a file Max writes and tidies itself](memory-is-a-file.md)
 - [No historian, no summaries](no-summaries.md)

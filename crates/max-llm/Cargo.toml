@@ -1,6 +1,6 @@
 [package]
 name = "max-llm"
-description = "Responses, Chat Completions and Messages adapters for Max's core"
+description = "Max's model calls: the core's requests through avouch"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,16 +10,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-base64.workspace = true
-futures-util.workspace = true
+avouch.workspace = true
 max-core.workspace = true
-reqwest.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-sse-stream.workspace = true
-thiserror.workspace = true
-tokio = { workspace = true, features = ["time"] }
-tracing.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt"] }

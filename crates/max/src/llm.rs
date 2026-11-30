@@ -241,7 +241,7 @@ impl Models {
     /// If a provider's key can't be read, or its client can't be made.
     pub fn new(llm: &config::Llm) -> Result<Self> {
         Self::with_callers(llm, |name, provider| {
-            let client = max_llm::Client::new(max_llm::Provider {
+            let client = max_llm::Client::new(max_llm::Endpoint {
                 base_url: provider.base_url.as_str().to_owned(),
                 api_key: provider.api_key()?,
                 headers: provider
