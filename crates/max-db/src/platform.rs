@@ -460,21 +460,34 @@ pub async fn roster(
         .collect()
 }
 
-/// A platform connection's session, saved as Max last stopped: its id and
-/// the last sequence number it saw.
+/// A platform connection's session, saved as Max last stopped, to resume.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatewaySession {
+    pub session_id: String,
+    /// The last sequence number it saw.
+    pub seq: u64,
+    /// Where it is resumed, where the platform says.
+    pub resume_url: Option<String>,
+}
+
+/// A platform connection's session, saved as Max last stopped.
 pub async fn gateway_session(
     conn: &mut PgConnection,
     platform: Platform,
-) -> sqlx::Result<Option<(String, u64)>> {
+) -> sqlx::Result<Option<GatewaySession>> {
     let row = sqlx::query!(
-        "select session_id, seq from gateway_sessions where platform = $1",
+        "select session_id, seq, resume_url from gateway_sessions where platform = $1",
         platform.as_str()
     )
     .fetch_optional(conn)
     .await?;
     row.map(|row| {
         let seq = u64::try_from(row.seq).map_err(|_| unknown("seq", &row.seq.to_string()))?;
-        Ok((row.session_id, seq))
+        Ok(GatewaySession {
+            session_id: row.session_id,
+            seq,
+            resume_url: row.resume_url,
+        })
     })
     .transpose()
 }
@@ -484,21 +497,23 @@ pub async fn gateway_session(
 pub async fn save_gateway_session(
     conn: &mut PgConnection,
     platform: Platform,
-    session_id: &str,
-    seq: u64,
+    session: &GatewaySession,
     at: DateTime<Utc>,
 ) -> sqlx::Result<()> {
+    let seq = session.seq;
     let seq = i64::try_from(seq).map_err(|_| unknown("seq", &seq.to_string()))?;
     sqlx::query!(
         r#"
-        insert into gateway_sessions (platform, session_id, seq, saved_at)
-        values ($1, $2, $3, $4)
+        insert into gateway_sessions (platform, session_id, seq, resume_url, saved_at)
+        values ($1, $2, $3, $4, $5)
         on conflict (platform) do update set
-            session_id = excluded.session_id, seq = excluded.seq, saved_at = excluded.saved_at
+            session_id = excluded.session_id, seq = excluded.seq,
+            resume_url = excluded.resume_url, saved_at = excluded.saved_at
         "#,
         platform.as_str(),
-        session_id,
+        session.session_id,
         seq,
+        session.resume_url,
         at
     )
     .execute(conn)

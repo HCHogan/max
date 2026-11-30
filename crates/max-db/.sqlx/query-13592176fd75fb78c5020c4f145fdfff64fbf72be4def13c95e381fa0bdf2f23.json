@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select session_id, seq from gateway_sessions where platform = $1",
+  "query": "select session_id, seq, resume_url from gateway_sessions where platform = $1",
   "describe": {
     "columns": [
       {
@@ -24,6 +24,17 @@
             "name": "seq"
           }
         }
+      },
+      {
+        "ordinal": 2,
+        "name": "resume_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "gateway_sessions",
+            "name": "resume_url"
+          }
+        }
       }
     ],
     "parameters": {
@@ -33,8 +44,9 @@
     },
     "nullable": [
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "0cc7ce65fc62b79dfa327795b09f4dcd25c37d22d09e6200d0e9b0c626aacbff"
+  "hash": "13592176fd75fb78c5020c4f145fdfff64fbf72be4def13c95e381fa0bdf2f23"
 }

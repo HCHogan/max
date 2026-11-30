@@ -50,7 +50,8 @@ pub struct Person {
 /// The message this one quotes.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Quote {
-    /// The id the quoted message is quoted by, where the platform gives it.
+    /// The id the quoted message is quoted by, or its platform id where
+    /// the platform quotes by that; where the platform gives either.
     pub quote_id: Option<String>,
     /// Its text as the platform showed it, without mentions or faces, to
     /// find it by when the id is unknown.

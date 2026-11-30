@@ -7,7 +7,7 @@ use chrono::Utc;
 use color_eyre::eyre::Result;
 use max_core::message::Platform;
 use max_db::PgPool;
-use max_db::platform;
+use max_db::platform::{self, GatewaySession};
 use qqbot::gateway::{GROUP_AND_C2C, Session};
 use qqbot::{Dispatch, Event};
 use tokio::sync::mpsc::{self, UnboundedSender};
@@ -33,12 +33,12 @@ pub async fn listen(
     let saved = platform::gateway_session(&mut conn, Platform::Qq).await?;
     drop(conn);
     let mut session = match saved {
-        Some((session_id, seq)) => {
+        Some(saved) => {
             info!(
-                seq,
+                seq = saved.seq,
                 "resuming the QQ gateway session saved at the last stop"
             );
-            Session::resuming(GROUP_AND_C2C, session_id, seq)
+            Session::resuming(GROUP_AND_C2C, saved.session_id, saved.seq)
         }
         None => Session::new(GROUP_AND_C2C),
     };
@@ -59,9 +59,13 @@ pub async fn listen(
         forward(&mut dispatch, table);
     }
     if let Some((session_id, seq)) = session.resumable() {
+        let saved = GatewaySession {
+            session_id: session_id.to_owned(),
+            seq,
+            resume_url: None,
+        };
         let mut conn = pool.acquire().await?;
-        platform::save_gateway_session(&mut conn, Platform::Qq, session_id, seq, Utc::now())
-            .await?;
+        platform::save_gateway_session(&mut conn, Platform::Qq, &saved, Utc::now()).await?;
         info!(seq, "saved the QQ gateway session to resume");
     }
     match ended {

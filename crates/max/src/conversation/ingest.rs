@@ -177,7 +177,8 @@ fn mention(identity: IdentityId, display: String) -> Node {
     }
 }
 
-/// The row a quote points at: by its quote id, or else by what the
+/// The row a quote points at: by its quote id, or by its platform id
+/// where the platform quotes by that, as Discord does; or else by what the
 /// platform showed of it among the conversation's latest rows, the newest
 /// first: by a file's name, then by its text. QQ quotes about half of
 /// everyone's messages by an id other than the one it gave with them
@@ -187,10 +188,13 @@ async fn quoted(
     place: &Place,
     quote: &Quote,
 ) -> sqlx::Result<Option<MessageId>> {
-    if let Some(id) = &quote.quote_id
-        && let Some(found) = ledger::by_quote_id(conn, place.endpoint, id).await?
-    {
-        return Ok(Some(found));
+    if let Some(id) = &quote.quote_id {
+        if let Some(found) = ledger::by_quote_id(conn, place.endpoint, id).await? {
+            return Ok(Some(found));
+        }
+        if let Some(found) = ledger::by_native_id(conn, place.endpoint, id).await? {
+            return Ok(Some(found));
+        }
     }
     for name in &quote.files {
         let found = ledger::by_file_name(conn, place.conversation, name, QUOTE_SEARCH).await?;

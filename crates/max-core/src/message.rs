@@ -29,12 +29,16 @@ pub enum Platform {
     /// groups by name, people by the name the client showed them by. Only
     /// the rows from then have it; nothing sends there.
     Wechat,
+    /// Discord through its bot API: users, channels and messages are
+    /// snowflakes.
+    Discord,
 }
 
 crate::names!(Platform, "platform", {
     Qq => "qq",
     QqLegacy => "qq_legacy",
     Wechat => "wechat",
+    Discord => "discord",
 });
 
 /// One row of a conversation's timeline.
