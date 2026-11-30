@@ -18,7 +18,7 @@ use std::time::Duration;
 use chrono::Utc;
 use max_core::ids::{EndpointId, MessageId};
 use max_core::message::{
-    Content, Emote, MediaRef, MentionTarget, Message as Row, Node, Platform, Sha256,
+    Content, Emote, MediaKind, MediaRef, MentionTarget, Message as Row, Node, Platform, Sha256,
 };
 use max_db::PgPool;
 use max_db::ledger::{self, Sent as Delivered};
@@ -30,7 +30,7 @@ use twilight_model::id::Id;
 use twilight_model::id::marker::{ChannelMarker, MessageMarker};
 
 use crate::Chat;
-use crate::markdown;
+use crate::{markdown, voice};
 use max::conversation::{Outgoing, Place, Refused};
 use max::media::store::Store;
 use max::scope::Scope;
@@ -74,7 +74,7 @@ pub enum Error {
 }
 
 /// A message to create, as Discord's `payload_json` has it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Create {
     pub content: String,
     pub nonce: String,
@@ -82,6 +82,9 @@ pub struct Create {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_reference: Option<Reference>,
     pub allowed_mentions: AllowedMentions,
+    /// `IS_VOICE_MESSAGE` for a voice message, which has no text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flags: Option<u32>,
     /// What `files` are called, by their index there.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
@@ -105,11 +108,20 @@ pub struct AllowedMentions {
     pub replied_user: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Attachment {
     pub id: u64,
     pub filename: String,
+    /// A voice message's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
+    /// A voice message's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waveform: Option<String>,
 }
+
+/// Discord's flag for a message that is a voice message.
+const IS_VOICE_MESSAGE: u32 = 1 << 13;
 
 impl Api for twilight_http::Client {
     fn create<'a>(
@@ -321,38 +333,55 @@ impl Shared {
         let lowered = self.lower(place, &message.content).await?;
         let file = match &lowered.attached {
             Some(attached) => match self.read(attached).await {
-                Ok(bytes) => Some((attached.name.clone(), bytes)),
+                Ok(bytes) => Some((attached, bytes)),
                 Err(error) => return Ok(Err(Unsent::Refused(error))),
             },
             None => None,
         };
         let text = markdown::discord(lowered.text.trim());
-        let mut parts = if text.is_empty() {
+        let texts = if text.is_empty() {
             Vec::new()
         } else {
             markdown::parts(&text)
         };
-        if parts.is_empty() {
-            if file.is_none() {
-                return Ok(Err(Unsent::Refused("nothing to send".to_owned())));
-            }
-            parts.push(String::new());
+        // A voice message has no text: what the row says follows it.
+        let mut messages: Vec<Piece> = Vec::new();
+        let voice = file
+            .as_ref()
+            .filter(|(attached, _)| attached.audio)
+            .and_then(|(_, bytes)| voice::voice(bytes));
+        let mut texts = texts.into_iter();
+        if let Some((attached, bytes)) = file {
+            let (filename, content) = match &voice {
+                Some(_) => ("voice-message.ogg".to_owned(), String::new()),
+                None => (attached.name.clone(), texts.next().unwrap_or_default()),
+            };
+            let attachment = Attachment {
+                id: 0,
+                filename,
+                duration_secs: voice.as_ref().map(|voice| voice.seconds),
+                waveform: voice.as_ref().map(|voice| voice.waveform.clone()),
+            };
+            messages.push(Piece {
+                content,
+                file: Some((attachment, bytes)),
+                voice: voice.is_some(),
+            });
+        }
+        messages.extend(texts.map(|content| Piece {
+            content,
+            file: None,
+            voice: false,
+        }));
+        if messages.is_empty() {
+            return Ok(Err(Unsent::Refused("nothing to send".to_owned())));
         }
         let mut sent = Vec::new();
-        for (n, content) in parts.into_iter().enumerate() {
+        for (n, piece) in messages.into_iter().enumerate() {
             let first = n == 0;
-            let (attachments, files) = match (&file, first) {
-                (Some((name, bytes)), true) => (
-                    vec![Attachment {
-                        id: 0,
-                        filename: name.clone(),
-                    }],
-                    vec![bytes.clone()],
-                ),
-                _ => (Vec::new(), Vec::new()),
-            };
+            let (attachments, files) = piece.file.into_iter().unzip();
             let create = Create {
-                content,
+                content: piece.content,
                 nonce: format!("{}.{n}", message.id.get()),
                 enforce_nonce: true,
                 message_reference: lowered.reply.clone().filter(|_| first).map(|message_id| {
@@ -370,6 +399,7 @@ impl Shared {
                     users: lowered.users.clone(),
                     replied_user: true,
                 },
+                flags: piece.voice.then_some(IS_VOICE_MESSAGE),
                 attachments,
                 files,
             };
@@ -491,6 +521,7 @@ impl Shared {
                     lowered.attached = Some(Attached {
                         sha256: sha256.clone(),
                         name,
+                        audio: meta.kind == MediaKind::Audio,
                     });
                 }
                 Node::Emote(_)
@@ -555,9 +586,19 @@ struct Lowered {
     attached: Option<Attached>,
 }
 
+/// One Discord message of a row's.
+struct Piece {
+    content: String,
+    /// What it attaches, and its bytes.
+    file: Option<(Attachment, Vec<u8>)>,
+    voice: bool,
+}
+
 struct Attached {
     sha256: Sha256,
     name: String,
+    /// Sent as a voice message, where it is Ogg Opus.
+    audio: bool,
 }
 
 #[cfg(test)]

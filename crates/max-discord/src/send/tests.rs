@@ -229,6 +229,7 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
                 users: vec!["2002".into()],
                 replied_user: true,
             },
+            flags: None,
             attachments: Vec::new(),
             files: Vec::new(),
         }

@@ -7,6 +7,7 @@ pub mod inbound;
 pub mod listen;
 pub mod markdown;
 pub mod send;
+pub mod voice;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -82,7 +83,8 @@ impl Discord {
             "这个会话在 Discord 上。Discord 的规矩：\n  \
             - 消息按 Discord 的 Markdown 显示：标题最多三级（###），表格和 LaTeX 不显示：要对比、罗列就用列表，数学式用普通文字写，长的放进代码块。\n  \
             - 撤回（recall_message）：多久以前的都能撤；别人的，要你在这个频道有“管理消息”权限才能撤。\n  \
-            - 禁言（mute_member）：Discord 叫“超时”，要你有“禁言成员”权限、身份组比对方高才能禁，服务器所有者和管理员禁不了；一次最多 {} 天。",
+            - 禁言（mute_member）：Discord 叫“超时”，要你有“禁言成员”权限、身份组比对方高才能禁，服务器所有者和管理员禁不了；一次最多 {} 天。\n  \
+            - 语音（send_voice）：Ogg Opus 的才发成语音条（ffmpeg -c:a libopus 转），别的格式发成能播放的音频文件。收到的语音消息没有转写：要知道说了什么，用 file 把 audio# 拿到 /work 里自己处理。",
             groups::LONGEST.num_days(),
         );
         Ok(Self {

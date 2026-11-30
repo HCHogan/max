@@ -88,7 +88,8 @@ roles after.
 - **Attachments** are media nodes, their kind from their MIME type, their
   alt text as their description. Discord's links are signed and expire,
   so each is downloaded as it comes in. A voice message is an Ogg audio
-  file with no transcript.
+  file with no transcript: the notes tell the model to take it into
+  `/work` with `file` and make out what it says itself.
 - **Stickers** are pictures, from Discord's sticker URL; a Lottie sticker
   is its name alone.
 - **Embeds**: a bot's or a webhook's (`rich`) is a card; a link's preview
@@ -127,7 +128,17 @@ roles after.
   message, under its name (made from its kind and MIME type where it has
   none), with the text as the message. WebP is sent as it is. A server
   without boosts takes 10 MiB a file; Discord's refusal of a larger one is
-  the delivery's failure. A voice message goes as an audio file.
+  the delivery's failure.
+- **Voice messages**: audio that is Ogg Opus (`send_voice`'s) goes as a
+  voice message: flag `IS_VOICE_MESSAGE` (`1 << 13`), no text (what else
+  the row says follows in a message of its own), and the attachment's
+  `duration_secs` and `waveform`, read from the Ogg pages without decoding
+  the audio. The length is the last page's granule position, less the
+  header's pre-skip, at 48 kHz. The waveform, up to 256 bytes in base64, is
+  the Opus packets' sizes, averaged into bars and scaled to 0–255: Opus is
+  coded at a variable rate, so speech takes bigger packets than a pause,
+  and the bars follow it. Other audio goes as an audio file, which Discord
+  plays in the chat. The notes tell the model to make Opus with ffmpeg.
 - **Custom emoji** of Discord's in a row go out as `<:name:id>`.
 - **Deletion**: `DELETE /channels/{channel}/messages/{id}`, at any age.
   Someone else's message needs the Manage Messages permission in the
