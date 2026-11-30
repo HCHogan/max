@@ -192,7 +192,8 @@ like group ids it stays out of the repository.
   `\[…\]` doesn't, so outside code it is turned into `$$…$$`. Markdown
   links, bare links and URLs in plain text are all clickable. Pictures in
   Markdown show only from QQ's own domains. The length limit hasn't been
-  tested.
+  tested. The adapter's notes tell the model to write tables and LaTeX,
+  and that faces can't be sent.
 - **Rejected or unknown**: a message counts as rejected, and is sent again
   as plain text, only when QQ answers with an error or no connection was
   made. If the request went out and then timed out, or the answer can't be
