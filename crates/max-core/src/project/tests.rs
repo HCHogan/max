@@ -78,7 +78,9 @@ fn the_base_context() {
         linked.render(china()),
         volatile.replace(
             "小明\n\n[记忆]",
-            "小明\n\n[能进的会话]\nc#9 示波器同好会\nc#12\n\n[能进来的会话]\nc#3 小明\n\n[记忆]"
+            &format!(
+                "小明\n\n[能进的会话]\n（{ENTERABLE}）\nc#9 示波器同好会\nc#12\n\n[能进来的会话]\n（{ENTERERS}）\nc#3 小明\n\n[记忆]"
+            )
         )
     );
     let context = context(

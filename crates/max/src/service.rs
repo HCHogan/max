@@ -5,6 +5,7 @@ mod chat_file;
 mod config;
 mod find_stickers;
 mod forward;
+mod help;
 mod history;
 mod http;
 mod keywords;

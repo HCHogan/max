@@ -233,8 +233,9 @@ own, is in
   and those that may enter its own under `[能进来的会话]`, read from `links`
   when a core starts (none, no block), so the system prompt stays the same
   for every conversation, and an edge made during a core shows from the
-  next (max checks the edge at every connection). The system prompt's
-  legend says how to enter, that `maxx` there is that conversation's, with
+  next (max checks the edge at every connection). Each block carries its
+  own legend, and the system prompt only names them, since few
+  conversations have either: the legend says how to enter, that `maxx` there is that conversation's, with
   `history`, `say` and `wake` as examples, that Max there has no way back,
   and that a `max-wake` row here may be a linked conversation's doing.
 - **The way is max's.** The guest's ssh_config sends `Host *.max` through

@@ -6,6 +6,7 @@
 //
 //   maxx                                   the tools
 //   maxx history --help                    one tool's arguments
+//   maxx help units                        a manual, as text
 //   maxx history --who 小明 --limit 5       a call: its result as JSON
 //   maxx history 示波器                     the same, by position
 //   maxx history '{"query": "示波器"}'      or as JSON; - reads it from stdin
@@ -39,7 +40,7 @@ const named = tool => (tool.words ? tool.words.join(" ") : tool.name);
 async function main(argv) {
   const tools = open({ url: process.env.MAXX_URL ?? MAX, work: WORK });
   const [first, second] = argv;
-  if (first === undefined || first === "help" || first === "--help" || first === "-h") {
+  if (first === undefined || first === "--help" || first === "-h" || (first === "help" && second === undefined)) {
     return [listing(await listed(tools)), 0];
   }
   // One of the guest's own, by its words as they are written and no
@@ -78,6 +79,8 @@ async function main(argv) {
   const outcome = await tools.request(tool.name, args);
   if (!outcome.ok) return [`${named(tool)}: ${outcome.error.message} (${outcome.error.code})`, 1];
   const value = outcome.value;
+  // A manual is read, not parsed: its text as it is.
+  if (tool.name === "help" && typeof value?.text === "string") return [value.text, 0];
   return [typeof value === "string" ? value : JSON.stringify(value, null, 2), 0];
 }
 
@@ -110,7 +113,7 @@ function listing(tools) {
   return [
     "Usage: maxx <tool> --<argument> <value> ..., or maxx <tool> '{\"argument\": value}', or maxx <tool> - to read JSON from standard input.",
     "A value of - is read from standard input: maxx say --text - <<'EOF'.",
-    "The result is JSON, printed to standard output; a failure prints why to standard error and exits with 1. maxx <tool> --help shows a tool's arguments.",
+    "The result is JSON, printed to standard output; a failure prints why to standard error and exits with 1. maxx <tool> --help shows a tool's arguments, and maxx help <topic> a manual.",
     "Tools:",
     ...table(tools),
   ].join("\n");

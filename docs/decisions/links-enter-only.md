@@ -44,7 +44,7 @@ Three facts shape what a link can be:
   by themselves.
 - **Nothing asks across a link.** What Max in A wants to know of B it
   reads there, with `maxx history`; what it wants B's Max to do it says
-  with `maxx wake`. The prompt says that `maxx` in a linked
+  with `maxx wake`. The block that lists the links says that `maxx` in a linked
   conversation's VM is that conversation's, and that Max there has no way
   back.
 - **A group learns its title from QQ's `info` once, as its actor starts**,

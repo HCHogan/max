@@ -86,9 +86,9 @@ fx, is in
   agent, not into the turn (reading a whole repository, reviewing or changing
   code, installing, building, testing, opening PRs, reading many pages or
   files); Max says in the chat that it has taken it on and about how long it
-  will take, then runs fx. The prompt gives the command, the models, and
-  what the task must carry since the agent doesn't see the chat. Of
-  sessions it says what is so and leaves the rest to Max: a name used
+  will take, then runs fx, reading the agent manual (`maxx help agent`)
+  first. The manual gives the command, the models, and what the task must
+  carry since the agent doesn't see the chat. Of sessions it says what is so and leaves the rest to Max: a name used
   before in a directory goes on with that conversation and a new one
   starts another; a running agent hears nothing new, and can be stopped,
   which reports nothing and loses the step it was in, with the
@@ -347,7 +347,7 @@ tool.
   survives, so `~/.profile`, `~/.gitconfig`, `gh auth` and caches persist and
   stay warm. `bash -lc` reads `~/.profile` every time, so a broken one stops
   `shell` and `run_code` until it is deleted on the host; the prompt says so,
-  and that units don't read it (`Environment=` instead). A `~/.bashrc`
+  and the units manual that units don't read it (`Environment=` instead). A `~/.bashrc`
   can't do the same to max's own commands: sshd runs them in root's shell,
   and bash reads `~/.bashrc` for a command sshd runs, so the guest's sshd
   gives its sessions another home (`SetEnv HOME=/var/empty`). What Max runs
@@ -399,7 +399,8 @@ tool.
   when a tool needs it rather than every minute.
 - **The prompt**: an idle VM stops, except in groups with resident programs;
   anything that must keep running, run on a schedule or watch something is a
-  unit in `/work/.max/systemd/` followed by `maxx units apply`; `.timer`,
+  unit in `/work/.max/systemd/` followed by `maxx units apply`, and the units
+  manual (`maxx help units`) is read before writing one. The manual: `.timer`,
   `.path` and `Restart=on-failure`; absolute paths in `ExecStart`; state in
   `/work`; `systemctl status` and `journalctl -u` to check; `maxx wake` only
   when there is genuinely something new.
@@ -450,7 +451,7 @@ caps, is in
   others' rows, into the next `[新消息]` block; it triggers no model call by
   itself. A turn's own `send_image` or `say` comes back to it this way too,
   with the id its tool result gave; the prompt says so.
-- **The prompt**: what needs no judgement from Max, a program says itself
+- **The units manual**: what needs no judgement from Max, a program says itself
   with `maxx say`, written as replies are, marked `sent by maxx say`; pictures,
   files and voice messages go with `maxx send-image`, `send-file` and
   `send-voice`, marked by theirs.
@@ -491,7 +492,7 @@ caps, is in
   after 1 second, doubling to 30, from the last line it printed, or from
   `max-head` if it printed none, so nothing in between is lost; the reason goes
   to stderr. EPIPE exits. `--after` takes `123` or `#123`.
-- **The prompt**: to react to new messages, `maxx events` rather than
+- **The units manual**: to react to new messages, `maxx events` rather than
   polling `history`; its fields; `by`, so as not to answer itself;
   reconnecting when the stream breaks; and `--after` with the id kept in
   `/work`, to resume.
@@ -552,7 +553,7 @@ English, as are the tools' descriptions, guides, argument descriptions,
 checks, results and failures, what the guest's commands print, and what the
 VM service, the sender and the search tell a failed tool; a failure's code
 follows its message in brackets, ` (not_found)`. Chinese stays in the system
-prompt's own prose, the notices Max is shown and their tags (`[max-job-…
+prompt's own prose and the manuals `help` returns, the notices Max is shown and their tags (`[max-job-…
 完成]`, `max-wake`, which English guides quote as they are), the timeline's
 marks, what stands in for a picture left out, the agent's own prompt, and what
 `vm-check` prints.

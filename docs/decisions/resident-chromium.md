@@ -104,5 +104,5 @@ first failed 10 times in 44, and the model fell back on CSS selectors.
   turns some 150 websites into commands. Tools of this kind offer
   convenience rather than primitives, their adaptations to sites go stale
   quickly, and Max can install one when needed rather than Max's
-  maintainers pinning and updating it. The prompt has one sentence about
-  it.
+  maintainers pinning and updating it. The browser manual has one
+  sentence about it.

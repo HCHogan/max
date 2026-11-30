@@ -51,6 +51,9 @@ find_stickers(args: { query: string; limit?: number }): Promise<{ stickers: { ha
   call_time_secs: how many seconds a program or a command waits at most for each call of a Max tool (10–600). Raise it when copying a big file runs out of time. In force from the next call. */
 config(args: { idle_window_secs?: number; call_time_secs?: number }): Promise<{ idle_window_secs: { value: number; default: number }; call_time_secs: { value: number; default: number } }>;
 
+/** A manual for what takes more than one tool, which the rules above only name: units, programs that keep running (units, waking you, saying things, the chat's new messages); agent, handing work to a background agent; browser, its launch flags and extensions, ready-made site tools, and the browser in a script of your own. From shell, maxx help units prints it. */
+help(args: { topic: string }): Promise<{ text: string }>;
+
 /** Reads a page of the web by its address: a web page's main text as Markdown, a PDF's text, plain text and JSON as they are. text is max characters of it from offset, 12000 from the start by default; length is how long the whole text is, and file where the whole of it is kept, under /work/.max/web/: a read with an offset reads on from there without fetching again. For several pages use Promise.all, and return the parts you need or give a smaller max: run_code shows 16 KiB of a result. A page that needs JavaScript or a login is the browser's. */
 webread(args: { url: string; offset?: number; max?: number }): Promise<{ url: string; title: string; text: string; start: number; end: number; length: number; file: string }>;
 

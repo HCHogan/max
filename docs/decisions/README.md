@@ -30,6 +30,7 @@ got so is in git's history.
 - [What wakes Max from outside the chat is a row](wakes-are-rows.md)
 - [A link lets Max into another conversation's VM, and that is all](links-enter-only.md)
 - [A background agent is fx in a background command](agents-are-background-commands.md)
+- [What is seldom done is read from a manual when it is](manuals-on-demand.md)
 
 ## VMs and processes
 

@@ -38,10 +38,17 @@ call. The host's tools are in `crates/max/src/service`, the guest's side in
   (see [Tool contract](#tool-contract)). A model sometimes calls one as a
   tool of its own, `web_search` mostly: the call's result says there are
   only the two, and how the one it named is called from a program.
-- **No skills yet.** If they come, a skill is only documentation: loading
-  one appends its manual to the context, and the tools array doesn't change,
-  so the core needs no active tool set, and neither Responses'
-  `tool_search` nor meta-tools are needed.
+- **Manuals**: what takes more than one tool and is seldom done, the
+  system prompt only names, with the manual that says how: `help` is a host
+  tool (`service/help.rs`) that returns one by its topic, `units` (resident
+  programs, `maxx wake`, `say` and `events`), `agent` (a background agent)
+  or `browser` (launch flags and extensions, ready-made site tools, the
+  browser in a script of Max's own). The texts are with the prompt's, in
+  `max_core::prompt`, in Chinese. `maxx help units` prints one as text. Reading one is a
+  tool call like any other, so the tools array doesn't change, and the core
+  needs no active tool set, `tool_search` or meta-tools. What a manual holds
+  the turn that read it sees; a later one reads it again. Why is in
+  [decisions/manuals-on-demand.md](../decisions/manuals-on-demand.md).
 - **Call format**: a function tool with JSON arguments. Whether code arrives
   as raw text or escaped in a JSON string depends on the model: Claude's
   string parameters and Qwen 3.5/3.6's XML parameters carry raw text; GPT and
@@ -109,7 +116,9 @@ background command.
   array parameter gives several items. A value of `-` for a text argument is
   stdin: `maxx say --text - <<'EOF'`. `maxx` alone lists the tools, and
   `maxx tool --help` gives the tool's guide (the prompt's) and its result's
-  shape, which is all a background agent is told of. On success JSON goes to stdout; a
+  shape, which is all a background agent is told of. `maxx help <topic>`
+  prints a manual's text as it is, not as JSON; `maxx help` alone lists the
+  tools, as `maxx` does. On success JSON goes to stdout; a
   failed tool writes `tool: reason (code)` to stderr and exits 1; a malformed
   command line exits 2.
 - **Arguments are read strictly**:
@@ -456,7 +465,7 @@ over CDP, so a page the model looked at is still there for the next
 - **Launch flags are Max's**: `max-browser` appends the lines of
   `/work/.max/chromium-flags` after its own (one a line, blank and `#` lines
   skipped), read at every start; Max writes it and runs `systemctl restart
-  max-browser`, which closes the tabs. Extensions load with
+  max-browser`, which closes the tabs; the browser manual says so. Extensions load with
   `--load-extension=<dir>`, which nixpkgs' Chromium still accepts (Google
   Chrome dropped it at 137) and which runs under `--headless=new`.
 - **Logins**: only Max's own secondary accounts, in the group's profile,
@@ -470,8 +479,8 @@ over CDP, so a page the model looked at is still there for the next
   checks block it more readily. Simulated mouse paths and a virtual display
   can come if sites detect it.
 - **Third-party site tools**, such as opencli, are Max's to install when
-  needed, not pinned in the guest; the prompt mentions it, and that
-  `OPENCLI_CDP_ENDPOINT=http://127.0.0.1:9222` makes it use the group's
+  needed, not pinned in the guest; the prompt names them, and the browser
+  manual names opencli, and that `OPENCLI_CDP_ENDPOINT=http://127.0.0.1:9222` makes it use the group's
   browser.
 - **Tests**: vm-check starts the browser, opens a data: page, takes a
   snapshot and a screenshot, clicks in the next program by a ref of that

@@ -119,13 +119,16 @@ impl Volatile {
     pub fn render(&self, offset: FixedOffset) -> String {
         let mut out = now_line(self.now, offset);
         let lists = [
-            ("[上下文里的人]", &self.roster),
-            ("[能进的会话]", &self.enterable),
-            ("[能进来的会话]", &self.enterers),
+            ("[上下文里的人]", None, &self.roster),
+            ("[能进的会话]", Some(ENTERABLE), &self.enterable),
+            ("[能进来的会话]", Some(ENTERERS), &self.enterers),
         ];
-        for (label, lines) in lists {
+        for (label, legend, lines) in lists {
             if !lines.is_empty() {
                 let _ = writeln!(out, "\n{label}");
+                if let Some(legend) = legend {
+                    let _ = writeln!(out, "（{legend}）");
+                }
                 for line in lines {
                     out.push_str(line);
                     out.push('\n');
@@ -145,6 +148,13 @@ impl Volatile {
         out
     }
 }
+
+/// How the conversations Max may enter are entered, said with them, as
+/// few conversations have any: the system prompt only names the block.
+const ENTERABLE: &str = "这些会话的 VM 你能进：比如 ssh c9.max 就是以 root 登进 c#9 的 VM 的 /work，scp 同理。在那边跑的 maxx 是那边的：ssh c9.max maxx history 查的是那边的聊天记录，maxx say 说到那边的聊天里，maxx wake 叫醒那边的 Max、给它看一段话。那边的 Max 看到的只是记录里一行 max-wake，是谁叫的、要它做什么都写在这段话里；它没有办法回话给你，要看结果就自己再过去看";
+
+/// What the conversations that may enter Max's VM can do there.
+const ENTERERS: &str = "这些会话的 Max 能 ssh 进你这个 VM：它们在这里跑的 maxx 就是你的，你记录里的 max-wake 也可能是它们叫的";
 
 /// Max's memory: a file in its VM that it writes itself, shown to every
 /// core. See "Memory" in docs/design/context.md.

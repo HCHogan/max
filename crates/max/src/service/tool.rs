@@ -20,6 +20,7 @@ use tracing::warn;
 use super::chat_file::File;
 use super::config::Config;
 use super::find_stickers::FindStickers;
+use super::help::Help;
 use super::history::History;
 use super::mute_member::MuteMember;
 use super::program::{Say, Wake};
@@ -98,6 +99,7 @@ pub static TOOLS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         spec::<MuteMember>(),
         spec::<FindStickers>(),
         spec::<Config>(),
+        spec::<Help>(),
         spec::<Say>(),
         spec::<Wake>(),
         spec::<Rows>(),
