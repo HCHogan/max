@@ -1,0 +1,426 @@
+//! Discord's messages as `Inbound`: see "Inbound" in
+//! docs/design/discord.md. Mentions, custom emoji and attachments become
+//! nodes, with where to download each attachment; a forward becomes a line
+//! for it and the message it forwards; a reply quotes the message Discord
+//! sends with it, by its id.
+
+use chrono::{DateTime, Utc};
+use max_core::message::{
+    Card, Emote, MediaKind, MediaMeta, MediaRef, MentionTarget, Node, Platform, Role,
+};
+use max_db::platform::ConversationKind;
+use twilight_model::channel::Attachment;
+use twilight_model::channel::message::sticker::{MessageSticker, StickerFormatType};
+use twilight_model::channel::message::{
+    Embed, Mention, Message, MessageReferenceType, MessageType,
+};
+use twilight_model::guild::Permissions;
+use twilight_model::id::Id;
+use twilight_model::id::marker::{
+    ChannelMarker, GenericMarker, GuildMarker, RoleMarker, UserMarker,
+};
+
+use crate::Chat as DiscordChat;
+use crate::guilds::{Guild, Guilds};
+use max::inbound::{Chat, InNode, Inbound, Person, Quote};
+
+/// Whom a mention shows when Discord doesn't say.
+const SOMEONE: &str = "某人";
+
+/// Why a message isn't entered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skipped {
+    /// Max's own, which Discord sends back.
+    Mine,
+    /// A server's notice, such as a pin or someone joining, or a command's.
+    NotSaid,
+    /// In a thread or a forum's post, or a channel Max doesn't know.
+    NotAChannel,
+}
+
+/// A message said in a chat Max is in, as an `Inbound`.
+///
+/// # Errors
+///
+/// Why it isn't one to enter.
+pub fn inbound(
+    message: &Message,
+    me: Id<UserMarker>,
+    guilds: &Guilds,
+    now: DateTime<Utc>,
+) -> Result<Inbound, Skipped> {
+    if message.author.id == me {
+        return Err(Skipped::Mine);
+    }
+    if !matches!(message.kind, MessageType::Regular | MessageType::Reply) {
+        return Err(Skipped::NotSaid);
+    }
+    let (chat, kind, role) = match message.guild_id {
+        Some(guild) => {
+            let role = guilds
+                .with(guild, |known| {
+                    let channel = known.channels.get(&message.channel_id)?;
+                    channel.is_chat().then(|| role(known, message))
+                })
+                .flatten()
+                .ok_or(Skipped::NotAChannel)?;
+            let chat = DiscordChat::Channel {
+                guild,
+                channel: message.channel_id,
+            };
+            (chat, ConversationKind::Group, Some(role))
+        }
+        None => (
+            DiscordChat::Direct(message.channel_id),
+            ConversationKind::Direct,
+            None,
+        ),
+    };
+    let view = View {
+        me,
+        guild: message.guild_id,
+        guilds,
+    };
+    let forwarded = message
+        .reference
+        .as_ref()
+        .is_some_and(|reference| reference.kind == MessageReferenceType::Forward);
+    let mut nodes = view.content(
+        &message.content,
+        &message.mentions,
+        message.mention_everyone,
+    );
+    nodes.extend(message.sticker_items.iter().map(sticker));
+    nodes.extend(message.attachments.iter().map(attachment));
+    nodes.extend(message.embeds.iter().filter_map(card));
+    for snapshot in &message.message_snapshots {
+        let forward = &snapshot.message;
+        nodes.push(text("\n[forward] "));
+        nodes.extend(view.content(&forward.content, &forward.mentions, false));
+        nodes.extend(forward.sticker_items.iter().map(sticker));
+        nodes.extend(forward.attachments.iter().map(attachment));
+        nodes.extend(forward.embeds.iter().filter_map(card));
+    }
+    let quote = message
+        .reference
+        .as_ref()
+        .filter(|_| !forwarded)
+        .and_then(|reference| reference.message_id)
+        .map(|id| Quote {
+            quote_id: Some(id.to_string()),
+            ..message
+                .referenced_message
+                .as_deref()
+                .map(shown)
+                .unwrap_or_default()
+        });
+    let author = &message.author;
+    let name = message
+        .member
+        .as_ref()
+        .and_then(|member| member.nick.clone())
+        .or_else(|| author.global_name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| author.name.clone());
+    Ok(Inbound {
+        platform: Platform::Discord,
+        chat: Chat {
+            native_id: chat.native_id(),
+            kind,
+        },
+        native_id: message.id.to_string(),
+        quote_id: None,
+        sender: Person {
+            native_user_id: author.id.to_string(),
+            name,
+            role,
+        },
+        at: DateTime::from_timestamp_micros(message.timestamp.as_micros()).unwrap_or(now),
+        quote,
+        nodes,
+        raw: serde_json::to_value(message).unwrap_or_default(),
+    })
+}
+
+/// The author's role in the server: its owner; an admin, by a role with
+/// the Administrator permission; or a member.
+fn role(guild: &Guild, message: &Message) -> Role {
+    if message.author.id == guild.owner {
+        return Role::Owner;
+    }
+    let roles = message.member.iter().flat_map(|member| &member.roles);
+    let admin = roles
+        .filter_map(|id| guild.roles.get(id))
+        .any(|role| role.permissions.contains(Permissions::ADMINISTRATOR));
+    if admin { Role::Admin } else { Role::Member }
+}
+
+/// What a reply shows of the message it quotes: its text, without
+/// mentions or emoji, and its files' names.
+fn shown(quoted: &Message) -> Quote {
+    let text: String = tokens(&quoted.content)
+        .into_iter()
+        .filter_map(|token| match token {
+            Token::Text(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    Quote {
+        quote_id: None,
+        text: Some(text).filter(|text| !text.trim().is_empty()),
+        files: quoted
+            .attachments
+            .iter()
+            .map(|attachment| attachment.filename.clone())
+            .collect(),
+    }
+}
+
+/// What a message's content is read with.
+struct View<'a> {
+    me: Id<UserMarker>,
+    guild: Option<Id<GuildMarker>>,
+    guilds: &'a Guilds,
+}
+
+impl View<'_> {
+    /// Content as nodes. `everyone` is whether its @everyone or @here
+    /// mentions everyone: someone without the right writes it as text.
+    fn content(&self, content: &str, mentions: &[Mention], everyone: bool) -> Vec<InNode> {
+        let mut nodes = Vec::new();
+        for token in tokens(content) {
+            match token {
+                Token::Text(piece) if everyone => everyone_in(&piece, &mut nodes),
+                Token::Text(piece) => nodes.push(text(&piece)),
+                Token::User(id) => nodes.push(self.user(id, mentions)),
+                Token::Role(id) => nodes.push(self.role(id)),
+                Token::Channel(id) => nodes.push(text(&format!("#{}", self.channel(id)))),
+                Token::Emoji { id, name } => nodes.push(InNode::Node(Node::Emote(Emote {
+                    platform: Platform::Discord,
+                    id: id.to_string(),
+                    name: Some(name),
+                }))),
+            }
+        }
+        nodes
+    }
+
+    fn user(&self, id: Id<UserMarker>, mentions: &[Mention]) -> InNode {
+        let mention = mentions.iter().find(|mention| mention.id == id);
+        let display = mention
+            .and_then(|mention| mention.member.as_ref()?.nick.clone())
+            .or_else(|| mention.map(|mention| mention.name.clone()))
+            .unwrap_or_else(|| SOMEONE.to_owned());
+        if id == self.me {
+            InNode::MentionMe { display }
+        } else {
+            InNode::Mention {
+                user: id.to_string(),
+                display,
+            }
+        }
+    }
+
+    /// A role's mention. Max's own role, which Discord offers among the
+    /// names when someone types @ and Max's name, is a mention of Max.
+    fn role(&self, id: Id<RoleMarker>) -> InNode {
+        let role = self.guild.and_then(|guild| {
+            let found = self
+                .guilds
+                .with(guild, |guild| guild.roles.get(&id).cloned());
+            found.flatten()
+        });
+        match role {
+            Some(role) if role.bot == Some(self.me) => InNode::MentionMe { display: role.name },
+            Some(role) => text(&format!("@{}", role.name)),
+            None => text("@某个身份组"),
+        }
+    }
+
+    fn channel(&self, id: Id<ChannelMarker>) -> String {
+        let name = self.guild.and_then(|guild| {
+            let found = self.guilds.with(guild, |guild| {
+                guild.channels.get(&id).map(|channel| channel.name.clone())
+            });
+            found.flatten()
+        });
+        name.unwrap_or_else(|| "某个频道".to_owned())
+    }
+}
+
+/// `piece` with its @everyone and @here as mentions of everyone.
+fn everyone_in(mut piece: &str, nodes: &mut Vec<InNode>) {
+    while let Some((at, word)) = ["@everyone", "@here"]
+        .into_iter()
+        .filter_map(|word| piece.find(word).map(|at| (at, word)))
+        .min()
+    {
+        if at > 0 {
+            nodes.push(text(&piece[..at]));
+        }
+        nodes.push(InNode::Node(Node::Mention {
+            target: MentionTarget::All,
+            display: word[1..].to_owned(),
+        }));
+        piece = &piece[at + word.len()..];
+    }
+    if !piece.is_empty() {
+        nodes.push(text(piece));
+    }
+}
+
+fn text(text: &str) -> InNode {
+    InNode::Node(Node::Text { text: text.into() })
+}
+
+/// A piece of Discord's markup.
+#[derive(Debug, PartialEq, Eq)]
+enum Token {
+    Text(String),
+    /// `<@id>` or `<@!id>`.
+    User(Id<UserMarker>),
+    /// `<@&id>`.
+    Role(Id<RoleMarker>),
+    /// `<#id>`.
+    Channel(Id<ChannelMarker>),
+    /// `<:name:id>`, or `<a:name:id>` animated.
+    Emoji {
+        id: u64,
+        name: String,
+    },
+}
+
+/// Content as Discord's markup reads.
+fn tokens(content: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let mut plain = String::new();
+    let mut rest = content;
+    while let Some(open) = rest.find('<') {
+        let (before, from) = rest.split_at(open);
+        plain.push_str(before);
+        let tag = from[1..].find('>').and_then(|close| {
+            let token = tag(&from[1..=close])?;
+            Some((token, close + 2))
+        });
+        match tag {
+            Some((token, len)) => {
+                if !plain.is_empty() {
+                    tokens.push(Token::Text(std::mem::take(&mut plain)));
+                }
+                tokens.push(token);
+                rest = &from[len..];
+            }
+            None => {
+                plain.push('<');
+                rest = &from[1..];
+            }
+        }
+    }
+    plain.push_str(rest);
+    if !plain.is_empty() {
+        tokens.push(Token::Text(plain));
+    }
+    tokens
+}
+
+/// What is between `<` and `>`, if it is a mention or an emoji.
+fn tag(inner: &str) -> Option<Token> {
+    let id = |digits: &str| -> Option<Id<GenericMarker>> {
+        let id: u64 = digits.parse().ok()?;
+        Id::new_checked(id)
+    };
+    if let Some(role) = inner.strip_prefix("@&") {
+        return id(role).map(|id| Token::Role(id.cast()));
+    }
+    if let Some(user) = inner.strip_prefix('@') {
+        let user = user.strip_prefix('!').unwrap_or(user);
+        return id(user).map(|id| Token::User(id.cast()));
+    }
+    if let Some(channel) = inner.strip_prefix('#') {
+        return id(channel).map(|id| Token::Channel(id.cast()));
+    }
+    let emoji = inner.strip_prefix('a').unwrap_or(inner);
+    let (name, digits) = emoji.strip_prefix(':')?.split_once(':')?;
+    let named = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let id: u64 = digits.parse().ok()?;
+    named.then(|| Token::Emoji {
+        id,
+        name: name.to_owned(),
+    })
+}
+
+fn attachment(attachment: &Attachment) -> InNode {
+    let mime = attachment.content_type.clone();
+    let kind = match mime.as_deref().and_then(|mime| mime.split_once('/')) {
+        Some(("image", _)) => MediaKind::Image,
+        Some(("video", _)) => MediaKind::Video,
+        Some(("audio", _)) => MediaKind::Audio,
+        _ => MediaKind::File,
+    };
+    InNode::Node(Node::Media {
+        media: Some(MediaRef::Remote(attachment.url.clone())),
+        meta: MediaMeta {
+            kind,
+            mime,
+            size: Some(attachment.size),
+            name: Some(attachment.filename.clone()),
+            description: attachment
+                .description
+                .clone()
+                .filter(|text| !text.trim().is_empty()),
+        },
+    })
+}
+
+/// A sticker, as its picture; a Lottie animation by its name alone.
+fn sticker(sticker: &MessageSticker) -> InNode {
+    let (extension, mime) = match sticker.format_type {
+        StickerFormatType::Gif => (Some("gif"), "image/gif"),
+        StickerFormatType::Png | StickerFormatType::Apng => (Some("png"), "image/png"),
+        _ => (None, "application/json"),
+    };
+    InNode::Node(Node::Media {
+        media: extension.map(|extension| {
+            MediaRef::Remote(format!(
+                "https://media.discordapp.net/stickers/{}.{extension}",
+                sticker.id
+            ))
+        }),
+        meta: MediaMeta {
+            kind: MediaKind::Sticker,
+            mime: Some(mime.to_owned()),
+            size: None,
+            name: Some(sticker.name.clone()),
+            description: None,
+        },
+    })
+}
+
+/// A bot's or a webhook's embed, as a card. A link's preview isn't: the
+/// link is in the text.
+fn card(embed: &Embed) -> Option<InNode> {
+    if embed.kind != "rich" {
+        return None;
+    }
+    let tag = embed
+        .author
+        .as_ref()
+        .map(|author| author.name.clone())
+        .or_else(|| {
+            embed
+                .provider
+                .as_ref()
+                .and_then(|provider| provider.name.clone())
+        });
+    let card = Card {
+        tag,
+        title: embed.title.clone(),
+        subtitle: embed.description.clone(),
+        url: embed.url.clone(),
+    };
+    let empty = card.title.is_none() && card.subtitle.is_none();
+    (!empty).then_some(InNode::Node(Node::Card(card)))
+}
+
+#[cfg(test)]
+mod tests;

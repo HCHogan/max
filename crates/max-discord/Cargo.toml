@@ -1,0 +1,18 @@
+[package]
+name = "max-discord"
+description = "Discord's adapter for max, through its bot API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+max.workspace = true
+max-core.workspace = true
+max-db.workspace = true
+serde_json.workspace = true
+twilight-model.workspace = true
