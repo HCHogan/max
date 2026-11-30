@@ -44,7 +44,7 @@ Non-goals:
 | Command line, configuration | clap (derive), toml | 4.6 / 1.1 | One source: the TOML file; see [Configuration](design/config.md). |
 | Database | sqlx (postgres, runtime-tokio, macros, migrate, chrono, json), Postgres 19 with pg_trgm and btree_gist | 0.9.0 | SQL is checked at compile time; the `.sqlx` offline metadata is committed; migrations use sqlx's own mechanism. No TLS: the database is max's own cluster, on a socket of the same host; see [NixOS](design/config.md#nixos). |
 | Time | chrono | 0.4 | sqlx 0.9 doesn't support jiff. |
-| LLM | [avouch](https://github.com/HCHogan/avouch), in-house: Responses, Chat and Messages, sans-I/O, and a client on reqwest and sse-stream | by commit | Only in `max-llm`. Small structs for the dozen or so fields that are read; everything else stays raw JSON and is passed through. Why a crate of our own: [decisions/own-llm-client.md](decisions/own-llm-client.md). |
+| LLM | [avouch](https://github.com/HCHogan/avouch), in-house: Responses, Chat and Messages, sans-I/O, and a client on reqwest and sse-stream | 0.1 | Only in `max-llm`. Small structs for the dozen or so fields that are read; everything else stays raw JSON and is passed through. Why a crate of our own: [decisions/own-llm-client.md](decisions/own-llm-client.md). |
 | HTTP server | axum | 0.8.9 | max's service to the VMs; see [The guest's calls](design/tools.md#the-guests-calls). |
 | The official QQ bot | [qqbot](https://github.com/HCHogan/qqbot), in-house: tokio-tungstenite (rustls) for the gateway, reqwest for REST | by commit | Official SDKs exist only for Go, Python and Node; see [The official QQ bot](design/qq.md). |
 | Agent loop | in-house, sans-I/O | — | See [The core](design/core.md). |

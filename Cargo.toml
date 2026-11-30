@@ -28,10 +28,9 @@ max-qq = { path = "crates/max-qq" }
 # a new commit there is taken by changing rev here.
 qqbot = { git = "https://github.com/HCHogan/qqbot", rev = "443b3f40a211aa7bab0fbe04195ff9d91135069c" }
 # The model protocols, Responses, Chat and Messages, and the client that
-# streams them: max-llm lowers the core's requests to it. In a repository
-# of its own since 2026-11-30; a new commit there is taken by changing rev
-# here.
-avouch = { git = "https://github.com/HCHogan/avouch", rev = "acb02feb25999a9cdab21fb9f495242ba79bb258" }
+# streams them: max-llm lowers the core's requests to it. Our own, on
+# crates.io; its releases reach the lock as anyone's do, after seven days.
+avouch = "0.1"
 
 # Postgres for max-db: compile-time checked queries, migrations and
 # #[sqlx::test]. Only the features we use; no TLS, the database is local.

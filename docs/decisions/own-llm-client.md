@@ -2,7 +2,8 @@
 
 Max talks to model providers through
 [avouch](https://github.com/HCHogan/avouch), a client of our own in a
-repository of its own, on reqwest and sse-stream. `max-llm` is what
+repository of its own, published on crates.io, on reqwest and
+sse-stream. `max-llm` is what
 lies between it and the core.
 
 ## Context
@@ -58,7 +59,9 @@ protocol layer mustn't grow into Max's shape.
 ## Cost
 
 Every protocol change is ours to follow, now in two repositories: a fix
-in avouch reaches Max when `rev` in the workspace's `Cargo.toml` moves.
+in avouch reaches Max with its release, which the nightly pins take only
+after seven days ([Pins move nightly](pins-move-nightly.md)); one that
+can't wait is taken by hand.
 Each call copies the request's text into avouch's items; the pictures
 are shared, not copied. The client is tested against real responses
 recorded from five providers, in avouch, and `max-llm` replays them
