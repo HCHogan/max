@@ -59,6 +59,14 @@ pub trait Adapter: Send + Sync + 'static {
         stop: CancellationToken,
     ) -> Answer<'static, Result<()>>;
 
+    /// Shows the chat that Max is writing, for the few seconds the
+    /// platform shows it; nothing where the platform can't. Whether it
+    /// worked doesn't matter to anyone.
+    fn typing<'a>(&'a self, place: &'a Place) -> Answer<'a, ()> {
+        let _ = place;
+        Box::pin(async {})
+    }
+
     /// What the chat is called on the platform, if it has a name there.
     fn title<'a>(&'a self, place: &'a Place) -> Answer<'a, Result<Option<String>>>;
 

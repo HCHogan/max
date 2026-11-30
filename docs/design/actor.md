@@ -209,7 +209,16 @@ change the answer someone is waiting for.
 
 ## What the group sees
 
-No status is shown while Max works: the official QQ API has no reactions.
+- **Typing**: where the platform can show that someone is typing (Discord
+  can, QQ's official API can't), the chat is shown that Max is while its
+  core calls the model or runs tools for a direct trigger the model
+  hasn't finished with, so whoever @-ed Max sees it at work from the
+  start. A wake from the classifier or the group's programs shows nothing
+  until Max has said something, as Max mostly stays quiet then; after
+  that it shows until the core is idle again. An idle core, waiting for
+  messages, shows nothing. The actor tells the adapter again every 5
+  seconds while it shows, in a task of the core's, which ends with it;
+  a long tool shows for as long as it runs.
 
 - When a turn fails or is interrupted by a restart, a one-line error
   quotes the newest direct trigger not yet handled (see "Handled" in

@@ -20,6 +20,7 @@ use max_db::platform::{self, Settings};
 use max_db::{ledger, turns};
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep_until};
 use tracing::{debug, warn};
 
@@ -171,6 +172,10 @@ struct Active {
     last_at: Option<DateTime<Utc>>,
     idle_since: Instant,
     started: Instant,
+    /// Whether Max has said something since the core was last idle.
+    spoke: bool,
+    /// What shows the chat that Max is writing, while it does.
+    typing: Option<AbortHandle>,
 }
 
 enum End {
@@ -273,6 +278,7 @@ impl Conversation {
                 }
             }
             self.advance().await?;
+            self.show_typing();
             if self.stopping.is_some() && self.core.is_none() {
                 return Ok(());
             }
@@ -340,6 +346,7 @@ impl Conversation {
                     && let Some(active) = self.core.as_mut()
                 {
                     active.last_at = Some(at);
+                    active.spoke = true;
                 }
                 Ok(())
             }
@@ -621,4 +628,5 @@ mod saying;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod typing;
 mod woken;

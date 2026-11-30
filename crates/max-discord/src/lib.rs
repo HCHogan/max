@@ -20,7 +20,7 @@ use max_db::platform::Speaker;
 use serde::Deserialize;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
-use tracing::info;
+use tracing::{debug, info};
 use twilight_model::id::Id;
 use twilight_model::id::marker::{ChannelMarker, GuildMarker, UserMarker};
 
@@ -146,6 +146,19 @@ impl Adapter for Discord {
         let (token, me) = (self.token.clone(), self.my_id);
         let (guilds, pool) = (Arc::clone(&self.guilds), self.pool.clone());
         Box::pin(async move { listen::listen(token, me, &guilds, &pool, &table, stop).await })
+    }
+
+    /// "Max is typing…", which Discord shows for 10 seconds, or until Max
+    /// sends a message.
+    fn typing<'a>(&'a self, place: &'a Place) -> Answer<'a, ()> {
+        Box::pin(async move {
+            let Some(chat) = Chat::parse(&place.native_id) else {
+                return;
+            };
+            if let Err(error) = self.client.create_typing_trigger(chat.channel()).await {
+                debug!(%error, "Discord didn't show that Max is typing");
+            }
+        })
     }
 
     fn title<'a>(&'a self, place: &'a Place) -> Answer<'a, Result<Option<String>>> {

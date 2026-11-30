@@ -120,6 +120,8 @@ impl Conversation {
             last_at: Some(now),
             idle_since: Instant::now(),
             started: Instant::now(),
+            spoke: false,
+            typing: None,
         });
         Ok(())
     }

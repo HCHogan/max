@@ -25,6 +25,9 @@ types.
   the platform's deliveries. Before it starts, what the last run committed
   and never heard back about is marked unknown, and isn't said again. When
   max stops, the sender says what was queued, within the drain.
+- **Typing**: showing the chat that Max is writing, for the few seconds
+  the platform shows it, where it can; see
+  [What the group sees](actor.md#what-the-group-sees).
 - **A chat's title**: asked once as a conversation's actor starts, and kept
   as the conversation's title, by which other conversations name it.
 - **The platform's rules** for recalling and muting, below.
