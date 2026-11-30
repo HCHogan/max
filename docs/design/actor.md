@@ -349,10 +349,8 @@ of shutdown has to be asked again.
   deadline, so the idle window would come early. Their
   waits are short and bounded. Purely time-based logic (`Scope`, a model
   call's retries) uses `start_paused`.
-- The protocol adapters are tested against recorded Responses and Chat
-  responses from four providers, Messages against events written after
-  Anthropic's documentation, and each protocol's request is held to its
-  shape.
+- The protocol adapters are tested against responses recorded from five
+  providers, and each protocol's request is held to its shape.
 - Which tests there are, and which there aren't, is a decision:
   [decisions/tests-on-the-critical-path.md](../decisions/tests-on-the-critical-path.md).
 - A snapshot holds every request it made, so any production model call

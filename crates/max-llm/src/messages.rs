@@ -408,6 +408,8 @@ struct Counts {
     read: u32,
     written: u32,
     output: u32,
+    /// Of the output, thinking.
+    thinking: u32,
 }
 
 impl Parser {
@@ -500,15 +502,16 @@ impl Parser {
     /// Usage from `message_start` or `message_delta`. The latter's counts
     /// are running totals, and may leave a field out or give it as 0.
     fn count(&mut self, usage: &Value) {
-        let count = |name: &str| {
-            let count = usage[name].as_u64().unwrap_or(0);
-            u32::try_from(count).unwrap_or(u32::MAX)
-        };
+        let count = |value: &Value| u32::try_from(value.as_u64().unwrap_or(0)).unwrap_or(u32::MAX);
         let counts = &mut self.counts;
-        counts.input = counts.input.max(count("input_tokens"));
-        counts.read = counts.read.max(count("cache_read_input_tokens"));
-        counts.written = counts.written.max(count("cache_creation_input_tokens"));
-        counts.output = counts.output.max(count("output_tokens"));
+        counts.input = counts.input.max(count(&usage["input_tokens"]));
+        counts.read = counts.read.max(count(&usage["cache_read_input_tokens"]));
+        counts.written = counts
+            .written
+            .max(count(&usage["cache_creation_input_tokens"]));
+        counts.output = counts.output.max(count(&usage["output_tokens"]));
+        let thinking = &usage["output_tokens_details"]["thinking_tokens"];
+        counts.thinking = counts.thinking.max(count(thinking));
     }
 
     /// The stream has ended.
@@ -550,13 +553,13 @@ impl Parser {
             read,
             written,
             output,
+            thinking,
         } = self.counts;
-        // Reasoning isn't counted apart from the rest of the output.
         let usage = Usage {
             input: input.saturating_add(read).saturating_add(written),
             cached: read,
             output,
-            reasoning: 0,
+            reasoning: thinking,
         };
         share_tokens(&mut items, &usage);
         Ok(ModelOutput { items, usage })

@@ -297,7 +297,8 @@ fn a_response() {
                 json!({ "type": "input_json_delta", "partial_json": "\"2n**64n\"}" }),
             ),
             json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" },
-                    "usage": { "output_tokens": 60 } }),
+                    "usage": { "output_tokens": 60,
+                               "output_tokens_details": { "thinking_tokens": 20 } } }),
             json!({ "type": "message_stop" }),
         ],
     );
@@ -310,7 +311,7 @@ fn a_response() {
             input: 1000,
             cached: 900,
             output: 60,
-            reasoning: 0,
+            reasoning: 20,
         }
     );
     let kinds: Vec<&ItemKind> = output.items.iter().map(|item| &item.kind).collect();
@@ -341,8 +342,9 @@ fn a_response() {
             .skip(1)
             .all(|item| item.opaque.is_none())
     );
-    let tokens: u32 = output.items.iter().map(|item| item.tokens).sum();
-    assert_eq!(tokens, 60);
+    let tokens: Vec<u32> = output.items.iter().map(|item| item.tokens).collect();
+    assert_eq!(tokens[0], 20);
+    assert_eq!(tokens.iter().sum::<u32>(), 60);
 }
 
 #[test]

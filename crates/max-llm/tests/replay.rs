@@ -142,6 +142,33 @@ async fn gpt_through_cliproxy() {
 }
 
 #[tokio::test]
+async fn claude_haiku() {
+    let haiku = ModelTag {
+        protocol: Protocol::Messages,
+        model: "claude-haiku-5-5".into(),
+    };
+    let (first, body) = exchange(&haiku, "messages-haiku").await;
+    let thinking = &first.items[0];
+    assert!(matches!(&thinking.kind, ItemKind::Reasoning { text: Some(text) } if !text.is_empty()));
+    assert_eq!(first.usage.reasoning, thinking.tokens);
+    // Back exactly as it came, signature and all, then the call and its
+    // result.
+    let messages = body["messages"].as_array().unwrap();
+    let said = messages[1]["content"].as_array().unwrap();
+    assert_eq!(Some(&said[0]), thinking.opaque.as_ref());
+    assert!(
+        said[0]["signature"]
+            .as_str()
+            .is_some_and(|sig| !sig.is_empty())
+    );
+    assert_eq!(said[1]["type"], "tool_use");
+    assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+    // The second step read what the first wrote at its end.
+    let second = replay(&haiku, "messages-haiku-2").await;
+    assert!(second.output.usage.cached > 0);
+}
+
+#[tokio::test]
 async fn deepseek() {
     let (first, body) = exchange(&chat_model("deepseek-v4-pro"), "chat-deepseek").await;
     assert!(matches!(

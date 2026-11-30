@@ -39,5 +39,4 @@ other two.
 ## Cost
 
 Every protocol change is Max's to follow. The client is tested against
-real responses recorded from four providers; Messages only against
-events written after Anthropic's documentation.
+real responses recorded from five providers.
