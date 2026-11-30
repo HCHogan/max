@@ -322,6 +322,11 @@ impl Models {
     fn upstreams(&self, job: &config::Selection) -> Result<Upstreams> {
         let mut all = BTreeMap::new();
         for (name, provider) in &self.llm.providers {
+            // fx in the guest is given connections of these two only
+            // (nix/fx.sh).
+            if provider.protocol == config::ProtocolName::Messages {
+                continue;
+            }
             let api_key = provider.api_key()?;
             for (model, settings) in &provider.models {
                 let upstream = Upstream {
@@ -423,7 +428,7 @@ impl Models {
                 temperature: settings.temperature,
                 top_p: settings.top_p,
                 cache_breakpoints: provider.cache_breakpoints,
-                cache_ttl: max_llm::CacheTtl::FiveMinutes,
+                cache_ttl: provider.cache_ttl.into(),
                 session: None,
             },
             retries: provider.retries,

@@ -106,7 +106,8 @@ without a key:
 - **Models**: before each run the wrapper asks `GET /llm` and writes every
   model max serves into fx's `settings.json`, as models of two custom
   connections, `max` for Chat Completions and `max-responses` for
-  Responses, since a connection of fx's has one protocol: each by max's
+  Responses, since a connection of fx's has one protocol (a `messages`
+  provider's models aren't served on `/llm`): each by max's
   name for it (`--model cliproxy/gpt-5.6-luna`), with its window and
   output limit, and the efforts it may be asked for, `minimal` to `max`
   and the one max names. The agents' default goes in with its effort,

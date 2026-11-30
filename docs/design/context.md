@@ -126,6 +126,15 @@ messages are split.
 - **One turn per conversation at a time**, so trigger messages in flight
   needn't be hidden.
 - Everything that changes is in the volatile block.
+- **Anthropic caches only where told**, at most four marks a request
+  (`messages::body`): the end of the system prompt, which the tools
+  precede, so that a truncation of the tail still reads it; the ends of
+  the tail's last two pieces, since the next turn's first request is this
+  one without the volatile block and with one more piece, and reads at
+  its second-last what this one wrote at its last, however many blocks
+  that piece has (a mark looks back only 20 blocks for an entry); and the
+  request's end, for the turn's next call. The first three last the
+  provider's `cache_ttl`, the last five minutes.
 - **A turn's calls name their conversation** as their session, `max-<id>`:
   an `X-Session-Id` header, and in Responses `prompt_cache_key` as well. A
   gateway keeps a session's calls together on one account and one cache:

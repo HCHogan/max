@@ -547,6 +547,10 @@ pub struct Provider {
     /// (NInfer). Chat only.
     #[serde(default)]
     pub cache_breakpoints: bool,
+    /// How long what stays the same from turn to turn is kept cached:
+    /// `5m` or `1h`. Messages only, which marks it always.
+    #[serde(default)]
+    pub cache_ttl: CacheTtl,
     /// Its models, by the id sent to the API.
     pub models: BTreeMap<String, Model>,
 }
@@ -574,6 +578,8 @@ pub enum ProtocolName {
     Responses,
     /// Chat Completions.
     Chat,
+    /// Anthropic's Messages.
+    Messages,
 }
 
 impl From<ProtocolName> for Protocol {
@@ -581,6 +587,26 @@ impl From<ProtocolName> for Protocol {
         match name {
             ProtocolName::Responses => Self::Responses,
             ProtocolName::Chat => Self::Chat,
+            ProtocolName::Messages => Self::Messages,
+        }
+    }
+}
+
+/// A cache lifetime's name in the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum CacheTtl {
+    #[default]
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    #[serde(rename = "1h")]
+    Hour,
+}
+
+impl From<CacheTtl> for max_llm::CacheTtl {
+    fn from(ttl: CacheTtl) -> Self {
+        match ttl {
+            CacheTtl::FiveMinutes => Self::FiveMinutes,
+            CacheTtl::Hour => Self::Hour,
         }
     }
 }
@@ -837,6 +863,13 @@ impl Llm {
                 self.model(&selection.model)
                     .wrap_err_with(|| format!("in llm.{role}"))?;
             }
+        }
+        if let Some(job) = &self.job {
+            let (provider, _) = self.model(&job.model)?;
+            ensure!(
+                provider.protocol != ProtocolName::Messages,
+                "llm.job: background agents run only on chat and responses providers"
+            );
         }
         Ok(())
     }

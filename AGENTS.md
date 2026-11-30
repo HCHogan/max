@@ -141,7 +141,7 @@ the design might want has a stable alternative.
 - Tests keep to the critical path: what a mistake in wouldn't show by
   itself and would cost the most. That is the core's and intent's state
   machines, what the segmenter sends to the chat, what a request shows the
-  model, the two protocols against recorded responses, the ledger's rows
+  model, the protocols against recorded responses, the ledger's rows
   read back as written, one pass through the actor for each way a turn
   starts and ends, a program's call through the runner, and the checks that
   keep a guest in its `/work`, an API call under its base and a call with

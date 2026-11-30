@@ -1,6 +1,6 @@
 [package]
 name = "max-llm"
-description = "Responses and Chat Completions adapters for Max's core"
+description = "Responses, Chat Completions and Messages adapters for Max's core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

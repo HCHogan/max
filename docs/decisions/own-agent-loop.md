@@ -30,6 +30,6 @@ steer semantics of pi and yoagent.
 
 ## Cost
 
-Every protocol detail is Max's to keep up with: Responses and Chat
-Completions, reasoning pass-through, and each provider's quirks, in
+Every protocol detail is Max's to keep up with: Responses, Chat
+Completions and Messages, reasoning pass-through, and each provider's quirks, in
 `max-llm`.

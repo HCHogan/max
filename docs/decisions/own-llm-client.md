@@ -5,8 +5,9 @@ sse-stream.
 
 ## Context
 
-`max-llm` speaks two protocols, Responses and Chat Completions, to
-several providers, and passes reasoning through unchanged.
+`max-llm` speaks three protocols, Responses, Chat Completions and
+Anthropic's Messages, to several providers, and passes reasoning through
+unchanged.
 
 ## Decision
 
@@ -29,7 +30,14 @@ mode, was the other way:
   error, so a cut-off answer looks complete.
 - It releases a breaking minor version roughly once a month.
 
+For Messages, Anthropic publishes no Rust SDK, and the community crates
+have the same choice to make: typed requests that drop what they don't
+model, where a thinking block must go back exactly as it came, and
+streams of their own. The adapter is the same few hundred lines as the
+other two.
+
 ## Cost
 
 Every protocol change is Max's to follow. The client is tested against
-real responses recorded from four providers.
+real responses recorded from four providers; Messages only against
+events written after Anthropic's documentation.

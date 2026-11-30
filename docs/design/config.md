@@ -109,10 +109,11 @@ Max's tool `config`, so that Max can configure itself.
 
 As in Codex, pi and Hermes, three layers:
 
-1. **Provider: how to connect.** The address, the protocol (`responses` or
-   `chat`), authentication, headers, retries, timeouts, NInfer's cache
-   breakpoints `cache_breakpoints`, and the idle window `idle_window_secs`
-   (300 by default). One address serving both protocols is two providers.
+1. **Provider: how to connect.** The address, the protocol (`responses`,
+   `chat` or Anthropic's `messages`), authentication, headers, retries,
+   timeouts, NInfer's cache breakpoints `cache_breakpoints`, Anthropic's
+   cache lifetime `cache_ttl`, and the idle window `idle_window_secs`
+   (300 by default). One address serving two protocols is two providers.
    The idle window follows the provider's cache lifetime: OpenAI's (from
    GPT-5.6) is at least 30 minutes, renewed on every read; Anthropic's 5
    minutes, or an hour as an option; Gemini publishes none, and keeps only
@@ -169,6 +170,17 @@ protocol = "chat"
 
 [llm.providers.local.models."qwen3.5-4b"]
 context_window = 32768
+
+[llm.providers.anthropic]
+base_url = "https://api.anthropic.com/v1"
+protocol = "messages"
+api_key_file = "/run/secrets/max/anthropic-api-key"
+cache_ttl = "1h"
+
+[llm.providers.anthropic.models."claude-opus-5-5"]
+context_window = 1000000
+max_output = 128000
+price = { input = 4, cached = 0.2, output = 20 }
 ```
 
 - A streaming request has an idle timeout rather than a total duration, and
@@ -182,6 +194,19 @@ context_window = 32768
   model reached through a subscription or free to us, so that the cost
   `/status` shows compares models; a model without one is left out of that
   cost, which then reads `≥ $…`. Tiers for long prompts are ignored.
+- **Messages** sends the key as `x-api-key` with `anthropic-version`
+  (`2023-06-01`); a beta feature is a provider's `headers`
+  (`anthropic-beta`). An effort turns on adaptive thinking with that
+  `output_config.effort`; without one, the model's default applies. The
+  request always carries an output limit, the model's `max_output` or
+  32,000. Anthropic caches only up to a marked block; where the marks go
+  is in [Rules for a stable prefix](context.md#rules-for-a-stable-prefix).
+  `cache_ttl` (`5m` by default, or `1h`) is how long what turns share is
+  kept: an hour pays twice the input price to write it, and is worth it
+  where a group's turns come more than five minutes apart. A turn's own
+  calls are marked for five minutes. Background agents don't run on a
+  `messages` provider: fx in the guest is given Chat and Responses
+  connections only, and `llm.job` naming one is refused.
 - `video = true` marks a model that can watch video; `tools.video` exists
   only on such models (see [Multimodal results](tools.md#multimodal-results)).
 - `/model` picks a `provider/model`, or with `default` drops the
@@ -205,3 +230,12 @@ cost money (`MEMORY_TOKENS`, say) would be for owners only, like `/model`.
 Those that keep the plumbing honest (`CALLS_AT_ONCE`, the byte caps,
 `MEMORY_FILE_BYTES`) and the classifier's guard `JUDGED_WAKES_PER_HOUR`
 stay fixed.
+
+A Messages provider's cost is reckoned low: `llm_usage` has no column for
+input written to the cache, so it counts at the input price, where
+Anthropic charges 1.25 times that (twice for `1h`). Its price would need a
+`cache_write`, and the row the tokens written.
+
+Background agents on a `messages` provider need fx's own name for the
+protocol and a third connection in `nix/fx.sh`, a change of the guest's;
+the forward on `/llm` already sends such a call with `x-api-key`.
