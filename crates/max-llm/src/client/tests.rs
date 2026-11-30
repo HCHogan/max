@@ -104,7 +104,8 @@ async fn exchange(model: &ModelTag, name: &str) -> (ModelOutput, Value) {
     let lowered = Lowered::new(&request, &options, &pictures);
     let body = codec(model.protocol)
         .body(&lowered.request(&request, &options))
-        .unwrap();
+        .unwrap()
+        .body;
     let body: Value = serde_json::from_slice(&body).unwrap();
     (first.output, body)
 }

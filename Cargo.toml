@@ -30,7 +30,7 @@ qqbot = { git = "https://github.com/HCHogan/qqbot", rev = "443b3f40a211aa7bab0fb
 # The model protocols, Responses, Chat and Messages, and the client that
 # streams them: max-llm lowers the core's requests to it. Our own, on
 # crates.io; its releases reach the lock as anyone's do, after seven days.
-avouch = "0.1"
+avouch = "0.2"
 
 # Postgres for max-db: compile-time checked queries, migrations and
 # #[sqlx::test]. Only the features we use; no TLS, the database is local.

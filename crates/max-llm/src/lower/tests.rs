@@ -17,7 +17,7 @@ use super::*;
 fn sent(request: &Request, options: &Options, pictures: &Pictures) -> Value {
     let lowered = Lowered::new(request, options, pictures);
     let codec = codec(request.model.protocol);
-    let body = codec.body(&lowered.request(request, options)).unwrap();
+    let body = codec.body(&lowered.request(request, options)).unwrap().body;
     serde_json::from_slice(&body).unwrap()
 }
 
