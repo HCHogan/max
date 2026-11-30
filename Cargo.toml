@@ -32,6 +32,14 @@ qqbot = { git = "https://github.com/HCHogan/qqbot", rev = "443b3f40a211aa7bab0fb
 # crates.io; its releases reach the lock as anyone's do, after seven days.
 avouch = "0.2"
 
+# Discord's gateway and REST API, and its types: max-discord, Discord's
+# adapter, is on them. Twilight's crates are each one part; the cache and
+# the gateway's compression aren't taken. On the hyper, rustls and tokio
+# the tree has.
+twilight-gateway = { version = "0.18", default-features = false, features = ["rustls-platform-verifier"] }
+twilight-http = { version = "0.18", default-features = false, features = ["rustls-platform-verifier"] }
+twilight-model = "0.18"
+
 # Postgres for max-db: compile-time checked queries, migrations and
 # #[sqlx::test]. Only the features we use; no TLS, the database is local.
 sqlx = { version = "0.9.0", default-features = false, features = [
