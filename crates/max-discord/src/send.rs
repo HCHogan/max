@@ -180,7 +180,7 @@ pub(crate) fn error(error: &twilight_http::Error) -> Error {
 }
 
 /// Discord's code for a permission the bot lacks.
-const MISSING_PERMISSIONS: u64 = 50_013;
+pub(crate) const MISSING_PERMISSIONS: u64 = 50_013;
 /// Discord's code for a message that isn't there.
 const UNKNOWN_MESSAGE: u64 = 10_008;
 

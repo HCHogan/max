@@ -32,7 +32,7 @@ three places. None of that is kept.
 - **No hot reload**: a change means a restart.
 
 The top-level sections: `utc_offset`, `owners_file`, `log`, `database`,
-`llm`, `platforms.qq`, `limits`, and the optional `vm`, `media`, `search`,
+`llm`, `platforms.qq` and `platforms.discord` (each optional), `limits`, and the optional `vm`, `media`, `search`,
 `github` and `api`, each described with its feature.
 
 ## NixOS
@@ -138,6 +138,9 @@ url = "postgresql:///max?host=/run/max-postgres&user=max"
 [platforms.qq]
 app_id_file = "/run/secrets/max/qq-app-id"
 app_secret_file = "/run/secrets/max/qq-app-secret"
+
+[platforms.discord]
+token_file = "/run/secrets/max/discord-token"
 
 # Optional: the defaults of what a conversation may set with /config
 [limits]

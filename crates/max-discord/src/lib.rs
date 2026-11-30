@@ -1,13 +1,187 @@
 //! Discord's adapter, through its bot API: the gateway in, REST out. See
 //! docs/design/discord.md.
 
+mod groups;
 pub mod guilds;
 pub mod inbound;
+pub mod listen;
 pub mod markdown;
 pub mod send;
 
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use color_eyre::eyre::{Result, WrapErr};
+use max_core::message::{Message, Platform};
+use max_db::PgPool;
+use max_db::platform::Speaker;
+use serde::Deserialize;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio_util::sync::CancellationToken;
+use tracing::info;
 use twilight_model::id::Id;
-use twilight_model::id::marker::{ChannelMarker, GuildMarker};
+use twilight_model::id::marker::{ChannelMarker, GuildMarker, UserMarker};
+
+use guilds::{Guild, Guilds};
+use max::adapter::{Adapter, Answer, Bot};
+use max::conversation::{Outgoing, Place};
+use max::inbound::Inbound;
+use max::media::store::Store;
+use max::service::Failure;
+
+/// `[platforms.discord]`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub token_file: PathBuf,
+}
+
+/// Discord's adapter.
+pub struct Discord {
+    token: String,
+    client: Arc<twilight_http::Client>,
+    pool: PgPool,
+    /// Where the pictures, voice messages and files Max sends are, if
+    /// anywhere.
+    store: Option<Arc<Store>>,
+    me: Bot,
+    my_id: Id<UserMarker>,
+    guilds: Arc<Guilds>,
+    notes: String,
+}
+
+impl std::fmt::Debug for Discord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Discord")
+            .field("me", &self.me)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Discord {
+    /// The bot `config` names, which Discord is asked who it is, and the
+    /// servers it is in.
+    ///
+    /// # Errors
+    ///
+    /// If the token can't be read, Discord doesn't take it, or Discord
+    /// can't be reached.
+    pub async fn connect(config: &Config, pool: PgPool, store: Option<Arc<Store>>) -> Result<Self> {
+        let token = max::config::secret(&config.token_file)?;
+        let client = Arc::new(twilight_http::Client::new(token.clone()));
+        let user = client
+            .current_user()
+            .await
+            .wrap_err("asking Discord who the bot is")?
+            .model()
+            .await?;
+        let guilds = Arc::new(load(&client).await.wrap_err("reading the bot's servers")?);
+        let notes = format!(
+            "这个会话在 Discord 上。Discord 的规矩：\n  \
+            - 消息按 Discord 的 Markdown 显示：标题最多三级（###），表格和 LaTeX 不显示：要对比、罗列就用列表，数学式用普通文字写，长的放进代码块。\n  \
+            - 撤回（recall_message）：多久以前的都能撤；别人的，要你在这个频道有“管理消息”权限才能撤。\n  \
+            - 禁言（mute_member）：Discord 叫“超时”，要你有“禁言成员”权限、身份组比对方高才能禁，服务器所有者和管理员禁不了；一次最多 {} 天。",
+            groups::LONGEST.num_days(),
+        );
+        Ok(Self {
+            token,
+            client,
+            pool,
+            store,
+            me: Bot {
+                id: user.id.to_string(),
+                name: user.global_name.unwrap_or(user.name),
+            },
+            my_id: user.id,
+            guilds,
+            notes,
+        })
+    }
+}
+
+/// The servers the bot is in, read whole: a resumed gateway session isn't
+/// sent them again.
+async fn load(client: &twilight_http::Client) -> Result<Guilds> {
+    let guilds = Guilds::default();
+    for listed in client.current_user_guilds().await?.models().await? {
+        let guild = client.guild(listed.id).await?.model().await?;
+        let channels = client.guild_channels(listed.id).await?.models().await?;
+        let known = Guild::new(guild.name, guild.owner_id, &guild.roles, &channels);
+        guilds.insert(listed.id, known);
+    }
+    Ok(guilds)
+}
+
+impl Adapter for Discord {
+    fn platform(&self) -> Platform {
+        Platform::Discord
+    }
+
+    fn me(&self) -> &Bot {
+        &self.me
+    }
+
+    fn notes(&self) -> &str {
+        &self.notes
+    }
+
+    fn send(&self, outbound: UnboundedReceiver<Outgoing>, drain: Duration) -> Answer<'static, ()> {
+        let api = Arc::clone(&self.client) as Arc<dyn send::Api>;
+        Box::pin(send::run(
+            api,
+            self.pool.clone(),
+            self.store.clone(),
+            outbound,
+            drain,
+        ))
+    }
+
+    fn listen(
+        &self,
+        table: UnboundedSender<Inbound>,
+        stop: CancellationToken,
+    ) -> Answer<'static, Result<()>> {
+        let (token, me) = (self.token.clone(), self.my_id);
+        let (guilds, pool) = (Arc::clone(&self.guilds), self.pool.clone());
+        Box::pin(async move { listen::listen(token, me, &guilds, &pool, &table, stop).await })
+    }
+
+    fn title<'a>(&'a self, place: &'a Place) -> Answer<'a, Result<Option<String>>> {
+        Box::pin(async move {
+            let Some(Chat::Channel { guild, channel }) = Chat::parse(&place.native_id) else {
+                return Ok(None);
+            };
+            let title = self.guilds.with(guild, |known| {
+                let channel = known.channels.get(&channel)?;
+                Some(format!("{} #{}", known.name, channel.name))
+            });
+            Ok(title.flatten())
+        })
+    }
+
+    /// Discord lets any message be deleted, at any age; whether Max may
+    /// delete someone else's, Discord says when asked.
+    fn recallable(&self, _: &Place, _: &Message, _: DateTime<Utc>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn mute<'a>(
+        &'a self,
+        place: &'a Place,
+        member: &'a Speaker,
+        until: Option<DateTime<Utc>>,
+    ) -> Answer<'a, Result<(), Failure>> {
+        Box::pin(groups::mute(&self.client, place, member, until))
+    }
+
+    /// There was no Discord before this one.
+    fn old_chat(&self, _: &str) -> Option<(Platform, String)> {
+        info!("there is no old Discord to bind a channel to");
+        None
+    }
+}
 
 const CHANNEL: &str = "channel:";
 const DM: &str = "dm:";

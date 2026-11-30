@@ -152,8 +152,9 @@ Each step is the actor handling one event.
    - Every message in a private chat is a direct trigger, like an @ in a
      group. On QQ the only people who can chat privately with Max are the
      trial users added in the management console, and that list is the
-     allowlist. A platform where anyone can chat privately would need an
-     allowlist of its own, empty meaning no one.
+     allowlist. On Discord anyone who shares a server with Max can, with
+     no allowlist: Max is only in its owner's servers, and the cost of
+     their members' private chats is accepted.
 3. **Starting a turn.** The snapshot position is set, `from = head`. The
    base context is projected from the ledger (rows up to `from`) and the
    memory file, within the budget; see [Context projection](context.md).

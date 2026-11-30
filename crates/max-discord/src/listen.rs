@@ -1,0 +1,118 @@
+//! Discord's gateway as Max's intake. Messages go to the conversation
+//! table, and what changes in a server to [`Guilds`]. When Max stops, the
+//! session is saved to resume after the restart, so Discord replays what
+//! was said in between. See "Connection" in docs/design/discord.md.
+
+use chrono::Utc;
+use color_eyre::eyre::{Result, eyre};
+use max_core::message::Platform;
+use max_db::PgPool;
+use max_db::platform::{self, GatewaySession};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, info, warn};
+use twilight_gateway::{
+    CloseFrame, ConfigBuilder, Event, EventTypeFlags, Intents, Session, Shard, ShardId,
+    StreamExt as _,
+};
+use twilight_model::id::Id;
+use twilight_model::id::marker::UserMarker;
+
+use crate::guilds::Guilds;
+use crate::inbound::{Skipped, inbound};
+use max::inbound::Inbound;
+
+/// What Max is sent: servers, their channels and roles, and messages in
+/// them and in private chats, with what they say.
+pub const INTENTS: Intents = Intents::GUILDS
+    .union(Intents::GUILD_MESSAGES)
+    .union(Intents::DIRECT_MESSAGES)
+    .union(Intents::MESSAGE_CONTENT);
+
+/// Until `stop`, or until Discord closes the gateway for good.
+///
+/// # Errors
+///
+/// When Discord closes the gateway for good, as for a token it no longer
+/// takes or an intent the bot isn't allowed, or the session can't be read
+/// or saved.
+pub async fn listen(
+    token: String,
+    me: Id<UserMarker>,
+    guilds: &Guilds,
+    pool: &PgPool,
+    table: &UnboundedSender<Inbound>,
+    stop: CancellationToken,
+) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    let saved = platform::gateway_session(&mut conn, Platform::Discord).await?;
+    drop(conn);
+    let mut config = ConfigBuilder::new(token, INTENTS);
+    if let Some(saved) = saved {
+        info!(
+            seq = saved.seq,
+            "resuming the Discord gateway session saved at the last stop"
+        );
+        config = config.session(Session::new(saved.seq, saved.session_id));
+        if let Some(url) = saved.resume_url {
+            config = config.resume_url(url);
+        }
+    }
+    let mut shard = Shard::with_config(ShardId::ONE, config.build());
+    let mut closed: Option<CloseFrame<'static>> = None;
+    let ended = loop {
+        tokio::select! {
+            event = shard.next_event(EventTypeFlags::all()) => match event {
+                Some(Ok(Event::GatewayClose(frame))) => {
+                    info!(?frame, "Discord closed the gateway");
+                    closed = frame;
+                }
+                Some(Ok(event)) => handle(&event, me, guilds, table),
+                Some(Err(error)) => warn!(%error, "a Discord gateway message Max couldn't take"),
+                None => break Some(closed.take()),
+            },
+            () = stop.cancelled() => break None,
+        }
+    };
+    // Without a close frame, the session stays one to resume.
+    if let Some(session) = shard.session() {
+        let saved = GatewaySession {
+            session_id: session.id().to_owned(),
+            seq: session.sequence(),
+            resume_url: shard.resume_url().map(str::to_owned),
+        };
+        let mut conn = pool.acquire().await?;
+        platform::save_gateway_session(&mut conn, Platform::Discord, &saved, Utc::now()).await?;
+        info!(
+            seq = saved.seq,
+            "saved the Discord gateway session to resume"
+        );
+    }
+    match ended {
+        None => Ok(()),
+        Some(Some(frame)) => Err(eyre!(
+            "Discord closed the gateway for good: {} {}",
+            frame.code,
+            frame.reason
+        )),
+        Some(None) => Err(eyre!("Discord closed the gateway for good")),
+    }
+}
+
+fn handle(event: &Event, me: Id<UserMarker>, guilds: &Guilds, table: &UnboundedSender<Inbound>) {
+    let Event::MessageCreate(created) = event else {
+        guilds.apply(event);
+        return;
+    };
+    match inbound(created, me, guilds, Utc::now()) {
+        Ok(inbound) => {
+            let _ = table.send(inbound);
+        }
+        Err(Skipped::NotAChannel) => info!(
+            channel = %created.channel_id,
+            "a message in a thread or a channel Max doesn't know isn't entered"
+        ),
+        Err(Skipped::NotSaid) => debug!(kind = ?created.kind, "a Discord notice isn't entered"),
+        Err(Skipped::Mine) => {}
+    }
+}

@@ -5,7 +5,38 @@ Max is on Discord through its bot API, with the protocol from
 client and types; not its cache) and Discord's adapter (see
 [Platforms](platforms.md)) in `crates/max-discord`. It is for the owner's
 own servers: the bot isn't public, so only the owner can add it to a
-server.
+server. Why twilight, and not a protocol crate of Max's own as for QQ, is
+in [decisions/discord-through-twilight.md](../decisions/discord-through-twilight.md).
+
+The configuration is `[platforms.discord]`, which `max-discord` reads:
+`token_file`, the bot's token.
+
+## Setting up
+
+In the Developer Portal, the application's bot has **Public Bot** off and
+the **Message Content Intent** on (a privileged intent, free for a bot in
+fewer than 100 servers; without it the gateway closes with 4014). The
+owner adds it to a server with the `bot` scope and these permissions:
+View Channels, Send Messages, Read Message History, Attach Files, Embed
+Links, and, for recalling and muting, Manage Messages and Moderate
+Members.
+
+## Connection
+
+- REST goes to `discord.com/api/v10` with `Authorization: Bot <token>`;
+  starting, max asks who the bot is, so a token Discord doesn't take stops
+  it at once, and reads the servers (see Servers).
+- Events come over the gateway, which Max connects out to, with the
+  intents for servers, their messages, private messages and messages'
+  content. Twilight's shard keeps the heartbeat, reconnects and resumes.
+- **Resume across restarts**: at shutdown the session's id, last sequence
+  number and resume URL are stored in the database, and at startup Max
+  resumes it, so what was said during a restart is delivered again; a
+  message delivered twice is dropped by the actor, by its id. A session
+  Discord no longer resumes is replaced by a new one, and what was said
+  meanwhile is lost.
+- A close code Discord gives for good (a token it no longer takes, an
+  intent not allowed) ends listening with an error, and max stops.
 
 ## Servers
 
@@ -102,6 +133,28 @@ roles after.
   Someone else's message needs the Manage Messages permission in the
   channel; a private chat's, only Max's own.
 - The gateway sends Max's own messages back; inbound drops them.
+
+## Group management
+
+What `recall_message` and `mute_member` check of their own is in
+[Group management](platforms.md#group-management). Discord's adapter adds
+Discord's rules, which its notes tell the model:
+
+- **Recalling** is deleting: any message, at any age. Someone else's
+  needs Manage Messages; Max isn't asked first, and Discord's refusal
+  (50013) comes back in words.
+- **Muting** is a timeout, `PATCH /guilds/{guild}/members/{user}` with
+  `communication_disabled_until`, at most 28 days ahead; lifting it sets
+  it to null. It needs Moderate Members and a role above the member's;
+  the server's owner and admins can't be timed out, and are refused
+  before Discord is asked. Doing it twice does no harm.
+
+## Notes for the model
+
+The adapter's notes tell the model that Discord's Markdown has headings
+to `###` and shows neither tables nor LaTeX, so a comparison is a list
+and maths is plain text or a code block; and its rules for recalling and
+muting.
 
 ## Open
 

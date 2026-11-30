@@ -248,14 +248,17 @@ and a web of dependencies while blocking nothing.
 | `max-llm` | Max's side of a model call: the core's request lowered to avouch's, with its pictures placed by their rows, its cache marks and Max's wording for what is left out; the answer back as the core's items, the tokens shared among them. | Dependency direction: avouch knows nothing of the core. |
 | `max` | Configuration, services, the conversation actor and its tasks, what a platform's adapter implements, projection, the workers, the VMs, max's service to them, the tools, commands. It names no platform. | Everything else is business logic and belongs together. |
 | `max-qq` | QQ's adapter: QQ's events as `Inbound`s, the sender with QQ's rates and uploads, the gateway's session across restarts, QQ's rules for recalling and muting, `[platforms.qq]`. | Dependency direction: platform code can't reach into `max`; see [Platforms](design/platforms.md). |
-| `max-cli` | The `max` binary: the command line, reading the platforms' sections, starting and stopping the rest, and `max vm-check`. | `max-qq` depends on `max`, so what starts both can't be in `max`. |
+| `max-discord` | Discord's adapter, on twilight: Discord's messages as `Inbound`s, what Max knows of its servers, the sender with Discord's Markdown, lengths and nonces, the gateway's session across restarts, timeouts as mutes, `[platforms.discord]`. | As `max-qq`'s; see [Discord](design/discord.md). |
+| `max-cli` | The `max` binary: the command line, reading the platforms' sections, starting and stopping the rest, and `max vm-check`. | The adapters depend on `max`, so what starts them all can't be in `max`. |
 
 - Dependencies point only downwards: `qqbot`, `avouch` and `max-core` are
   at the bottom and don't depend on each other; `max-db` depends on
   `max-core`, and `max-llm` on `max-core` and `avouch`; `max` depends on
-  those three; `max-qq` on `max` and `qqbot`; and `max-cli` on `max` and
-  `max-qq`. QQ's markup is `qqbot`'s
-  to read and write, and mapping it to Max's types is `max-qq`'s.
+  those three; `max-qq` on `max` and `qqbot`; `max-discord` on `max` and
+  twilight; and `max-cli` on `max` and the adapters. QQ's markup is
+  `qqbot`'s to read and write, and mapping it to Max's types is
+  `max-qq`'s; Discord's markup is `max-discord`'s, twilight giving only
+  the protocol and its types.
 - `max-core`'s dependency allowlist is a CI check: only those four
   libraries may appear in `cargo tree -p max-core -e normal`. CI also
   builds `max-core` alone, so chrono's features aren't merged with those

@@ -36,6 +36,7 @@ use max::table::{self, Me, Table};
 use max::vm::Vms;
 use max::worker::Rows;
 use max_core::message::Platform;
+use max_discord::Discord;
 use max_qq::Qq;
 
 mod vm_check;
@@ -43,7 +44,7 @@ mod vm_check;
 use self::vm_check::vm_check;
 
 // Stopping, in order, within systemd's TimeoutStopSec of 60 seconds.
-/// The platforms stop listening, as QQ's gateway saves its session.
+/// The platforms stop listening, as their gateways save their sessions.
 const INTAKE_GRACE: Duration = Duration::from_secs(5);
 /// A conversation's core may go on this long, then is interrupted;
 const STOP_GRACE: Duration = Duration::from_secs(20);
@@ -118,11 +119,14 @@ fn run(path: &Path) -> Result<()> {
 #[derive(Debug, Default)]
 struct Platforms {
     qq: Option<max_qq::Config>,
+    discord: Option<max_discord::Config>,
 }
 
 impl Platforms {
     fn platforms(&self) -> Vec<Platform> {
-        self.qq.iter().map(|_| Platform::Qq).collect()
+        let qq = self.qq.iter().map(|_| Platform::Qq);
+        let discord = self.discord.iter().map(|_| Platform::Discord);
+        qq.chain(discord).collect()
     }
 }
 
@@ -136,6 +140,7 @@ fn load(path: &Path) -> Result<(Config, Platforms)> {
         let section = toml::Value::Table(section.clone());
         match name.as_str() {
             "qq" => platforms.qq = Some(section.try_into().wrap_err_with(within)?),
+            "discord" => platforms.discord = Some(section.try_into().wrap_err_with(within)?),
             _ => bail!("{}: Max can't be on platforms.{name}", path.display()),
         }
     }
@@ -315,6 +320,11 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
         let qq = Qq::connect(qq, pool.clone(), store.clone());
         let qq = qq.await.wrap_err("checking the QQ credentials")?;
         platforms.insert(qq.platform(), Arc::new(qq));
+    }
+    if let Some(discord) = &on.discord {
+        let discord = Discord::connect(discord, pool.clone(), store.clone());
+        let discord = discord.await.wrap_err("checking the Discord token")?;
+        platforms.insert(discord.platform(), Arc::new(discord));
     }
     let tools = Arc::new(service::Services {
         pool: pool.clone(),

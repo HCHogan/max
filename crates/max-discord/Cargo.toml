@@ -10,7 +10,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-chrono.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+color-eyre.workspace = true
 max.workspace = true
 max-core.workspace = true
 max-db.workspace = true
@@ -18,8 +19,10 @@ serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "sync"] }
+tokio = { workspace = true, features = ["fs", "macros", "sync"] }
+tokio-util.workspace = true
 tracing.workspace = true
+twilight-gateway.workspace = true
 twilight-http.workspace = true
 twilight-model.workspace = true
 
