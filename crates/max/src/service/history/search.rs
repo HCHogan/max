@@ -41,6 +41,9 @@ pub(crate) struct Hit {
     /// A tool call's tool.
     #[serde(skip_serializing_if = "Option::is_none")]
     tool: Option<String>,
+    /// A message's speaker's number, what `[mention#…]` takes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    person: Option<i64>,
     text: String,
     read: Read,
     /// From 0 to 1: the share of the terms it has.
@@ -155,6 +158,7 @@ fn call_hit(context: &Context, call: tool_calls::Call, words: &[&str], score: f3
     Hit {
         time: moment(call.started, context.services.offset),
         tool: Some(call.name),
+        person: None,
         text: snippet(&body, words),
         read: Read::Call {
             call: handle.clone(),
@@ -195,6 +199,9 @@ async fn row_hits(
             handle: format!("#{}", message.id),
             time: moment(message.at, context.services.offset),
             tool: None,
+            person: people
+                .get(&message.sender.identity)
+                .map(|person| person.get()),
             text: format!("{name}：{}", snippet(&body, &chosen(terms, has))),
             read: Read::Around {
                 around: message.id.get(),

@@ -4,8 +4,11 @@
 //! the timeline, a sender's rows in it if asked, from its start on or back
 //! from its end, and where to go on.
 
-use max_core::ids::MessageId;
+use std::collections::{BTreeMap, BTreeSet};
+
+use max_core::ids::{IdentityId, MessageId, PrincipalId};
 use max_core::message::Message;
+use max_core::project;
 use max_core::render::{Render, moment};
 use max_db::{PgConnection, ledger, tool_calls};
 use schemars::JsonSchema;
@@ -13,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::Filters;
-use crate::conversation::project::{own_mark, people, shown_line};
+use crate::conversation::project::{own_mark, people, roster_lines, shown_line};
 use crate::service::{Context, Failure};
 use crate::tokens;
 
@@ -31,9 +34,20 @@ pub(crate) struct Page {
     text: String,
     page: usize,
     pages: usize,
+    /// The people who spoke or were mentioned in what was read, a line
+    /// each as the context's roster has them, so `[mention#…]` can name
+    /// them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    people: Vec<String>,
     /// `history`'s arguments that read on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<Map<String, Value>>,
+}
+
+/// What was read: its pages, and the people in it.
+pub(super) struct Read {
+    pub pages: Vec<String>,
+    pub people: Vec<String>,
 }
 
 /// Where a stretch goes on: after its last row, or before its first.
@@ -52,12 +66,12 @@ pub(super) async fn around(
     page: Option<usize>,
 ) -> Result<Page, Failure> {
     let (before, after) = (before.unwrap_or(AROUND), after.unwrap_or(AROUND));
-    let pages = if (before, after) == (0, 0) {
+    let read = if (before, after) == (0, 0) {
         row(context, id).await?
     } else {
         rows(context, id, before, after).await?
     };
-    paged(pages, page)
+    paged(read, page)
 }
 
 /// Up to `limit` rows of the stretch: its first, or with `newest` its
@@ -67,7 +81,7 @@ pub(super) async fn stretch(
     filters: &Filters,
     newest: bool,
     limit: usize,
-) -> Result<(Vec<String>, Option<Next>), Failure> {
+) -> Result<(Read, Option<Next>), Failure> {
     let mut conn = context.services.pool.acquire().await?;
     let mut ids = ledger::stretch(
         &mut conn,
@@ -84,7 +98,11 @@ pub(super) async fn stretch(
         ids.reverse();
     }
     let (Some(&first), Some(&last)) = (ids.first(), ids.last()) else {
-        return Ok((vec!["(no such messages)".to_owned()], None));
+        let read = Read {
+            pages: vec!["(no such messages)".to_owned()],
+            people: Vec::new(),
+        };
+        return Ok((read, None));
     };
     let next = more.then_some(if newest {
         Next::Before(first)
@@ -95,7 +113,8 @@ pub(super) async fn stretch(
 }
 
 /// The page asked for, the first by default, and how many there are.
-pub(super) fn paged(mut pages: Vec<String>, page: Option<usize>) -> Result<Page, Failure> {
+pub(super) fn paged(read: Read, page: Option<usize>) -> Result<Page, Failure> {
+    let Read { mut pages, people } = read;
     let page = page.unwrap_or(1);
     let count = pages.len();
     let Some(index) = page.checked_sub(1).filter(|index| *index < count) else {
@@ -108,6 +127,7 @@ pub(super) fn paged(mut pages: Vec<String>, page: Option<usize>) -> Result<Page,
         text: pages.swap_remove(index),
         page,
         pages: count,
+        people,
         next: None,
     })
 }
@@ -133,7 +153,11 @@ pub(super) async fn call(
         call.arguments,
         call.output
     );
-    paged(pages(&text, context.page_tokens), page)
+    let read = Read {
+        pages: pages(&text, context.page_tokens),
+        people: Vec::new(),
+    };
+    paged(read, page)
 }
 
 fn not_found(id: i64) -> Failure {
@@ -141,7 +165,7 @@ fn not_found(id: i64) -> Failure {
 }
 
 /// One row's whole line, cut evenly into pages.
-async fn row(context: &Context, id: i64) -> Result<Vec<String>, Failure> {
+async fn row(context: &Context, id: i64) -> Result<Read, Failure> {
     let mut conn = context.services.pool.acquire().await?;
     let Some(row) = ledger::row(&mut conn, context.place.conversation, MessageId::new(id)).await?
     else {
@@ -153,11 +177,14 @@ async fn row(context: &Context, id: i64) -> Result<Vec<String>, Failure> {
         offset: context.services.offset,
     };
     let line = render.line(&row.message, own_mark(&row));
-    Ok(pages(&line, context.page_tokens))
+    Ok(Read {
+        pages: pages(&line, context.page_tokens),
+        people: roster(&mut conn, context, &people).await?,
+    })
 }
 
 /// The row and those around it, as the tail shows them.
-async fn rows(context: &Context, id: i64, before: u8, after: u8) -> Result<Vec<String>, Failure> {
+async fn rows(context: &Context, id: i64, before: u8, after: u8) -> Result<Read, Failure> {
     let mut conn = context.services.pool.acquire().await?;
     let ids = ledger::around(
         &mut conn,
@@ -179,7 +206,7 @@ async fn lines(
     conn: &mut PgConnection,
     context: &Context,
     ids: &[MessageId],
-) -> sqlx::Result<Vec<String>> {
+) -> sqlx::Result<Read> {
     let rows = ledger::picked(conn, context.place.conversation, ids).await?;
     let people = people(conn, rows.iter().map(|row| &row.message), &context.place).await?;
     let render = Render {
@@ -194,7 +221,21 @@ async fn lines(
             (&row.message, line)
         })
         .collect();
-    Ok(packed(&render.joined(&lines, None), context.page_tokens))
+    Ok(Read {
+        pages: packed(&render.joined(&lines, None), context.page_tokens),
+        people: roster(conn, context, &people).await?,
+    })
+}
+
+/// The roster's lines for `people`, but for Max.
+async fn roster(
+    conn: &mut PgConnection,
+    context: &Context,
+    people: &BTreeMap<IdentityId, PrincipalId>,
+) -> sqlx::Result<Vec<String>> {
+    let me = context.place.me.principal;
+    let people: BTreeSet<PrincipalId> = people.values().copied().filter(|p| *p != me).collect();
+    roster_lines(conn, &context.place, &people, project::roster_line).await
 }
 
 /// `text` in pages of at most `most` tokens, cut evenly by characters.

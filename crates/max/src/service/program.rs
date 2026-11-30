@@ -45,7 +45,7 @@ impl Tool for Say {
     type Output = Said;
 
     fn guide() -> String {
-        "Says something in this chat as Max, written as Max's replies are; as many messages as it is split into.".to_owned()
+        "Says something in this chat as Max, written as Max's replies are; as many messages as it is split into. [mention#number] @s someone of this chat for real: their number is in history's people, or a result's person; a typed @name is only text.".to_owned()
     }
 
     async fn run(context: &Context, SayArgs { text }: SayArgs) -> Result<Said, Failure> {

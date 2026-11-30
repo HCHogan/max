@@ -109,10 +109,10 @@ impl Tool for History {
         format!(
             "Looks through this conversation's chat records, with the descriptions of pictures and stickers. For things from before the context, who said what, or what was talked about on a day, look before answering. The filters go together:\n  \
             who is a few characters of the speaker's name (the group card at the time); from and to are YYYY-MM-DD (a whole day, the day itself included both ways), YYYY-MM-DD HH:MM, or #number (from includes that message, to doesn't).\n  \
-            With query it searches, and returns results: query is keywords separated by spaces, at most {MOST_TERMS}, each looked for as written, whatever its case; keep a Chinese keyword short, two or three characters. Messages with more of the keywords come first, and of equals the newer; limit is {} by default and at most {}. text is a passage around the match; read, passed back as it is, reads that message with {AROUND} on each side. Recalled messages aren't searched.\n  \
+            With query it searches, and returns results: query is keywords separated by spaces, at most {MOST_TERMS}, each looked for as written, whatever its case; keep a Chinese keyword short, two or three characters. Messages with more of the keywords come first, and of equals the newer; limit is {} by default and at most {}. text is a passage around the match, person the speaker's number; read, passed back as it is, reads that message with {AROUND} on each side. Recalled messages aren't searched.\n  \
             Without query it reads the messages themselves, a line each in order of time, as in the context, the long ones only their beginning: with from, forward from there; without, the newest (up to to); limit is {} by default and at most {}. When there is more, next holds the arguments to go on with, passed back as they are: forward from a read with from, backward from a read of the newest. Give at least one of who, from and to.\n  \
             around reads that message with before and after messages on each side ({AROUND} by default, at most {MOST_AROUND}), and goes with no other filter; with before and after both 0 it reads that one message alone, whole however long.\n  \
-            A read comes in pages, none longer than one message may be in the context: pages is how many there are, and page picks one. What /clear --all cleared is only out of the context, and is found all the same.\n  \
+            A read comes in pages, none longer than one message may be in the context: pages is how many there are, and page picks one. people has a line for each person who speaks or is mentioned in what was read, [mention#number] and name, as [上下文里的人] has them: the number is what [mention#…] takes. What /clear --all cleared is only out of the context, and is found all the same.\n  \
             With tools: true it looks through your own tool calls in this conversation's turns instead of the chat: what each call was given and what it returned, as you saw it then, long output cut as it was; not reasoning, nor background agents' calls. With query it searches them; without, it gives the latest, the newest first, each with the start of what it was given. who doesn't go with it; from and to keep to the turns of that stretch; limit is as a search's. A result's ref is t#N.n, turn t#N's n-th call, with its tool and when the turn started; read, passed back as it is, reads that call whole, in pages, and goes only with page. What a call returned was so then: a page, a price or a file may have changed since.",
             search::DEFAULT,
             search::MOST,
@@ -174,8 +174,8 @@ async fn history(context: &Context, args: Args) -> Result<Found, Failure> {
         None => {
             let limit = args.limit.unwrap_or(read::DEFAULT);
             let newest = args.from.is_none();
-            let (pages, next) = read::stretch(context, &filters, newest, limit).await?;
-            let mut read = read::paged(pages, args.page)?;
+            let (read, next) = read::stretch(context, &filters, newest, limit).await?;
+            let mut read = read::paged(read, args.page)?;
             read.next = next.map(|next| next_args(&args, &next));
             Ok(Found::Read(read))
         }

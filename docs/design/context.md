@@ -312,8 +312,9 @@ that, are in [decisions/history-tool.md](../decisions/history-tool.md).
   - **Ranking**: the share of the terms matched, ties newest first; 3 ×
     limit candidates are fetched. Messages are deduplicated by body,
     keeping the latest. `limit` is 10 by default, at most 30; no paging.
-  - **Results**: `{ results: [{ ref, time, text, read }] }`: `ref` is
-    `#id`, `time` like `2026-10-03 周六 14:02`, `text` "name: body" as in
+  - **Results**: `{ results: [{ ref, time, person, text, read }] }`: `ref` is
+    `#id`, `time` like `2026-10-03 周六 14:02`, `person` the speaker's
+    number (what `[mention#N]` takes), `text` "name: body" as in
     the tail, pictures with their captions, cut past 160 characters to a
     span starting 40 before the match, with `…` where text was cut. `read` is `{ around: id }`,
     which passed back reads 10 rows on each side.
@@ -328,6 +329,12 @@ that, are in [decisions/history-tool.md](../decisions/history-tool.md).
     is 50 by default, at most 100. This is how a question with no keyword
     ("what we discussed the day before yesterday") is answered: by paging
     through that day, or through one person's messages.
+  - `people` lists the people who speak or are mentioned in what was
+    read, Max aside, a roster line each (`[mention#12] 名字（管理员）`).
+    Lines show names only, so this is how Max finds a number to @ someone
+    with: in a linked chat, which has no roster in the context, `maxx say
+    '[mention#12] …'` is a real @. In its own chat, Max's replies @ only
+    the context's roster (see [Identity](identity.md#resolution-and-sending)).
   - When there is more, it returns `next`, which passed back continues:
     forward from the row after the last for a read from `from`, backward
     from the first for a read of the latest. `who` and `limit` carry over.
