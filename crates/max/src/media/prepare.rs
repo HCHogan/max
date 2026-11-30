@@ -56,12 +56,12 @@ pub fn prepare(bytes: &[u8]) -> ImageResult<Option<Prepared>> {
     let Some(format) = format(bytes) else {
         return Ok(None);
     };
-    let reader = || {
-        let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-        reader.limits(limits());
-        reader
-    };
-    let (width, height) = reader().into_dimensions()?;
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits());
+    // Decoded even when the bytes are sent as they are: a cut-off file has
+    // a whole header, and a provider refuses the whole request over it.
+    let mut image = reader.decode()?;
+    let (width, height) = (image.width(), image.height());
     let large = width.max(height) > EDGE;
     // A GIF's first frame: providers take one frame at most.
     if !large && bytes.len() <= SMALL && format != ImageFormat::Gif {
@@ -71,7 +71,6 @@ pub fn prepare(bytes: &[u8]) -> ImageResult<Option<Prepared>> {
             copy: None,
         }));
     }
-    let mut image = reader().decode()?;
     if large {
         image = image.resize(EDGE, EDGE, FilterType::Triangle);
     }
@@ -123,4 +122,28 @@ fn on_white(image: DynamicImage) -> RgbImage {
         };
         Rgb([over(r), over(g), over(b)])
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A picture cut off after its header goes nowhere: a small one, which
+    /// would be sent as it is, is decoded too.
+    #[test]
+    fn a_cut_off_picture_is_refused() {
+        let noise = RgbImage::from_fn(256, 256, |x, y| {
+            let [r, g, b, _] = (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729)).to_le_bytes();
+            Rgb([r, g, b])
+        });
+        let mut png = Vec::new();
+        DynamicImage::ImageRgb8(noise)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        assert!(matches!(
+            prepare(&png),
+            Ok(Some(Prepared { copy: None, .. }))
+        ));
+        assert!(prepare(&png[..png.len() / 2]).is_err());
+    }
 }

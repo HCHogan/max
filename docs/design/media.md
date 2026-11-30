@@ -35,8 +35,12 @@ version's lessons are noted with the commits that taught them.
 - **The model's version** is made once, at download, and its sha256
   recorded in `media`: a picture over 1568 pixels on its long edge or over
   1 MiB becomes a JPEG 1568 on its long edge, a GIF its first frame, and
-  others stay as they are (`media/prepare.rs`). The Haskell version first
-  sent multi-MB originals as base64 (0a2addb).
+  others stay as they are (`media/prepare.rs`). Each is decoded whole
+  first, those that stay as they are too: a cut-off file has a whole
+  header, and a provider refuses the whole request over it. One that
+  doesn't decode has no model's version, so it is left out of requests
+  and not captioned. The Haskell version first sent multi-MB originals as
+  base64 (0a2addb).
 
 ## Captions
 
