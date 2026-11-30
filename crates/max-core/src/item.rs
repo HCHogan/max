@@ -173,6 +173,8 @@ pub enum Protocol {
     Responses,
     /// Chat Completions.
     Chat,
+    /// Anthropic's Messages.
+    Messages,
 }
 
 /// One model call's result.

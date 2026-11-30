@@ -1,5 +1,6 @@
-//! Adapters between Max's core and the model providers: Responses and Chat
-//! Completions, streaming, reasoning passthrough and multimodal lowering.
+//! Adapters between Max's core and the model providers: Responses, Chat
+//! Completions and Anthropic's Messages, streaming, reasoning passthrough
+//! and multimodal lowering.
 //!
 //! Each protocol has two halves without I/O: lowering a core request to the
 //! wire, and a parser fed one server-sent event at a time. Only the fields
@@ -9,9 +10,10 @@
 pub mod chat;
 mod client;
 mod error;
+pub mod messages;
 pub mod responses;
 
-pub use client::{Call, Client, Provider};
+pub use client::{ANTHROPIC_VERSION, Call, Client, Provider};
 pub use error::{Cause, Error};
 
 use std::borrow::Cow;
@@ -38,10 +40,22 @@ pub struct Options {
     /// Mark where each stable block of the context ends, for servers that
     /// cache a prefix only where told to (NInfer). Chat only.
     pub cache_breakpoints: bool,
+    /// How long what stays the same from turn to turn is kept cached.
+    /// Messages only, which always marks it.
+    pub cache_ttl: CacheTtl,
     /// What the call is part of, for a provider or a gateway to keep such
     /// calls together, on one cache or one account: an `X-Session-Id`
     /// header, and in Responses `prompt_cache_key` as well.
     pub session: Option<String>,
+}
+
+/// How long Anthropic keeps a marked prefix: five minutes from its last
+/// read, or for twice the price of writing it, an hour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CacheTtl {
+    #[default]
+    FiveMinutes,
+    Hour,
 }
 
 /// The media a request's items name, which `max` reads before the call.
@@ -182,6 +196,8 @@ fn schema(tool: &ToolSpec) -> &'static RawValue {
 const LEFT_OUT: &str = "[这张图省略了，要看再 tools.show]";
 /// And where a video was.
 const VIDEO_LEFT_OUT: &str = "[这段视频省略了，要看再 tools.video]";
+/// What a protocol that takes no video says where one was.
+const NO_VIDEO: &str = "[这里有一段视频，这个模型看不了]";
 
 /// A tool result's pieces: its text, and the pictures and videos it shows.
 fn tool_pieces<'a>(output: &'a ToolOutput, pictures: &'a Pictures) -> Vec<Piece<'a>> {

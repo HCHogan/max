@@ -23,7 +23,7 @@ use std::sync::Arc;
 use max_core::item::{Item, ItemKind, ModelOutput, ModelTag, Protocol, ToolOutput};
 use max_core::run::Request;
 use max_core::tools::TOOLS;
-use max_llm::{Call, Error, Options, Pictures, chat, responses};
+use max_llm::{ANTHROPIC_VERSION, Call, Error, Options, Pictures, chat, messages, responses};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -36,6 +36,7 @@ async fn main() -> Result<(), Failure> {
     let protocol = match var("MAX_LLM_PROTOCOL")?.as_str() {
         "responses" => Protocol::Responses,
         "chat" => Protocol::Chat,
+        "messages" => Protocol::Messages,
         other => return Err(format!("unknown protocol {other}").into()),
     };
     let model = ModelTag {
@@ -105,11 +106,22 @@ async fn step(request: &Request, options: &Options, path: &Path) -> Result<Model
             "chat/completions",
             serde_json::to_vec(&chat::body(request, options, &pictures))?,
         ),
+        Protocol::Messages => (
+            "messages",
+            serde_json::to_vec(&messages::body(request, options, &pictures))?,
+        ),
     };
     let base = var("MAX_LLM_BASE_URL")?;
-    let response = reqwest::Client::new()
-        .post(format!("{}/{endpoint}", base.trim_end_matches('/')))
-        .bearer_auth(var("MAX_LLM_API_KEY")?)
+    let key = var("MAX_LLM_API_KEY")?;
+    let mut sending =
+        reqwest::Client::new().post(format!("{}/{endpoint}", base.trim_end_matches('/')));
+    sending = match request.model.protocol {
+        Protocol::Messages => sending
+            .header("x-api-key", key)
+            .header("anthropic-version", ANTHROPIC_VERSION),
+        Protocol::Responses | Protocol::Chat => sending.bearer_auth(key),
+    };
+    let response = sending
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body)
         .send()

@@ -62,6 +62,8 @@ impl Error {
             Self::Status { status, .. } => matches!(status, 408 | 409 | 425 | 429 | 500..=599),
             Self::Provider { code, .. } => [
                 "server_error",
+                // Anthropic's 500.
+                "api_error",
                 "rate_limit",
                 "overloaded",
                 "unavailable",

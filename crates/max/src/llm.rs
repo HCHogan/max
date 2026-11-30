@@ -423,6 +423,7 @@ impl Models {
                 temperature: settings.temperature,
                 top_p: settings.top_p,
                 cache_breakpoints: provider.cache_breakpoints,
+                cache_ttl: max_llm::CacheTtl::FiveMinutes,
                 session: None,
             },
             retries: provider.retries,

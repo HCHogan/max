@@ -18,12 +18,9 @@ use serde_json::value::RawValue;
 use tracing::warn;
 
 use crate::{
-    DataUrl, Error, Joined, Options, Pictures, Piece, pieces, plain, schema, share_tokens,
-    tool_pieces,
+    DataUrl, Error, Joined, NO_VIDEO, Options, Pictures, Piece, pieces, plain, schema,
+    share_tokens, tool_pieces,
 };
-
-/// What a tool result says where a video was: Responses takes none.
-const NO_VIDEO: &str = "[这里有一段视频，这个模型看不了]";
 
 /// A request body. It borrows the request and its pictures, and is
 /// written straight from them.

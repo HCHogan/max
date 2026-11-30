@@ -16,18 +16,22 @@ use max_core::run::Request;
 use sse_stream::{Sse, SseStream};
 use tokio::time::{Instant, Sleep, sleep, timeout};
 
-use crate::{Error, Options, Pictures, chat, responses};
+use crate::{Error, Options, Pictures, chat, messages, responses};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How much of an error body to keep.
 const ERROR_BODY: usize = 2000;
+/// The version of Anthropic's API that Messages is written to; what is
+/// newer comes by `anthropic-beta` headers, as a provider's `headers`.
+pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// How to reach a provider.
 #[derive(Clone)]
 pub struct Provider {
     /// Up to and including `/v1`.
     pub base_url: String,
-    /// Sent as a bearer token, if there is one.
+    /// Sent as a bearer token, if there is one; in Messages, as
+    /// `x-api-key`.
     pub api_key: Option<String>,
     /// Sent with every request.
     pub headers: Vec<(String, String)>,
@@ -91,9 +95,17 @@ impl Client {
                 .http
                 .post(format!("{base}/chat/completions"))
                 .json(&chat::body(request, options, pictures)),
+            Protocol::Messages => self
+                .http
+                .post(format!("{base}/messages"))
+                .header("anthropic-version", ANTHROPIC_VERSION)
+                .json(&messages::body(request, options, pictures)),
         };
         if let Some(key) = &self.provider.api_key {
-            http = http.bearer_auth(key);
+            http = match request.model.protocol {
+                Protocol::Messages => http.header("x-api-key", key),
+                Protocol::Responses | Protocol::Chat => http.bearer_auth(key),
+            };
         }
         if let Some(session) = &options.session {
             http = http.header("x-session-id", session);
@@ -189,6 +201,7 @@ impl Call {
         let parser = match model.protocol {
             Protocol::Responses => Parser::Responses(responses::Parser::new(model)),
             Protocol::Chat => Parser::Chat(chat::Parser::new(model)),
+            Protocol::Messages => Parser::Messages(messages::Parser::new(model)),
         };
         Self {
             events,
@@ -262,12 +275,14 @@ impl Call {
     ///
     /// # Errors
     ///
-    /// [`Error::Truncated`] when the response never completed; from Chat,
-    /// [`Error::Incomplete`] and [`Error::Aloud`] too.
+    /// [`Error::Truncated`] when the response never completed; from Chat
+    /// and Messages, [`Error::Incomplete`], and from Chat [`Error::Aloud`]
+    /// too.
     pub fn finish(self) -> Result<ModelOutput, Error> {
         match self.parser {
             Parser::Responses(parser) => parser.finish(),
             Parser::Chat(parser) => parser.finish(),
+            Parser::Messages(parser) => parser.finish(),
         }
     }
 
@@ -289,6 +304,7 @@ impl Call {
 enum Parser {
     Responses(responses::Parser),
     Chat(chat::Parser),
+    Messages(messages::Parser),
 }
 
 impl Parser {
@@ -296,6 +312,7 @@ impl Parser {
         match self {
             Self::Responses(parser) => parser.event(data),
             Self::Chat(parser) => parser.event(data),
+            Self::Messages(parser) => parser.event(data),
         }
     }
 
@@ -303,6 +320,7 @@ impl Parser {
         match self {
             Self::Responses(parser) => parser.finished(),
             Self::Chat(parser) => parser.finished(),
+            Self::Messages(parser) => parser.finished(),
         }
     }
 
@@ -310,6 +328,7 @@ impl Parser {
         match self {
             Self::Responses(parser) => parser.started(),
             Self::Chat(parser) => parser.started(),
+            Self::Messages(parser) => parser.started(),
         }
     }
 }

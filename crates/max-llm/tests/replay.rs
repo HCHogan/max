@@ -14,7 +14,7 @@ use std::sync::Arc;
 use max_core::item::{Item, ItemKind, ModelOutput, ModelTag, Protocol, ToolOutput};
 use max_core::run::Request;
 use max_core::tools::TOOLS;
-use max_llm::{Call, Options, Pictures, chat, responses};
+use max_llm::{Call, Options, Pictures, chat, messages, responses};
 use serde_json::Value;
 
 /// What a recorded response said as it streamed, and what it came to.
@@ -108,6 +108,7 @@ async fn exchange(model: &ModelTag, name: &str) -> (ModelOutput, Value) {
     let body = match model.protocol {
         Protocol::Responses => serde_json::to_value(responses::body(&request, &options, &pictures)),
         Protocol::Chat => serde_json::to_value(chat::body(&request, &options, &pictures)),
+        Protocol::Messages => serde_json::to_value(messages::body(&request, &options, &pictures)),
     }
     .unwrap();
     (first.output, body)

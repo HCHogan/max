@@ -84,6 +84,7 @@ fn described(name: &str, upstream: &Upstream) -> serde_json::Value {
     let api = match upstream.protocol {
         Protocol::Chat => "openai-chat-completions",
         Protocol::Responses => "openai-responses",
+        Protocol::Messages => "anthropic-messages",
     };
     json!({
         "api": api,
@@ -122,6 +123,7 @@ async fn call(State(forward): State<Forward>, Path(path): Path<String>, body: By
     let endpoint = match upstream.protocol {
         Protocol::Chat => "chat/completions",
         Protocol::Responses => "responses",
+        Protocol::Messages => "messages",
     };
     if path != endpoint {
         let name = upstream.reference();
@@ -146,8 +148,14 @@ async fn call(State(forward): State<Forward>, Path(path): Path<String>, body: By
     }
     let url = format!("{}/{endpoint}", upstream.base_url.trim_end_matches('/'));
     let mut sending = forward.client.post(url).json(&Fields(fields));
+    if upstream.protocol == Protocol::Messages {
+        sending = sending.header("anthropic-version", max_llm::ANTHROPIC_VERSION);
+    }
     if let Some(key) = &upstream.api_key {
-        sending = sending.bearer_auth(key);
+        sending = match upstream.protocol {
+            Protocol::Messages => sending.header("x-api-key", key),
+            Protocol::Chat | Protocol::Responses => sending.bearer_auth(key),
+        };
     }
     for (name, value) in &upstream.headers {
         sending = sending.header(name, value);
