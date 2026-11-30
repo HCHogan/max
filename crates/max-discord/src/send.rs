@@ -1,0 +1,564 @@
+//! Discord's sender: the only writer of `deliveries` for Discord. What a
+//! conversation says goes out in the order it was committed, one chat at a
+//! time and chats side by side; see "Outbound" in docs/design/discord.md.
+//!
+//! A row goes as Discord's Markdown, in as many messages as its length
+//! needs, the first quoting what the row replies to and carrying what it
+//! attaches. Each message has a nonce Discord enforces, so one whose answer
+//! was lost is sent once more: Discord gives back the first if it took it.
+//! Twilight's client keeps to Discord's rate limits. An unsend deletes
+//! what its row went out or came in as.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use chrono::Utc;
+use max_core::ids::{EndpointId, MessageId};
+use max_core::message::{
+    Content, Emote, MediaRef, MentionTarget, Message as Row, Node, Platform, Sha256,
+};
+use max_db::PgPool;
+use max_db::ledger::{self, Sent as Delivered};
+use max_db::platform;
+use serde::Serialize;
+use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tracing::{info, warn};
+use twilight_model::id::Id;
+use twilight_model::id::marker::{ChannelMarker, MessageMarker};
+
+use crate::Chat;
+use crate::markdown;
+use max::conversation::{Outgoing, Place, Refused};
+use max::media::store::Store;
+use max::scope::Scope;
+
+/// Discord's answer, some time later.
+pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
+
+/// Sends and deletes messages. Discord's client in service; a recorder in
+/// tests.
+pub trait Api: Send + Sync + 'static {
+    fn create<'a>(
+        &'a self,
+        channel: Id<ChannelMarker>,
+        message: &'a Create,
+    ) -> Answer<'a, Id<MessageMarker>>;
+    fn delete<'a>(
+        &'a self,
+        channel: Id<ChannelMarker>,
+        message: Id<MessageMarker>,
+    ) -> Answer<'a, ()>;
+}
+
+/// What went wrong with a request.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    /// Discord answered no.
+    #[error("Discord refused ({status}): {code} {message}")]
+    Refused {
+        status: u16,
+        /// Discord's JSON error code, 0 where it gave none.
+        code: u64,
+        message: String,
+    },
+    /// The request may have reached Discord, and its answer didn't come
+    /// back whole.
+    #[error("Discord's answer was lost: {0}")]
+    Lost(String),
+    /// It never left.
+    #[error("it never reached Discord: {0}")]
+    Unsent(String),
+}
+
+/// A message to create, as Discord's `payload_json` has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Create {
+    pub content: String,
+    pub nonce: String,
+    pub enforce_nonce: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_reference: Option<Reference>,
+    pub allowed_mentions: AllowedMentions,
+    /// What `files` are called, by their index there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+    #[serde(skip)]
+    pub files: Vec<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Reference {
+    pub message_id: String,
+    /// Sent anyway if the quoted message is gone.
+    pub fail_if_not_exists: bool,
+}
+
+/// Whom the message pings: only those it mentions, and everyone only
+/// where it mentions everyone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AllowedMentions {
+    pub parse: Vec<&'static str>,
+    pub users: Vec<String>,
+    pub replied_user: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Attachment {
+    pub id: u64,
+    pub filename: String,
+}
+
+impl Api for twilight_http::Client {
+    fn create<'a>(
+        &'a self,
+        channel: Id<ChannelMarker>,
+        message: &'a Create,
+    ) -> Answer<'a, Id<MessageMarker>> {
+        Box::pin(async move {
+            let payload = serde_json::to_vec(message).map_err(|e| Error::Unsent(e.to_string()))?;
+            let files: Vec<_> = message
+                .attachments
+                .iter()
+                .zip(&message.files)
+                .map(|(attachment, bytes)| {
+                    twilight_model::http::attachment::Attachment::from_bytes(
+                        attachment.filename.clone(),
+                        bytes.clone(),
+                        attachment.id,
+                    )
+                })
+                .collect();
+            let mut request = self.create_message(channel).payload_json(&payload);
+            if !files.is_empty() {
+                request = request.attachments(&files);
+            }
+            let response = request.await.map_err(|e| error(&e))?;
+            let created = response.model().await;
+            Ok(created.map_err(|e| Error::Lost(e.to_string()))?.id)
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        channel: Id<ChannelMarker>,
+        message: Id<MessageMarker>,
+    ) -> Answer<'a, ()> {
+        Box::pin(async move {
+            self.delete_message(channel, message)
+                .await
+                .map_err(|e| error(&e))?;
+            Ok(())
+        })
+    }
+}
+
+/// Twilight's error as the sender tells them apart.
+pub(crate) fn error(error: &twilight_http::Error) -> Error {
+    use twilight_http::api_error::ApiError;
+    use twilight_http::error::ErrorType;
+    match error.kind() {
+        ErrorType::Response { error, status, .. } => {
+            let (code, message) = match error {
+                ApiError::General(general) => (general.code, general.message.clone()),
+                other => (0, other.to_string()),
+            };
+            Error::Refused {
+                status: status.get(),
+                code,
+                message,
+            }
+        }
+        ErrorType::Parsing { .. }
+        | ErrorType::RequestCanceled
+        | ErrorType::RequestError
+        | ErrorType::RequestTimedOut => Error::Lost(error.to_string()),
+        _ => Error::Unsent(error.to_string()),
+    }
+}
+
+/// Discord's code for a permission the bot lacks.
+const MISSING_PERMISSIONS: u64 = 50_013;
+/// Discord's code for a message that isn't there.
+const UNKNOWN_MESSAGE: u64 = 10_008;
+
+struct Shared {
+    api: Arc<dyn Api>,
+    pool: PgPool,
+    /// Where the pictures, voice messages and files Max sends are, if
+    /// anywhere.
+    store: Option<Arc<Store>>,
+    /// The messages after the first that rows too long for one went out
+    /// as, for an unsend to delete with it. Lost when Max stops.
+    rest: Mutex<HashMap<MessageId, Vec<Id<MessageMarker>>>>,
+}
+
+/// Until every conversation's sender handle is gone, then until what was
+/// queued is sent or `drain` runs out.
+pub async fn run(
+    api: Arc<dyn Api>,
+    pool: PgPool,
+    store: Option<Arc<Store>>,
+    mut outbound: UnboundedReceiver<Outgoing>,
+    drain: Duration,
+) {
+    let shared = Arc::new(Shared {
+        api,
+        pool,
+        store,
+        rest: Mutex::default(),
+    });
+    let mut chats = HashMap::new();
+    let mut workers = Scope::new();
+    while let Some(outgoing) = outbound.recv().await {
+        let chat = outgoing.place.native_id.clone();
+        let queue = chats.entry(chat).or_insert_with(|| {
+            let (queue, rx) = mpsc::unbounded_channel();
+            let shared = Arc::clone(&shared);
+            workers.spawn(move |_| worker(shared, rx));
+            queue
+        });
+        let _ = queue.send(outgoing);
+    }
+    drop(chats);
+    workers.close(drain).await;
+    info!("the Discord sender is done");
+}
+
+async fn worker(shared: Arc<Shared>, mut queue: UnboundedReceiver<Outgoing>) {
+    while let Some(outgoing) = queue.recv().await {
+        let id = outgoing.message.id;
+        if let Err(error) = shared.deliver(outgoing).await {
+            warn!(message = %id, %error, "couldn't send or record a message");
+        }
+    }
+}
+
+/// Why a row didn't go out, or may not have.
+#[derive(Debug)]
+enum Unsent {
+    /// Discord said no, or it never reached Discord.
+    Refused(String),
+    /// Discord's answer was lost: it may have gone out.
+    Unknown(String),
+}
+
+impl Unsent {
+    fn told(self) -> Refused {
+        Refused::Unsent(match self {
+            Self::Refused(text) => text,
+            Self::Unknown(text) => {
+                format!("Discord never answered, so it isn't known whether it was sent: {text}")
+            }
+        })
+    }
+}
+
+impl From<Error> for Unsent {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Lost(_) => Self::Unknown(error.to_string()),
+            Error::Refused { .. } | Error::Unsent(_) => Self::Refused(error.to_string()),
+        }
+    }
+}
+
+impl Shared {
+    async fn deliver(&self, outgoing: Outgoing) -> sqlx::Result<()> {
+        let place = &outgoing.place;
+        let message = &outgoing.message;
+        let Some(chat) = Chat::parse(&place.native_id) else {
+            warn!(endpoint = place.native_id, "not a Discord chat");
+            return Ok(());
+        };
+        // None for what has no id of its own.
+        let result: Result<Option<Id<MessageMarker>>, Unsent> = match message.content {
+            Content::Unsend { target } => self
+                .delete(chat, place.endpoint, target)
+                .await?
+                .map(|()| None),
+            _ => self.message(chat, place, message).await?.map(Some),
+        };
+        let native_id = result
+            .as_ref()
+            .ok()
+            .copied()
+            .flatten()
+            .map(|id| id.to_string());
+        let delivered = match (&result, &native_id) {
+            (Ok(_), Some(native_id)) => Delivered::Delivered {
+                native_id,
+                quote_id: None,
+            },
+            (Ok(_), None) => Delivered::Done,
+            (Err(Unsent::Refused(error)), _) => Delivered::Failed { error },
+            (Err(Unsent::Unknown(_)), _) => Delivered::Unknown,
+        };
+        let mut conn = self.pool.acquire().await?;
+        ledger::record_delivery(
+            &mut conn,
+            message.id,
+            place.endpoint,
+            &delivered,
+            Utc::now(),
+        )
+        .await?;
+        if let Some(receipt) = outgoing.receipt {
+            let _ = receipt.send(result.map(|_| message.id).map_err(Unsent::told));
+        }
+        Ok(())
+    }
+
+    /// A row Max says, as one Discord message or more; the first's id.
+    async fn message(
+        &self,
+        chat: Chat,
+        place: &Place,
+        message: &Row,
+    ) -> sqlx::Result<Result<Id<MessageMarker>, Unsent>> {
+        let lowered = self.lower(place, &message.content).await?;
+        let file = match &lowered.attached {
+            Some(attached) => match self.read(attached).await {
+                Ok(bytes) => Some((attached.name.clone(), bytes)),
+                Err(error) => return Ok(Err(Unsent::Refused(error))),
+            },
+            None => None,
+        };
+        let text = markdown::discord(lowered.text.trim());
+        let mut parts = if text.is_empty() {
+            Vec::new()
+        } else {
+            markdown::parts(&text)
+        };
+        if parts.is_empty() {
+            if file.is_none() {
+                return Ok(Err(Unsent::Refused("nothing to send".to_owned())));
+            }
+            parts.push(String::new());
+        }
+        let mut sent = Vec::new();
+        for (n, content) in parts.into_iter().enumerate() {
+            let first = n == 0;
+            let (attachments, files) = match (&file, first) {
+                (Some((name, bytes)), true) => (
+                    vec![Attachment {
+                        id: 0,
+                        filename: name.clone(),
+                    }],
+                    vec![bytes.clone()],
+                ),
+                _ => (Vec::new(), Vec::new()),
+            };
+            let create = Create {
+                content,
+                nonce: format!("{}.{n}", message.id.get()),
+                enforce_nonce: true,
+                message_reference: lowered.reply.clone().filter(|_| first).map(|message_id| {
+                    Reference {
+                        message_id,
+                        fail_if_not_exists: false,
+                    }
+                }),
+                allowed_mentions: AllowedMentions {
+                    parse: if lowered.everyone {
+                        vec!["everyone"]
+                    } else {
+                        Vec::new()
+                    },
+                    users: lowered.users.clone(),
+                    replied_user: true,
+                },
+                attachments,
+                files,
+            };
+            match self.create(chat.channel(), &create).await {
+                Ok(id) => sent.push(id),
+                Err(error) => {
+                    warn!(message = %message.id, part = n, %error, "Discord didn't take a message");
+                    if sent.is_empty() {
+                        return Ok(Err(Unsent::from(error)));
+                    }
+                    // What went out is the row's; the rest is lost.
+                    break;
+                }
+            }
+        }
+        let first = sent.remove(0);
+        if !sent.is_empty() {
+            let mut rest = self.rest.lock().unwrap_or_else(PoisonError::into_inner);
+            rest.insert(message.id, sent);
+        }
+        Ok(Ok(first))
+    }
+
+    /// Creates a message, and once more if Discord's answer is lost: the
+    /// nonce has Discord give back the first if it took it.
+    async fn create(
+        &self,
+        channel: Id<ChannelMarker>,
+        create: &Create,
+    ) -> Result<Id<MessageMarker>, Error> {
+        match self.api.create(channel, create).await {
+            Err(Error::Lost(error)) => {
+                info!(nonce = create.nonce, %error, "sending again what Discord may have taken");
+                self.api.create(channel, create).await
+            }
+            done => done,
+        }
+    }
+
+    /// Deletes `target` as it went out or came in at `endpoint`, with the
+    /// rest of what it went out as.
+    async fn delete(
+        &self,
+        chat: Chat,
+        endpoint: EndpointId,
+        target: MessageId,
+    ) -> sqlx::Result<Result<(), Unsent>> {
+        let mut conn = self.pool.acquire().await?;
+        let native = ledger::native(&mut conn, target, endpoint).await?;
+        drop(conn);
+        let Some(id) = native.and_then(|(native_id, _)| native_id.parse().ok()) else {
+            return Ok(Err(Unsent::Refused(
+                "Discord has no such message".to_owned(),
+            )));
+        };
+        let rest = {
+            let mut rest = self.rest.lock().unwrap_or_else(PoisonError::into_inner);
+            rest.remove(&target).unwrap_or_default()
+        };
+        for id in std::iter::once(id).chain(rest) {
+            if let Err(error) = self.api.delete(chat.channel(), id).await {
+                warn!(%target, %error, "Discord didn't delete a message");
+                return Ok(Err(not_deleted(error)));
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    async fn read(&self, attached: &Attached) -> Result<Vec<u8>, String> {
+        let Some(store) = &self.store else {
+            return Err("no content store".to_owned());
+        };
+        let path = store.path(&attached.sha256);
+        tokio::fs::read(path).await.map_err(|e| e.to_string())
+    }
+
+    async fn lower(&self, place: &Place, content: &Content) -> sqlx::Result<Lowered> {
+        let mut lowered = Lowered::default();
+        let Content::Message { reply_to, nodes } = content else {
+            return Ok(lowered);
+        };
+        let mut conn = self.pool.acquire().await?;
+        if let Some(target) = reply_to {
+            let native = ledger::native(&mut conn, *target, place.endpoint).await?;
+            lowered.reply = native.map(|(native_id, _)| native_id);
+        }
+        for node in nodes {
+            match node {
+                Node::Text { text } => lowered.text.push_str(text),
+                Node::Mention {
+                    target: MentionTarget::Identity(identity),
+                    display,
+                } => match platform::native_user_id(&mut conn, *identity).await? {
+                    Some(user) => {
+                        lowered.text.push_str(&format!("<@{user}>"));
+                        lowered.users.push(user);
+                    }
+                    None => lowered.text.push_str(&format!("@{display}")),
+                },
+                Node::Mention {
+                    target: MentionTarget::All,
+                    ..
+                } => {
+                    lowered.text.push_str("@everyone");
+                    lowered.everyone = true;
+                }
+                Node::Emote(Emote {
+                    platform: Platform::Discord,
+                    id,
+                    name: Some(name),
+                }) => lowered.text.push_str(&format!("<:{name}:{id}>")),
+                Node::Media {
+                    media: Some(MediaRef::Blob(sha256)),
+                    meta,
+                } if lowered.attached.is_none() => {
+                    let name = meta.name.clone().unwrap_or_else(|| {
+                        format!("{}.{}", meta.kind, extension(meta.mime.as_deref()))
+                    });
+                    lowered.attached = Some(Attached {
+                        sha256: sha256.clone(),
+                        name,
+                    });
+                }
+                Node::Emote(_)
+                | Node::Media { .. }
+                | Node::Card(_)
+                | Node::Forward(_)
+                | Node::Unsupported(_) => {}
+            }
+        }
+        Ok(lowered)
+    }
+}
+
+/// Why Discord didn't delete a message, for whoever asked.
+fn not_deleted(error: Error) -> Unsent {
+    match error {
+        Error::Refused {
+            code: MISSING_PERMISSIONS,
+            ..
+        } => Unsent::Refused(
+            "Discord says Max lacks a permission (50013): deleting someone else's message needs Manage Messages in the channel"
+                .to_owned(),
+        ),
+        Error::Refused {
+            code: UNKNOWN_MESSAGE,
+            ..
+        } => Unsent::Refused(
+            "Discord has no such message (10008): it was deleted already".to_owned(),
+        ),
+        error => Unsent::from(error),
+    }
+}
+
+/// A file name's extension for a MIME type, so that Discord shows a
+/// picture as one.
+fn extension(mime: Option<&str>) -> &'static str {
+    match mime {
+        Some("image/png") => "png",
+        Some("image/jpeg") => "jpg",
+        Some("image/gif") => "gif",
+        Some("image/webp") => "webp",
+        Some("audio/mpeg") => "mp3",
+        Some("audio/ogg") => "ogg",
+        Some("audio/wav" | "audio/x-wav") => "wav",
+        Some("video/mp4") => "mp4",
+        _ => "bin",
+    }
+}
+
+/// A row of Max's for Discord.
+#[derive(Default)]
+struct Lowered {
+    /// As Max's Markdown, with Discord's mentions in it.
+    text: String,
+    /// The id of the message it replies to, where Discord has it.
+    reply: Option<String>,
+    /// Whom it mentions, by their user ids.
+    users: Vec<String>,
+    /// Whether it mentions everyone.
+    everyone: bool,
+    /// The picture, voice message or file it sends, if any: one a message.
+    attached: Option<Attached>,
+}
+
+struct Attached {
+    sha256: Sha256,
+    name: String,
+}
+
+#[cfg(test)]
+mod tests;

@@ -3,6 +3,8 @@
 
 pub mod guilds;
 pub mod inbound;
+pub mod markdown;
+pub mod send;
 
 use twilight_model::id::Id;
 use twilight_model::id::marker::{ChannelMarker, GuildMarker};

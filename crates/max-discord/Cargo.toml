@@ -14,5 +14,14 @@ chrono.workspace = true
 max.workspace = true
 max-core.workspace = true
 max-db.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "sync"] }
+tracing.workspace = true
+twilight-http.workspace = true
 twilight-model.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

@@ -1,0 +1,288 @@
+use std::collections::VecDeque;
+
+use chrono::{FixedOffset, TimeZone};
+use max::conversation::ingest;
+use max::inbound::{Chat as InChat, InNode, Inbound, Person};
+use max_core::message::{Draft, DraftNode, Role};
+use max_db::PgConnection;
+use max_db::ledger::Delivery;
+use max_db::platform::ConversationKind;
+use serde_json::json;
+
+use super::*;
+
+const CHANNEL: &str = "channel:1000/1001";
+
+fn offset() -> FixedOffset {
+    FixedOffset::east_opt(8 * 3600).unwrap()
+}
+
+/// A Discord channel with Max in it.
+async fn channel(conn: &mut PgConnection) -> Place {
+    let me = platform::account(conn, Platform::Discord, "2001", "Max")
+        .await
+        .unwrap();
+    let kind = ConversationKind::Group;
+    let endpoint = platform::endpoint(conn, Platform::Discord, CHANNEL, me.identity, kind, None)
+        .await
+        .unwrap();
+    Place {
+        conversation: endpoint.conversation,
+        kind,
+        endpoint: endpoint.id,
+        platform: Platform::Discord,
+        native_id: CHANNEL.into(),
+        me,
+        my_name: "Max".into(),
+    }
+}
+
+/// Records what it is asked to create or delete, and answers creating
+/// from a script: Ok gives the next id, Err that error.
+#[derive(Default)]
+struct Recorder {
+    answers: Mutex<VecDeque<Result<(), Error>>>,
+    created: Mutex<Vec<Create>>,
+    deleted: Mutex<Vec<Id<MessageMarker>>>,
+}
+
+impl Api for Recorder {
+    fn create<'a>(
+        &'a self,
+        _: Id<ChannelMarker>,
+        message: &'a Create,
+    ) -> Answer<'a, Id<MessageMarker>> {
+        let mut created = self.created.lock().unwrap();
+        created.push(message.clone());
+        let id = Id::new(9_000 + created.len() as u64);
+        let answer = self.answers.lock().unwrap().pop_front().unwrap_or(Ok(()));
+        Box::pin(async move { answer.map(|()| id) })
+    }
+
+    fn delete<'a>(&'a self, _: Id<ChannelMarker>, message: Id<MessageMarker>) -> Answer<'a, ()> {
+        self.deleted.lock().unwrap().push(message);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct Setup {
+    pool: PgPool,
+    place: Arc<Place>,
+    api: Arc<Recorder>,
+}
+
+impl Setup {
+    async fn new(pool: PgPool) -> Self {
+        let mut conn = pool.acquire().await.unwrap();
+        let place = Arc::new(channel(&mut conn).await);
+        Self {
+            pool,
+            place,
+            api: Arc::default(),
+        }
+    }
+
+    /// 小明 says something.
+    async fn hear(&self) -> Row {
+        let mut conn = self.pool.acquire().await.unwrap();
+        let inbound = Inbound {
+            platform: Platform::Discord,
+            chat: InChat {
+                native_id: CHANNEL.into(),
+                kind: ConversationKind::Group,
+            },
+            native_id: "5000".into(),
+            quote_id: None,
+            sender: Person {
+                native_user_id: "2002".into(),
+                name: "小明".into(),
+                role: Some(Role::Member),
+            },
+            at: Utc.with_ymd_and_hms(2026, 12, 1, 4, 0, 0).unwrap(),
+            quote: None,
+            nodes: vec![InNode::Node(Node::Text {
+                text: "在吗".into(),
+            })],
+            raw: json!({ "id": "5000" }),
+        };
+        let committed = ingest::inbound(&mut conn, &self.place, inbound, Utc::now(), offset())
+            .await
+            .unwrap();
+        Arc::unwrap_or_clone(committed.message)
+    }
+
+    fn outgoing(&self, message: Row) -> Outgoing {
+        Outgoing {
+            place: Arc::clone(&self.place),
+            message: Arc::new(message),
+            receipt: None,
+        }
+    }
+
+    async fn say(&self, draft: Draft) -> Outgoing {
+        let mut conn = self.pool.acquire().await.unwrap();
+        let message = ingest::said(
+            &mut conn,
+            &self.place,
+            draft,
+            None,
+            None,
+            ingest::By::Max,
+            Utc::now(),
+            offset(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        self.outgoing(message)
+    }
+
+    /// Runs a sender of its own over `outgoing`.
+    async fn send_all(&self, outgoing: Vec<Outgoing>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        for outgoing in outgoing {
+            tx.send(outgoing).unwrap();
+        }
+        drop(tx);
+        let api = Arc::clone(&self.api) as Arc<dyn Api>;
+        run(api, self.pool.clone(), None, rx, Duration::from_secs(5)).await;
+    }
+
+    fn created(&self) -> Vec<Create> {
+        self.api.created.lock().unwrap().clone()
+    }
+
+    async fn delivery(&self, message: &Row) -> (Delivery, Option<String>) {
+        let mut conn = self.pool.acquire().await.unwrap();
+        let row = ledger::row(&mut conn, self.place.conversation, message.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let native_id: Option<String> =
+            sqlx::query_scalar("select native_id from deliveries where message_id = $1")
+                .bind(message.id.get())
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        (row.delivery.unwrap(), native_id)
+    }
+}
+
+fn said(text: &str) -> Draft {
+    Draft {
+        reply_to: None,
+        nodes: vec![DraftNode::Text { text: text.into() }],
+    }
+}
+
+/// A long reply that mentions someone goes out in parts, the first
+/// quoting and recorded, each pinging only whom it mentions; deleting it
+/// deletes every part.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let heard = s.hear().await;
+    let mut conn = s.pool.acquire().await.unwrap();
+    let xiaoming = platform::principals(&mut conn, &[heard.sender.identity])
+        .await
+        .unwrap()[&heard.sender.identity];
+    drop(conn);
+    let long = "字".repeat(1500);
+    let draft = Draft {
+        reply_to: Some(heard.id),
+        nodes: vec![
+            DraftNode::Mention {
+                principal: xiaoming,
+            },
+            DraftNode::Text {
+                text: format!(" 在\n{long}\n{long}"),
+            },
+        ],
+    };
+    let outgoing = s.say(draft).await;
+    let message = outgoing.message.clone();
+    // One sender says the row and then takes it back, as the parts are
+    // known only to the sender that sent them.
+    let mut conn = s.pool.acquire().await.unwrap();
+    let unsend = ingest::unsend(&mut conn, &s.place, message.id, None, Utc::now(), offset())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(conn);
+    s.send_all(vec![outgoing, s.outgoing(unsend.clone())]).await;
+
+    let created = s.created();
+    assert_eq!(created.len(), 2);
+    let id = message.id.get();
+    assert_eq!(
+        created[0],
+        Create {
+            content: format!("<@2002> 在\n{long}"),
+            nonce: format!("{id}.0"),
+            enforce_nonce: true,
+            message_reference: Some(Reference {
+                message_id: "5000".into(),
+                fail_if_not_exists: false,
+            }),
+            allowed_mentions: AllowedMentions {
+                parse: Vec::new(),
+                users: vec!["2002".into()],
+                replied_user: true,
+            },
+            attachments: Vec::new(),
+            files: Vec::new(),
+        }
+    );
+    assert_eq!(created[1].content, long);
+    assert_eq!(created[1].nonce, format!("{id}.1"));
+    assert_eq!(created[1].message_reference, None);
+    assert_eq!(
+        s.delivery(&message).await,
+        (Delivery::Sent, Some("9001".into()))
+    );
+    assert_eq!(
+        *s.api.deleted.lock().unwrap(),
+        [Id::new(9_001), Id::new(9_002)]
+    );
+    assert_eq!(s.delivery(&unsend).await, (Delivery::Sent, None));
+}
+
+/// Discord's answer lost: the message goes once more with its nonce, which
+/// Discord answers with the first if it took it. Lost again, it may be in
+/// the channel, and nobody says it failed.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_lost_answer_is_asked_again_by_nonce(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let lost = || Err(Error::Lost("timed out".into()));
+    s.api
+        .answers
+        .lock()
+        .unwrap()
+        .extend([lost(), Ok(()), lost(), lost()]);
+    let first = s.say(said("一")).await;
+    let (receipt, told) = tokio::sync::oneshot::channel();
+    let second = Outgoing {
+        receipt: Some(receipt),
+        ..s.say(said("二")).await
+    };
+    let (one, two) = (first.message.clone(), second.message.clone());
+    s.send_all(vec![first, second]).await;
+    let nonces: Vec<_> = s.created().into_iter().map(|create| create.nonce).collect();
+    let (one_id, two_id) = (one.id.get(), two.id.get());
+    assert_eq!(
+        nonces,
+        [
+            format!("{one_id}.0"),
+            format!("{one_id}.0"),
+            format!("{two_id}.0"),
+            format!("{two_id}.0"),
+        ]
+    );
+    assert_eq!(
+        s.delivery(&one).await,
+        (Delivery::Sent, Some("9002".into()))
+    );
+    assert_eq!(s.delivery(&two).await, (Delivery::Unknown, None));
+    let told = told.await.unwrap().unwrap_err().to_string();
+    assert!(told.starts_with("Discord never answered"), "{told}");
+}
