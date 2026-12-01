@@ -148,7 +148,7 @@ impl Commands {
                 command = data.name,
                 age_ms = age,
                 took_ms = started.elapsed().as_millis(),
-                %error,
+                error = max::causes::chain(&*error),
                 "Discord didn't take the answer to a slash command"
             );
         }
