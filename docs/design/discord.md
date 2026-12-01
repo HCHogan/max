@@ -190,7 +190,12 @@ a command is written in the adapter.
 - In a thread, which Max doesn't read, the command is answered only to
   whoever used it (ephemeral), saying so.
 - The interactions are answered in tasks of the listener's, apart from
-  the gateway loop.
+  the gateway loop, through a client of their own without twilight's
+  ratelimiter: twilight puts every interaction's answer in one bucket,
+  so one slow answer held the others past their 3 seconds, and an
+  interaction is answered once, so there is nothing to limit. An answer
+  Discord refuses is logged with how old the interaction was when it
+  came and how long the answer took.
 
 ## Group management
 

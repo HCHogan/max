@@ -97,6 +97,10 @@ impl Discord {
             .id;
         let commands = Arc::new(Commands {
             client: Arc::clone(&client),
+            answers: twilight_http::Client::builder()
+                .token(token.clone())
+                .ratelimiter(None)
+                .build(),
             application,
             models,
         });

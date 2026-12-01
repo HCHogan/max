@@ -47,6 +47,11 @@ const SUGGESTED: usize = 25;
 #[derive(Debug)]
 pub struct Commands {
     pub client: Arc<Client>,
+    /// The same token, without twilight's ratelimiter, for answering
+    /// interactions: they share one bucket there, so one slow answer
+    /// would hold the rest past their 3 seconds, and each is answered
+    /// once, so there is nothing to limit.
+    pub answers: Client,
     pub application: Id<ApplicationMarker>,
     /// The models `/model` suggests, `provider/model`.
     pub models: Vec<String>,
@@ -125,6 +130,10 @@ impl Commands {
         let Some(InteractionData::ApplicationCommand(data)) = &interaction.data else {
             return;
         };
+        let started = std::time::Instant::now();
+        // An id's top bits are when Discord made it, in ms since 2015.
+        let made = i64::try_from((interaction.id.get() >> 22) + 1_420_070_400_000).unwrap_or(0);
+        let age = Utc::now().timestamp_millis() - made;
         let done = match interaction.kind {
             InteractionType::ApplicationCommandAutocomplete => {
                 self.suggest(&interaction, data).await
@@ -135,7 +144,13 @@ impl Commands {
             _ => return,
         };
         if let Err(error) = done {
-            warn!(command = data.name, %error, "Discord didn't take the answer to a slash command");
+            warn!(
+                command = data.name,
+                age_ms = age,
+                took_ms = started.elapsed().as_millis(),
+                %error,
+                "Discord didn't take the answer to a slash command"
+            );
         }
     }
 
@@ -179,7 +194,7 @@ impl Commands {
                 ..InteractionResponseData::default()
             }),
         };
-        self.client
+        self.answers
             .interaction(self.application)
             .create_response(interaction.id, &interaction.token, &response)
             .await?;
@@ -232,7 +247,7 @@ impl Commands {
             }),
         };
         let answered = self
-            .client
+            .answers
             .interaction(self.application)
             .create_response(interaction.id, &interaction.token, &response)
             .with_response()
@@ -315,7 +330,7 @@ impl Commands {
                 ..InteractionResponseData::default()
             }),
         };
-        self.client
+        self.answers
             .interaction(self.application)
             .create_response(interaction.id, &interaction.token, &response)
             .await?;
