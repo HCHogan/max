@@ -15,6 +15,9 @@ shown both, as it is shown other rows. The parser is
   without the @ it is an ordinary message. A reply to Max doesn't count as
   an @. In a private chat no @ is needed. Help text in groups is written as
   `@maxx /…`.
+- On Discord the commands are also slash commands, with options and
+  suggestions; one used is entered as the typed command would be (see
+  [Slash commands](discord.md#slash-commands)).
 - QQ's command panel (`/v2/panels`, or "高级设置" in the management console)
   only fills a command into the input box; the user presses send and Max
   gets an ordinary message, so the panel and typing take the same path. The

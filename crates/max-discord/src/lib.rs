@@ -1,6 +1,7 @@
 //! Discord's adapter, through its bot API: the gateway in, REST out. See
 //! docs/design/discord.md.
 
+pub mod commands;
 mod groups;
 pub mod guilds;
 pub mod inbound;
@@ -21,10 +22,11 @@ use max_db::platform::Speaker;
 use serde::Deserialize;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use twilight_model::id::Id;
 use twilight_model::id::marker::{ChannelMarker, GuildMarker, UserMarker};
 
+use commands::Commands;
 use guilds::{Guild, Guilds};
 use max::adapter::{Adapter, Answer, Bot};
 use max::conversation::{Outgoing, Place};
@@ -50,6 +52,7 @@ pub struct Discord {
     me: Bot,
     my_id: Id<UserMarker>,
     guilds: Arc<Guilds>,
+    commands: Arc<Commands>,
     notes: String,
 }
 
@@ -69,7 +72,13 @@ impl Discord {
     ///
     /// If the token can't be read, Discord doesn't take it, or Discord
     /// can't be reached.
-    pub async fn connect(config: &Config, pool: PgPool, store: Option<Arc<Store>>) -> Result<Self> {
+    /// `models` are what `/model` suggests.
+    pub async fn connect(
+        config: &Config,
+        pool: PgPool,
+        store: Option<Arc<Store>>,
+        models: Vec<String>,
+    ) -> Result<Self> {
         let token = max::config::secret(&config.token_file)?;
         let client = Arc::new(twilight_http::Client::new(token.clone()));
         let user = client
@@ -79,6 +88,21 @@ impl Discord {
             .model()
             .await?;
         let guilds = Arc::new(load(&client).await.wrap_err("reading the bot's servers")?);
+        let application = client
+            .current_user_application()
+            .await
+            .wrap_err("asking Discord for the bot's application")?
+            .model()
+            .await?
+            .id;
+        let commands = Arc::new(Commands {
+            client: Arc::clone(&client),
+            application,
+            models,
+        });
+        if let Err(error) = commands.declare().await {
+            warn!(%error, "Discord didn't take the slash commands");
+        }
         let notes = format!(
             "这个会话在 Discord 上。Discord 的规矩：\n  \
             - 消息按 Discord 的 Markdown 显示：标题最多三级（###），表格和 LaTeX 不显示：要对比、罗列就用列表，数学式用普通文字写，长的放进代码块。\n  \
@@ -98,6 +122,7 @@ impl Discord {
             },
             my_id: user.id,
             guilds,
+            commands,
             notes,
         })
     }
@@ -147,7 +172,10 @@ impl Adapter for Discord {
     ) -> Answer<'static, Result<()>> {
         let (token, me) = (self.token.clone(), self.my_id);
         let (guilds, pool) = (Arc::clone(&self.guilds), self.pool.clone());
-        Box::pin(async move { listen::listen(token, me, &guilds, &pool, &table, stop).await })
+        let commands = Arc::clone(&self.commands);
+        Box::pin(
+            async move { listen::listen(token, me, &guilds, &commands, &pool, &table, stop).await },
+        )
     }
 
     /// "Max is typing…", which Discord shows for 10 seconds, or until Max

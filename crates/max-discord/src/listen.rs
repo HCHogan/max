@@ -3,6 +3,8 @@
 //! session is saved to resume after the restart, so Discord replays what
 //! was said in between. See "Connection" in docs/design/discord.md.
 
+use std::sync::Arc;
+
 use chrono::Utc;
 use color_eyre::eyre::{Result, eyre};
 use max_core::message::Platform;
@@ -18,9 +20,11 @@ use twilight_gateway::{
 use twilight_model::id::Id;
 use twilight_model::id::marker::UserMarker;
 
+use crate::commands::Commands;
 use crate::guilds::Guilds;
 use crate::inbound::{Skipped, inbound};
 use max::inbound::Inbound;
+use max::scope::Scope;
 
 /// What Max is sent: servers, their channels and roles, and messages in
 /// them and in private chats, with what they say.
@@ -39,7 +43,8 @@ pub const INTENTS: Intents = Intents::GUILDS
 pub async fn listen(
     token: String,
     me: Id<UserMarker>,
-    guilds: &Guilds,
+    guilds: &Arc<Guilds>,
+    commands: &Arc<Commands>,
     pool: &PgPool,
     table: &UnboundedSender<Inbound>,
     stop: CancellationToken,
@@ -59,6 +64,8 @@ pub async fn listen(
         }
     }
     let mut shard = Shard::with_config(ShardId::ONE, config.build());
+    // The interactions being answered: Discord waits 3 seconds for each.
+    let mut answering = Scope::new();
     let mut closed: Option<CloseFrame<'static>> = None;
     let ended = loop {
         tokio::select! {
@@ -66,6 +73,13 @@ pub async fn listen(
                 Some(Ok(Event::GatewayClose(frame))) => {
                     info!(?frame, "Discord closed the gateway");
                     closed = frame;
+                }
+                Some(Ok(Event::InteractionCreate(created))) => {
+                    let (commands, guilds) = (Arc::clone(commands), Arc::clone(guilds));
+                    let table = table.clone();
+                    answering.spawn(move |_| async move {
+                        commands.interaction(created.0, &guilds, &table).await;
+                    });
                 }
                 Some(Ok(event)) => handle(&event, me, guilds, table),
                 Some(Err(error)) => warn!(%error, "a Discord gateway message Max couldn't take"),

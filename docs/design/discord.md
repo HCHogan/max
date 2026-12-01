@@ -151,6 +151,44 @@ roles after.
   the actor shows it is in [What the group sees](actor.md#what-the-group-sees).
 - The gateway sends Max's own messages back; inbound drops them.
 
+## Slash commands
+
+Max's commands (see [Commands](commands.md)) are also Discord's slash
+commands, in `commands.rs`: Discord shows them as one types `/`, with
+their options and suggestions, and they need no @.
+
+- **Declared** as Max starts, `PUT /applications/{app}/commands`, which
+  replaces whatever was declared before: global, for servers and the
+  bot's private chats (`contexts` 0 and 1). Each option is a string,
+  but `/clear`'s `all`, a boolean, and `/proactive`'s `state`, one of on,
+  off and default. `/kill`, `/stop`, `/start` and `/unclear`, which only
+  admins may run, are shown only to members with Administrator
+  (`default_member_permissions`), so Max's own rule and Discord's agree;
+  the rest are shown to all, and Max refuses in words what someone may
+  not do, as it does a typed command. A failure to declare is logged and
+  Max starts all the same.
+- **Suggestions**: Discord asks as an option is typed
+  (`APPLICATION_COMMAND_AUTOCOMPLETE`), and the adapter answers from what
+  it was given at start, at most 25, those containing what was typed:
+  `/model` the configured models with `list` and `default`, `/effort`
+  default, low, medium, high, xhigh and max (any other word is taken
+  too), `/config` the settings' names. Max isn't asked.
+- **A command used** is answered at once, within Discord's 3 seconds,
+  with a message of the bot's that shows it as it would be typed
+  (`/model provider/model`, `/clear --all` for `all: true`), with no
+  pings; Discord heads it "<name> used /model". That message is the
+  command's row: its id the row's, its sender whoever used the command,
+  their role from the interaction's permissions, and in a server an @ of
+  Max before the text, so it goes through the table and the actor as a
+  typed command does, and Max's answer quotes it. Nothing waits on the
+  answer, so `/kill`, which has none, and a channel nobody bound, whose
+  messages are dropped, leave no interaction hanging. The gateway's copy
+  of the message is Max's own and is dropped.
+- In a thread, which Max doesn't read, the command is answered only to
+  whoever used it (ephemeral), saying so.
+- The interactions are answered in tasks of the listener's, apart from
+  the gateway loop.
+
 ## Group management
 
 What `recall_message` and `mute_member` check of their own is in
