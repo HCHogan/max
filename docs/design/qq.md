@@ -291,6 +291,14 @@ What `recall_message` and `mute_member` check of their own, and how they
 reach the adapter, is in [Group management](platforms.md#group-management).
 QQ's adapter adds QQ's rules, which its notes tell the model:
 
+- **Red lines**: topics that get groups and accounts banned on QQ:
+  Chinese politics, getting around the Great Firewall, pornography,
+  gambling, drugs and cults. They hold whatever the persona says, and in
+  private chats too; when someone raises them, Max plays dumb and changes
+  the subject, or says `[silence]`. They are QQ's, so the shared prompt
+  doesn't have them and other platforms' conversations aren't bound by
+  them.
+
 - **Recalling**: only within 2 minutes of a message's time, and not the
   group owner's or administrators' messages (by the role their message
   carries). Whether Max is an administrator isn't asked: others' messages

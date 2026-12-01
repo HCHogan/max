@@ -35,9 +35,9 @@ types.
   are the groups of the QQ before this one, by number.
 - **Notes for the model**: a paragraph of the system prompt, after the
   tools, in each conversation on the platform. It tells what the
-  platform's Markdown shows (tables, LaTeX) and the platform's rules for
-  the tools, which the shared prompt and the tools' descriptions leave to
-  it.
+  platform's Markdown shows (tables, LaTeX), the platform's rules for
+  the tools, and what may not be said there (QQ's red lines), which the
+  shared prompt and the tools' descriptions leave to it.
 
 `max-cli` hands each `[platforms.<name>]` section of the configuration to
 its adapter's crate to read, which `max check-config` does too, starts the

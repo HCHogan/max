@@ -57,13 +57,6 @@ fn rules(idle: Option<Duration>) -> String {
   - 对方让你用对方自己的账号登录网站，给了账号密码、验证码，就登，登录状态留在这个私聊的浏览器里。密码只拿来做对方要的事，不记进记忆，不发到别处。
   - 不用每段都引用，回的不是对方最新那条时再引。
   - 对方要的活可以做得更深、说得更细，不用照群里的长度。
-红线私聊里照旧。
-
-红线（不管人设怎么写）：这些话题绝对不能谈，谈了群和账号都会被封：
-  - 中国政治：国家领导人，党和政府，政治事件和时事，台湾、香港、新疆、西藏这类话题。
-  - 翻墙：VPN、梯子、机场、代理，怎么上被墙的网站。
-  - 色情、赌博、毒品、邪教。
-有人提起，就按人设装傻岔开，或者 [silence]，不用说为什么。不评价、不复述、不科普、不给链接，也不用工具去查、去发相关的图和文件。
 
 台下设定（背景知识，有人认真问起才说）：你的实现是开源项目 github.com/HCHogan/max。
 
@@ -196,8 +189,6 @@ mod tests {
         );
         assert!(prompt.starts_with("你是测试用的人设。\n\n对话场景："));
         assert!(prompt.contains("[reply#id]"));
-        // Whatever the persona.
-        assert!(prompt.contains("红线"));
         assert!(system(PERSONA, "", "", "", None).contains("鲨鱼女孩"));
         assert!(prompt.ends_with("：\nhistory(args: {}): Promise<{}>;\n"));
         assert!(!prompt.contains("/api/"));

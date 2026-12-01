@@ -138,11 +138,9 @@ only`. The ranks themselves are in [Permissions](identity.md#permissions).
 - **`/persona`** shows the persona; with text it sets it; `clear`, `reset`
   and `default` return to the default. The default persona and the rules
   say what to do rather than what not to (a list of don'ts puts each thing
-  in front of the model), but for one red-line paragraph in the rules, so it
-  stays whatever the persona: Chinese politics, getting around the Great
-  Firewall, pornography, gambling, drugs and cults, which get groups and
-  accounts banned on QQ; when someone raises them, Max plays dumb and
-  changes the subject, or says `[silence]`.
+  in front of the model). The one list of don'ts is QQ's red lines, in
+  QQ's notes (see [QQ](qq.md#maxs-tools-for-the-group)), so they hold
+  whatever the persona, and only on QQ.
 - **`/clear`** and **`/unclear`** move and remove the context's
   watermark; **`/config`** shows and sets the
   conversation's limits. See [Commands](context.md#commands) and

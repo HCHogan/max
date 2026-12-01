@@ -53,8 +53,9 @@ alone:
   use the VM, `/work` and the browser, so the group's conventions out of
   consideration for others are relaxed. Max may log in with an account and
   password they give for themselves (without recording or repeating it),
-  needn't quote a message in every segment, and may answer at more length;
-  the red lines stay.
+  needn't quote a message in every segment, and may answer at more length.
+  A platform's own bans, such as QQ's red lines in its notes, hold in a
+  private chat too.
 - When someone appears for the first time, a roster line is added.
 - Wakes from outside the chat are rows of the timeline, shown like any
   other with a tag for a name: a background command's end, a background
