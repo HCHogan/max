@@ -74,11 +74,7 @@ impl Conversation {
             Command::Effort(argument) => self.effort(argument).await?,
             Command::Proactive(on) => self.proactive(on).await?,
             Command::Persona(persona) => self.persona(persona).await?,
-            Command::Clear { all: false } => {
-                let how = command::how(self.place.kind, &self.place.my_name, "/clear --all");
-                format!("confirm: send {how} to clear the context")
-            }
-            Command::Clear { all: true } => {
+            Command::Clear => {
                 self.settings.cleared_upto = Some(committed.message.id);
                 self.save_settings().await?;
                 let how = command::how(self.place.kind, &self.place.my_name, "/unclear");
@@ -159,7 +155,7 @@ impl Conversation {
         Ok("started: Max replies again".to_owned())
     }
 
-    /// Takes `/clear --all` back: what came before its mark is in the
+    /// Takes `/clear` back: what came before its mark is in the
     /// context again, as far back as the tail goes.
     async fn unclear(&mut self) -> Result<String> {
         if self.settings.cleared_upto.take().is_none() {

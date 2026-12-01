@@ -42,8 +42,6 @@ pub enum ArgKind {
     Suggested(Suggestions),
     /// One of these words.
     OneOf(&'static [&'static str]),
-    /// A switch, written as this word when on: `--all`.
-    Flag(&'static str),
 }
 
 /// What a word is suggested from.
@@ -122,15 +120,11 @@ pub const SPECS: &[Spec] = &[
     Spec {
         name: "clear",
         about: "Take earlier messages out of Max's context",
-        args: &[Arg {
-            name: "all",
-            about: "on: they leave the context; off: say how",
-            kind: ArgKind::Flag("--all"),
-        }],
+        args: &[],
     },
     Spec {
         name: "unclear",
-        about: "Take /clear --all back",
+        about: "Take /clear back",
         args: &[],
     },
     Spec {
@@ -215,9 +209,9 @@ pub enum Command {
     Proactive(Option<bool>),
     /// `/persona`, alone or with one.
     Persona(Persona),
-    /// `/clear --all`; a bare `/clear` is answered with how.
-    Clear { all: bool },
-    /// `/unclear`: takes `/clear --all` back.
+    /// `/clear`: earlier messages leave the context.
+    Clear,
+    /// `/unclear`: takes `/clear` back.
     Unclear,
     /// The limits the conversation sets for itself.
     Config(Config),
@@ -238,13 +232,13 @@ impl Command {
         match self {
             Self::Status => Rank::Anyone,
             Self::Model(None) | Self::Effort(None) | Self::Proactive(None) => Rank::Anyone,
-            Self::Persona(Persona::Show) | Self::Clear { all: false } => Rank::Anyone,
+            Self::Persona(Persona::Show) => Rank::Anyone,
             Self::Config(Config::All | Config::One(_)) => Rank::Anyone,
             Self::Kill
             | Self::Stop
             | Self::Start
             | Self::Persona(_)
-            | Self::Clear { .. }
+            | Self::Clear
             | Self::Unclear
             | Self::Config(_) => Rank::Admin,
             Self::Link(_) | Self::Unlink(_) => Rank::GroupOwner,
@@ -397,9 +391,7 @@ impl FromStr for Command {
                 }
                 Some(text) => Persona::Set(text),
             }),
-            "clear" => Self::Clear {
-                all: argument.as_deref() == Some("--all"),
-            },
+            "clear" => Self::Clear,
             "unclear" => Self::Unclear,
             "config" => Self::Config(match argument.as_deref() {
                 None => Config::All,
@@ -428,8 +420,7 @@ mod tests {
     }
 
     /// Every command in the list parses, alone and with each word it
-    /// offers, and fits Discord's limits; none with its name is an
-    /// argument of another.
+    /// offers, and fits Discord's limits.
     #[test]
     fn the_list_is_what_is_parsed() {
         for spec in SPECS {
@@ -440,7 +431,6 @@ mod tests {
                 assert!(arg.about.chars().count() <= 100, "{bare} {}", arg.name);
                 let words: &[&str] = match arg.kind {
                     ArgKind::OneOf(words) => words,
-                    ArgKind::Flag(word) => &[word][..],
                     ArgKind::Suggested(Suggestions::Efforts) => &EFFORTS,
                     ArgKind::Text | ArgKind::Suggested(_) => &["x"],
                 };
@@ -458,7 +448,9 @@ mod tests {
             .collect();
         assert_eq!(
             admins,
-            ["kill", "stop", "start", "unclear", "link", "unlink"]
+            [
+                "kill", "stop", "start", "clear", "unclear", "link", "unlink"
+            ]
         );
     }
 
@@ -500,8 +492,7 @@ mod tests {
             parse("/persona default"),
             Some(Command::Persona(Persona::Reset))
         );
-        assert_eq!(parse("/clear"), Some(Command::Clear { all: false }));
-        assert_eq!(parse("/clear --all"), Some(Command::Clear { all: true }));
+        assert_eq!(parse("/clear"), Some(Command::Clear));
         assert_eq!(parse("/unclear"), Some(Command::Unclear));
         let config = |config| Some(Command::Config(config));
         let set = |name: &str, value: Choice| {

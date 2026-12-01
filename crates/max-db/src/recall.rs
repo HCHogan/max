@@ -32,7 +32,7 @@ pub type Found<T> = (T, Vec<usize>);
 /// Chat rows with any of the terms in their text or in a caption of their
 /// pictures or stickers, or with no terms all the sender's: the most terms
 /// first, then the newest. Commands,
-/// events and rows taken back are left out. What /clear --all hid from
+/// events and rows taken back are left out. What /clear hid from
 /// the context is not.
 pub async fn messages(
     conn: &mut PgConnection,

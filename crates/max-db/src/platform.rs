@@ -532,7 +532,7 @@ pub struct Settings {
     pub persona: Option<String>,
     /// Whether Max may join in unasked.
     pub proactive: bool,
-    /// `/clear --all`: the last row out of the context.
+    /// `/clear`: the last row out of the context.
     pub cleared_upto: Option<MessageId>,
     /// `/stop`: messages are recorded, but nothing starts a turn.
     pub stopped: bool,

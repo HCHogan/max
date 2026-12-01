@@ -78,7 +78,7 @@ fn declared() -> Value {
     Value::Array(commands)
 }
 
-/// An argument as an option: a string, but a flag, which is a boolean.
+/// An argument as a string option.
 fn option(arg: &Arg) -> Value {
     let mut option = json!({
         "type": 3,
@@ -95,7 +95,6 @@ fn option(arg: &Arg) -> Value {
                 .collect();
             option["choices"] = choices.into();
         }
-        ArgKind::Flag(_) => option["type"] = 5.into(),
     }
     option
 }
@@ -329,22 +328,15 @@ fn spec(name: &str) -> Option<&'static Spec> {
 }
 
 /// The command as it would be typed: its name, then its arguments in the
-/// list's order, a flag that is on as its word.
+/// list's order.
 fn text(data: &CommandData) -> String {
     let mut text = format!("/{}", data.name);
     let args = spec(&data.name).map_or(&[][..], |spec| spec.args);
     for arg in args {
         let given = data.options.iter().find(|option| option.name == arg.name);
-        match (given.map(|option| &option.value), arg.kind) {
-            (Some(CommandOptionValue::String(word)), _) => {
-                text.push(' ');
-                text.push_str(word.trim());
-            }
-            (Some(CommandOptionValue::Boolean(true)), ArgKind::Flag(word)) => {
-                text.push(' ');
-                text.push_str(word);
-            }
-            _ => {}
+        if let Some(CommandOptionValue::String(word)) = given.map(|option| &option.value) {
+            text.push(' ');
+            text.push_str(word.trim());
         }
     }
     text

@@ -35,7 +35,7 @@ latest. The design is in
 - **Stickers are searched by `history` too**: everything can always be
   searched, though a sticker's caption describes what it is and when to
   use it.
-- **`/clear --all` doesn't limit it**: the watermark governs only what
+- **`/clear` doesn't limit it**: the watermark governs only what
   the context shows.
 - **`lower(text) like`**, not `ilike`, on a trigram index.
 - **Tool calls behind a switch, off by default.** A search goes through

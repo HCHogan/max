@@ -79,7 +79,7 @@ pub(super) async fn found(
 
     let _slot = SLOTS.acquire().await;
     let mut conn = context.services.pool.acquire().await?;
-    // All of the conversation: /clear --all hides rows from the context,
+    // All of the conversation: /clear hides rows from the context,
     // not from a search.
     let query = Query {
         conversation: context.place.conversation,

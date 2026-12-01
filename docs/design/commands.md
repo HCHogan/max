@@ -56,8 +56,8 @@ and Discord's slash commands are made from it with `Command::rank`.
 
 | Rank needed | Commands |
 | --- | --- |
-| Anyone | `/status`; `/model`, `/effort`, `/proactive` and `/persona` without arguments; `/model list`; `/config` without a value; `/clear` (which only asks to confirm) |
-| The group owner and administrators | `/kill`, `/stop`, `/start`, changing `/persona`, `/clear --all`, `/unclear`, setting with `/config` |
+| Anyone | `/status`; `/model`, `/effort`, `/proactive` and `/persona` without arguments; `/model list`; `/config` without a value |
+| The group owner and administrators | `/kill`, `/stop`, `/start`, changing `/persona`, `/clear`, `/unclear`, setting with `/config` |
 | The group owner, or the other party of a private chat | `/link`, `/unlink` |
 | Max's owners, or the other party of a private chat | changing `/model`, `/effort`, `/proactive` |
 | Max's owners | `/bind` |
@@ -83,7 +83,7 @@ only`. The ranks themselves are in [Permissions](identity.md#permissions).
   (`config    idle_window_secs 1800 · call_time_secs 120`); the running turn
   (`t#N · how long · round N`, with its model if it differs from the next
   one's) or `idle`; how often the VM woke Max this hour; the context's
-  watermark after `/clear --all`; what Max's own model calls for this
+  watermark after `/clear`; what Max's own model calls for this
   conversation used (not its background agents', which aren't counted) in
   the last 24 hours and 7 days, a line each
   (`24h       in 34.2M · out 360k · cache 79.8% · $5.31`: input and output
@@ -143,8 +143,8 @@ only`. The ranks themselves are in [Permissions](identity.md#permissions).
   Firewall, pornography, gambling, drugs and cults, which get groups and
   accounts banned on QQ; when someone raises them, Max plays dumb and
   changes the subject, or says `[silence]`.
-- **`/clear`** asks to confirm; **`/clear --all`** and **`/unclear`** move
-  and remove the context's watermark; **`/config`** shows and sets the
+- **`/clear`** and **`/unclear`** move and remove the context's
+  watermark; **`/config`** shows and sets the
   conversation's limits. See [Commands](context.md#commands) and
   [Settings a conversation sets](config.md#settings-a-conversation-sets).
 - **`/bind`** joins a group to a conversation, new or one of the old

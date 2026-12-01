@@ -111,7 +111,7 @@ messages are split.
     change the previous request's split. OpenAI's cache works on token
     prefixes, where the split makes no difference.
 - **The tail's start moves only on truncation.** The tail starts after
-  `conversations.tail_after`, or after the `/clear --all` watermark if that
+  `conversations.tail_after`, or after the `/clear` watermark if that
   is later, and otherwise only grows. When it passes the high watermark
   during projection, whole stretches of fixed length (high minus low) are
   dropped from the mark until what is left is between the watermarks, and
@@ -165,7 +165,7 @@ core gets only the numbers.
 The commands that change what the context holds, or whether Max takes
 part at all:
 
-- `/clear --all`: sets a message-id watermark; messages before it are no
+- `/clear` (group owner and administrators): sets a message-id watermark; messages before it are no
   longer in the prompt, though `history` still finds them. The reply says
   how to undo it.
 - `/unclear` (group owner and administrators): removes the watermark, so
@@ -271,7 +271,7 @@ that, are in [decisions/history-tool.md](../decisions/history-tool.md).
     retracted messages. A term matches if it is in `messages.text` or in
     the caption of a picture or sticker in the message; stickers too.
     Reading, like the tail, covers every kind of row.
-  - `/clear --all` doesn't apply: it governs only what the context shows.
+  - `/clear` doesn't apply: it governs only what the context shows.
 - **Parameters**, all combinable except `around`:
   - `query`: given, the call searches and returns results; without, it
     reads and returns the messages.

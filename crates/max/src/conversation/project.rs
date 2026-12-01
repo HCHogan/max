@@ -30,7 +30,7 @@ pub struct Projection<'a> {
     pub system: String,
     /// The model's context window, in tokens.
     pub window: u32,
-    /// `/clear --all`'s mark: nothing before it is shown.
+    /// `/clear`'s mark: nothing before it is shown.
     pub cleared_upto: Option<MessageId>,
     /// Max's memory file, as the core is shown it.
     pub memory: String,
