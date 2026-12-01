@@ -28,6 +28,10 @@ pub(super) struct SayArgs {
         description = "what to say, written as your own replies are: [reply#id], [mention#id], [sticker#id.n], [image#id.n], [split], and a blank line between messages"
     )]
     text: String,
+    #[schemars(
+        description = "true: the chat isn't notified of it, where the platform can do that (Discord); elsewhere it goes as any message. For what nobody need be called over for: feeds, routine reports"
+    )]
+    quiet: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -48,7 +52,7 @@ impl Tool for Say {
         "Says something in this chat as Max, written as Max's replies are; as many messages as it is split into. [mention#number] @s someone of this chat for real: their number is in history's people, or a result's person; a typed @name is only text.".to_owned()
     }
 
-    async fn run(context: &Context, SayArgs { text }: SayArgs) -> Result<Said, Failure> {
+    async fn run(context: &Context, SayArgs { text, quiet }: SayArgs) -> Result<Said, Failure> {
         let Some(poster) = &context.poster else {
             return Err(Failure::new("unavailable", "nothing can be said from here"));
         };
@@ -82,7 +86,7 @@ impl Tool for Say {
         // waiting for it. Each message still says how it went.
         let sendings: Vec<_> = segments
             .into_iter()
-            .map(|segment| poster.say(segment.draft, Via::Say))
+            .map(|segment| poster.say(segment.draft, Via::Say, quiet.unwrap_or(false)))
             .collect();
         let mut messages = Vec::new();
         let (mut unsent, mut why) = (0, None);

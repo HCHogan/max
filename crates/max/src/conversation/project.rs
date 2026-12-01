@@ -305,7 +305,7 @@ pub fn own_mark(row: &Row) -> Mark {
 pub fn by_mark(by: By) -> Mark {
     match by {
         By::Max => Mark::None,
-        By::Program(via) => Mark::Program(via),
+        By::Program { via, .. } => Mark::Program(via),
         By::Host => Mark::Host,
         By::Wake => Mark::Wake,
         By::Vm => Mark::Vm,

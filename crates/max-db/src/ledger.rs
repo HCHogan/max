@@ -70,11 +70,14 @@ max_core::names!(Delivery, "delivery status", {
 });
 
 /// The key in a row's `raw` that says who said a row of Max's account
-/// that Max didn't. It and [`TOOL`] are all that's read back of `raw`:
-/// the rest is the platform's payload, kept for the record.
+/// that Max didn't. It, [`TOOL`] and [`QUIET`] are all that's read back
+/// of `raw`: the rest is the platform's payload, kept for the record.
 pub const SAID_BY: &str = "said_by";
 /// The key in a program's row's `raw` that says which tool said it.
 pub const TOOL: &str = "tool";
+/// The key in a program's row's `raw`, true when the chat isn't to be
+/// notified of it, where the platform can do that.
+pub const QUIET: &str = "quiet";
 
 /// The columns a `Content` spreads over.
 struct Columns<'a> {

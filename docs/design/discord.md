@@ -143,6 +143,9 @@ roles after.
 - **Deletion**: `DELETE /channels/{channel}/messages/{id}`, at any age.
   Someone else's message needs the Manage Messages permission in the
   channel; a private chat's, only Max's own.
+- **Quiet**: a program's row said with `quiet` (see
+  [Resident programs](jobs.md#resident-programs)) goes with the flag
+  `SUPPRESS_NOTIFICATIONS` (`1 << 12`): it shows, and notifies nobody.
 - **Typing**: `POST /channels/{channel}/typing`, which Discord shows as
   "maxx is typing…" for 10 seconds, or until Max sends a message; when
   the actor shows it is in [What the group sees](actor.md#what-the-group-sees).

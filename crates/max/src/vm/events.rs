@@ -293,7 +293,7 @@ impl Following {
         };
         let mut out = Vec::new();
         for message in messages {
-            let by = if matches!(ingest::by(message), ingest::By::Program(_)) {
+            let by = if matches!(ingest::by(message), ingest::By::Program { .. }) {
                 Some("program")
             } else if message.sender.identity == place.me.identity {
                 Some("max")

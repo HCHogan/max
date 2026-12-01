@@ -250,8 +250,10 @@ pub enum By {
     /// Max: a segment of a turn's output, or a tool's.
     Max,
     /// A tool called from the group's VM: a program Max keeps there, or
-    /// a turn's own. Which tool, for a row that recorded it.
-    Program(Option<Via>),
+    /// a turn's own. Which tool, for a row that recorded it; quiet when
+    /// the chat isn't to be notified of it, where the platform can do
+    /// that.
+    Program { via: Option<Via>, quiet: bool },
     /// maxx itself: a command's answer, or a notice that a trigger went
     /// unanswered. Max didn't write it, and mustn't take it for its own.
     Host,
@@ -275,13 +277,14 @@ impl By {
 #[must_use]
 pub fn by(message: &Message) -> By {
     match message.raw.get(ledger::SAID_BY).and_then(|by| by.as_str()) {
-        Some(PROGRAM) => By::Program(
-            message
+        Some(PROGRAM) => By::Program {
+            via: message
                 .raw
                 .get(ledger::TOOL)
                 .and_then(|tool| tool.as_str())
                 .and_then(Via::named),
-        ),
+            quiet: message.raw.get(ledger::QUIET) == Some(&serde_json::Value::Bool(true)),
+        },
         Some(HOST) => By::Host,
         Some(WAKE) => By::Wake,
         Some(VM) => By::Vm,
@@ -398,9 +401,15 @@ pub async fn said(
     .content(&content);
     let raw = match by {
         By::Max => serde_json::Value::Null,
-        By::Program(None) => serde_json::json!({ ledger::SAID_BY: PROGRAM }),
-        By::Program(Some(via)) => {
-            serde_json::json!({ ledger::SAID_BY: PROGRAM, ledger::TOOL: via.name() })
+        By::Program { via, quiet } => {
+            let mut raw = serde_json::json!({ ledger::SAID_BY: PROGRAM });
+            if let Some(via) = via {
+                raw[ledger::TOOL] = via.name().into();
+            }
+            if quiet {
+                raw[ledger::QUIET] = true.into();
+            }
+            raw
         }
         By::Host => serde_json::json!({ ledger::SAID_BY: HOST }),
         By::Wake => serde_json::json!({ ledger::SAID_BY: WAKE }),

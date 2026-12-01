@@ -27,14 +27,19 @@ impl Conversation {
             return Ok(());
         }
         match act {
-            Act::Say(draft, via) => {
-                self.say(draft, None, None, By::Program(Some(via)), receipt)
-                    .await?;
+            Act::Say { draft, via, quiet } => {
+                let by = By::Program {
+                    via: Some(via),
+                    quiet,
+                };
+                self.say(draft, None, None, by, receipt).await?;
             }
             Act::Queue(draft, via) => {
-                let said = self
-                    .say(draft, None, None, By::Program(Some(via)), None)
-                    .await?;
+                let by = By::Program {
+                    via: Some(via),
+                    quiet: false,
+                };
+                let said = self.say(draft, None, None, by, None).await?;
                 if let Some(receipt) = receipt {
                     let row = said.map(|(id, _)| id);
                     let _ = receipt.send(row.ok_or(Refused::NothingToSay));
@@ -75,7 +80,7 @@ impl Conversation {
         let Some(message) = self.hand_over(said, receipt, Refused::NothingToSay) else {
             return Ok(None);
         };
-        if matches!(by, By::Program(_) | By::Host) {
+        if matches!(by, By::Program { .. } | By::Host) {
             self.feed(&[(&message, project::by_mark(by))]).await?;
         }
         Ok(Some((message.id, message.at)))

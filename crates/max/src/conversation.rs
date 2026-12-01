@@ -252,8 +252,9 @@ pub struct Post {
 /// What a tool has Max's account say or do.
 #[derive(Debug)]
 pub enum Act {
-    /// Say it, and tell the receipt once it is sent.
-    Say(Draft, Via),
+    /// Say it, and tell the receipt once it is sent; quiet, without
+    /// notifying the chat, where the platform can.
+    Say { draft: Draft, via: Via, quiet: bool },
     /// Say, but the receipt hears once the row is committed: it goes out
     /// after what was said before it, and the records show if it didn't.
     /// For a file, whose upload can take minutes.
@@ -326,7 +327,7 @@ impl Poster {
     /// [`Refused`]: the conversation is gone or stopped, nothing in the draft
     /// could be said, or the platform didn't take it.
     pub async fn post(&self, draft: Draft, via: Via) -> Result<MessageId, Refused> {
-        self.say(draft, via)?.sent().await
+        self.say(draft, via, false)?.sent().await
     }
 
     /// Hands `draft`, from the tool `via`, to the conversation, which
@@ -336,8 +337,8 @@ impl Poster {
     /// # Errors
     ///
     /// [`Refused::Gone`] if the conversation's actor has stopped.
-    pub fn say(&self, draft: Draft, via: Via) -> Result<Sending, Refused> {
-        self.act(Act::Say(draft, via))
+    pub fn say(&self, draft: Draft, via: Via, quiet: bool) -> Result<Sending, Refused> {
+        self.act(Act::Say { draft, via, quiet })
     }
 
     /// Hands `draft`, from the tool `via`, to the conversation, and waits

@@ -436,6 +436,13 @@ caps, is in
   `[reply#id]` goes only in code. Only programs' `say` is checked, not the
   model's own replies. (Shells swallowing JS's `${…}` used to send these into
   groups as text.)
+- **Quiet**: `say` with `quiet: true` (`maxx say --quiet`) says it without
+  notifying the chat, where the platform can: Discord sends it with
+  `SUPPRESS_NOTIFICATIONS`, as `@silent` does, so it shows and nobody's
+  phone buzzes. QQ has no such thing and sends it as any message, and
+  the program doesn't need to know which platform it is on. For feeds and
+  routine reports. The row's `raw` has `"quiet": true`, which the sender
+  reads back (`By::Program`).
 - **Marked in the record**: rows a tool sent have `raw` `{"said_by":
   "program", "tool": "say"}` (or `send_image`, `send_file`, `send_voice`),
   and render with the command that sends it (`Mark::Program`, `Via`):

@@ -31,6 +31,7 @@ use twilight_model::id::marker::{ChannelMarker, MessageMarker};
 
 use crate::Chat;
 use crate::{markdown, voice};
+use max::conversation::ingest::{self, By};
 use max::conversation::{Outgoing, Place, Refused};
 use max::media::store::Store;
 use max::scope::Scope;
@@ -122,6 +123,8 @@ pub struct Attachment {
 
 /// Discord's flag for a message that is a voice message.
 const IS_VOICE_MESSAGE: u32 = 1 << 13;
+/// Discord's flag for a message that notifies nobody, as `@silent` sends.
+const SUPPRESS_NOTIFICATIONS: u32 = 1 << 12;
 
 impl Api for twilight_http::Client {
     fn create<'a>(
@@ -376,6 +379,7 @@ impl Shared {
         if messages.is_empty() {
             return Ok(Err(Unsent::Refused("nothing to send".to_owned())));
         }
+        let quiet = matches!(ingest::by(message), By::Program { quiet: true, .. });
         let mut sent = Vec::new();
         for (n, piece) in messages.into_iter().enumerate() {
             let first = n == 0;
@@ -399,7 +403,11 @@ impl Shared {
                     users: lowered.users.clone(),
                     replied_user: true,
                 },
-                flags: piece.voice.then_some(IS_VOICE_MESSAGE),
+                flags: Some(
+                    if piece.voice { IS_VOICE_MESSAGE } else { 0 }
+                        | if quiet { SUPPRESS_NOTIFICATIONS } else { 0 },
+                )
+                .filter(|flags| *flags != 0),
                 attachments,
                 files,
             };

@@ -317,7 +317,7 @@ async fn what_a_program_says_reaches_the_running_core(pool: PgPool) {
             text: "CI 全绿".into(),
         }],
     };
-    let _sent = h.poster().say(draft, Via::Say).unwrap();
+    let _sent = h.poster().say(draft, Via::Say, false).unwrap();
     let (said, _) = h.said().await;
     h.send(at_max(2, " 第二句"));
     assert_eq!(h.said().await.1, "看到了");
@@ -577,7 +577,11 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
         stopped.to_string(),
         "Max is stopped here (/stop), so this wasn't done"
     );
-    let (say, sent) = post(Act::Say(draft, Via::Say));
+    let (say, sent) = post(Act::Say {
+        draft,
+        via: Via::Say,
+        quiet: false,
+    });
     h.mailbox.send(Event::Post(say)).unwrap();
     assert_eq!(sent.await.unwrap(), Err(stopped.clone()));
     assert_eq!(
