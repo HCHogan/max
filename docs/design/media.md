@@ -23,8 +23,12 @@ version's lessons are noted with the commits that taught them.
   [The three roles](../architecture.md#the-three-roles)), fed by ledger
   notifications, 4 at a time, each within the HTTP client's 10-second
   connect and 60-second overall timeouts; an item over `KEPT_FILE_BYTES`
-  (64 MiB) keeps only its metadata. Retries after 1 and 4 seconds, then a
-  log line and no failure table. Its scans look back only an hour, since QQ
+  (64 MiB) keeps only its metadata. A failure that may not happen again (a
+  broken connection, a server error, 429) is retried after 1, 4, 60 and 300
+  seconds: the first two within the 10 seconds a model call waits for a
+  new picture, the rest to outlast a way out that is down for a while, a
+  picture got then being in the next model call. Then a log line, with the
+  error's causes, and no failure table. Its scans look back only an hour, since QQ
   URLs expire (the Haskell version retried hundreds of dead links on every
   restart, 9f27fa7). Everything is downloaded, files included, for
   [Reading files](#reading-files). What its first 16 bytes show to be a

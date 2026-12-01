@@ -300,8 +300,8 @@ async fn call(
         Ok(Ok(answer)) => answer,
         // Without the URL, which may carry the key.
         Ok(Err(error)) => {
-            let error = error.without_url();
-            info!(%conversation, api = name, %method, path = %below, %error, "an API call failed");
+            let error = crate::causes::chain(&error.without_url());
+            info!(%conversation, api = name, %method, path = %below, error, "an API call failed");
             return refuse(
                 StatusCode::BAD_GATEWAY,
                 &format!("can't reach {name}: {error}"),

@@ -36,8 +36,16 @@ const SCAN: Duration = Duration::from_secs(3600);
 /// Downloads at a time.
 const AT_ONCE: usize = 4;
 /// How long to wait before each retry of a download that may go through
-/// next time; the HTTP client's own timeout limits each try.
-const RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
+/// next time; the HTTP client's own timeout limits each try. The first
+/// two fall within the 10 seconds a model call waits for a new picture;
+/// the rest outlast a way out that is down for a minute or more, and what
+/// comes then is in the next model call.
+const RETRIES: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(4),
+    Duration::from_secs(60),
+    Duration::from_secs(300),
+];
 
 /// What a download got: a picture whole, or anything else stored.
 enum Got {

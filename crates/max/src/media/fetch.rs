@@ -130,5 +130,5 @@ impl Body {
 }
 
 fn failed(error: reqwest::Error) -> Error {
-    Error::Failed(error.to_string())
+    Error::Failed(crate::causes::chain(&error))
 }
