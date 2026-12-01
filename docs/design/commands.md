@@ -5,7 +5,10 @@ Commands are run by the conversation actor itself, not by the core (see
 replies are entered in the ledger like any other, and a running core is
 shown both, as it is shown other rows. The parser is
 `crates/max/src/command.rs`, the commands are in
-`conversation/actor/commands.rs`.
+`conversation/actor/commands.rs`. `command::SPECS` lists every command
+with a line on what it does and its arguments: the parser takes no name
+outside it, a test checks that each name, choice and flag in it parses,
+and Discord's slash commands are made from it with `Command::rank`.
 
 ## Syntax
 

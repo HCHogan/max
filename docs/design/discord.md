@@ -155,27 +155,32 @@ roles after.
 
 Max's commands (see [Commands](commands.md)) are also Discord's slash
 commands, in `commands.rs`: Discord shows them as one types `/`, with
-their options and suggestions, and they need no @.
+their options and suggestions, and they need no @. All of it is made
+from Max's own list, `max::command::SPECS`, and its ranks: nothing about
+a command is written in the adapter.
 
 - **Declared** as Max starts, `PUT /applications/{app}/commands`, which
   replaces whatever was declared before: global, for servers and the
-  bot's private chats (`contexts` 0 and 1). Each option is a string,
-  but `/clear`'s `all`, a boolean, and `/proactive`'s `state`, one of on,
-  off and default. `/kill`, `/stop`, `/start` and `/unclear`, which only
-  admins may run, are shown only to members with Administrator
+  bot's private chats (`contexts` 0 and 1). An argument is a string
+  option; one of a few words (`/proactive`'s on, off and default) has
+  them as choices, and a flag (`/clear`'s `--all`) is a boolean. A
+  command whose bare form needs a group's admin or owner
+  (`Command::rank`: `/kill`, `/stop`, `/start`, `/unclear`, `/link`,
+  `/unlink`) is shown only to members with Administrator
   (`default_member_permissions`), so Max's own rule and Discord's agree;
   the rest are shown to all, and Max refuses in words what someone may
   not do, as it does a typed command. A failure to declare is logged and
   Max starts all the same.
 - **Suggestions**: Discord asks as an option is typed
   (`APPLICATION_COMMAND_AUTOCOMPLETE`), and the adapter answers from what
-  it was given at start, at most 25, those containing what was typed:
-  `/model` the configured models with `list` and `default`, `/effort`
-  default, low, medium, high, xhigh and max (any other word is taken
-  too), `/config` the settings' names. Max isn't asked.
+  it was given at start, at most 25, those containing what was typed: as
+  the list says, the configured models with `list` and `default`, the
+  efforts in `command::EFFORTS` (any other word is taken too), or the
+  settings' names. Max isn't asked.
 - **A command used** is answered at once, within Discord's 3 seconds,
-  with a message of the bot's that shows it as it would be typed
-  (`/model provider/model`, `/clear --all` for `all: true`), with no
+  with a message of the bot's that shows it as it would be typed, its
+  arguments in the list's order (`/model provider/model`, `/clear --all`
+  for `all: true`), with no
   pings; Discord heads it "<name> used /model". That message is the
   command's row: its id the row's, its sender whoever used the command,
   their role from the interaction's permissions, and in a server an @ of

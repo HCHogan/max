@@ -1,5 +1,6 @@
-//! Max's commands as Discord's slash commands: declared to Discord as Max
-//! starts, with their options' suggestions, and taken as a typed command
+//! Max's commands as Discord's slash commands, made from Max's list of
+//! them (`max::command::SPECS`): declared to Discord as Max starts, with
+//! their options' suggestions, and taken as a typed command
 //! is. Discord's answer to the interaction is a message of the bot's that
 //! shows the command; it is the command's row, sent by whoever used it, and
 //! Max's answer quotes it as it would a typed one. See "Slash commands" in
@@ -23,7 +24,7 @@ use twilight_model::application::command::{
     Command, CommandOptionChoice, CommandOptionChoiceValue,
 };
 use twilight_model::application::interaction::application_command::{
-    CommandData, CommandDataOption, CommandOptionValue,
+    CommandData, CommandOptionValue,
 };
 use twilight_model::application::interaction::{Interaction, InteractionData, InteractionType};
 use twilight_model::channel::message::{AllowedMentions, MessageFlags};
@@ -36,13 +37,11 @@ use twilight_model::id::marker::ApplicationMarker;
 
 use crate::Chat;
 use crate::guilds::Guilds;
+use max::command::{Arg, ArgKind, EFFORTS, SPECS, Spec, Suggestions};
 use max::inbound::{Chat as InChat, InNode, Inbound, Person};
 
 /// The most suggestions Discord shows.
 const SUGGESTED: usize = 25;
-/// The efforts a model is usually asked for, as suggestions: `/effort`
-/// takes any word, as the provider spells it.
-const EFFORTS: [&str; 6] = ["default", "low", "medium", "high", "xhigh", "max"];
 
 /// What the commands need of Discord and of Max's configuration.
 #[derive(Debug)]
@@ -53,123 +52,52 @@ pub struct Commands {
     pub models: Vec<String>,
 }
 
-/// A string option, and whether words are suggested as it is typed.
-fn option(name: &str, description: &str, autocomplete: bool) -> Value {
-    json!({
-        "type": 3,
-        "name": name,
-        "description": description,
-        "autocomplete": autocomplete,
-    })
+/// The commands, as Discord's JSON, from Max's list: in a server and in
+/// the bot's private chats. Those only admins may run at all are shown
+/// only to them; the rest Max refuses in words, as it does a typed one.
+fn declared() -> Value {
+    let commands: Vec<Value> = SPECS
+        .iter()
+        .map(|spec| {
+            let options: Vec<Value> = spec.args.iter().map(option).collect();
+            let mut command = json!({
+                "name": spec.name,
+                "description": spec.about,
+                "type": 1,
+                "contexts": [0, 1],
+                "integration_types": [0],
+                "options": options,
+            });
+            if spec.admins_only() {
+                command["default_member_permissions"] =
+                    Permissions::ADMINISTRATOR.bits().to_string().into();
+            }
+            command
+        })
+        .collect();
+    Value::Array(commands)
 }
 
-/// The commands, as Discord's JSON: in a server and in the bot's
-/// private chats. Those only admins may run are shown only to them; the
-/// rest Max refuses in words, as it does a typed one.
-fn declared() -> Value {
-    let command = |name: &str, description: &str, options: Vec<Value>, admins: bool| {
-        let mut command = json!({
-            "name": name,
-            "description": description,
-            "type": 1,
-            "contexts": [0, 1],
-            "integration_types": [0],
-            "options": options,
-        });
-        if admins {
-            command["default_member_permissions"] =
-                Permissions::ADMINISTRATOR.bits().to_string().into();
-        }
-        command
-    };
-    let proactive = json!({
+/// An argument as an option: a string, but a flag, which is a boolean.
+fn option(arg: &Arg) -> Value {
+    let mut option = json!({
         "type": 3,
-        "name": "state",
-        "description": "on: Max may join in unasked; off: only when @-ed or replied to",
-        "choices": [
-            { "name": "on", "value": "on" },
-            { "name": "off", "value": "off" },
-            { "name": "default", "value": "default" },
-        ],
+        "name": arg.name,
+        "description": arg.about,
     });
-    let all = json!({
-        "type": 5,
-        "name": "all",
-        "description": "true: earlier messages leave Max's context",
-    });
-    json!([
-        command("status", "How Max is here", vec![], false),
-        command("kill", "End the running turn", vec![], true),
-        command(
-            "stop",
-            "Max records messages but doesn't reply, until /start",
-            vec![],
-            true
-        ),
-        command("start", "Max replies again", vec![], true),
-        command(
-            "model",
-            "Show the models, or switch",
-            vec![option("model", "provider/model, list or default", true)],
-            false
-        ),
-        command(
-            "effort",
-            "Show the reasoning effort, or set it",
-            vec![option(
-                "level",
-                "as the provider spells it, or default",
-                true
-            )],
-            false
-        ),
-        command(
-            "proactive",
-            "Whether Max joins in unasked",
-            vec![proactive],
-            false
-        ),
-        command(
-            "persona",
-            "Show the persona, or set it",
-            vec![option("persona", "the new persona, or default", false)],
-            false
-        ),
-        command(
-            "clear",
-            "Take earlier messages out of Max's context",
-            vec![all],
-            false
-        ),
-        command("unclear", "Take /clear back", vec![], true),
-        command(
-            "config",
-            "The limits this chat sets for itself",
-            vec![
-                option("name", "the setting", true),
-                option("value", "what to set it to, or default", false),
-            ],
-            false
-        ),
-        command(
-            "bind",
-            "Bind this chat to Max, with a code",
-            vec![option("code", "the code Max gave", false)],
-            false
-        ),
-        command(
-            "link",
-            "Let Max enter another chat's VM",
-            vec![option("code", "the code from the other chat", false)],
-            false
-        ),
-        command(
-            "unlink",
-            "Undo a link",
-            vec![option("chat", "c#N", false)],
-            false
-        ),
-    ])
+    match arg.kind {
+        ArgKind::Text => {}
+        ArgKind::Suggested(_) => option["autocomplete"] = true.into(),
+        ArgKind::OneOf(words) => {
+            let choices: Vec<Value> = words
+                .iter()
+                .map(|word| json!({ "name": word, "value": word }))
+                .collect();
+            option["choices"] = choices.into();
+        }
+        ArgKind::Flag(_) => option["type"] = 5.into(),
+    }
+    option
 }
 
 impl Commands {
@@ -219,14 +147,17 @@ impl Commands {
         }) else {
             return Ok(());
         };
-        let words: Vec<String> = match (data.name.as_str(), name) {
-            ("model", _) => ["list", "default"]
+        let kind = spec(&data.name)
+            .and_then(|spec| spec.args.iter().find(|arg| arg.name == name))
+            .map(|arg| arg.kind);
+        let words: Vec<String> = match kind {
+            Some(ArgKind::Suggested(Suggestions::Models)) => ["list", "default"]
                 .into_iter()
                 .map(str::to_owned)
                 .chain(self.models.iter().cloned())
                 .collect(),
-            ("effort", _) => EFFORTS.map(str::to_owned).to_vec(),
-            ("config", "name") => Setting::ALL
+            Some(ArgKind::Suggested(Suggestions::Efforts)) => EFFORTS.map(str::to_owned).to_vec(),
+            Some(ArgKind::Suggested(Suggestions::Settings)) => Setting::ALL
                 .map(|setting| setting.as_str().to_owned())
                 .to_vec(),
             _ => Vec::new(),
@@ -393,17 +324,26 @@ impl Commands {
     }
 }
 
-/// The command as it would be typed: `/clear --all` for `/clear all:
-/// true`, and the other options' words after the name, in order.
+fn spec(name: &str) -> Option<&'static Spec> {
+    SPECS.iter().find(|spec| spec.name == name)
+}
+
+/// The command as it would be typed: its name, then its arguments in the
+/// list's order, a flag that is on as its word.
 fn text(data: &CommandData) -> String {
     let mut text = format!("/{}", data.name);
-    for CommandDataOption { value, .. } in &data.options {
-        match value {
-            CommandOptionValue::String(word) => {
+    let args = spec(&data.name).map_or(&[][..], |spec| spec.args);
+    for arg in args {
+        let given = data.options.iter().find(|option| option.name == arg.name);
+        match (given.map(|option| &option.value), arg.kind) {
+            (Some(CommandOptionValue::String(word)), _) => {
                 text.push(' ');
                 text.push_str(word.trim());
             }
-            CommandOptionValue::Boolean(true) if data.name == "clear" => text.push_str(" --all"),
+            (Some(CommandOptionValue::Boolean(true)), ArgKind::Flag(word)) => {
+                text.push(' ');
+                text.push_str(word);
+            }
             _ => {}
         }
     }

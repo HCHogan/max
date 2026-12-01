@@ -4,12 +4,196 @@
 //! plain text. There is no `/help`: the panel is the list.
 //! The conversation actor runs them; they never reach a core. Their
 //! answers read like a log, in English, in a code block: see `answer`.
+//!
+//! [`SPECS`] is the list: the parser takes no name that isn't in it, and
+//! a platform's own menu of commands (Discord's slash commands) is made
+//! from it and from [`Command::rank`].
 
 use std::str::FromStr;
 
 use max_db::platform::ConversationKind;
 
 use crate::inbound::Inbound;
+
+/// A command as a platform's menu shows it.
+#[derive(Clone, Copy, Debug)]
+pub struct Spec {
+    pub name: &'static str,
+    /// What it does, in a line of at most 100 characters (Discord's limit).
+    pub about: &'static str,
+    /// What follows the name, in order; each may be left out.
+    pub args: &'static [Arg],
+}
+
+/// A word a command takes.
+#[derive(Clone, Copy, Debug)]
+pub struct Arg {
+    pub name: &'static str,
+    /// At most 100 characters.
+    pub about: &'static str,
+    pub kind: ArgKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ArgKind {
+    /// Any text.
+    Text,
+    /// Any text; these are suggested as it is typed.
+    Suggested(Suggestions),
+    /// One of these words.
+    OneOf(&'static [&'static str]),
+    /// A switch, written as this word when on: `--all`.
+    Flag(&'static str),
+}
+
+/// What a word is suggested from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suggestions {
+    /// The configured models, `provider/model`, with `list` and `default`.
+    Models,
+    /// [`EFFORTS`].
+    Efforts,
+    /// The names of the settings a conversation sets.
+    Settings,
+}
+
+/// The efforts suggested: a provider spells its own, and `/effort` takes
+/// any word.
+pub const EFFORTS: [&str; 6] = ["default", "low", "medium", "high", "xhigh", "max"];
+
+/// Every command, in the order a menu lists them.
+pub const SPECS: &[Spec] = &[
+    Spec {
+        name: "status",
+        about: "How Max is here",
+        args: &[],
+    },
+    Spec {
+        name: "kill",
+        about: "End the running turn",
+        args: &[],
+    },
+    Spec {
+        name: "stop",
+        about: "Max records messages but doesn't reply, until /start",
+        args: &[],
+    },
+    Spec {
+        name: "start",
+        about: "Max replies again",
+        args: &[],
+    },
+    Spec {
+        name: "model",
+        about: "Show the models, or switch",
+        args: &[Arg {
+            name: "model",
+            about: "provider/model, list or default",
+            kind: ArgKind::Suggested(Suggestions::Models),
+        }],
+    },
+    Spec {
+        name: "effort",
+        about: "Show the reasoning effort, or set it",
+        args: &[Arg {
+            name: "level",
+            about: "as the provider spells it, or default",
+            kind: ArgKind::Suggested(Suggestions::Efforts),
+        }],
+    },
+    Spec {
+        name: "proactive",
+        about: "Whether Max joins in unasked",
+        args: &[Arg {
+            name: "state",
+            about: "on: Max may join in unasked; off: only when @-ed or replied to",
+            kind: ArgKind::OneOf(&["on", "off", "default"]),
+        }],
+    },
+    Spec {
+        name: "persona",
+        about: "Show the persona, or set it",
+        args: &[Arg {
+            name: "persona",
+            about: "the new persona, or default",
+            kind: ArgKind::Text,
+        }],
+    },
+    Spec {
+        name: "clear",
+        about: "Take earlier messages out of Max's context",
+        args: &[Arg {
+            name: "all",
+            about: "on: they leave the context; off: say how",
+            kind: ArgKind::Flag("--all"),
+        }],
+    },
+    Spec {
+        name: "unclear",
+        about: "Take /clear --all back",
+        args: &[],
+    },
+    Spec {
+        name: "config",
+        about: "The limits this chat sets for itself",
+        args: &[
+            Arg {
+                name: "name",
+                about: "the setting",
+                kind: ArgKind::Suggested(Suggestions::Settings),
+            },
+            Arg {
+                name: "value",
+                about: "what to set it to, or default",
+                kind: ArgKind::Text,
+            },
+        ],
+    },
+    Spec {
+        name: "bind",
+        about: "Bind a group to Max, with a code Max gave in private",
+        args: &[Arg {
+            name: "code",
+            about: "the code, or a legacy group in private",
+            kind: ArgKind::Text,
+        }],
+    },
+    Spec {
+        name: "link",
+        about: "Let Max here enter another chat's VM",
+        args: &[Arg {
+            name: "code",
+            about: "the code the other chat's /link gave",
+            kind: ArgKind::Text,
+        }],
+    },
+    Spec {
+        name: "unlink",
+        about: "Undo a link",
+        args: &[Arg {
+            name: "chat",
+            about: "c#N",
+            kind: ArgKind::Text,
+        }],
+    },
+];
+
+/// Who may run what. Commands that change one conversation are also its
+/// group's owner's and admins'; linking it to another is its group
+/// owner's alone, since a link exposes the whole conversation; those that
+/// cost money are also the other person's in a private chat, which is
+/// theirs; binding a group is only for Max's owners.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rank {
+    Anyone,
+    /// The group's owner or an admin.
+    Admin,
+    /// The group's owner.
+    GroupOwner,
+    /// The other person in a private chat.
+    ChatOwner,
+    Owner,
+}
 
 /// A command and its argument, parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +229,40 @@ pub enum Command {
     Link(Option<String>),
     /// `/unlink c#N`.
     Unlink(Option<String>),
+}
+
+impl Command {
+    /// Who may run it.
+    #[must_use]
+    pub fn rank(&self) -> Rank {
+        match self {
+            Self::Status => Rank::Anyone,
+            Self::Model(None) | Self::Effort(None) | Self::Proactive(None) => Rank::Anyone,
+            Self::Persona(Persona::Show) | Self::Clear { all: false } => Rank::Anyone,
+            Self::Config(Config::All | Config::One(_)) => Rank::Anyone,
+            Self::Kill
+            | Self::Stop
+            | Self::Start
+            | Self::Persona(_)
+            | Self::Clear { .. }
+            | Self::Unclear
+            | Self::Config(_) => Rank::Admin,
+            Self::Link(_) | Self::Unlink(_) => Rank::GroupOwner,
+            Self::Model(_) | Self::Effort(_) | Self::Proactive(_) => Rank::ChatOwner,
+            Self::Bind(_) => Rank::Owner,
+        }
+    }
+}
+
+impl Spec {
+    /// Whether only a group's owner and admins may run it at all, as it
+    /// is given with nothing after its name.
+    #[must_use]
+    pub fn admins_only(&self) -> bool {
+        format!("/{}", self.name)
+            .parse::<Command>()
+            .is_ok_and(|command| matches!(command.rank(), Rank::Admin | Rank::GroupOwner))
+    }
 }
 
 /// A command's answer as it is said: the result, any more lines under
@@ -149,7 +367,12 @@ impl FromStr for Command {
             None => (rest, ""),
         };
         let argument = (!argument.is_empty()).then(|| argument.to_owned());
-        Ok(match word.to_lowercase().as_str() {
+        let word = word.to_lowercase();
+        let spec = SPECS
+            .iter()
+            .find(|spec| spec.name == word)
+            .ok_or(NotACommand)?;
+        Ok(match spec.name {
             "status" => Self::Status,
             "kill" => Self::Kill,
             "stop" => Self::Stop,
@@ -191,7 +414,7 @@ impl FromStr for Command {
             "bind" => Self::Bind(argument),
             "link" => Self::Link(argument),
             "unlink" => Self::Unlink(argument),
-            _ => return Err(NotACommand),
+            name => unreachable!("/{name} is in SPECS and not parsed"),
         })
     }
 }
@@ -202,6 +425,41 @@ mod tests {
 
     fn parse(text: &str) -> Option<Command> {
         text.parse().ok()
+    }
+
+    /// Every command in the list parses, alone and with each word it
+    /// offers, and fits Discord's limits; none with its name is an
+    /// argument of another.
+    #[test]
+    fn the_list_is_what_is_parsed() {
+        for spec in SPECS {
+            let bare = format!("/{}", spec.name);
+            assert!(parse(&bare).is_some(), "{bare}");
+            assert!(spec.about.chars().count() <= 100, "{bare}");
+            for arg in spec.args {
+                assert!(arg.about.chars().count() <= 100, "{bare} {}", arg.name);
+                let words: &[&str] = match arg.kind {
+                    ArgKind::OneOf(words) => words,
+                    ArgKind::Flag(word) => &[word][..],
+                    ArgKind::Suggested(Suggestions::Efforts) => &EFFORTS,
+                    ArgKind::Text | ArgKind::Suggested(_) => &["x"],
+                };
+                for word in words {
+                    let given = parse(&format!("{bare} {word}"));
+                    assert!(given.is_some(), "{bare} {word}");
+                    assert_ne!(given, parse(&bare), "{bare} {word}");
+                }
+            }
+        }
+        let admins: Vec<&str> = SPECS
+            .iter()
+            .filter(|spec| spec.admins_only())
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(
+            admins,
+            ["kill", "stop", "start", "unclear", "link", "unlink"]
+        );
     }
 
     #[test]

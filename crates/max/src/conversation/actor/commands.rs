@@ -18,7 +18,7 @@ use tracing::warn;
 
 use super::{Conversation, End};
 use crate::bind::Pending;
-use crate::command::{self, Choice, Command, Config, Persona};
+use crate::command::{self, Choice, Command, Persona, Rank};
 use crate::conversation::ingest::{By, Committed};
 use crate::llm::Chosen;
 use crate::vm;
@@ -42,23 +42,6 @@ enum Guest {
     Silent,
 }
 
-/// Who may run what. Commands that change one conversation are also its
-/// group's owner's and admins'; linking it to another is its group
-/// owner's alone, since a link exposes the whole conversation; those that
-/// cost money are also the other person's in a private chat, which is
-/// theirs; binding a group is only for Max's owners.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Rank {
-    Anyone,
-    /// The group's owner or an admin.
-    Admin,
-    /// The group's owner.
-    GroupOwner,
-    /// The other person in a private chat.
-    ChatOwner,
-    Owner,
-}
-
 impl Conversation {
     pub(super) async fn command(&mut self, committed: &Committed, command: Command) -> Result<()> {
         let rank = if self.shared.owners.contains(&committed.sender.principal) {
@@ -72,22 +55,7 @@ impl Conversation {
                 _ => Rank::Anyone,
             }
         };
-        let needs = match &command {
-            Command::Status => Rank::Anyone,
-            Command::Model(None) | Command::Effort(None) | Command::Proactive(None) => Rank::Anyone,
-            Command::Persona(Persona::Show) | Command::Clear { all: false } => Rank::Anyone,
-            Command::Config(Config::All | Config::One(_)) => Rank::Anyone,
-            Command::Kill
-            | Command::Stop
-            | Command::Start
-            | Command::Persona(_)
-            | Command::Clear { .. }
-            | Command::Unclear
-            | Command::Config(_) => Rank::Admin,
-            Command::Link(_) | Command::Unlink(_) => Rank::GroupOwner,
-            Command::Model(_) | Command::Effort(_) | Command::Proactive(_) => Rank::ChatOwner,
-            Command::Bind(_) => Rank::Owner,
-        };
+        let needs = command.rank();
         if rank < needs {
             let who = match needs {
                 Rank::Admin => "the group owner and admins",
