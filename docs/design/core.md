@@ -31,7 +31,6 @@ pub struct Run {
     measured: Option<Measured>,   // the provider's count for the last request and its output, and how much of the transcript that covers
     unhandled: Vec<Wake>,         // wakes since the run was last waiting, the first ones included, that the model hasn't finished with
     roster: BTreeSet<PrincipalId>,// the base roster plus everyone a later input brought a roster line for
-    quiet: u32,                   // tool calls since the model last said something to the group, or since the last reminder
     warned: bool,                 // the model has been shown the nearly-full warning
 }
 
@@ -138,14 +137,6 @@ one.
   model call only if it holds a trigger (a `Wake`); messages alone are
   kept for the next call. When to wake is [Intent](intent.md)'s
   decision.
-- **Reminder after too many quiet calls.** After `QUIET_CALLS` (12) tool
-  calls in a row with nothing said to the group (output the segmenter cuts
-  no message from doesn't count, nor does `[silence]`), a `[maxx 提醒]`
-  follows the batch's last result: say in the group what it is doing and
-  how long it will take, hand long work to a background agent, and answer
-  whoever is waiting first. Saying something resets the count, and so does
-  the reminder. Without it, a turn once made 49 calls over 41 minutes
-  before its first word, while two more people asked it something.
 - **Nearly-full warning.** When the transcript and waiting inputs pass
   nine tenths of the limit (`near_limit`), the next model call ends with
   `WARNING`, once per run: the context is nearly used up; say in the group

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{CallId, MessageId, PrincipalId};
 use crate::intent::Reason;
-use crate::item::{Item, ItemKind, ModelOutput, ModelTag, Part, ToolOutput};
+use crate::item::{Item, ItemKind, ModelOutput, ModelTag, ToolOutput};
 use crate::segment;
 use crate::tools::{self, Call, TOOLS, ToolSpec};
 
@@ -169,22 +169,6 @@ pub struct RunRecord<'a> {
 /// the core has no tokenizer.
 const SYNTHESIZED_TOKENS: u32 = 50;
 
-/// Tool calls in a row, with nothing said to the group, after which the
-/// model is reminded that people are waiting; then again after as many
-/// more. On 2026-10-31 a turn made 49 calls over 41 minutes before its
-/// first word, while two more people asked it something.
-pub const QUIET_CALLS: u32 = 12;
-
-/// The reminder, after the last result of the batch that reaches
-/// [`QUIET_CALLS`].
-fn reminder(calls: u32) -> String {
-    format!(
-        "[maxx 提醒] 你已经连着调了 {calls} 次工具，群里还没听到你说一句话。还要做一阵的话，先在群里说一句在做什么、大概还要多久；剩下的活还多，就交给后台 agent。有人在等你回答的，能先答就先答。"
-    )
-}
-
-const REMINDER_TOKENS: u32 = 80;
-
 /// What the model is shown before its next call once the run is near its
 /// limit. Without it, a run over the limit ended with a line saying it
 /// couldn't read it all, and what its tools had found was lost: the next
@@ -213,9 +197,6 @@ pub struct Run {
     /// The base roster and everyone a later input brought a roster line
     /// for: whom the model can mention at its next call.
     roster: BTreeSet<PrincipalId>,
-    /// Tool calls since the model last said something to the group, or
-    /// since the last reminder.
-    quiet: u32,
     /// The model has been shown [`WARNING`]. Until then, a run over its
     /// limit isn't at it: it gets the call that shows the warning.
     warned: bool,
@@ -287,7 +268,6 @@ impl Run {
             measured: None,
             unhandled,
             roster,
-            quiet: 0,
             warned: false,
         }
     }
@@ -369,19 +349,16 @@ impl Run {
             ItemKind::Assistant { text } => self.speaks(text),
             _ => false,
         });
-        if spoke {
-            self.quiet = 0;
-            // Warned, the model has wound up: the wakes it has seen are
-            // answered as far as this run goes, though it may still hand
-            // the rest to a tool.
-            if self.warned {
-                let pending = &self.pending;
-                self.unhandled.retain(|wake| {
-                    pending
-                        .iter()
-                        .any(|input| matches!(input, Input::Wake(waiting) if waiting == wake))
-                });
-            }
+        // Warned, the model has wound up once it speaks: the wakes it has
+        // seen are answered as far as this run goes, though it may still
+        // hand the rest to a tool.
+        if spoke && self.warned {
+            let pending = &self.pending;
+            self.unhandled.retain(|wake| {
+                pending
+                    .iter()
+                    .any(|input| matches!(input, Input::Wake(waiting) if waiting == wake))
+            });
         }
         self.transcript.extend(out.items.into_iter().map(Arc::new));
         let malformed = !errors.is_empty();
@@ -422,9 +399,6 @@ impl Run {
     /// [`Rejected::NoModelCall`] when no model call is in flight.
     pub fn partial_output(&mut self, text: String, tokens: u32) -> Result<(), Rejected> {
         self.calling()?;
-        if self.speaks(&text) {
-            self.quiet = 0;
-        }
         if !text.is_empty() {
             self.push(Item::new(ItemKind::Assistant { text }, tokens));
         }
@@ -432,14 +406,13 @@ impl Run {
         Ok(())
     }
 
-    /// A tool's result. The batch's last one carries a reminder when the
-    /// model has gone [`QUIET_CALLS`] calls without a word to the group.
+    /// A tool's result.
     ///
     /// # Errors
     ///
     /// [`Rejected::Ended`] once the run has ended, and
     /// [`Rejected::UnknownCall`] for a call the run doesn't wait for.
-    pub fn tool_result(&mut self, call: CallId, mut output: ToolOutput) -> Result<(), Rejected> {
+    pub fn tool_result(&mut self, call: CallId, output: ToolOutput) -> Result<(), Rejected> {
         self.open()?;
         let Phase::Running(open) = &mut self.phase else {
             return Err(Rejected::UnknownCall);
@@ -448,17 +421,8 @@ impl Run {
             return Err(Rejected::UnknownCall);
         };
         open.remove(at);
-        let done = open.is_empty();
-        if done {
+        if open.is_empty() {
             self.phase = Phase::ModelDue;
-        }
-        self.quiet += 1;
-        if done && self.quiet >= QUIET_CALLS {
-            output.parts.push(Part::Text {
-                text: reminder(self.quiet),
-            });
-            output.tokens = output.tokens.saturating_add(REMINDER_TOKENS);
-            self.quiet = 0;
         }
         let tokens = output.tokens;
         self.push(Item::new(ItemKind::ToolResult { call, output }, tokens));
