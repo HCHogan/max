@@ -230,10 +230,16 @@ is in [decisions/memory-is-a-file.md](../decisions/memory-is-a-file.md).
   it writes; Max checks at the next projection, since the file is written
   in the VM, where the host doesn't see the write.
 - **How Max writes it**, as the system prompt says:
+  - A turn's tool calls and results end with it: the next turn sees the
+    chat's records and memory, and what isn't recorded is gone.
   - Record what holds for long and changes how Max will speak and act:
     names people use, agreements, running jokes; a person's identity,
     long-running projects and tastes; dated arrangements, with the date
     they last until.
+  - Record what Max set up in the VM and will want again (a tool
+    installed, a site logged in to, a configuration written, a unit
+    running): what it is and where, so it isn't searched for or set up
+    again.
   - Record on the spot when corrected, asked to remember something, given
     a nickname or a rule; on finding it forgot something or mistook someone
     for someone else; when someone mentions their identity, circumstances
