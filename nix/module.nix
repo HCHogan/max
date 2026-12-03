@@ -1,10 +1,24 @@
-# The NixOS module, as a function of the service's name. Everything it
-# makes is named after it: the options under services.<name>, the user,
-# the Postgres cluster with its database and role, the directories, the
-# slice, the target and the service. So the Rust version runs on tank as
-# "maxx" beside the Haskell "max", and takes its place later by changing
-# the one name.
-{ name, packages }:
+# The module, as a function of the service's name and of the host it is
+# for. Everything it makes is named after the name: the options under
+# services.<name>, the user, the Postgres cluster with its database and
+# role, the directories, the slice, the target and the service. So the
+# Rust version runs on tank as "maxx" beside the Haskell "max", and takes
+# its place later by changing the one name.
+#
+# `host` is "nixos", for a NixOS system, or "system-manager", for another
+# distribution's, applied by system-manager. They differ in what the
+# host's configuration has besides systemd's units and users: NixOS's
+# firewall and polkit options, which system-manager hasn't. See "Hosts"
+# in docs/design/config.md.
+{
+  name,
+  packages,
+  host,
+}:
+assert builtins.elem host [
+  "nixos"
+  "system-manager"
+];
 {
   config,
   lib,
@@ -14,6 +28,10 @@
 let
   cfg = config.services.${name};
   vm = cfg.vm.enable;
+  nixos = host == "nixos";
+  # The systemd whose tools max and the scripts below use: system-manager's
+  # own default is a minimal one, without busctl or systemd-ssh-proxy.
+  systemd = if nixos then config.systemd.package else pkgs.systemd;
   toml = pkgs.formats.toml { };
   max = lib.getExe' cfg.package "max";
 
@@ -280,7 +298,7 @@ let
   vmRegister = pkgs.writeShellScript "${name}-vm-register" ''
     machine=${name}-$1
     machined() {
-      ${config.systemd.package}/bin/busctl --timeout=5 --quiet call \
+      ${systemd}/bin/busctl --timeout=5 --quiet call \
         org.freedesktop.machine1 /org/freedesktop/machine1 \
         org.freedesktop.machine1.Manager "$@"
     }
@@ -307,12 +325,150 @@ let
         echo "${name}-ssh: no VM's socket at $dir/notify.vsock: it isn't running, or this isn't root" >&2
         exit 1
       fi
-      exec ssh -o User=root \
-        -o ProxyCommand="${config.systemd.package}/lib/systemd/systemd-ssh-proxy vsock-mux$dir/notify.vsock %p" \
+      # Every option is here: none from the host's ssh_config, which
+      # another distribution's ssh may have options for that this one
+      # wasn't built with.
+      exec ssh -F /dev/null -o User=root \
+        -o ProxyCommand="${systemd}/lib/systemd/systemd-ssh-proxy vsock-mux$dir/notify.vsock %p" \
         -o ProxyUseFdpass=yes -o CheckHostIP=no -o StrictHostKeyChecking=no \
         -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
         ${name}-vm "$@"
     '';
+  };
+
+  # max's user starts and stops the VMs' units, and no other.
+  polkitRule = ''
+    polkit.addRule(function(action, subject) {
+      if (action.id == "org.freedesktop.systemd1.manage-units" &&
+          subject.user == "${name}" &&
+          action.lookup("unit").indexOf("${vmUnit}") == 0) {
+        return polkit.Result.YES;
+      }
+    });
+  '';
+
+  # A guest reaches the internet and nothing else: not the host, not
+  # another guest, not a private network, and only from its own address.
+  # NixOS's nftables loads the table, and on another host ${name}-nft.
+  vmTable = ''
+    set non_public_v4 {
+      type ipv4_addr
+      flags interval
+      elements = {
+        0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+        169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24,
+        192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15,
+        198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4
+      }
+    }
+    set guests {
+      type ifname . ipv4_addr
+      elements = {
+        ${lib.concatMapStringsSep ",\n      " (
+          slot: "\"${slot.tap}\" . ${lib.head (lib.splitString "/" slot.address)}"
+        ) slots}
+      }
+    }
+    chain input {
+      type filter hook input priority -10; policy accept;
+      iifname "${taps}" ct state { established, related } accept
+      iifname "${taps}" counter reject with icmpx type admin-prohibited
+    }
+    chain forward {
+      type filter hook forward priority -10; policy accept;
+      iifname "${taps}" meta nfproto ipv6 counter reject with icmpx type admin-prohibited
+      iifname "${taps}" iifname . ip saddr != @guests counter drop
+      iifname "${taps}" ip daddr @non_public_v4 counter reject with icmpx type admin-prohibited
+      oifname "${taps}" ct state != { established, related } counter drop
+    }
+    chain postrouting {
+      type nat hook postrouting priority srcnat; policy accept;
+      ip saddr ${cfg.vm.subnet}.0/24 oifname != "${taps}" masquerade
+    }
+  '';
+
+  # The host's part that isn't systemd's units and users.
+  hostModule = if nixos then nixosHost else systemManagerHost;
+
+  nixosHost.config = lib.mkIf (cfg.enable && vm) {
+    networking.nftables.enable = lib.mkDefault true;
+    # Forwarding is the host's to turn on: a sysctl takes one value, and
+    # modules that need it, nat's among them, each set it at a priority
+    # of their own, so a second setter here would clash with one of them.
+    assertions = [
+      {
+        assertion = config.networking.nftables.enable;
+        message = "${name}'s VMs need nftables.";
+      }
+      {
+        assertion = forwards "net.ipv4.ip_forward" || forwards "net.ipv4.conf.all.forwarding";
+        message = "${name}'s VMs need IPv4 forwarding: set boot.kernel.sysctl.\"net.ipv4.ip_forward\" = 1.";
+      }
+    ];
+    networking.firewall.extraForwardRules = ''
+      iifname "${taps}" accept
+      oifname "${taps}" ct state { established, related } accept
+    '';
+    networking.nftables.tables."${name}-vm" = {
+      family = "inet";
+      content = vmTable;
+    };
+    security.polkit.enable = true;
+    security.polkit.extraConfig = polkitRule;
+  };
+
+  # Another distribution's polkit reads the rule from /etc, and a unit of
+  # the module's loads the table. The rest of the host's firewall is the
+  # host's own, and must let the taps' traffic through.
+  systemManagerHost.config = lib.mkIf (cfg.enable && vm) {
+    environment.etc."polkit-1/rules.d/60-${name}.rules".text = polkitRule;
+    # In one transaction, replacing the table that is there: an empty one
+    # first, so that the deletion finds one. Nothing takes the table away
+    # when the unit stops: a VM that runs outlives the units that set its
+    # host up, as the taps do.
+    systemd.services."${name}-nft" = {
+      description = "The firewall's rules for max's VMs (${name})";
+      wantedBy = [ "${name}.target" ];
+      before = [ "${name}-taps.service" ];
+      partOf = [ "${name}.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${lib.getExe pkgs.nftables} -f ${pkgs.writeText "${name}-vm.nft" ''
+          table inet ${name}-vm
+          delete table inet ${name}-vm
+          table inet ${name}-vm {
+          ${vmTable}
+          }
+        ''}";
+      };
+    };
+    # Where AppArmor restricts unprivileged user namespaces, as Ubuntu's
+    # does since 23.10, a process that makes one is confined to a profile
+    # that refuses the mounts virtiofsd's sandbox makes in it. A profile
+    # for the flake's virtiofsd, by its path in the store, lets it, as
+    # Ubuntu's own profiles let browsers. The host's parser loads it, with
+    # the host's abi and tunables; a new virtiofsd's path changes the
+    # unit, which loads it again at the deploy.
+    systemd.services."${name}-apparmor" = {
+      description = "virtiofsd's AppArmor profile, for its sandbox (${name})";
+      wantedBy = [ "${name}.target" ];
+      after = [ "apparmor.service" ];
+      before = [ "${name}.service" ];
+      partOf = [ "${name}.target" ];
+      unitConfig.ConditionSecurity = "apparmor";
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "/usr/sbin/apparmor_parser --replace ${pkgs.writeText "${name}-virtiofsd" ''
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile ${name}-virtiofsd ${lib.getExe pkgs.virtiofsd} flags=(unconfined) {
+            userns,
+          }
+        ''}";
+      };
+    };
   };
 
   # A configuration max won't take fails the system build rather than the
@@ -328,6 +484,8 @@ let
       '';
 in
 {
+  imports = [ hostModule ];
+
   options.services.${name} = {
     enable = lib.mkEnableOption "Max, the group chat agent, as ${name}";
 
@@ -423,7 +581,7 @@ in
           guest = "${cfg.vm.guest}";
           mkfs = "${lib.getBin pkgs.e2fsprogs}/bin/mkfs.ext4";
           dir = vmDir;
-          systemctl = "${config.systemd.package}/bin/systemctl";
+          systemctl = "${systemd}/bin/systemctl";
           unit = vmUnit;
           inherit roots;
           inherit (cfg.vm) dns;
@@ -521,7 +679,6 @@ in
         ExecStartPre = pgInit;
         ExecStart = "${pg}/bin/postgres -D ${dbDir} -c config_file=${pgConf}";
         ExecStartPost = pgSetup;
-        ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         # A fast shutdown: open transactions roll back.
         KillSignal = "SIGINT";
         KillMode = "mixed";
@@ -559,6 +716,11 @@ in
           "~@privileged @resources"
         ];
         UMask = "0077";
+      }
+      # system-manager reloads a changed unit that can reload, rather than
+      # restart it: a new Postgres would wait for the next restart.
+      // lib.optionalAttrs nixos {
+        ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
       };
     };
 
@@ -606,18 +768,6 @@ in
     };
     environment.systemPackages = [ dbPsql ] ++ lib.optional vm vmSsh;
 
-    # max's user starts and stops the VMs' units, and no other.
-    security.polkit.enable = lib.mkIf vm true;
-    security.polkit.extraConfig = lib.mkIf vm ''
-      polkit.addRule(function(action, subject) {
-        if (action.id == "org.freedesktop.systemd1.manage-units" &&
-            subject.user == "${name}" &&
-            action.lookup("unit").indexOf("${vmUnit}") == 0) {
-          return polkit.Result.YES;
-        }
-      });
-    '';
-
     systemd.tmpfiles.rules = lib.mkIf vm [ "d ${roots} 0755 ${name} ${name} -" ];
 
     # `systemctl start ${name}-vm-check` boots a VM on the last slot, runs
@@ -631,6 +781,9 @@ in
         "${name}-taps.service"
         "${name}.service"
       ];
+      # Run by hand only: system-manager starts a changed unit that isn't
+      # running, and this one changes with every deploy.
+      restartIfChanged = false;
       serviceConfig = serviceConfig // {
         Type = "oneshot";
         ExecStart = "${max} vm-check --config ${configFile}";
@@ -650,73 +803,20 @@ in
         Type = "oneshot";
         RemainAfterExit = true;
       };
-      script = lib.concatMapStrings (slot: ''
+      script =
+        lib.optionalString (!nixos) ''
+          if [ "$(cat /proc/sys/net/ipv4/ip_forward)" != 1 ]; then
+            echo "${name}'s VMs need IPv4 forwarding: set net.ipv4.ip_forward = 1 in /etc/sysctl.d" >&2
+            exit 1
+          fi
+        ''
+        + lib.concatMapStrings (slot: ''
         if ! ip link show dev ${slot.tap} >/dev/null 2>&1; then
           ip tuntap add name ${slot.tap} mode tap user ${name} group ${name} multi_queue vnet_hdr
         fi
         ip address replace ${slot.gateway}/30 dev ${slot.tap}
         ip link set dev ${slot.tap} up
       '') slots;
-    };
-
-    # A guest reaches the internet and nothing else: not the host, not
-    # another guest, not a private network, and only from its own address.
-    networking.nftables.enable = lib.mkIf vm (lib.mkDefault true);
-    # Forwarding is the host's to turn on: a sysctl takes one value, and
-    # modules that need it, nat's among them, each set it at a priority
-    # of their own, so a second setter here would clash with one of them.
-    assertions = lib.optionals vm [
-      {
-        assertion = config.networking.nftables.enable;
-        message = "${name}'s VMs need nftables.";
-      }
-      {
-        assertion = forwards "net.ipv4.ip_forward" || forwards "net.ipv4.conf.all.forwarding";
-        message = "${name}'s VMs need IPv4 forwarding: set boot.kernel.sysctl.\"net.ipv4.ip_forward\" = 1.";
-      }
-    ];
-    networking.firewall.extraForwardRules = lib.mkIf vm ''
-      iifname "${taps}" accept
-      oifname "${taps}" ct state { established, related } accept
-    '';
-    networking.nftables.tables."${name}-vm" = lib.mkIf vm {
-      family = "inet";
-      content = ''
-        set non_public_v4 {
-          type ipv4_addr
-          flags interval
-          elements = {
-            0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
-            169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24,
-            192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15,
-            198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4
-          }
-        }
-        set guests {
-          type ifname . ipv4_addr
-          elements = {
-            ${lib.concatMapStringsSep ",\n      " (
-              slot: "\"${slot.tap}\" . ${lib.head (lib.splitString "/" slot.address)}"
-            ) slots}
-          }
-        }
-        chain input {
-          type filter hook input priority -10; policy accept;
-          iifname "${taps}" ct state { established, related } accept
-          iifname "${taps}" counter reject with icmpx type admin-prohibited
-        }
-        chain forward {
-          type filter hook forward priority -10; policy accept;
-          iifname "${taps}" meta nfproto ipv6 counter reject with icmpx type admin-prohibited
-          iifname "${taps}" iifname . ip saddr != @guests counter drop
-          iifname "${taps}" ip daddr @non_public_v4 counter reject with icmpx type admin-prohibited
-          oifname "${taps}" ct state != { established, related } counter drop
-        }
-        chain postrouting {
-          type nat hook postrouting priority srcnat; policy accept;
-          ip saddr ${cfg.vm.subnet}.0/24 oifname != "${taps}" masquerade
-        }
-      '';
     };
   };
 }

@@ -11,7 +11,9 @@ host's side `nix/module.nix` and the guest `nix/guest.nix`.
 
 ## The host
 
-Only declarative configuration applied at boot needs root, all in NixOS:
+Only declarative configuration applied at boot needs root, all in the
+host's configuration, NixOS's or system-manager's (see
+[Hosts](config.md#hosts)):
 
 - A VM's unit has the host's `kvm` group as a supplementary group.
 - A oneshot, `maxx-taps`, pre-creates a set of taps with `ip tuntap` (32 by

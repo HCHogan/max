@@ -343,21 +343,24 @@
         };
 
       all = forEachSystem perSystem;
+
+      modules =
+        host:
+        nixpkgs.lib.genAttrs [ "maxx" "max" ] (
+          name:
+          import ./nix/module.nix {
+            inherit name host;
+            inherit (self) packages;
+          }
+        );
     in
     {
       packages = forEachSystem (system: all.${system}.packages);
-      # One module per name; see nix/module.nix. tank runs maxx beside the
-      # Haskell max until the Rust version takes the name over.
-      nixosModules = {
-        maxx = import ./nix/module.nix {
-          name = "maxx";
-          inherit (self) packages;
-        };
-        max = import ./nix/module.nix {
-          name = "max";
-          inherit (self) packages;
-        };
-      };
+      # One module per name and host; see nix/module.nix. tank runs maxx
+      # beside the Haskell max until the Rust version takes the name over.
+      nixosModules = modules "nixos";
+      # The same for another distribution, as system-manager's modules.
+      systemManagerModules = modules "system-manager";
       checks = forEachSystem (system: all.${system}.checks);
       nestedChecks = forEachSystem (system: all.${system}.nestedChecks);
       devShells = forEachSystem (system: {

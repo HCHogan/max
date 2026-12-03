@@ -35,9 +35,12 @@ The top-level sections: `utc_offset`, `owners_file`, `log`, `database`,
 `llm`, `platforms.qq` and `platforms.discord` (each optional), `limits`, and the optional `vm`, `media`, `search`,
 `github` and `api`, each described with its feature.
 
-## NixOS
+## The module
 
-- The module (`nix/module.nix`) takes a freeform `settings`, generated into
+- The module (`nix/module.nix`) is the flake's `nixosModules.<name>` on
+  NixOS and `systemManagerModules.<name>` on another distribution; see
+  [Hosts](#hosts).
+- It takes a freeform `settings`, generated into
   the store with `pkgs.formats.toml`. Paths the module manages (the
   database socket, the media directory) are set in `settings` with
   `mkDefault`; no environment variables, no `environmentFile`.
@@ -61,10 +64,45 @@ The top-level sections: `utc_offset`, `owners_file`, `log`, `database`,
 - **Backups are the host's**: `pg_dump` as the cluster's user, on its
   socket.
 - At build time `max check-config` validates the structure without reading
-  the secret files, so a mistake fails `nixos-rebuild build`.
+  the secret files, so a mistake fails the system's build.
 - A changed configuration has a new store path, and systemd restarts the
   service; rotating a secret restarts it through sops-nix's
   `restartUnits`.
+
+## Hosts
+
+The module is one file for two hosts, a function of the host as of the
+name: NixOS, and any other distribution with systemd, Ubuntu or Debian
+say, applied by [system-manager](https://github.com/numtide/system-manager).
+Both run the same units, users, cluster and VMs, all from the store; they
+differ only in what besides systemd's units and users a host is
+configured by:
+
+| | NixOS | system-manager |
+|---|---|---|
+| The VMs' nft table | `networking.nftables` | `<name>-nft`, a oneshot that loads it with the flake's `nft`; the table stays when the unit stops, as the taps do |
+| The rest of the firewall | the module opens NixOS's forward chain to the taps | the host's own: it must forward the taps' traffic (ufw's and Docker's forward chains drop by default) |
+| IPv4 forwarding | the host's, checked when the system is built | the host's (`/etc/sysctl.d`), checked by `<name>-taps` when it starts |
+| The polkit rule | `security.polkit` | a file in `/etc/polkit-1/rules.d`, read by the host's polkitd, which must be there |
+| systemd's tools for max and the scripts | the system's | the flake's nixpkgs' (the host's systemd answers them) |
+| AppArmor | none | where it is on, `<name>-apparmor` loads a profile for the flake's virtiofsd with the host's `apparmor_parser`: Ubuntu's restriction on unprivileged user namespaces refuses the mounts of virtiofsd's sandbox otherwise |
+
+system-manager restarts a changed unit by `ReloadOrRestartUnit`, which
+starts one that isn't running and reloads one that can reload. So
+`<name>-vm-check` has `restartIfChanged = false` (it changes with every
+deploy and runs only by hand), and on system-manager the cluster's unit
+has no `ExecReload`, so that a new Postgres takes effect at the deploy.
+`restartIfChanged = false` keeps the VMs' units as they run, as on NixOS.
+
+A VM's unit gets the `kvm` group as a supplementary group rather than
+max's user being made a member: the group is the host's, and on
+system-manager the module declares no user or group it didn't make.
+
+What neither host's configuration gives, a host other than NixOS must
+have itself: KVM and `/dev/net/tun`, Landlock in the kernel's LSMs,
+polkitd with JavaScript rules (0.106 or later: Ubuntu 24.04, Debian 12),
+and a multi-user Nix. machined is optional: without it (Ubuntu's
+`systemd-container`) a VM isn't registered as a machine, which only logs.
 
 ## Settings a conversation sets
 

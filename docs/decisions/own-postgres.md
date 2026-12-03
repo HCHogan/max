@@ -3,7 +3,7 @@
 The NixOS module runs max's database in a Postgres cluster of its own,
 19, on a socket and nothing else. The dev shell and CI run the same
 build, made with the same initdb arguments. The design is in
-[NixOS](../design/config.md#nixos).
+[The module](../design/config.md#the-module).
 
 ## Context
 
