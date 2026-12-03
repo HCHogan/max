@@ -160,12 +160,9 @@ const ENTERERS: &str = "这些会话的 Max 能 ssh 进你这个 VM：它们在�
 /// core. See "Memory" in docs/design/context.md.
 pub const MEMORY_FILE: &str = "/work/.max/memory.md";
 
-const TIDY: &str =
-    "一行一条，细节挪进 /work/.max/memory/ 下的别的文件、这里留一行指过去，过时的合并或删掉";
-
-/// The memory file as a core is shown it: whole, with a reminder to tidy
-/// it once it nears [`MEMORY_TOKENS`] tokens; past that, the lines that fit and a
-/// note that the rest wasn't loaded. Claude Code treats its MEMORY.md the
+/// The memory file as a core is shown it: whole, with a note of how full
+/// it is once it nears [`MEMORY_TOKENS`] tokens; past that, the lines that fit
+/// and a note that the rest wasn't loaded. Claude Code treats its MEMORY.md the
 /// same way.
 pub fn memory(text: &str, count: impl Fn(&str) -> u32) -> String {
     let text = text.trim_end();
@@ -174,7 +171,7 @@ pub fn memory(text: &str, count: impl Fn(&str) -> u32) -> String {
         return text.to_owned();
     }
     if total <= MEMORY_TOKENS {
-        return format!("{text}\n（记忆快到上限了，约 {total}/{MEMORY_TOKENS} token：{TIDY}。）");
+        return format!("{text}\n（记忆快到上限了，约 {total}/{MEMORY_TOKENS} token。）");
     }
     let mut shown = String::new();
     let mut used = 0;
@@ -187,7 +184,7 @@ pub fn memory(text: &str, count: impl Fn(&str) -> u32) -> String {
         shown.push_str(line);
         shown.push('\n');
     }
-    format!("{shown}（记忆超过上限，约 {total}/{MEMORY_TOKENS} token，从这里往后没加载：{TIDY}。）")
+    format!("{shown}（记忆超过上限，约 {total}/{MEMORY_TOKENS} token，从这里往后没加载。）")
 }
 
 /// `[现在] 2026-10-29 周四 12:10`, on its own line.

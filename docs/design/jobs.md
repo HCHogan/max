@@ -82,17 +82,18 @@ fx, is in
   `agent#3` and `max-agent-3`, as agents were once named, are still in
   the wakes the turns' records kept, with the reason `job`; nothing reads
   a record's reason back.
-- **When to hand off**: the system prompt says work of many steps goes to an
-  agent, not into the turn (reading a whole repository, reviewing or changing
-  code, installing, building, testing, opening PRs, reading many pages or
-  files); Max says in the chat that it has taken it on and about how long it
-  will take, then runs fx, reading the agent manual (`maxx help agent`)
-  first. The manual gives the command, the models, and what the task must
+- **When to hand off** is Max's to judge. The system prompt says what an
+  agent is: fx in the background, with a context of its own that its steps
+  don't take from the turn's, while the turn's context is limited and the
+  group waits on it; its report comes back to Max, which the group doesn't
+  see. The agent manual (`maxx help agent`) has Max say in the chat that it
+  has taken the work on, and about how long it will take, before it runs
+  fx. The manual gives the command, the models, and what the task must
   carry since the agent doesn't see the chat. Of sessions it says what is so and leaves the rest to Max: a name used
   before in a directory goes on with that conversation and a new one
   starts another; a running agent hears nothing new, and can be stopped,
   which reports nothing and loses the step it was in, with the
-  conversation kept. What a few steps answer, Max does itself.
+  conversation kept.
 - **Project directories**: the directory is the one Max goes into; the VM,
   not the directory, is the boundary. fx reads the directory's `AGENTS.md`,
   and its parents' below `/work`.
@@ -295,9 +296,10 @@ woken when it ends.
 - No limit on how many run at once: the VM's room bounds them. A call not
   done at its limit is stopped, and Max runs it again with `background`.
 - **The prompt** says a command that will run for minutes should use
-  `background`: a unit whose name comes back at once; in the same output Max
-  tells the group, then stops and waits for `[max-job-… 完成]`; `systemctl
-  list-units 'max-job-*'` and `systemctl stop` look at them and stop one.
+  `background`: a unit whose name comes back at once, and whose end comes
+  back as `[max-job-… 完成]`; `systemctl list-units 'max-job-*'` and
+  `systemctl stop` look at them and stop one. When to tell the group, and
+  what to do meanwhile, is Max's.
 - **Tests**: `nix/tests/jobs.nix` boots the guest's jobs with a fake max and
   no VM: a call's line, its limit, a long output, its input and environment,
   a background command's notice and its title, the lines max asks the
@@ -499,8 +501,8 @@ caps, is in
   after 1 second, doubling to 30, from the last line it printed, or from
   `max-head` if it printed none, so nothing in between is lost; the reason goes
   to stderr. EPIPE exits. `--after` takes `123` or `#123`.
-- **The units manual**: to react to new messages, `maxx events` rather than
-  polling `history`; its fields; `by`, so as not to answer itself;
+- **The units manual**: to react to new messages, `maxx events`, a stream;
+  its fields; `by`, so as not to answer itself;
   reconnecting when the stream breaks; and `--after` with the id kept in
   `/work`, to resume.
 - **Tests**: the actor's (the head is the last row entered, then members'

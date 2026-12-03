@@ -385,11 +385,11 @@ extracted, on models that can (`video = true`; the Gemini models on tank).
   [decisions/search-free-first.md](../decisions/search-free-first.md).
 - It stays among the prompt's declarations, not in a skill: hidden in a
   skill in the Haskell version, it went unused and the model answered prices
-  and plots from memory (a51424d). Its guide says to search before answering
-  what may be out of date, and that what the model knows ends with its
-  training, often long before `[现在]`, so versions, releases, prices,
-  schedules, office holders and recent events are searched even when it feels
-  sure, going by the results dated nearest `[现在]`.
+  and plots from memory (a51424d). Its guide says that what the model knows
+  ends with its training, often long before `[现在]`, so versions, releases,
+  prices, schedules, office holders and recent events may have changed, and
+  that the results dated nearest `[现在]` are the ones that hold; when to
+  search is the model's.
 - **Fetching pages is no host tool**: the host reaches the tailnet, so one
   would open an SSRF hole. The guest has `webread <url>`: Python with
   trafilatura extracts the main text as Markdown (and handles legacy

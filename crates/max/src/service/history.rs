@@ -107,7 +107,7 @@ impl Tool for History {
 
     fn guide() -> String {
         format!(
-            "Looks through this conversation's chat records, with the descriptions of pictures and stickers. For things from before the context, who said what, or what was talked about on a day, look before answering. The filters go together:\n  \
+            "Looks through this conversation's chat records, with the descriptions of pictures and stickers. What is from before the context is only here. The filters go together:\n  \
             who is a few characters of the speaker's name (the group card at the time); from and to are YYYY-MM-DD (a whole day, the day itself included both ways), YYYY-MM-DD HH:MM, or #number (from includes that message, to doesn't).\n  \
             With query it searches, and returns results: query is keywords separated by spaces, at most {MOST_TERMS}, each looked for as written, whatever its case; keep a Chinese keyword short, two or three characters. Messages with more of the keywords come first, and of equals the newer; limit is {} by default and at most {}. text is a passage around the match, person the speaker's number; read, passed back as it is, reads that message with {AROUND} on each side. Recalled messages aren't searched.\n  \
             Without query it reads the messages themselves, a line each in order of time, as in the context, the long ones only their beginning: with from, forward from there; without, the newest (up to to); limit is {} by default and at most {}. When there is more, next holds the arguments to go on with, passed back as they are: forward from a read with from, backward from a read of the newest. Give at least one of who, from and to.\n  \

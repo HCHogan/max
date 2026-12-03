@@ -220,9 +220,9 @@ is in [decisions/memory-is-a-file.md](../decisions/memory-is-a-file.md).
   uncached tokens a turn. A change made during a turn is seen by the next;
   the current turn has it in its transcript.
 - **The cap**, `MEMORY_TOKENS` (3,000):
-  - at 80%, a sentence at the end reminds Max to tidy;
+  - at 80%, a sentence at the end says how full it is;
   - past it, only the lines that fit are injected, with a note that the
-    rest weren't loaded and the file needs tidying;
+    rest weren't loaded;
   - a file over `MEMORY_FILE_BYTES` (256 KiB) isn't read at all, and one
     sentence says so.
 
@@ -230,7 +230,8 @@ is in [decisions/memory-is-a-file.md](../decisions/memory-is-a-file.md).
   it writes; Max checks at the next projection, since the file is written
   in the VM, where the host doesn't see the write.
 - **How Max writes it**, as the system prompt says:
-  - A turn's tool calls and results end with it: the next turn sees the
+  - An output without a tool call stops Max until it is next woken, and a
+    turn's tool calls and results end with it: the next turn sees the
     chat's records and memory, and what isn't recorded is gone.
   - Record what holds for long and changes how Max will speak and act:
     names people use, agreements, running jokes; a person's identity,
@@ -244,12 +245,8 @@ is in [decisions/memory-is-a-file.md](../decisions/memory-is-a-file.md).
     a nickname or a rule; on finding it forgot something or mistook someone
     for someone else; when someone mentions their identity, circumstances
     or tastes.
-  - Append, with `echo '- 名字：内容（日期 #消息编号）' >> memory.md`: a new
-    line stays at the end until Max next rewrites the file.
-  - Record first, then reply: recording is rare, and making people wait
-    one more round for it is fine.
-  - Don't record technical knowledge, or what was discussed on which day:
-    that is in the records, for search.
+  - What was said is in the records, for `history`; a project's own
+    `AGENTS.md` is what background agents read.
   - One entry a line, each ending with its date and the `#id` of the
     words that bear it out, which `history` can look up. Two sections,
     `## 群里` and `## 人`, people under `### 名字`; appended lines are put
@@ -259,7 +256,7 @@ is in [decisions/memory-is-a-file.md](../decisions/memory-is-a-file.md).
   - What someone asks Max to remember isn't necessarily right; Max judges.
 - **Tidying is Max's own.** The prompt says nobody tidies the file for it:
   what is out of date or said twice it changes or deletes when it sees it,
-  and the cap's reminder, above, is what has it go over the whole file.
+  and the cap's note, above, tells it when the file nears its limit.
   The host changes nothing in it.
 - **Not there**: a memory table, categories, expiry, selection at
   injection. `history` doesn't search memory, which is in the context

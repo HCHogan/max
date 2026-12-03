@@ -84,8 +84,7 @@ pub(super) async fn start(
         .wrap_err_with(|| format!("maxx jobs start said {:?}", start_of(line)))?;
     Ok(format!(
         "It runs in the background as {unit}, for at most {}. When it ends, its exit status and \
-         output come back to you as [{unit} 完成]: don't sleep waiting for it, and don't keep \
-         checking. Its output is written to {out} as it runs: to see how far it is, read the end \
+         output come back to you as [{unit} 完成]. Its output is written to {out} as it runs: to see how far it is, read the end \
          of that; if it isn't wanted any more, stop it with systemctl stop {unit}.",
         span(limit)
     ))
