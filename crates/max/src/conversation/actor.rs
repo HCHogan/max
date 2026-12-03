@@ -370,7 +370,8 @@ impl Conversation {
             Event::ToolDone { task, call, out } => {
                 if self.finished(task)
                     && let Some(active) = self.core.as_mut()
-                    && let Err(rejected) = active.run.tool_result(call, out)
+                    && let Err(rejected) =
+                        active.run.tool_result(call, out, active.started.elapsed())
                 {
                     warn!(turn = %active.turn, %rejected, "a tool result didn't fit");
                 }

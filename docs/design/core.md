@@ -57,7 +57,7 @@ impl Run {
     pub fn model_output(&mut self, out: ModelOutput) -> Result<(), Rejected>;
     pub fn partial_output(&mut self, text: String, tokens: u32) -> Result<(), Rejected>; // a call cut off after `text` was said
     pub fn retract(&mut self) -> Result<(), Rejected>;   // takes back the call in flight, which has said nothing
-    pub fn tool_result(&mut self, call: CallId, out: ToolOutput) -> Result<(), Rejected>;
+    pub fn tool_result(&mut self, call: CallId, out: ToolOutput, elapsed: Duration) -> Result<(), Rejected>;
     pub fn input(&mut self, input: Input) -> Result<(), Rejected>; // messages and wakes, at any time; the core decides when they take effect
     pub fn interrupt(&mut self) -> Result<(), Rejected>;
     pub fn fail(&mut self, reason: FailReason) -> Result<(), Rejected>;
@@ -137,6 +137,12 @@ one.
   model call only if it holds a trigger (a `Wake`); messages alone are
   kept for the next call. When to wake is [Intent](intent.md)'s
   decision.
+- **The meter.** The last result of each tool batch ends with a line of
+  where the run stands, `[用量] 这一轮第 N 次工具调用，过了 T；上下文 Xk/Yk
+  token`: the run's tool results so far, the time since the core started
+  (the actor passes it to `tool_result`, as the core keeps no clock), and
+  `fill()`. It says nothing of what to do; the system prompt says that a run
+  at its limit is stopped before it can say anything.
 - **Nearly-full warning.** When the transcript and waiting inputs pass
   nine tenths of the limit (`near_limit`), the next model call ends with
   `WARNING`, once per run: the context is nearly used up; say in the group
