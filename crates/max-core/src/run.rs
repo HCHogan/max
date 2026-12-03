@@ -8,13 +8,12 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{CallId, MessageId, PrincipalId};
 use crate::intent::Reason;
-use crate::item::{Item, ItemKind, ModelOutput, ModelTag, Part, ToolOutput};
+use crate::item::{Item, ItemKind, ModelOutput, ModelTag, ToolOutput};
 use crate::segment;
 use crate::tools::{self, Call, TOOLS, ToolSpec};
 
@@ -177,25 +176,6 @@ const SYNTHESIZED_TOKENS: u32 = 50;
 const WARNING: &str = "[maxx 提醒] 这一轮的上下文快用完了，再调几次工具就会被强行停下，什么都来不及说。现在就收尾：在群里说清楚做到哪了、查到了什么、还剩什么没做；下一轮看不到这一轮的工具结果，只看得到群里说过的话。剩下的活要接着做，就交给后台 agent，把已经知道的写进任务里；除此之外别再调工具。";
 
 const WARNING_TOKENS: u32 = 150;
-
-/// The line after a batch's last result: where the run stands, and nothing
-/// of what to do about it.
-fn meter(calls: usize, elapsed: Duration, fill: Fill) -> String {
-    let secs = elapsed.as_secs();
-    let elapsed = if secs < 60 {
-        format!("{secs} 秒")
-    } else {
-        format!("{} 分钟", secs / 60)
-    };
-    let k = |tokens: u32| tokens.saturating_add(500) / 1000;
-    format!(
-        "[用量] 这一轮第 {calls} 次工具调用，过了 {elapsed}；上下文 {}k/{}k token",
-        k(fill.tokens),
-        k(fill.limit)
-    )
-}
-
-const METER_TOKENS: u32 = 30;
 
 /// A turn's state machine: see the module.
 #[derive(Clone, Debug)]
@@ -426,19 +406,13 @@ impl Run {
         Ok(())
     }
 
-    /// A tool's result, `elapsed` into the run. The batch's last one ends
-    /// with the meter.
+    /// A tool's result.
     ///
     /// # Errors
     ///
     /// [`Rejected::Ended`] once the run has ended, and
     /// [`Rejected::UnknownCall`] for a call the run doesn't wait for.
-    pub fn tool_result(
-        &mut self,
-        call: CallId,
-        mut output: ToolOutput,
-        elapsed: Duration,
-    ) -> Result<(), Rejected> {
+    pub fn tool_result(&mut self, call: CallId, output: ToolOutput) -> Result<(), Rejected> {
         self.open()?;
         let Phase::Running(open) = &mut self.phase else {
             return Err(Rejected::UnknownCall);
@@ -449,17 +423,6 @@ impl Run {
         open.remove(at);
         if open.is_empty() {
             self.phase = Phase::ModelDue;
-            let calls = 1 + self
-                .transcript
-                .iter()
-                .filter(|item| matches!(item.kind, ItemKind::ToolResult { .. }))
-                .count();
-            output.tokens = output.tokens.saturating_add(METER_TOKENS);
-            let mut fill = self.fill();
-            fill.tokens = fill.tokens.saturating_add(output.tokens);
-            output.parts.push(Part::Text {
-                text: meter(calls, elapsed, fill),
-            });
         }
         let tokens = output.tokens;
         self.push(Item::new(ItemKind::ToolResult { call, output }, tokens));

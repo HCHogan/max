@@ -1,7 +1,6 @@
 use super::*;
 use crate::item::{Protocol, ToolCall, Usage};
 use std::sync::Arc;
-use std::time::Duration;
 
 fn spec(window: u32, max_output: Option<u32>) -> RunSpec {
     RunSpec {
@@ -177,12 +176,10 @@ fn inputs_wait_for_the_tool_batch() {
     assert_eq!(run_tools(&mut run), [CallId::new("a"), CallId::new("b")]);
     run.input(messages(2, 5)).unwrap();
     run.input(Input::Wake(wake(2))).unwrap();
-    run.tool_result(CallId::new("b"), result(5), Duration::ZERO)
-        .unwrap();
+    run.tool_result(CallId::new("b"), result(5)).unwrap();
     assert!(run.is_busy());
     assert_idle(&mut run);
-    run.tool_result(CallId::new("a"), result(5), Duration::ZERO)
-        .unwrap();
+    run.tool_result(CallId::new("a"), result(5)).unwrap();
     let request = call_model(&mut run);
     assert_eq!(
         texts(&request)[1..],
@@ -196,32 +193,6 @@ fn inputs_wait_for_the_tool_batch() {
     );
 }
 
-/// The batch's last result, and only it, says where the run stands.
-#[test]
-fn the_last_result_of_a_batch_carries_the_meter() {
-    let mut run = Run::new(spec(400_000, None), base(100), vec![]);
-    call_model(&mut run);
-    run.model_output(calls(&[("a", "shell"), ("b", "run_code")]))
-        .unwrap();
-    run_tools(&mut run);
-    run.tool_result(CallId::new("b"), result(5), Duration::from_secs(3))
-        .unwrap();
-    run.tool_result(CallId::new("a"), result(5), Duration::from_secs(125))
-        .unwrap();
-    let request = call_model(&mut run);
-    let parts = |n: usize| match &request.items[n].kind {
-        ItemKind::ToolResult { output, .. } => output.parts.clone(),
-        other => panic!("expected a tool result, got {other:?}"),
-    };
-    assert_eq!(parts(3), [Part::Text { text: "ok".into() }]);
-    assert_eq!(
-        parts(4)[1],
-        Part::Text {
-            text: "[用量] 这一轮第 2 次工具调用，过了 2 分钟；上下文 1k/200k token".into()
-        }
-    );
-}
-
 #[test]
 fn malformed_calls_get_an_error_and_never_run() {
     let mut run = Run::new(spec(400_000, None), base(100), vec![]);
@@ -229,8 +200,7 @@ fn malformed_calls_get_an_error_and_never_run() {
     run.model_output(calls(&[("a", "send_message"), ("b", "shell")]))
         .unwrap();
     assert_eq!(run_tools(&mut run), [CallId::new("b")]);
-    run.tool_result(CallId::new("b"), result(5), Duration::ZERO)
-        .unwrap();
+    run.tool_result(CallId::new("b"), result(5)).unwrap();
     let request = call_model(&mut run);
     assert_eq!(
         texts(&request)[1..],
@@ -252,8 +222,7 @@ fn the_record_is_what_the_model_saw_and_said() {
     call_model(&mut run);
     run.model_output(calls(&[("a", "shell")])).unwrap();
     run_tools(&mut run);
-    run.tool_result(CallId::new("a"), result(5), Duration::ZERO)
-        .unwrap();
+    run.tool_result(CallId::new("a"), result(5)).unwrap();
     run.input(messages(2, 5)).unwrap();
     let request = call_model(&mut run);
     let record = run.record();
@@ -273,8 +242,7 @@ fn a_trigger_is_handled_at_the_next_output_without_tools() {
     run.input(Input::Wake(wake(2))).unwrap();
     run.model_output(calls(&[("a", "shell")])).unwrap();
     run_tools(&mut run);
-    run.tool_result(CallId::new("a"), result(5), Duration::ZERO)
-        .unwrap();
+    run.tool_result(CallId::new("a"), result(5)).unwrap();
     call_model(&mut run);
     // The model has seen both but hasn't finished with them.
     assert_eq!(run.unhandled().len(), 2);
@@ -291,8 +259,7 @@ fn interrupt_closes_open_calls() {
     run.model_output(calls(&[("a", "shell"), ("b", "shell")]))
         .unwrap();
     run_tools(&mut run);
-    run.tool_result(CallId::new("a"), result(5), Duration::ZERO)
-        .unwrap();
+    run.tool_result(CallId::new("a"), result(5)).unwrap();
     run.interrupt().unwrap();
     assert!(!run.is_busy());
     assert_idle(&mut run);
