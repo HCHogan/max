@@ -133,7 +133,19 @@ let
     MemoryDenyWriteExecute = true;
     RemoveIPC = true;
     SystemCallArchitectures = "native";
-    SystemCallFilter = [ "@system-service" ] ++ lib.optional forVm "@mount";
+    # virtiofsd's and cloud-hypervisor's own seccomp filters and Landlock
+    # rules: by name, for a systemd older than 257, whose @system-service
+    # hasn't them.
+    SystemCallFilter = [
+      "@system-service"
+    ]
+    ++ lib.optionals forVm [
+      "@mount"
+      "seccomp"
+      "landlock_create_ruleset"
+      "landlock_add_rule"
+      "landlock_restrict_self"
+    ];
     SystemCallErrorNumber = "EPERM";
     # Netlink for getaddrinfo's address sorting; without it a
     # dual-stack host can be tried in the wrong order first.
@@ -151,6 +163,9 @@ let
     # whole store, 6.4 million files on tank in 2026-10. Each costs the
     # host about 1.4 KB of kernel memory while held.
     LimitNOFILE = 8388608;
+    # /dev/kvm's group, the host's own: on a host whose users are
+    # system-manager's, the module declares no group it didn't make.
+    SupplementaryGroups = [ "kvm" ];
     # cloud-hypervisor's, in the private /dev.
     BindPaths = [
       "/dev/kvm"
@@ -430,7 +445,6 @@ in
     users.users.${name} = {
       isSystemUser = true;
       group = name;
-      extraGroups = lib.optional vm "kvm";
     };
     users.groups.${name} = { };
 

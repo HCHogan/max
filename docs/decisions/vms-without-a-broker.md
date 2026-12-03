@@ -14,9 +14,9 @@ share directories with it and run commands in it.
 ## Decision
 
 Do as microvm.nix's own host module does: cloud-hypervisor runs as an
-ordinary user in the `kvm` group, and only declarative configuration
-applied at boot needs root (the `kvm` group, the pre-created taps, the
-routes and nft rules, a polkit rule for the VMs' units).
+ordinary user with the `kvm` group, and only declarative configuration
+applied at boot needs root (the pre-created taps, the routes and nft
+rules, a polkit rule for the VMs' units).
 
 - No broker and no network namespace per VM.
 - Addresses go on the kernel command line, not by DHCP: there is no DHCP

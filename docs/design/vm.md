@@ -13,7 +13,7 @@ host's side `nix/module.nix` and the guest `nix/guest.nix`.
 
 Only declarative configuration applied at boot needs root, all in NixOS:
 
-- `maxx` is in the `kvm` group.
+- A VM's unit has the host's `kvm` group as a supplementary group.
 - A oneshot, `maxx-taps`, pre-creates a set of taps with `ip tuntap` (32 by
   default, `vm.slots`), owned by `maxx`, multi-queue with vnet headers.
   The module doesn't bring in systemd-networkd for this, choosing no
@@ -331,7 +331,9 @@ else:
   own user namespace.
 - `RestrictNamespaces` allows user, mnt, pid and net, for virtiofsd's
   sandbox.
-- `SystemCallFilter` adds `@mount`.
+- `SystemCallFilter` adds `@mount`, and `seccomp` and the Landlock
+  calls by name, for virtiofsd's and cloud-hypervisor's own filters and
+  rules: a systemd older than 257 hasn't them in `@system-service`.
 - `PrivateDevices` stays; `/dev/kvm` and `/dev/net/tun` come in with
   `BindPaths` and `DeviceAllow`.
 
