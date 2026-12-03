@@ -217,7 +217,7 @@ fn the_last_result_of_a_batch_carries_the_meter() {
     assert_eq!(
         parts(4)[1],
         Part::Text {
-            text: "[用量] 这一轮第 2 次工具调用，过了 2 分钟；上下文 0k/200k token".into()
+            text: "[用量] 这一轮第 2 次工具调用，过了 2 分钟；上下文 1k/200k token".into()
         }
     );
 }
