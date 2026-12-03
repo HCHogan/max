@@ -223,8 +223,13 @@ change the answer someone is waiting for.
 - When a turn fails or is interrupted by a restart, a one-line error
   quotes the newest direct trigger not yet handled (see "Handled" in
   [The core](core.md#what-the-core-decides)); without it, whoever @-ed Max
-  would see nothing. Wakes from the classifier get no such line: Max is
-  free not to join in anyway.
+  would see nothing. A turn with no such trigger, woken by the classifier
+  or a program, sends the chat nothing: Max is free not to join in after
+  a judged wake, and nobody in the chat asked for a program's. It leaves a
+  row only Max is shown instead, `[12:00 出错 #47]`, with the error and
+  the wakes it didn't get to, which later turns read (see
+  [The ledger](ledger.md)); it wakes nobody. Either way a failure is told
+  once, in the chat or to Max alone, and Max sees both.
 - The line looks like a log line, so that it is plainly the system's: a
   `text` code block holding `error: <what happened>: <cause>`, the cause
   as it is, whitespace collapsed and cut at 300 characters with `…`:

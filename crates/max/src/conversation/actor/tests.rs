@@ -477,6 +477,49 @@ async fn a_wake_is_a_row_later_cores_read(pool: PgPool) {
     h.stop().await;
 }
 
+/// A turn a program started fails with nobody's message to answer: the
+/// chat is sent nothing, and the next turn is shown the error and the
+/// wake it left.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_failed_wake_is_told_to_later_turns(pool: PgPool) {
+    let mut h = Harness::unprompted(pool, 300).await;
+    h.script.push(Answer::Fails(max_llm::Error::Status {
+        status: 400,
+        body: "nope".into(),
+    }));
+    let woke = h.poster().wake("agent 做完了".into()).await;
+    assert_eq!(woke, Ok("woke Max".to_owned()));
+    let deadline = Instant::now() + PATIENCE;
+    while h.turns().await[0].1.is_none() {
+        assert!(Instant::now() < deadline, "the core didn't end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let wake: i64 = h
+        .count("select id from messages where raw->>'said_by' = 'wake'")
+        .await;
+    let failed: i64 = h
+        .count("select id from messages where raw->>'said_by' = 'failed'")
+        .await;
+
+    h.script.push(Answer::says("刚才没接上，我看看"));
+    h.send(at_max(1, " 好了吗"));
+    // The first thing sent is the next turn's answer.
+    assert_eq!(h.said().await.1, "刚才没接上，我看看");
+    let line = format!(
+        " 出错 #{failed}]: error: the model call failed: the provider answered 400: nope（这一轮停在这里，没处理完的：#{wake}）\n"
+    );
+    let shown: String = h.script.requests.lock().unwrap()[1]
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(shown.contains(&line), "{shown}");
+    h.stop().await;
+}
+
 /// A post that waits to hear how it went.
 fn post(act: Act) -> (Post, oneshot::Receiver<Result<MessageId, Refused>>) {
     let (receipt, sent) = oneshot::channel();

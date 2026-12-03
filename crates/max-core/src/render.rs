@@ -97,6 +97,9 @@ pub enum Mark {
     Wake,
     /// The VM service told Max of the group's VM, as a wake does.
     Vm,
+    /// maxx told Max alone that a turn failed, with nobody's message to
+    /// answer: the chat never saw it.
+    Failed,
 }
 
 /// Which of Max's tools said a row from the group's VM.
@@ -215,6 +218,7 @@ impl<P: People> Render<'_, P> {
         let name = match mark {
             Mark::Wake => "max-wake".to_owned(),
             Mark::Vm => "VM".to_owned(),
+            Mark::Failed => "出错".to_owned(),
             _ => message.sender.name.replace(['\n', '\r'], " "),
         };
         let note = match mark {

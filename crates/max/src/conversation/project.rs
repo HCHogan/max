@@ -309,6 +309,7 @@ pub fn by_mark(by: By) -> Mark {
         By::Host => Mark::Host,
         By::Wake => Mark::Wake,
         By::Vm => Mark::Vm,
+        By::Failed => Mark::Failed,
     }
 }
 

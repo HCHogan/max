@@ -717,7 +717,7 @@ pub async fn mark_unknown(
         from messages m join endpoints e on e.id = m.endpoint_id
         where e.platform = $1 and m.sender_identity_id = e.self_identity_id
           and m.native_id is null
-          and coalesce(m.raw ->> 'said_by', '') not in ('wake', 'vm')
+          and coalesce(m.raw ->> 'said_by', '') not in ('wake', 'vm', 'failed')
           and not exists (
               select from deliveries d where d.message_id = m.id and d.endpoint_id = m.endpoint_id
           )

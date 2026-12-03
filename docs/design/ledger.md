@@ -53,6 +53,14 @@ and `maxx events` doesn't give it; `rows` does, with its `said_by`. Why
 it is a row is in
 [decisions/wakes-are-rows.md](../decisions/wakes-are-rows.md).
 
+A turn that fails with no direct trigger to answer leaves a row of the
+same kind, `{"said_by": "failed"}`: the error line and the wakes the turn
+didn't get to, `[12:00 出错 #47]: error: the model call failed: …（这一轮停在这里，没处理完的：#45）`.
+It is never sent, as a wake's row isn't, and it wakes nobody: a provider
+that is down would fail that turn too. Later cores read it in their
+tail, so Max knows what went unanswered; see
+[What the group sees](actor.md#what-the-group-sees).
+
 The actor tracks three positions:
 
 | Position | Meaning | Used for |
@@ -95,7 +103,7 @@ Each message stores two things:
   future mirror would need it for native round trips. The nodes are a
   cache shared by every reader. Rows read back carry only its `said_by`
   (who a row of Max's account is by, when not Max: `program`, `host`,
-  `wake` or `vm`; see [Outbound](#outbound) and [The timeline](#the-timeline)),
+  `wake`, `vm` or `failed`; see [Outbound](#outbound) and [The timeline](#the-timeline)),
   and of a program's row its `tool` and `quiet`.
 
 Nothing is downgraded on storage. Each boundary has a type of its own:

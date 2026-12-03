@@ -31,7 +31,6 @@ use super::{Event, Place, Receipt, Refusal, Subscription, TaskId, classify};
 use crate::bind::Binds;
 use crate::causes;
 use crate::code::Codes;
-use crate::command;
 use crate::config::Limits;
 use crate::inbound::Inbound;
 use crate::llm::{Chosen, Models};
@@ -615,7 +614,7 @@ fn failure(what: &str, reason: &str) -> String {
     if reason.chars().count() > REASON_CHARS {
         line.push('…');
     }
-    command::fenced("text", &line)
+    line
 }
 
 mod commands;

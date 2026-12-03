@@ -243,6 +243,8 @@ pub const HOST: &str = "host";
 pub const WAKE: &str = "wake";
 /// The VM service told Max of its VM.
 pub const VM: &str = "vm";
+/// A turn failed with nobody's message to answer with the error.
+pub const FAILED: &str = "failed";
 
 /// Who says a row of Max's account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,13 +265,18 @@ pub enum By {
     Wake,
     /// The VM service, about the group's VM: a row as a wake's is.
     Vm,
+    /// maxx, of a turn that failed with no direct trigger to answer: the
+    /// error and what the turn didn't get to. Max is shown it in later
+    /// turns; it is never sent, and wakes nobody.
+    Failed,
 }
 
 impl By {
-    /// Whether what it says goes to the chat. What woke Max doesn't.
+    /// Whether what it says goes to the chat. What woke Max doesn't, nor
+    /// a failure only Max is told of.
     #[must_use]
     pub fn sends(self) -> bool {
-        !matches!(self, Self::Wake | Self::Vm)
+        !matches!(self, Self::Wake | Self::Vm | Self::Failed)
     }
 }
 
@@ -288,6 +295,7 @@ pub fn by(message: &Message) -> By {
         Some(HOST) => By::Host,
         Some(WAKE) => By::Wake,
         Some(VM) => By::Vm,
+        Some(FAILED) => By::Failed,
         _ => By::Max,
     }
 }
@@ -414,6 +422,7 @@ pub async fn said(
         By::Host => serde_json::json!({ ledger::SAID_BY: HOST }),
         By::Wake => serde_json::json!({ ledger::SAID_BY: WAKE }),
         By::Vm => serde_json::json!({ ledger::SAID_BY: VM }),
+        By::Failed => serde_json::json!({ ledger::SAID_BY: FAILED }),
     };
     let message = mine(&mut tx, place, content, &rendered, raw, turn, segment, now).await?;
     for (ordinal, sha256) in (0..).zip(&files) {

@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use chrono::Utc;
 use color_eyre::eyre::{Result, eyre};
@@ -19,7 +20,8 @@ use tracing::{info, warn};
 
 use super::follow_up::Voice;
 use super::{Active, Conversation, Does, End, failure};
-use crate::conversation::ingest::By;
+use crate::command;
+use crate::conversation::ingest::{self, By};
 use crate::conversation::project::Projection;
 use crate::conversation::{TaskId, model, tool};
 use crate::scope::Scope;
@@ -266,23 +268,59 @@ impl Conversation {
         self.report_unanswered(&active.run, &why).await
     }
 
-    /// A short line under the latest direct trigger the run didn't get to;
-    /// a judged wake goes unanswered, as Max may stay quiet anyway.
+    /// Tells of a run that failed, `why` its error line, once: under the
+    /// latest direct trigger it didn't get to, for the chat to see; with
+    /// none, as a row only Max is shown, naming the wakes it left, so
+    /// that a later turn knows. That row wakes nobody: a provider that
+    /// is down would fail the turn it started too.
     pub(super) async fn report_unanswered(&mut self, run: &Run, why: &str) -> Result<()> {
-        let trigger = run
-            .unhandled()
+        let unhandled = run.unhandled();
+        let trigger = unhandled
             .iter()
             .filter(|wake| wake.reason == Reason::Direct)
             .filter_map(|wake| wake.ids.last().copied())
             .max();
-        let Some(trigger) = trigger else {
+        if let Some(trigger) = trigger {
+            let draft = Draft {
+                reply_to: Some(trigger),
+                nodes: vec![DraftNode::Text {
+                    text: command::fenced("text", why),
+                }],
+            };
+            self.say(draft, None, None, By::Host, None).await?;
             return Ok(());
-        };
+        }
+        let left: Vec<String> = unhandled
+            .iter()
+            .filter_map(|wake| wake.ids.last())
+            .map(|id| format!("#{id}"))
+            .collect();
+        if left.is_empty() {
+            return Ok(());
+        }
         let draft = Draft {
-            reply_to: Some(trigger),
-            nodes: vec![DraftNode::Text { text: why.into() }],
+            reply_to: None,
+            nodes: vec![DraftNode::Text {
+                text: format!("{why}（这一轮停在这里，没处理完的：{}）", left.join("、")),
+            }],
         };
-        self.say(draft, None, None, By::Host, None).await?;
+        let mut conn = self.shared.services.pool.acquire().await?;
+        let (now, offset) = (Utc::now(), self.shared.services.offset);
+        let said = ingest::said(
+            &mut conn,
+            &self.place,
+            draft,
+            None,
+            None,
+            By::Failed,
+            now,
+            offset,
+        );
+        let said = said.await?;
+        drop(conn);
+        if let Some(message) = said {
+            self.committed(&Arc::new(message));
+        }
         Ok(())
     }
 }
