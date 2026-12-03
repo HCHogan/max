@@ -103,6 +103,9 @@ have itself: KVM and `/dev/net/tun`, Landlock in the kernel's LSMs,
 polkitd with JavaScript rules (0.106 or later: Ubuntu 24.04, Debian 12),
 and a multi-user Nix. machined is optional: without it (Ubuntu's
 `systemd-container`) a VM isn't registered as a machine, which only logs.
+The nested test `nestedChecks.x86_64-linux.system-manager` boots
+Ubuntu 24.04 with the module and runs vm-check, a VM kept on, and a
+deploy in it.
 
 ## Settings a conversation sets
 

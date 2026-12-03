@@ -88,7 +88,8 @@ runs; never print or commit them.
 ## Pins
 
 `Cargo.lock` and the flake's `crane`, `rust-overlay`, `microvm`,
-`llm-agents` and `advisory-db` move by themselves. Each night
+`llm-agents`, `system-manager`, `nix-vm-test` and `advisory-db` move by
+themselves. Each night
 `.github/workflows/pins.yml` runs `nix run .#update-pins`
 (`scripts/update-pins.sh`): a commit each, crates only to releases out for
 seven days, and what `nix flake check --impure` passes is pushed to main.

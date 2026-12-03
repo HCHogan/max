@@ -28,6 +28,17 @@
     # settings, sessions and command line: the `fx` check says whether a
     # pin's fx keeps them (see "Background agents" in docs/design/jobs.md).
     llm-agents.url = "github:numtide/llm-agents.nix";
+    # Another distribution's host: system-manager applies the module there,
+    # and nix-vm-test boots Ubuntu for its test. system-manager's branch is
+    # the nixpkgs release's above.
+    system-manager = {
+      url = "github:numtide/system-manager/release-26.05";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    nix-vm-test = {
+      url = "github:numtide/nix-vm-test";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -177,6 +188,13 @@
               }
             );
 
+          systemManager = import ./nix/tests/system-manager.nix {
+            inherit pkgs system;
+            inherit (inputs.system-manager.lib) makeSystemConfig;
+            ubuntu = inputs.nix-vm-test.lib.${system}.ubuntu;
+            module = self.systemManagerModules.maxx;
+          };
+
           # A cargo command over the workspace that passes or fails and
           # produces nothing else.
           cargoCheck =
@@ -301,6 +319,10 @@
               inherit pkgs;
               inherit (inputs.llm-agents.packages.${system}) fx;
             };
+            # The module evaluates as system-manager's, with the VMs.
+            system-manager-evaluates = pkgs.writeText "system-manager-evaluates" (
+              builtins.unsafeDiscardStringContext systemManager.config.drvPath
+            );
             # The guest's image evaluates, with the pins as they are. To
             # build it is to fetch its whole closure, several GiB, and to
             # boot it takes KVM in the test's machine: tank does both, in
@@ -316,6 +338,9 @@
           # aarch64-linux has one too, for a host whose KVM nests; a Mac's
           # Linux builder's doesn't.
           nestedChecks = pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+            # The same on Ubuntu, by system-manager:
+            #   nix build .#nestedChecks.x86_64-linux.system-manager -L
+            system-manager = systemManager.test;
             vm = import ./nix/tests/vm.nix {
               # A second image, which a deploy in the test brings.
               newer = guestWith [ { environment.etc."max-image".text = "newer\n"; } ];

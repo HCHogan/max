@@ -16,7 +16,7 @@ export LC_ALL=C
 days=${DAYS:-7}
 gate=${GATE:-nix flake check --impure -L}
 report=${REPORT:-/dev/null}
-inputs=(crane rust-overlay microvm llm-agents advisory-db)
+inputs=(crane rust-overlay microvm llm-agents system-manager nix-vm-test advisory-db)
 
 [[ -f Cargo.lock && -f flake.lock ]] || {
   echo "run at the repository's root" >&2

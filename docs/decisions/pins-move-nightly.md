@@ -27,8 +27,8 @@ a commit each:
 
 - `Cargo.lock`, as `cargo update` does, but only to releases that have
   been out for seven days;
-- the flake's `crane`, `rust-overlay`, `microvm`, `llm-agents` and
-  `advisory-db`.
+- the flake's `crane`, `rust-overlay`, `microvm`, `llm-agents`,
+  `system-manager`, `nix-vm-test` and `advisory-db`.
 
 Then it runs the gate, `nix flake check --impure`. When that fails with
 them all, each is moved alone on the ones kept, and one the gate fails
@@ -39,8 +39,9 @@ nothing is dropped closes it.
 
 By hand still: the two nixpkgs revisions, which are the one nix-config
 deploys with and the one that has Postgres 19; `rust-toolchain.toml`,
-whose new lints want code changed; devenv's tag; and a range in
-`Cargo.toml`, a new major version above all.
+whose new lints want code changed; devenv's tag; system-manager's
+branch, which is the nixpkgs release's; and a range in `Cargo.toml`, a
+new major version above all.
 
 nix-config's updater has `maxx` among the inputs it moves. What it pushes
 has built tank's system, which checks tank's own configuration with
@@ -71,6 +72,11 @@ switch.
   after one stops the VMs that run, which boot the new image when next
   needed; with the few conversations there are, that is a price worth not
   carrying month-old pins.
+- **So do another distribution's.** The gate has
+  `system-manager-evaluates`, which says that the module still evaluates
+  as system-manager's; that Ubuntu boots it and its VMs is the nested
+  test's on tank, `nestedChecks.x86_64-linux.system-manager`, run when
+  someone deploys that way.
 - **On GitHub, and tank after it.** CI's checks already run on GitHub's
   runners, and the workflow's own token can push, so nothing is installed
   and no secret is kept. The nested test needs KVM inside a VM, which only

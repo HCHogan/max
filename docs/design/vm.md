@@ -422,5 +422,11 @@ with no process between them. Why is in
   for the machine's tailnet (100.64.0.2, in another namespace, which the
   machine reaches) nor the machine's own address on it. On a Mac it runs too slowly to pass; see
   [research/nested-test-on-mac.md](../research/nested-test-on-mac.md).
+- `nestedChecks.x86_64-linux.system-manager` is its counterpart on
+  Ubuntu 24.04, applied by system-manager, for what differs on such a
+  host (see [Hosts](config.md#hosts)): vm-check, a VM kept on through a
+  deploy that restarts max, `maxx-ssh`, and that the guest reaches
+  neither the host nor QEMU's gateway. CI evaluates the same
+  configuration, `checks.<system>.system-manager-evaluates`.
 - The guest's jobs have a NixOS test of their own, `.#checks.<system>.jobs`;
   when to run which is in AGENTS.md.
