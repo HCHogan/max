@@ -25,6 +25,18 @@ pub struct Inbound {
     pub nodes: Vec<InNode>,
     /// The platform's payload, kept as it came.
     pub raw: serde_json::Value,
+    /// What it does to an earlier message, when it isn't a message of its
+    /// own; its nodes are what it does it with.
+    pub event: Option<InEvent>,
+}
+
+/// Something done to an earlier message: a row of its own, which starts
+/// nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InEvent {
+    /// A reaction to the message whose platform id is `target`, its nodes
+    /// the emoji; or, `removed`, its taking back.
+    React { target: String, removed: bool },
 }
 
 /// A group or a private chat, by the adapter's endpoint id, such as

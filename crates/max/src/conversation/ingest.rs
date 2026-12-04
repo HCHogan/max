@@ -19,7 +19,7 @@ use tracing::warn;
 
 use super::Place;
 use crate::command::{self, Command};
-use crate::inbound::{InNode, Inbound, Quote};
+use crate::inbound::{InEvent, InNode, Inbound, Quote};
 
 /// Why a row is addressed to Max.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +168,100 @@ pub async fn inbound(
         command,
         direct,
     })
+}
+
+/// Commits what someone did to an earlier row, `event`: a reaction, or
+/// its taking back. None if the row isn't one of this timeline's, as
+/// for a message from before Max was there.
+///
+/// # Errors
+///
+/// If a query fails.
+pub async fn event(
+    conn: &mut PgConnection,
+    place: &Place,
+    inbound: Inbound,
+    event: InEvent,
+    now: DateTime<Utc>,
+    offset: FixedOffset,
+) -> sqlx::Result<Option<Arc<Message>>> {
+    let InEvent::React { target, removed } = event;
+    let Some(target) = ledger::by_native_id(conn, place.endpoint, &target).await? else {
+        return Ok(None);
+    };
+    let mut tx = conn.begin().await?;
+    let mut person = inbound.sender;
+    let sender = platform::account(
+        &mut tx,
+        place.platform,
+        &person.native_user_id,
+        &person.name,
+    )
+    .await?;
+    // A platform that doesn't say who took a reaction back gives no name:
+    // the one they last spoke here with.
+    if person.name.is_empty() {
+        let known = platform::roster(&mut tx, place.endpoint, &[sender.principal]).await?;
+        if let Some(known) = known.into_iter().next() {
+            person.name = known.name;
+            person.role = known.role;
+        }
+    }
+    let nodes = inbound
+        .nodes
+        .into_iter()
+        .filter_map(|node| match node {
+            InNode::Node(node) => Some(node),
+            InNode::Mention { .. } | InNode::MentionMe { .. } => None,
+        })
+        .collect();
+    let content = Content::React {
+        target,
+        nodes,
+        removed,
+    };
+    let sender_snapshot = Sender {
+        identity: sender.identity,
+        name: person.name,
+        role: person.role,
+    };
+    let people = BTreeMap::from([(sender.identity, sender.principal)]);
+    let rendered = Render {
+        people: &people,
+        offset,
+    }
+    .content(&content);
+    // No platform id: the platform gives a reaction none, and one taken
+    // back and given again is two rows.
+    let id = ledger::insert(
+        &mut tx,
+        &NewMessage {
+            conversation: place.conversation,
+            endpoint: place.endpoint,
+            sender: &sender_snapshot,
+            native_id: None,
+            quote_id: None,
+            sent_at: inbound.at,
+            received_at: now,
+            command: false,
+            content: &content,
+            raw: &inbound.raw,
+            text: &rendered,
+            turn: None,
+            segment: None,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Some(Arc::new(Message {
+        id,
+        conversation: place.conversation,
+        sender: sender_snapshot,
+        at: inbound.at,
+        content,
+        turn: None,
+        raw: serde_json::Value::Null,
+    })))
 }
 
 fn mention(identity: IdentityId, display: String) -> Node {

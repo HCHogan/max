@@ -138,6 +138,9 @@ impl Table {
         let found = platform::find_endpoint(&mut conn, platform, chat, me.account.identity).await?;
         let (endpoint, event) = match (found, inbound.chat.kind) {
             (Some(endpoint), _) => (endpoint, Event::Inbound(inbound)),
+            // Something done to a message of a chat with no timeline is
+            // about nothing Max has.
+            (None, _) if inbound.event.is_some() => return Ok(()),
             (None, ConversationKind::Direct) => {
                 let endpoint = platform::endpoint(
                     &mut conn,

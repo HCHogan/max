@@ -53,6 +53,7 @@ fn from_xiaoming(n: u32, nodes: Vec<InNode>) -> Inbound {
         quote: None,
         nodes,
         raw: json!({ "id": format!("MSG{n}") }),
+        event: None,
     }
 }
 

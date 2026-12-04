@@ -12,8 +12,9 @@ use max_db::platform::ConversationKind;
 use twilight_model::channel::Attachment;
 use twilight_model::channel::message::sticker::{MessageSticker, StickerFormatType};
 use twilight_model::channel::message::{
-    Embed, Mention, Message, MessageReferenceType, MessageType,
+    Embed, EmojiReactionType, Mention, Message, MessageReferenceType, MessageType,
 };
+use twilight_model::gateway::GatewayReaction;
 use twilight_model::guild::Permissions;
 use twilight_model::id::Id;
 use twilight_model::id::marker::{
@@ -22,7 +23,7 @@ use twilight_model::id::marker::{
 
 use crate::Chat as DiscordChat;
 use crate::guilds::{Guild, Guilds};
-use max::inbound::{Chat, InNode, Inbound, Person, Quote};
+use max::inbound::{Chat, InEvent, InNode, Inbound, Person, Quote};
 
 /// Whom a mention shows when Discord doesn't say.
 const SOMEONE: &str = "某人";
@@ -139,20 +140,117 @@ pub fn inbound(
         quote,
         nodes,
         raw: serde_json::to_value(message).unwrap_or_default(),
+        event: None,
     })
 }
 
 /// The author's role in the server: its owner; an admin, by a role with
 /// the Administrator permission; or a member.
 fn role(guild: &Guild, message: &Message) -> Role {
-    if message.author.id == guild.owner {
+    let roles = message.member.iter().flat_map(|member| &member.roles);
+    role_of(guild, message.author.id, roles)
+}
+
+/// Whether `user`, with `roles`, owns the server, administers it, or
+/// neither.
+fn role_of<'a>(
+    guild: &Guild,
+    user: Id<UserMarker>,
+    roles: impl IntoIterator<Item = &'a Id<RoleMarker>>,
+) -> Role {
+    if user == guild.owner {
         return Role::Owner;
     }
-    let roles = message.member.iter().flat_map(|member| &member.roles);
     let admin = roles
+        .into_iter()
         .filter_map(|id| guild.roles.get(id))
         .any(|role| role.permissions.contains(Permissions::ADMINISTRATOR));
     if admin { Role::Admin } else { Role::Member }
+}
+
+/// A reaction to a message, or its taking back (`removed`), as an
+/// `Inbound` whose event names the message and whose node is the emoji: a
+/// Unicode one as text, a server's own as a face. Discord says who took
+/// one back but not their name, which is left empty for the timeline's.
+///
+/// # Errors
+///
+/// Why it isn't one to enter.
+pub fn reaction(
+    reaction: &GatewayReaction,
+    removed: bool,
+    me: Id<UserMarker>,
+    guilds: &Guilds,
+    now: DateTime<Utc>,
+) -> Result<Inbound, Skipped> {
+    if reaction.user_id == me {
+        return Err(Skipped::Mine);
+    }
+    let member = reaction.member.as_ref();
+    let (chat, kind, role) = match reaction.guild_id {
+        Some(guild) => {
+            let role = guilds
+                .with(guild, |known| {
+                    let channel = known.channels.get(&reaction.channel_id)?;
+                    let roles = member.into_iter().flat_map(|member| &member.roles);
+                    let role = role_of(known, reaction.user_id, roles);
+                    channel.is_chat().then_some(role)
+                })
+                .flatten()
+                .ok_or(Skipped::NotAChannel)?;
+            let chat = DiscordChat::Channel {
+                guild,
+                channel: reaction.channel_id,
+            };
+            (chat, ConversationKind::Group, Some(role))
+        }
+        None => (
+            DiscordChat::Direct(reaction.channel_id),
+            ConversationKind::Direct,
+            None,
+        ),
+    };
+    let name = member
+        .and_then(|member| {
+            let user = &member.user;
+            member
+                .nick
+                .clone()
+                .or_else(|| user.global_name.clone())
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| Some(user.name.clone()))
+        })
+        .unwrap_or_default();
+    let emoji = match &reaction.emoji {
+        EmojiReactionType::Unicode { name } => Node::Text { text: name.clone() },
+        EmojiReactionType::Custom { id, name, .. } => Node::Emote(Emote {
+            platform: Platform::Discord,
+            id: id.to_string(),
+            name: name.clone(),
+        }),
+    };
+    Ok(Inbound {
+        platform: Platform::Discord,
+        chat: Chat {
+            native_id: chat.native_id(),
+            kind,
+        },
+        native_id: String::new(),
+        quote_id: None,
+        sender: Person {
+            native_user_id: reaction.user_id.to_string(),
+            name,
+            role,
+        },
+        at: now,
+        quote: None,
+        nodes: vec![InNode::Node(emoji)],
+        raw: serde_json::to_value(reaction).unwrap_or_default(),
+        event: Some(InEvent::React {
+            target: reaction.message_id.to_string(),
+            removed,
+        }),
+    })
 }
 
 /// What a reply shows of the message it quotes: its text, without

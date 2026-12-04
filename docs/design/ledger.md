@@ -37,6 +37,20 @@ some position on it.**
 - Not on it: platform receipts (in `deliveries`) and what Max did behind
   the scenes (in [turn records](#turn-records)).
 
+### Reactions
+
+Someone's reaction to a row, and its taking back, is a row of its own,
+where the platform says (Discord): an event row whose target is the row
+reacted to and whose nodes are the reaction, an emoji as text or the
+platform's face as an emote. It reads `[react#45: 👍]`, or
+`[unreact#45: 👍]` when taken back, under the name of whoever reacted; a
+platform that doesn't name who took one back leaves it to the name they
+last spoke with there. A reaction to a message the timeline doesn't have
+is dropped, and so is one in a chat with no timeline. It starts nothing:
+no turn and no classifier call, and a running core is fed it as it is
+others' rows. The platform gives it no id, so it has none, and a
+reaction taken back and given again is two rows.
+
 What wakes Max from outside the chat is a row too, though nobody said it
 there: the words of a `maxx wake`, a background command's or an agent's
 end among them, and what the VM service tells Max of its VM. The row is
@@ -104,7 +118,7 @@ Each message stores two things:
   cache shared by every reader. Rows read back carry only its `said_by`
   (who a row of Max's account is by, when not Max: `program`, `host`,
   `wake`, `vm` or `failed`; see [Outbound](#outbound) and [The timeline](#the-timeline)),
-  and of a program's row its `tool` and `quiet`.
+  and of a program's row its `tool`, `quiet` and `unit`.
 
 Nothing is downgraded on storage. Each boundary has a type of its own:
 
@@ -448,7 +462,7 @@ read and migrations undoing one another.
 |  | `principals`, `identities` | People, and their accounts on each platform. Each actor creates them as it enters messages; see [Identity](identity.md) |
 |  | `conversation_settings` | Mutable: `model`, `effort`, `persona`, `proactive`, `stopped` (`/stop`), `cleared_upto` (`/clear`) and `overrides` (what `/config` set; see [Settings a conversation sets](config.md#settings-a-conversation-sets)) |
 |  | `links` | Which conversation's Max may enter which other's VM: from, to, time. `/link` adds a row and `/unlink` deletes it; see [Entering another conversation's VM](vm.md#entering-another-conversations-vm) |
-| Ledger | `messages` | Conversation, endpoint, `sender_identity_id` with snapshots of the sender's name and role, `native_id`, `sent_at`, `received_at`, kind (chat, command, event), `reply_to`, `nodes`, `raw`, and `text` (rendered, for search, with a trigram index on `lower(text)`; see [Recall](context.md#recall)). What Max's model said carries `turn_id` and a segment number. Retractions and edits are rows of kind `event`, whose `event` column says which, with `target_id` and a text fallback; an edit's new content is in `nodes`. Only the actor writes it |
+| Ledger | `messages` | Conversation, endpoint, `sender_identity_id` with snapshots of the sender's name and role, `native_id`, `sent_at`, `received_at`, kind (chat, command, event), `reply_to`, `nodes`, `raw`, and `text` (rendered, for search, with a trigram index on `lower(text)`; see [Recall](context.md#recall)). What Max's model said carries `turn_id` and a segment number. Retractions, edits and reactions are rows of kind `event`, whose `event` column says which (`edit`, `unsend`, `react`, `unreact`), with `target_id` and a text fallback; an edit's new content and a reaction are in `nodes`. Only the actor writes it |
 |  | `deliveries` | Outbound receipts: message, endpoint, platform id or error, status (sent, failed, unknown), time. Only the sender writes it, appending |
 | Media | `media` | By sha256: MIME type, size, width and height, when first seen, and the sha256 of the version for the model. The kind is in the message's node, since the same bytes may be a picture in one message and a sticker in another. See [Media](media.md) |
 |  | `message_media` | Message, ordinal, sha256. An inbound node holds a download URL, and the file is recorded here once downloaded; a picture a program handed over (`tools.show()`) has its sha256 in the node |

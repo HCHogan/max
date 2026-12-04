@@ -83,6 +83,7 @@ pub fn inbound(dispatch: &mut Dispatch, now: DateTime<Utc>) -> Option<Inbound> {
         nodes,
         // The payload goes with the message, taken: nothing else reads it.
         raw: dispatch.data.take(),
+        event: None,
     })
 }
 

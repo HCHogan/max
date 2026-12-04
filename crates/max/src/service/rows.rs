@@ -143,7 +143,7 @@ pub(crate) fn known(
 ) -> BTreeMap<String, i64> {
     let nodes = match &message.content {
         Content::Message { nodes, .. } | Content::Edit { nodes, .. } => &nodes[..],
-        Content::Unsend { .. } => &[],
+        Content::Unsend { .. } | Content::React { .. } => &[],
     };
     let mentioned = nodes.iter().filter_map(|node| match node {
         Node::Mention {

@@ -276,7 +276,7 @@ fn media(row: &Row) -> Vec<Medium> {
     let message = row.message.id;
     let nodes = match &row.message.content {
         Content::Message { nodes, .. } | Content::Edit { nodes, .. } => nodes,
-        Content::Unsend { .. } => return Vec::new(),
+        Content::Unsend { .. } | Content::React { .. } => return Vec::new(),
     };
     max_core::message::media(nodes)
         .filter_map(|(ordinal, media, meta)| match media {

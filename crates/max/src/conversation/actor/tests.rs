@@ -15,7 +15,7 @@ use super::*;
 use crate::command;
 use crate::conversation::testing::{from_xiaohong, from_xiaoming, group, shared, text};
 use crate::conversation::{Act, Post, Poster, Refused};
-use crate::inbound::InNode;
+use crate::inbound::{InEvent, InNode};
 use crate::llm::testing::{Answer, Script};
 
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -579,6 +579,44 @@ async fn a_program_says_things_marked_as_its_own(pool: PgPool) {
         .collect();
     let line = format!(" #{} sent by maxx say (nightly 构建)]: 早", ids[0]);
     assert!(shown.contains(&line), "{shown}");
+    h.stop().await;
+}
+
+/// A reaction is a row of its own, which starts nothing; one taken back,
+/// which the platform names nobody for, shows the name its sender last
+/// spoke with; one to a message the timeline doesn't have is dropped.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn reactions_are_rows_that_start_nothing(pool: PgPool) {
+    let mut h = Harness::unprompted(pool, 300).await;
+    h.send(from_xiaoming(0, vec![text("周五去爬山？")]));
+    let react = |target: &str, removed: bool, name: &str| {
+        let mut inbound = from_xiaohong(9, vec![text("👍")]);
+        inbound.sender.name = name.into();
+        inbound.event = Some(InEvent::React {
+            target: target.into(),
+            removed,
+        });
+        inbound
+    };
+    h.send(react("MSG0", false, "小红"));
+    h.send(react("MSG0", true, ""));
+    h.send(react("MSG404", false, "小红"));
+    h.script.push(Answer::says("去"));
+    h.send(at_max(1, " 去吗"));
+    h.said().await;
+    let shown: String = h.script.requests.lock().unwrap()[0]
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(shown.contains(" 小红 #2]: [react#1: 👍]"), "{shown}");
+    assert!(shown.contains(" 小红 #3]: [unreact#1: 👍]"), "{shown}");
+    let reactions = "select count(*) from messages where event in ('react', 'unreact')";
+    assert_eq!(h.count(reactions).await, 2);
+    assert_eq!(h.turns().await.len(), 1);
     h.stop().await;
 }
 

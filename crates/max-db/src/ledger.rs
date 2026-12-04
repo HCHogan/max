@@ -108,6 +108,15 @@ fn columns(content: &Content, command: bool) -> Columns<'_> {
         },
         Content::Edit { target, nodes } => event("edit", Some(*target), nodes),
         Content::Unsend { target } => event("unsend", Some(*target), &[]),
+        Content::React {
+            target,
+            nodes,
+            removed,
+        } => event(
+            if *removed { "unreact" } else { "react" },
+            Some(*target),
+            nodes,
+        ),
     }
 }
 
@@ -117,7 +126,7 @@ fn undescribed(content: &Content) -> bool {
         Content::Message { nodes, .. } | Content::Edit { nodes, .. } => nodes
             .iter()
             .any(|node| matches!(node, Node::Media { meta, .. } if meta.description.is_none())),
-        Content::Unsend { .. } => false,
+        Content::Unsend { .. } | Content::React { .. } => false,
     }
 }
 
@@ -142,6 +151,11 @@ fn content(
             nodes,
         },
         Some("unsend") => Content::Unsend { target: target()? },
+        Some(word @ ("react" | "unreact")) => Content::React {
+            target: target()?,
+            nodes,
+            removed: word == "unreact",
+        },
         Some(other) => return Err(unknown("event", other)),
     })
 }
@@ -352,7 +366,7 @@ async fn captioned(conn: &mut PgConnection, rows: &mut [Row]) -> sqlx::Result<()
     for row in rows {
         let nodes = match &mut row.message.content {
             Content::Message { nodes, .. } | Content::Edit { nodes, .. } => nodes,
-            Content::Unsend { .. } => continue,
+            Content::Unsend { .. } | Content::React { .. } => continue,
         };
         let metas = nodes.iter_mut().filter_map(|node| match node {
             Node::Media { meta, .. } => Some(meta),

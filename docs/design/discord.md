@@ -27,8 +27,8 @@ Members.
   starting, max asks who the bot is, so a token Discord doesn't take stops
   it at once, and reads the servers (see Servers).
 - Events come over the gateway, which Max connects out to, with the
-  intents for servers, their messages, private messages and messages'
-  content. Twilight's shard keeps the heartbeat, reconnects and resumes.
+  intents for servers, their messages, private messages, the reactions to
+  both, and messages' content. Twilight's shard keeps the heartbeat, reconnects and resumes.
 - **Resume across restarts**: at shutdown the session's id, last sequence
   number and resume URL are stored in the database, and at startup Max
   resumes it, so what was said during a restart is delivered again; a
@@ -103,7 +103,15 @@ roles after.
   isn't entered, its link being in the text.
 - **Forwards**: a forwarded message is a `[forward]` line followed by its
   content and attachments. Discord doesn't say whose it was.
-- `raw` is the message as twilight reads it.
+- **Reactions** (see [Reactions](ledger.md#reactions)): a reaction added
+  or removed (`MESSAGE_REACTION_ADD`, `MESSAGE_REACTION_REMOVE`) is an
+  `Inbound` whose event names the message by its id and whose node is
+  the emoji, a server's own as a face. One added in a server carries its
+  member, whose name and role it is; one removed names only the user,
+  and so does one in a private chat. Max's own come back and are
+  dropped. Clearing every reaction, or every one of an emoji, isn't
+  entered.
+- `raw` is the message as twilight reads it, or the reaction.
 
 ## Outbound
 
@@ -237,4 +245,4 @@ muting.
   before in its context. It needs a conversation to begin from another's
   history, which nothing does yet.
 - **Edits and deletions** come as their own events, which an `Inbound`
-  can't carry; the ledger's event rows could.
+  could carry as it does a reaction, as event rows.

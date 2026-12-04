@@ -316,6 +316,7 @@ impl Commands {
             quote: None,
             nodes,
             raw: serde_json::to_value(&shown).unwrap_or_default(),
+            event: None,
         });
         Ok(())
     }

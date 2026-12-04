@@ -32,7 +32,7 @@ use crate::bind::Binds;
 use crate::causes;
 use crate::code::Codes;
 use crate::config::Limits;
-use crate::inbound::Inbound;
+use crate::inbound::{InEvent, Inbound};
 use crate::llm::{Chosen, Models};
 use crate::media::pictures::Pictures;
 use crate::scope::Scope;
@@ -430,7 +430,10 @@ impl Conversation {
         }
     }
 
-    async fn inbound(&mut self, inbound: Inbound, bound: bool) -> Result<()> {
+    async fn inbound(&mut self, mut inbound: Inbound, bound: bool) -> Result<()> {
+        if let Some(event) = inbound.event.take() {
+            return self.event(inbound, event).await;
+        }
         // A group bound to an old conversation goes on from its history.
         let continued = self.head.is_some();
         let mut conn = self.shared.services.pool.acquire().await?;
@@ -484,6 +487,21 @@ impl Conversation {
         };
         let decisions = self.intent.observe(&entry);
         self.decide(decisions).await
+    }
+
+    /// What someone did to an earlier row, such as a reaction: a row the
+    /// chat sees and a running core is fed, which starts nothing.
+    async fn event(&mut self, inbound: Inbound, event: InEvent) -> Result<()> {
+        let mut conn = self.shared.services.pool.acquire().await?;
+        let (now, offset) = (Utc::now(), self.shared.services.offset);
+        let committed = ingest::event(&mut conn, &self.place, inbound, event, now, offset).await?;
+        drop(conn);
+        let Some(message) = committed else {
+            debug!("dropped a reaction to a message this timeline doesn't have");
+            return Ok(());
+        };
+        self.committed(&message);
+        self.feed(&[(&message, Mark::None)]).await
     }
 
     /// Rows from the timeline for a running core.

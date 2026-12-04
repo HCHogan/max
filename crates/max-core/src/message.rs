@@ -114,6 +114,15 @@ pub enum Content {
         /// The row taken back.
         target: MessageId,
     },
+    /// Someone reacted to an earlier message, or took their reaction back.
+    React {
+        /// The row reacted to.
+        target: MessageId,
+        /// The reaction: an emoji's text, or a platform's own face.
+        nodes: Vec<Node>,
+        /// Whether it was taken back.
+        removed: bool,
+    },
 }
 
 /// A piece of what a message says.

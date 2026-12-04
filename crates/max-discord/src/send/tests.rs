@@ -104,6 +104,7 @@ impl Setup {
                 text: "在吗".into(),
             })],
             raw: json!({ "id": "5000" }),
+            event: None,
         };
         let committed = ingest::inbound(&mut conn, &self.place, inbound, Utc::now(), offset())
             .await

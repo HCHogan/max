@@ -268,6 +268,17 @@ impl<P: People> Render<'_, P> {
                 format!("[edit#{target}] {}", self.nodes(id, nodes))
             }
             Content::Unsend { target } => format!("[unsend#{target}]"),
+            Content::React {
+                target,
+                nodes,
+                removed,
+            } => {
+                let word = if *removed { "unreact" } else { "react" };
+                match reaction(nodes) {
+                    Some(shown) => format!("[{word}#{target}: {shown}]"),
+                    None => format!("[{word}#{target}]"),
+                }
+            }
         };
         text.trim().replace("\r\n", "\n").replace('\n', " ⏎ ")
     }
@@ -312,6 +323,20 @@ impl<P: People> Render<'_, P> {
             Node::Unsupported(unsupported) => format!("[{}]", unsupported.description),
         }
     }
+}
+
+/// A reaction as it is written in a row: an emoji as itself, a
+/// platform's own face by its name, `:name:`.
+fn reaction(nodes: &[Node]) -> Option<String> {
+    let shown: String = nodes
+        .iter()
+        .filter_map(|node| match node {
+            Node::Text { text } => Some(text.trim().to_owned()),
+            Node::Emote(emote) => emote.name.as_ref().map(|name| format!(":{name}:")),
+            _ => None,
+        })
+        .collect();
+    (!shown.is_empty()).then_some(shown)
 }
 
 fn suffix(mark: Mark) -> &'static str {

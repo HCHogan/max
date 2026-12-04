@@ -19,21 +19,25 @@ use twilight_gateway::{
     CloseFrame, ConfigBuilder, Event, EventTypeFlags, Intents, Session, Shard, ShardId,
     StreamExt as _,
 };
+use twilight_model::channel::Message;
 use twilight_model::id::Id;
 use twilight_model::id::marker::UserMarker;
 
 use crate::backfill::backfill;
 use crate::commands::Commands;
 use crate::guilds::Guilds;
-use crate::inbound::{Skipped, inbound};
+use crate::inbound::{Skipped, inbound, reaction};
 use max::inbound::Inbound;
 use max::scope::Scope;
 
 /// What Max is sent: servers, their channels and roles, and messages in
-/// them and in private chats, with what they say.
+/// them and in private chats, with what they say and the reactions to
+/// them.
 pub const INTENTS: Intents = Intents::GUILDS
     .union(Intents::GUILD_MESSAGES)
+    .union(Intents::GUILD_MESSAGE_REACTIONS)
     .union(Intents::DIRECT_MESSAGES)
+    .union(Intents::DIRECT_MESSAGE_REACTIONS)
     .union(Intents::MESSAGE_CONTENT);
 
 /// Until `stop`, or until Discord closes the gateway for good.
@@ -124,10 +128,26 @@ pub async fn listen(
 }
 
 fn handle(event: &Event, me: Id<UserMarker>, guilds: &Guilds, table: &UnboundedSender<Inbound>) {
-    let Event::MessageCreate(created) = event else {
-        guilds.apply(event);
-        return;
+    let (reacted, removed) = match event {
+        Event::ReactionAdd(added) => (&added.0, false),
+        Event::ReactionRemove(taken) => (&taken.0, true),
+        Event::MessageCreate(created) => return message(created, me, guilds, table),
+        _ => return guilds.apply(event),
     };
+    match reaction(reacted, removed, me, guilds, Utc::now()) {
+        Ok(inbound) => {
+            let _ = table.send(inbound);
+        }
+        Err(skipped) => debug!(?skipped, "a reaction isn't entered"),
+    }
+}
+
+fn message(
+    created: &Message,
+    me: Id<UserMarker>,
+    guilds: &Guilds,
+    table: &UnboundedSender<Inbound>,
+) {
     match inbound(created, me, guilds, Utc::now()) {
         Ok(inbound) => {
             let _ = table.send(inbound);
