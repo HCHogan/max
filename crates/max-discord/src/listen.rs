@@ -1,7 +1,9 @@
 //! Discord's gateway as Max's intake. Messages go to the conversation
 //! table, and what changes in a server to [`Guilds`]. When Max stops, the
 //! session is saved to resume after the restart, so Discord replays what
-//! was said in between. See "Connection" in docs/design/discord.md.
+//! was said in between; a session Discord no longer resumes is replaced,
+//! and what was said without one is read back over REST. See "Connection"
+//! in docs/design/discord.md.
 
 use std::sync::Arc;
 
@@ -20,6 +22,7 @@ use twilight_gateway::{
 use twilight_model::id::Id;
 use twilight_model::id::marker::UserMarker;
 
+use crate::backfill::backfill;
 use crate::commands::Commands;
 use crate::guilds::Guilds;
 use crate::inbound::{Skipped, inbound};
@@ -80,6 +83,13 @@ pub async fn listen(
                     answering.spawn(move |_| async move {
                         commands.interaction(created.0, &guilds, &table).await;
                     });
+                }
+                Some(Ok(Event::Ready(ready))) => {
+                    // A new session: what was said without one isn't
+                    // replayed, so it is read back before what comes next.
+                    info!(session = ready.session_id, "a new Discord gateway session");
+                    guilds.apply(&Event::Ready(ready));
+                    backfill(&commands.client, pool, me, guilds, table).await;
                 }
                 Some(Ok(event)) => handle(&event, me, guilds, table),
                 Some(Err(error)) => warn!(%error, "a Discord gateway message Max couldn't take"),

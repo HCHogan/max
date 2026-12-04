@@ -32,9 +32,16 @@ Members.
 - **Resume across restarts**: at shutdown the session's id, last sequence
   number and resume URL are stored in the database, and at startup Max
   resumes it, so what was said during a restart is delivered again; a
-  message delivered twice is dropped by the actor, by its id. A session
-  Discord no longer resumes is replaced by a new one, and what was said
-  meanwhile is lost.
+  message delivered twice is dropped by the actor, by its id.
+- **Reading back**: a session Discord no longer resumes is replaced by a
+  new one, which replays nothing; nor is there one to resume after a
+  crash. So when a new session starts (`Ready`), before the events that
+  follow, the adapter reads over REST what each chat with rows was sent
+  since its latest row, oldest first, and enters it as it would the
+  gateway's: what was entered already is dropped by its id. A message
+  read so names neither its server nor its author's nickname and roles,
+  which are added, a member asked once a chat. At most 1,000 messages a
+  chat are read; what is past them is left, with a warning in the log.
 - A close code Discord gives for good (a token it no longer takes, an
   intent not allowed) ends listening with an error, and max stops.
 

@@ -521,6 +521,30 @@ pub async fn save_gateway_session(
     Ok(())
 }
 
+/// Each of a platform's chats that has rows, by its native id, with when
+/// its latest row was sent: where a connection that lost its session reads
+/// on from.
+pub async fn latest_rows(
+    conn: &mut PgConnection,
+    platform: Platform,
+) -> sqlx::Result<Vec<(String, DateTime<Utc>)>> {
+    let rows = sqlx::query!(
+        r#"
+        select e.native_id, max(m.sent_at) as "at!"
+        from endpoints e join messages m on m.endpoint_id = e.id
+        where e.platform = $1
+        group by e.native_id
+        "#,
+        platform.as_str()
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.native_id, row.at))
+        .collect())
+}
+
 /// What the conversation's commands set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {

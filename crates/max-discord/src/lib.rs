@@ -1,6 +1,7 @@
 //! Discord's adapter, through its bot API: the gateway in, REST out. See
 //! docs/design/discord.md.
 
+mod backfill;
 pub mod commands;
 mod groups;
 pub mod guilds;
