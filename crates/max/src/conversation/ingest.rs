@@ -19,7 +19,7 @@ use tracing::warn;
 
 use super::Place;
 use crate::command::{self, Command};
-use crate::inbound::{InEvent, InNode, Inbound, Quote};
+use crate::inbound::{InEvent, InNode, Inbound, Person, Quote};
 
 /// Why a row is addressed to Max.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,18 +90,7 @@ pub async fn inbound(
         (sender.identity, sender.principal),
         (place.me.identity, place.me.principal),
     ]);
-    let mut nodes = Vec::with_capacity(inbound.nodes.len());
-    for node in inbound.nodes {
-        nodes.push(match node {
-            InNode::Node(node) => node,
-            InNode::Mention { user, display } => {
-                let account = platform::account(&mut tx, place.platform, &user, &display).await?;
-                people.insert(account.identity, account.principal);
-                mention(account.identity, display)
-            }
-            InNode::MentionMe { display } => mention(place.me.identity, display),
-        });
-    }
+    let nodes = resolved(&mut tx, place, inbound.nodes, &mut people).await?;
     let reply_to = match &inbound.quote {
         Some(quote) => quoted(&mut tx, place, quote).await?,
         None => None,
@@ -170,9 +159,10 @@ pub async fn inbound(
     })
 }
 
-/// Commits what someone did to an earlier row, `event`: a reaction, or
-/// its taking back. None if the row isn't one of this timeline's, as
-/// for a message from before Max was there.
+/// Commits what someone did to an earlier row, `event`: a reaction or its
+/// taking back, an edit, or a retraction. None if the row isn't one of
+/// this timeline's, as for a message from before Max was there, or the
+/// timeline has the event already.
 ///
 /// # Errors
 ///
@@ -185,61 +175,66 @@ pub async fn event(
     now: DateTime<Utc>,
     offset: FixedOffset,
 ) -> sqlx::Result<Option<Arc<Message>>> {
-    let InEvent::React { target, removed } = event;
-    let Some(target) = ledger::by_native_id(conn, place.endpoint, &target).await? else {
+    let (InEvent::React { target, .. } | InEvent::Edit { target } | InEvent::Unsend { target }) =
+        &event;
+    let Some(target) = ledger::by_native_id(conn, place.endpoint, target).await? else {
         return Ok(None);
     };
-    let mut tx = conn.begin().await?;
-    let mut person = inbound.sender;
-    let sender = platform::account(
-        &mut tx,
-        place.platform,
-        &person.native_user_id,
-        &person.name,
-    )
-    .await?;
-    // A platform that doesn't say who took a reaction back gives no name:
-    // the one they last spoke here with.
-    if person.name.is_empty() {
-        let known = platform::roster(&mut tx, place.endpoint, &[sender.principal]).await?;
-        if let Some(known) = known.into_iter().next() {
-            person.name = known.name;
-            person.role = known.role;
-        }
+    // An edit has an id of its own, by which the platform may say it twice,
+    // as a resumed session replays it. A reaction has none, and one taken
+    // back and given again is two rows.
+    let native_id = matches!(event, InEvent::Edit { .. }).then_some(inbound.native_id.as_str());
+    if let Some(id) = native_id
+        && ledger::by_native_id(conn, place.endpoint, id)
+            .await?
+            .is_some()
+    {
+        return Ok(None);
     }
-    let nodes = inbound
-        .nodes
-        .into_iter()
-        .filter_map(|node| match node {
-            InNode::Node(node) => Some(node),
-            InNode::Mention { .. } | InNode::MentionMe { .. } => None,
-        })
-        .collect();
-    let content = Content::React {
-        target,
-        nodes,
-        removed,
+    let mut tx = conn.begin().await?;
+    let mut people = BTreeMap::from([(place.me.identity, place.me.principal)]);
+    let (sender, content) = match event {
+        InEvent::Unsend { .. } => {
+            // The platform doesn't say who deleted it: it is shown as its
+            // author's. Max's own were taken back by a row of Max's, and a
+            // row is taken back once.
+            let Some(row) = ledger::row(&mut tx, place.conversation, target).await? else {
+                return Ok(None);
+            };
+            let sender = row.message.sender;
+            if sender.identity == place.me.identity || ledger::unsent(&mut tx, target).await? {
+                return Ok(None);
+            }
+            (sender, Content::Unsend { target })
+        }
+        InEvent::React { removed, .. } => {
+            let sender = someone(&mut tx, place, inbound.sender, &mut people).await?;
+            let nodes = resolved(&mut tx, place, inbound.nodes, &mut people).await?;
+            let content = Content::React {
+                target,
+                nodes,
+                removed,
+            };
+            (sender, content)
+        }
+        InEvent::Edit { .. } => {
+            let sender = someone(&mut tx, place, inbound.sender, &mut people).await?;
+            let nodes = resolved(&mut tx, place, inbound.nodes, &mut people).await?;
+            (sender, Content::Edit { target, nodes })
+        }
     };
-    let sender_snapshot = Sender {
-        identity: sender.identity,
-        name: person.name,
-        role: person.role,
-    };
-    let people = BTreeMap::from([(sender.identity, sender.principal)]);
     let rendered = Render {
         people: &people,
         offset,
     }
     .content(&content);
-    // No platform id: the platform gives a reaction none, and one taken
-    // back and given again is two rows.
     let id = ledger::insert(
         &mut tx,
         &NewMessage {
             conversation: place.conversation,
             endpoint: place.endpoint,
-            sender: &sender_snapshot,
-            native_id: None,
+            sender: &sender,
+            native_id,
             quote_id: None,
             sent_at: inbound.at,
             received_at: now,
@@ -256,12 +251,61 @@ pub async fn event(
     Ok(Some(Arc::new(Message {
         id,
         conversation: place.conversation,
-        sender: sender_snapshot,
+        sender,
         at: inbound.at,
         content,
         turn: None,
         raw: serde_json::Value::Null,
     })))
+}
+
+/// The account of whoever did something to an earlier row, and their
+/// name and role as of then. A platform that doesn't say who took a
+/// reaction back gives no name: the one they last spoke here with.
+async fn someone(
+    conn: &mut PgConnection,
+    place: &Place,
+    mut person: Person,
+    people: &mut BTreeMap<IdentityId, PrincipalId>,
+) -> sqlx::Result<Sender> {
+    let account =
+        platform::account(conn, place.platform, &person.native_user_id, &person.name).await?;
+    people.insert(account.identity, account.principal);
+    if person.name.is_empty() {
+        let known = platform::roster(conn, place.endpoint, &[account.principal]).await?;
+        if let Some(known) = known.into_iter().next() {
+            person.name = known.name;
+            person.role = known.role;
+        }
+    }
+    Ok(Sender {
+        identity: account.identity,
+        name: person.name,
+        role: person.role,
+    })
+}
+
+/// Inbound nodes with their mentions tied to accounts, which go into
+/// `people`.
+async fn resolved(
+    conn: &mut PgConnection,
+    place: &Place,
+    nodes: Vec<InNode>,
+    people: &mut BTreeMap<IdentityId, PrincipalId>,
+) -> sqlx::Result<Vec<Node>> {
+    let mut resolved = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        resolved.push(match node {
+            InNode::Node(node) => node,
+            InNode::Mention { user, display } => {
+                let account = platform::account(conn, place.platform, &user, &display).await?;
+                people.insert(account.identity, account.principal);
+                mention(account.identity, display)
+            }
+            InNode::MentionMe { display } => mention(place.me.identity, display),
+        });
+    }
+    Ok(resolved)
 }
 
 fn mention(identity: IdentityId, display: String) -> Node {

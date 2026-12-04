@@ -37,6 +37,13 @@ pub enum InEvent {
     /// A reaction to the message whose platform id is `target`, its nodes
     /// the emoji; or, `removed`, its taking back.
     React { target: String, removed: bool },
+    /// What the message whose platform id is `target` says now, its nodes
+    /// the new content. The `Inbound`'s own id, which a platform that
+    /// says it twice gives it again, is the edit's.
+    Edit { target: String },
+    /// The message whose platform id is `target` deleted, by whom the
+    /// platform doesn't say.
+    Unsend { target: String },
 }
 
 /// A group or a private chat, by the adapter's endpoint id, such as

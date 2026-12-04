@@ -18,7 +18,7 @@ use twilight_model::gateway::GatewayReaction;
 use twilight_model::guild::Permissions;
 use twilight_model::id::Id;
 use twilight_model::id::marker::{
-    ChannelMarker, GenericMarker, GuildMarker, RoleMarker, UserMarker,
+    ChannelMarker, GenericMarker, GuildMarker, MessageMarker, RoleMarker, UserMarker,
 };
 
 use crate::Chat as DiscordChat;
@@ -37,6 +37,9 @@ pub enum Skipped {
     NotSaid,
     /// In a thread or a forum's post, or a channel Max doesn't know.
     NotAChannel,
+    /// An update that isn't its author's edit, such as a link's preview
+    /// arriving or a pin.
+    NotEdited,
 }
 
 /// A message said in a chat Max is in, as an `Inbound`.
@@ -249,6 +252,86 @@ pub fn reaction(
         event: Some(InEvent::React {
             target: reaction.message_id.to_string(),
             removed,
+        }),
+    })
+}
+
+/// An edited message as it reads now: an `Inbound` whose event names the
+/// message and whose nodes are what it says. Discord sends a message
+/// again whenever anything of it changes; only its author's edit moves
+/// its edit time, which makes the edit's own id, so an update that
+/// changes nothing else is the edit it was.
+///
+/// # Errors
+///
+/// Why it isn't one to enter.
+pub fn edit(
+    message: &Message,
+    me: Id<UserMarker>,
+    guilds: &Guilds,
+    now: DateTime<Utc>,
+) -> Result<Inbound, Skipped> {
+    let edited = message.edited_timestamp.ok_or(Skipped::NotEdited)?;
+    let mut inbound = inbound(message, me, guilds, now)?;
+    inbound.native_id = format!("{}@{}", message.id, edited.as_micros());
+    inbound.at = DateTime::from_timestamp_micros(edited.as_micros()).unwrap_or(now);
+    inbound.quote = None;
+    inbound.event = Some(InEvent::Edit {
+        target: message.id.to_string(),
+    });
+    Ok(inbound)
+}
+
+/// A deleted message, as an `Inbound` whose event names it. Discord
+/// doesn't say who deleted it.
+///
+/// # Errors
+///
+/// Why it isn't one to enter.
+pub fn deleted(
+    message: Id<MessageMarker>,
+    channel: Id<ChannelMarker>,
+    guild: Option<Id<GuildMarker>>,
+    guilds: &Guilds,
+    now: DateTime<Utc>,
+) -> Result<Inbound, Skipped> {
+    let (chat, kind) = match guild {
+        Some(guild) => {
+            let known = guilds.with(guild, |known| {
+                known
+                    .channels
+                    .get(&channel)
+                    .is_some_and(|channel| channel.is_chat())
+            });
+            if known != Some(true) {
+                return Err(Skipped::NotAChannel);
+            }
+            (
+                DiscordChat::Channel { guild, channel },
+                ConversationKind::Group,
+            )
+        }
+        None => (DiscordChat::Direct(channel), ConversationKind::Direct),
+    };
+    Ok(Inbound {
+        platform: Platform::Discord,
+        chat: Chat {
+            native_id: chat.native_id(),
+            kind,
+        },
+        native_id: String::new(),
+        quote_id: None,
+        sender: Person {
+            native_user_id: String::new(),
+            name: String::new(),
+            role: None,
+        },
+        at: now,
+        quote: None,
+        nodes: Vec::new(),
+        raw: serde_json::json!({ "id": message, "channel_id": channel, "guild_id": guild }),
+        event: Some(InEvent::Unsend {
+            target: message.to_string(),
         }),
     })
 }

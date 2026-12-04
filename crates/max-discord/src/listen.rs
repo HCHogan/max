@@ -26,13 +26,13 @@ use twilight_model::id::marker::UserMarker;
 use crate::backfill::backfill;
 use crate::commands::Commands;
 use crate::guilds::Guilds;
-use crate::inbound::{Skipped, inbound, reaction};
+use crate::inbound::{Skipped, deleted, edit, inbound, reaction};
 use max::inbound::Inbound;
 use max::scope::Scope;
 
 /// What Max is sent: servers, their channels and roles, and messages in
-/// them and in private chats, with what they say and the reactions to
-/// them.
+/// them and in private chats, with what they say, their edits and
+/// deletions, and the reactions to them.
 pub const INTENTS: Intents = Intents::GUILDS
     .union(Intents::GUILD_MESSAGES)
     .union(Intents::GUILD_MESSAGE_REACTIONS)
@@ -128,17 +128,35 @@ pub async fn listen(
 }
 
 fn handle(event: &Event, me: Id<UserMarker>, guilds: &Guilds, table: &UnboundedSender<Inbound>) {
-    let (reacted, removed) = match event {
-        Event::ReactionAdd(added) => (&added.0, false),
-        Event::ReactionRemove(taken) => (&taken.0, true),
+    let now = Utc::now();
+    let events = match event {
         Event::MessageCreate(created) => return message(created, me, guilds, table),
+        Event::ReactionAdd(added) => vec![reaction(&added.0, false, me, guilds, now)],
+        Event::ReactionRemove(taken) => vec![reaction(&taken.0, true, me, guilds, now)],
+        Event::MessageUpdate(updated) => vec![edit(&updated.0, me, guilds, now)],
+        Event::MessageDelete(gone) => {
+            vec![deleted(
+                gone.id,
+                gone.channel_id,
+                gone.guild_id,
+                guilds,
+                now,
+            )]
+        }
+        Event::MessageDeleteBulk(gone) => gone
+            .ids
+            .iter()
+            .map(|&id| deleted(id, gone.channel_id, gone.guild_id, guilds, now))
+            .collect(),
         _ => return guilds.apply(event),
     };
-    match reaction(reacted, removed, me, guilds, Utc::now()) {
-        Ok(inbound) => {
-            let _ = table.send(inbound);
+    for event in events {
+        match event {
+            Ok(inbound) => {
+                let _ = table.send(inbound);
+            }
+            Err(skipped) => debug!(?skipped, "an event on a message isn't entered"),
         }
-        Err(skipped) => debug!(?skipped, "a reaction isn't entered"),
     }
 }
 
@@ -157,6 +175,6 @@ fn message(
             "a message in a thread or a channel Max doesn't know isn't entered"
         ),
         Err(Skipped::NotSaid) => debug!(kind = ?created.kind, "a Discord notice isn't entered"),
-        Err(Skipped::Mine) => {}
+        Err(Skipped::Mine | Skipped::NotEdited) => {}
     }
 }

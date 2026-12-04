@@ -497,7 +497,7 @@ impl Conversation {
         let committed = ingest::event(&mut conn, &self.place, inbound, event, now, offset).await?;
         drop(conn);
         let Some(message) = committed else {
-            debug!("dropped a reaction to a message this timeline doesn't have");
+            debug!("dropped an event on a message this timeline doesn't have, or one it has");
             return Ok(());
         };
         self.committed(&message);

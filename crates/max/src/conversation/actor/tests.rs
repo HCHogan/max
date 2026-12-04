@@ -636,6 +636,56 @@ async fn reactions_are_rows_that_start_nothing(pool: PgPool) {
     h.stop().await;
 }
 
+/// An edit and a deletion are rows of their own, which start nothing, and
+/// each is entered once however often the platform says it; a deletion,
+/// which the platform names nobody for, is shown as its author's.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn edits_and_deletions_are_rows_that_start_nothing(pool: PgPool) {
+    let mut h = Harness::unprompted(pool, 300).await;
+    h.send(from_xiaoming(0, vec![text("周五去爬山？")]));
+    let edit = || {
+        let mut inbound = from_xiaoming(9, vec![text("周六去爬山？")]);
+        inbound.native_id = "MSG0@1".into();
+        inbound.event = Some(InEvent::Edit {
+            target: "MSG0".into(),
+        });
+        inbound
+    };
+    let delete = || {
+        let mut inbound = from_xiaohong(9, Vec::new());
+        inbound.native_id = String::new();
+        inbound.sender.name = String::new();
+        inbound.event = Some(InEvent::Unsend {
+            target: "MSG0".into(),
+        });
+        inbound
+    };
+    h.send(edit());
+    h.send(edit());
+    h.send(delete());
+    h.send(delete());
+    h.script.push(Answer::says("好"));
+    h.send(at_max(1, " 去吗"));
+    assert_eq!(h.said().await.1, "好");
+    let shown: String = h.script.requests.lock().unwrap()[0]
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        shown.contains(" 小明 #2]: [edit#1] 周六去爬山？"),
+        "{shown}"
+    );
+    assert!(shown.contains(" 小明 #3]: [unsend#1]"), "{shown}");
+    let events = "select count(*) from messages where event in ('edit', 'unsend')";
+    assert_eq!(h.count(events).await, 2);
+    assert_eq!(h.turns().await.len(), 1);
+    h.stop().await;
+}
+
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
     // 小明 owns Max here, and no classifier call races the core's.

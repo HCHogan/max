@@ -32,7 +32,8 @@ Members.
 - **Resume across restarts**: at shutdown the session's id, last sequence
   number and resume URL are stored in the database, and at startup Max
   resumes it, so what was said during a restart is delivered again; a
-  message delivered twice is dropped by the actor, by its id.
+  message or an edit delivered twice is dropped by the actor, by its id,
+  and a deletion of a row already taken back.
 - **Reading back**: a session Discord no longer resumes is replaced by a
   new one, which replays nothing; nor is there one to resume after a
   crash. So when a new session starts (`Ready`), before the events that
@@ -42,6 +43,8 @@ Members.
   read so names neither its server nor its author's nickname and roles,
   which are added, a member asked once a chat. At most 1,000 messages a
   chat are read; what is past them is left, with a warning in the log.
+  Edits and deletions made without a session aren't read back: REST
+  gives no history of them.
 - A close code Discord gives for good (a token it no longer takes, an
   intent not allowed) ends listening with an error, and max stops.
 
@@ -111,7 +114,22 @@ roles after.
   and so does one in a private chat. Max's own come back and are
   dropped. Clearing every reaction, or every one of an emoji, isn't
   entered.
-- `raw` is the message as twilight reads it, or the reaction.
+- **Edits** (see [Edits and deletions](ledger.md#edits-and-deletions)):
+  Discord sends a message again (`MESSAGE_UPDATE`, the whole message)
+  whenever anything of it changes, a link's preview arriving or a pin as
+  much as its author's edit. Only an edit moves its `edited_timestamp`,
+  so an update without one isn't entered, and an edit's `Inbound` has the
+  id `<message id>@<edit time in µs>`: an update that changes nothing
+  but the preview of an edited link has the edit's id, and is dropped as
+  a message said twice is. Its nodes are the message as it reads now.
+  Max's own edits aren't entered; Max doesn't edit.
+- **Deletions** (`MESSAGE_DELETE`, and `MESSAGE_DELETE_BULK` for each of
+  its messages) are an `Inbound` whose event names the message. Discord
+  doesn't say who deleted it, so the row is shown as its author's.
+  A deletion of Max's own isn't entered: Max's are the unsend rows it
+  sent.
+- `raw` is the message as twilight reads it, the reaction, or the ids of
+  a deleted message.
 
 ## Outbound
 
@@ -249,5 +267,3 @@ and how others' reactions read; and its rules for recalling and muting.
   that message, as a fork: its own memory, VM and core, with what came
   before in its context. It needs a conversation to begin from another's
   history, which nothing does yet.
-- **Edits and deletions** come as their own events, which an `Inbound`
-  could carry as it does a reaction, as event rows.

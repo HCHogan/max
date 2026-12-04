@@ -58,6 +58,18 @@ segment, and a segment of reactions alone says nothing else. A reaction
 to a row that is no message of this timeline is dropped. Where the
 platform has no reactions the row's delivery fails.
 
+### Edits and deletions
+
+Someone's edit of a message, where the platform says (Discord), is an
+event row whose target is the message and whose nodes are what it says
+now; it reads `[edit#45] 周六去爬山？` under its author's name. Its id is
+the platform's for the edit, by which one said twice is dropped. Someone
+deleting a message is an unsend row on it, `[unsend#45]`; a platform that
+doesn't say who deleted it leaves it to the message's author, and a row
+already taken back, Max's own among them, takes no second. The message's
+own row is left as it was. Either starts nothing, as a reaction doesn't,
+and one on a message the timeline doesn't have is dropped.
+
 What wakes Max from outside the chat is a row too, though nobody said it
 there: the words of a `maxx wake`, a background command's or an agent's
 end among them, and what the VM service tells Max of its VM. The row is

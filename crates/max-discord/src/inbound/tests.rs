@@ -288,3 +288,32 @@ fn max_s_own_a_thread_s_and_notices_are_not_entered() {
     let pinned = message(5_011, "", json!({ "type": 6 }));
     assert_eq!(inbound(&pinned, me, &guilds, now()), Err(Skipped::NotSaid));
 }
+
+/// Discord sends a message again when its link's preview arrives, which
+/// isn't an edit; an edit is the message as it reads now, by an id of its
+/// own from its edit time, so the preview of an edited link is the edit
+/// already entered.
+#[test]
+fn an_edit_is_told_from_a_preview_by_its_edit_time() {
+    let guilds = guilds();
+    let me = Id::new(MAX);
+    let preview = message(5_012, "看 https://example.com", json!({}));
+    assert_eq!(edit(&preview, me, &guilds, now()), Err(Skipped::NotEdited));
+    let edited_at = "2026-12-01T12:05:00.000000+00:00";
+    let edited = message(
+        5_012,
+        "看这个 https://example.com",
+        json!({ "edited_timestamp": edited_at }),
+    );
+    let inbound = edit(&edited, me, &guilds, now()).unwrap();
+    let at = Utc.with_ymd_and_hms(2026, 12, 1, 12, 5, 0).unwrap();
+    assert_eq!(inbound.native_id, format!("5012@{}", at.timestamp_micros()));
+    assert_eq!(inbound.at, at);
+    assert_eq!(
+        inbound.event,
+        Some(InEvent::Edit {
+            target: "5012".into()
+        })
+    );
+    assert_eq!(inbound.nodes, [text("看这个 https://example.com")]);
+}
