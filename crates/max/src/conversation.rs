@@ -80,6 +80,9 @@ pub enum Event {
         tool: String,
         /// Its arguments.
         args: serde_json::Value,
+        /// Which unit of the VM's calls, as the guest says: what a row it
+        /// says is shown with. None for a turn's own call.
+        unit: Option<String>,
         /// Where the result goes.
         reply: oneshot::Sender<Result<serde_json::Value, service::Failure>>,
     },
@@ -115,6 +118,9 @@ pub enum Signal {
         tool: String,
         /// Its arguments.
         args: serde_json::Value,
+        /// Which unit of the VM's calls, as the guest says: what a row it
+        /// says is shown with. None for a turn's own call.
+        unit: Option<String>,
         /// Where the result goes.
         reply: oneshot::Sender<Result<serde_json::Value, service::Failure>>,
     },
@@ -239,8 +245,9 @@ impl Request {
 
 /// What Max says or does that isn't the model's text, which a tool
 /// called from the VM asked for: committed by the actor and sent like a
-/// segment. Its row is no turn's, and marked with the tool that said it:
-/// the host doesn't know what in the VM called. See "Sending via `Post`".
+/// segment. Its row is no turn's, and marked with the tool that said it
+/// and the unit that called, as the guest names it. See "Sending via
+/// `Post`".
 #[derive(Debug)]
 pub struct Post {
     /// What to say or do.
@@ -254,11 +261,20 @@ pub struct Post {
 pub enum Act {
     /// Say it, and tell the receipt once it is sent; quiet, without
     /// notifying the chat, where the platform can.
-    Say { draft: Draft, via: Via, quiet: bool },
+    Say {
+        draft: Draft,
+        via: Via,
+        quiet: bool,
+        unit: Option<String>,
+    },
     /// Say, but the receipt hears once the row is committed: it goes out
     /// after what was said before it, and the records show if it didn't.
     /// For a file, whose upload can take minutes.
-    Queue(Draft, Via),
+    Queue {
+        draft: Draft,
+        via: Via,
+        unit: Option<String>,
+    },
     /// Take back an earlier message of the timeline.
     Unsend(MessageId),
 }
@@ -301,13 +317,17 @@ impl Sending {
 #[derive(Clone, Debug)]
 pub struct Poster {
     mailbox: UnboundedSender<Event>,
+    /// The unit of the VM's whose call this is, which what it says is
+    /// shown with; None for a turn's own.
+    unit: Option<String>,
 }
 
 impl Poster {
-    /// A poster into the conversation whose mailbox this is.
+    /// A poster into the conversation whose mailbox this is, for a call
+    /// of `unit`'s.
     #[must_use]
-    pub fn new(mailbox: UnboundedSender<Event>) -> Self {
-        Self { mailbox }
+    pub fn new(mailbox: UnboundedSender<Event>, unit: Option<String>) -> Self {
+        Self { mailbox, unit }
     }
 
     /// Wakes Max with a program's `text`: what the program is told, or
@@ -338,7 +358,12 @@ impl Poster {
     ///
     /// [`Refused::Gone`] if the conversation's actor has stopped.
     pub fn say(&self, draft: Draft, via: Via, quiet: bool) -> Result<Sending, Refused> {
-        self.act(Act::Say { draft, via, quiet })
+        self.act(Act::Say {
+            draft,
+            via,
+            quiet,
+            unit: self.unit.clone(),
+        })
     }
 
     /// Hands `draft`, from the tool `via`, to the conversation, and waits
@@ -349,7 +374,13 @@ impl Poster {
     /// [`Refused`]: the conversation is gone or stopped, or nothing in the
     /// draft could be said.
     pub async fn queue(&self, draft: Draft, via: Via) -> Result<MessageId, Refused> {
-        self.act(Act::Queue(draft, via))?.sent().await
+        self.act(Act::Queue {
+            draft,
+            via,
+            unit: self.unit.clone(),
+        })?
+        .sent()
+        .await
     }
 
     /// Takes back `target`, and waits until the platform has.

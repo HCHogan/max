@@ -87,7 +87,8 @@ Choices made with it:
   waited for, and Max is told when it ends. Nothing moves from one to the
   other.
 - **One caller.** What a turn's tools say and send is marked in the
-  record as a program's is, and nothing tells the two apart afterwards.
+  record as a program's is; only the unit a call names, which a turn's
+  own call doesn't, shows which program it was.
 - **An agent is a program.** It calls Max's tools with `maxx`, every one
   of them, and only its prompt keeps it from speaking in the chat.
 

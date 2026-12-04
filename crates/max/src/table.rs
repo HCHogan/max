@@ -204,8 +204,17 @@ impl Table {
                 conversation,
                 tool,
                 args,
+                unit,
                 reply,
-            } => (conversation, Event::Call { tool, args, reply }),
+            } => (
+                conversation,
+                Event::Call {
+                    tool,
+                    args,
+                    unit,
+                    reply,
+                },
+            ),
             Signal::Vm { conversation, text } => (conversation, Event::Vm(text)),
             Signal::Subscribe {
                 conversation,

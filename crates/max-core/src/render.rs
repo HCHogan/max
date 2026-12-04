@@ -102,6 +102,10 @@ pub enum Mark {
     Failed,
 }
 
+/// The key in a program's row's `raw` that names the unit of the VM's
+/// whose call said it, as the guest named it; none for a turn's own call.
+pub const UNIT: &str = "unit";
+
 /// Which of Max's tools said a row from the group's VM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Via {
@@ -230,7 +234,13 @@ impl<P: People> Render<'_, P> {
             Mark::Host => " sent by the system",
             _ => "",
         };
-        format!("[{time} {name} #{}{note}]: ", message.id)
+        let unit = match mark {
+            Mark::Program(_) => message.raw.get(UNIT).and_then(|unit| unit.as_str()),
+            _ => None,
+        };
+        let unit = unit.map(|unit| format!(" ({})", unit.replace(['\n', '\r'], " ")));
+        let unit = unit.as_deref().unwrap_or_default();
+        format!("[{time} {name} #{}{note}{unit}]: ", message.id)
     }
 
     /// A row's content on one line, for search: line breaks become ` ⏎ `,

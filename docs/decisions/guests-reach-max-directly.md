@@ -31,7 +31,9 @@ and keeps no count of the models'. The design is in
   call.
 - **One caller.** A call is the VM's, run by the conversation's actor.
   Nothing tells a turn's program from any other caller, and none has a
-  session or a token.
+  session or a token. A call names the unit that made it, `x-max-unit`,
+  only for what it says in the chat to be shown with: nothing is allowed
+  or refused by it.
 - **One socket, linked from every VM.** `notify.vsock_7777` in a VM's
   directory, where cloud-hypervisor connects when the guest connects to
   the host's port, is a link to `max.sock`, which max makes when it boots

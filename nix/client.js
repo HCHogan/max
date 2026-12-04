@@ -3,9 +3,13 @@
 // /tools/<name> with its arguments as a JSON object, and its outcome is
 // what comes back: {ok: true, value} or {ok: false, error: {code,
 // message}}; GET /tools lists them, with their schemas. A call is the
-// VM's: nothing says which program made it. See "The guest's calls" in
+// VM's, and names the unit that made it only for what it says in the
+// chat to be shown with (x-max-unit). See "The guest's calls" in
 // docs/design/tools.md.
 "use strict";
+
+const { execFileSync } = require("node:child_process");
+const { readFileSync } = require("node:fs");
 
 // Where max is, for everything in the guest (guest.nix's max-host).
 const MAX = "http://127.0.0.1:7777";
@@ -31,6 +35,36 @@ function sleep(ms, signal) {
   });
 }
 
+// The unit of the guest's this process is in, as what it says in the
+// chat is shown with: its description, which a background command's title
+// sets, else its name. None for a turn's own call (max-call-…), which is
+// Max's, nor for a command run over SSH (sshd…), nor outside a service.
+// Read at the first call.
+let caller;
+function unit() {
+  if (caller !== undefined) return caller;
+  caller = null;
+  let name;
+  try {
+    name = readFileSync("/proc/self/cgroup", "utf8").match(/^0::.*\/([^/\n]+)\.service$/m)?.[1];
+  } catch {
+    return caller;
+  }
+  if (!name || name.startsWith("max-call-") || name.startsWith("sshd")) return caller;
+  caller = name;
+  try {
+    const shown = execFileSync("systemctl", ["show", "--property=Description", "--value", `${name}.service`], {
+      encoding: "utf8",
+      timeout: 2_000,
+      env: { ...process.env, PATH: `/run/current-system/sw/bin:${process.env.PATH ?? ""}` },
+    }).trim();
+    if (shown && shown !== `${name}.service`) caller = shown;
+  } catch {
+    // systemd didn't say: the unit's name is shown.
+  }
+  return caller;
+}
+
 class ToolError extends Error {
   constructor(tool, error) {
     super(`${tool}: ${error.message} (${error.code})`);
@@ -46,11 +80,11 @@ function connect({ url = MAX } = {}) {
   // once: while max restarts the request waits on the host, at max's
   // socket, and the max that comes answers it. The VM, and what runs in
   // it, outlives max.
-  async function ask(method, path, body) {
+  async function ask(method, path, body, headers = {}) {
     try {
       const response = await fetch(new URL(path, url), {
         method,
-        ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+        ...(body === undefined ? { headers } : { headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) }),
       });
       const text = await response.text();
       try {
@@ -67,7 +101,9 @@ function connect({ url = MAX } = {}) {
 
   // One call of a tool: its outcome is max's answer.
   async function request(tool, args) {
-    const answer = await ask("POST", `/tools/${encodeURIComponent(tool)}`, args);
+    const by = unit();
+    const headers = by === null ? {} : { "x-max-unit": encodeURIComponent(by) };
+    const answer = await ask("POST", `/tools/${encodeURIComponent(tool)}`, args, headers);
     if (!answer.ok) return answer;
     const outcome = answer.value;
     if (outcome?.ok === true) return { ok: true, value: outcome.value };

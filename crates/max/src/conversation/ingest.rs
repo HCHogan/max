@@ -247,15 +247,20 @@ pub const VM: &str = "vm";
 pub const FAILED: &str = "failed";
 
 /// Who says a row of Max's account.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum By {
     /// Max: a segment of a turn's output, or a tool's.
     Max,
     /// A tool called from the group's VM: a program Max keeps there, or
     /// a turn's own. Which tool, for a row that recorded it; quiet when
     /// the chat isn't to be notified of it, where the platform can do
-    /// that.
-    Program { via: Option<Via>, quiet: bool },
+    /// that; the unit that called, as the guest names it, which the
+    /// chat is shown, none for a turn's own call.
+    Program {
+        via: Option<Via>,
+        quiet: bool,
+        unit: Option<String>,
+    },
     /// maxx itself: a command's answer, or a notice that a trigger went
     /// unanswered. Max didn't write it, and mustn't take it for its own.
     Host,
@@ -275,7 +280,7 @@ impl By {
     /// Whether what it says goes to the chat. What woke Max doesn't, nor
     /// a failure only Max is told of.
     #[must_use]
-    pub fn sends(self) -> bool {
+    pub fn sends(&self) -> bool {
         !matches!(self, Self::Wake | Self::Vm | Self::Failed)
     }
 }
@@ -291,6 +296,11 @@ pub fn by(message: &Message) -> By {
                 .and_then(|tool| tool.as_str())
                 .and_then(Via::named),
             quiet: message.raw.get(ledger::QUIET) == Some(&serde_json::Value::Bool(true)),
+            unit: message
+                .raw
+                .get(ledger::UNIT)
+                .and_then(|unit| unit.as_str())
+                .map(str::to_owned),
         },
         Some(HOST) => By::Host,
         Some(WAKE) => By::Wake,
@@ -409,13 +419,16 @@ pub async fn said(
     .content(&content);
     let raw = match by {
         By::Max => serde_json::Value::Null,
-        By::Program { via, quiet } => {
+        By::Program { via, quiet, unit } => {
             let mut raw = serde_json::json!({ ledger::SAID_BY: PROGRAM });
             if let Some(via) = via {
                 raw[ledger::TOOL] = via.name().into();
             }
             if quiet {
                 raw[ledger::QUIET] = true.into();
+            }
+            if let Some(unit) = unit {
+                raw[ledger::UNIT] = unit.into();
             }
             raw
         }

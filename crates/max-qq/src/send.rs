@@ -35,6 +35,7 @@ use tokio::time::{Instant, sleep_until};
 use tracing::{info, warn};
 
 use super::chat;
+use max::conversation::ingest::{self, By};
 use max::conversation::{Outgoing, Place, Refused};
 use max::media::prepare;
 use max::media::store::Store;
@@ -204,11 +205,19 @@ impl Shared {
         // No connection is held while waiting for QQ.
         let mut conn = self.pool.acquire().await?;
         let Lowered {
-            text,
+            mut text,
             quote,
             attached,
         } = lower(&mut conn, place.kind, &message.content).await?;
         drop(conn);
+        // Which unit of the VM's said it: QQ has no small type, so a line
+        // of its own.
+        if let By::Program {
+            unit: Some(unit), ..
+        } = ingest::by(message)
+        {
+            text = format!("（来自 {unit}）\n{}", text.trim());
+        }
         Ok(match attached {
             Some(attached) => {
                 // Under a picture alone: a voice message and a file have

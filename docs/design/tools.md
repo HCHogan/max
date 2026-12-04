@@ -220,7 +220,14 @@ channel is plain HTTP, and every caller in a VM one caller, is in
   turn; 64 at once for a VM (`CALLS_AT_ONCE`), the rest queued. When the
   caller closes its connection, the handler stops waiting and the actor drops
   the call. The host doesn't know what in the VM called: a turn's program, a
-  background command, an agent or a unit of Max's. `service::Context` is the
+  background command, an agent or a unit of Max's. The guest's client says,
+  for what a call says in the chat to be shown with (see "Marked in the
+  record" in [jobs.md](jobs.md#programs-call-tools)): `x-max-unit`, the
+  percent-encoded description of the systemd unit it is in, from
+  `/proc/self/cgroup` and `systemctl show` (a background command's title
+  sets it), else the unit's name. A turn's own call (`max-call-…`) and a
+  command over SSH (`sshd…`) send none. The host keeps it on one line and
+  at most 60 characters; nothing is allowed or refused by it. `service::Context` is the
   conversation, its services, its `/work` and a `Poster` (none for
   `vm-check`, which runs the calls itself).
 - **One log line per call**, `a program's call ends`: the conversation,

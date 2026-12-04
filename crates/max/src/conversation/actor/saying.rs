@@ -27,17 +27,24 @@ impl Conversation {
             return Ok(());
         }
         match act {
-            Act::Say { draft, via, quiet } => {
+            Act::Say {
+                draft,
+                via,
+                quiet,
+                unit,
+            } => {
                 let by = By::Program {
                     via: Some(via),
                     quiet,
+                    unit,
                 };
                 self.say(draft, None, None, by, receipt).await?;
             }
-            Act::Queue(draft, via) => {
+            Act::Queue { draft, via, unit } => {
                 let by = By::Program {
                     via: Some(via),
                     quiet: false,
+                    unit,
                 };
                 let said = self.say(draft, None, None, by, None).await?;
                 if let Some(receipt) = receipt {
@@ -64,6 +71,8 @@ impl Conversation {
         by: By,
         receipt: Option<Receipt>,
     ) -> Result<Option<(MessageId, DateTime<Utc>)>> {
+        // What a running core is fed, as it is others' rows.
+        let fed = matches!(by, By::Program { .. } | By::Host).then(|| project::by_mark(&by));
         let mut conn = self.shared.services.pool.acquire().await?;
         let said = ingest::said(
             &mut conn,
@@ -80,8 +89,8 @@ impl Conversation {
         let Some(message) = self.hand_over(said, receipt, Refused::NothingToSay) else {
             return Ok(None);
         };
-        if matches!(by, By::Program { .. } | By::Host) {
-            self.feed(&[(&message, project::by_mark(by))]).await?;
+        if let Some(mark) = fed {
+            self.feed(&[(&message, mark)]).await?;
         }
         Ok(Some((message.id, message.at)))
     }

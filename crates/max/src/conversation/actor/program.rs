@@ -23,6 +23,7 @@ impl Conversation {
         &mut self,
         tool: String,
         args: Value,
+        unit: Option<String>,
         mut reply: oneshot::Sender<Result<Value, service::Failure>>,
     ) {
         // What it would say or do in the chat is refused as it comes.
@@ -41,7 +42,7 @@ impl Conversation {
             page_tokens: self.single(),
             work,
             call_time: self.call_time(),
-            poster: Some(Poster::new(self.mailbox.clone())),
+            poster: Some(Poster::new(self.mailbox.clone(), unit)),
         };
         let conversation = self.place.conversation;
         self.side.spawn(move |_| async move {

@@ -150,6 +150,9 @@ roles after.
 - **Deletion**: `DELETE /channels/{channel}/messages/{id}`, at any age.
   Someone else's message needs the Manage Messages permission in the
   channel; a private chat's, only Max's own.
+- **Which unit**: a program's row that names the unit that said it (see
+  "Which unit said it" in [jobs.md](jobs.md#programs-call-tools)) begins
+  with the line `-# 来自 <unit>`, which Discord shows in small grey type.
 - **Quiet**: a program's row said with `quiet` (see
   [Resident programs](jobs.md#resident-programs)) goes with the flag
   `SUPPRESS_NOTIFICATIONS` (`1 << 12`): it shows, and notifies nobody.

@@ -258,6 +258,7 @@ pub(crate) mod testing {
                     tool,
                     args,
                     reply,
+                    ..
                 } = signal
                 else {
                     panic!("{signal:?}");

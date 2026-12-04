@@ -341,7 +341,15 @@ impl Shared {
             },
             None => None,
         };
-        let text = markdown::discord(lowered.text.trim());
+        let by = ingest::by(message);
+        let mut text = markdown::discord(lowered.text.trim());
+        // Which unit of the VM's said it: a line in small grey type.
+        if let By::Program {
+            unit: Some(unit), ..
+        } = &by
+        {
+            text = format!("-# 来自 {unit}\n{text}").trim_end().to_owned();
+        }
         let texts = if text.is_empty() {
             Vec::new()
         } else {
@@ -379,7 +387,7 @@ impl Shared {
         if messages.is_empty() {
             return Ok(Err(Unsent::Refused("nothing to send".to_owned())));
         }
-        let quiet = matches!(ingest::by(message), By::Program { quiet: true, .. });
+        let quiet = matches!(by, By::Program { quiet: true, .. });
         let mut sent = Vec::new();
         for (n, piece) in messages.into_iter().enumerate() {
             let first = n == 0;

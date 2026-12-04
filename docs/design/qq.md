@@ -194,6 +194,10 @@ like group ids it stays out of the repository.
   Markdown show only from QQ's own domains. The length limit hasn't been
   tested. The adapter's notes tell the model to write tables and LaTeX,
   and that faces can't be sent.
+- **Which unit**: a program's row that names the unit that said it (see
+  "Which unit said it" in [jobs.md](jobs.md#programs-call-tools)) begins
+  with the line `（来自 <unit>）`, as QQ has no small type; a voice
+  message or file, which has no text, goes without it.
 - **Rejected or unknown**: a message counts as rejected, and is sent again
   as plain text, only when QQ answers with an error or no connection was
   made. If the request went out and then timed out, or the answer can't be

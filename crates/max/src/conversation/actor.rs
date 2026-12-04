@@ -381,8 +381,13 @@ impl Conversation {
             }
             Event::Request(request) => self.request(request).await,
             Event::Vm(text) => self.vm_notice(&text).await,
-            Event::Call { tool, args, reply } => {
-                self.program_call(tool, args, reply);
+            Event::Call {
+                tool,
+                args,
+                unit,
+                reply,
+            } => {
+                self.program_call(tool, args, unit, reply);
                 Ok(())
             }
             Event::Subscribe(reply) => {

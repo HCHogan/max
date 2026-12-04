@@ -453,7 +453,13 @@ caps, is in
   program said. The ledger's older rows name no tool and render `sent from
   the VM`. That includes what a turn's own tools send (`send_image`,
   `send_file`, `send_voice`, a command's `say`), since the host can't tell
-  who called; the prompt says so. A script can be tried once through
+  who called; the prompt says so.
+- **Which unit said it**: a call names the unit that made it (see "One
+  caller" in [tools.md](tools.md#the-guests-calls)), and the row's `raw`
+  keeps it as `unit`: `sent by maxx say (夜间构建)` in the record, and in
+  the chat a line before what it says, which Discord shows in small grey
+  type (`-# 来自 夜间构建`) and QQ as a line of its own (`（来自 夜间构建）`).
+  A turn's own call names none, and is shown as Max's. A script can be tried once through
   `shell`, and what it sends is marked the same.
 - **A running core is fed them**: what the chat has, the core should
   have, so the actor feeds such a row to the running core as it does

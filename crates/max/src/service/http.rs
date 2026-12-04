@@ -19,7 +19,7 @@ use axum::body::Bytes;
 use axum::extract::connect_info::Connected;
 use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
 use axum::http::request::Parts;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::serve::{IncomingStream, Listener};
@@ -210,6 +210,7 @@ async fn call(
     State(handler): State<Handler>,
     Calling(conversation): Calling,
     Path(name): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let args = if body.is_empty() {
@@ -224,8 +225,45 @@ async fn call(
         );
         return answer(StatusCode::BAD_REQUEST, &outcome(Err(wrong)));
     };
-    let done = handler.call(conversation, &name, Value::Object(args)).await;
+    let unit = headers.get(UNIT).and_then(|unit| named(unit.as_bytes()));
+    let done = handler
+        .call(conversation, &name, Value::Object(args), unit)
+        .await;
     answer(StatusCode::OK, &outcome(done))
+}
+
+/// The header in which the guest names the unit of its whose call it is,
+/// percent-encoded (nix/client.js): what a row the call says is shown
+/// with. Only a name to show; nothing is allowed or refused by it.
+const UNIT: &str = "x-max-unit";
+/// The most characters of a unit's name that are kept.
+const UNIT_CHARS: usize = 60;
+
+/// A unit's name as the header has it, decoded, on one line and at most
+/// [`UNIT_CHARS`] long; None if there is nothing to show.
+fn named(encoded: &[u8]) -> Option<String> {
+    let mut bytes = Vec::with_capacity(encoded.len());
+    let mut rest = encoded;
+    while let Some((&byte, after)) = rest.split_first() {
+        let hex = after.get(..2).and_then(|hex| std::str::from_utf8(hex).ok());
+        match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+            Some(decoded) if byte == b'%' => {
+                bytes.push(decoded);
+                rest = &after[2..];
+            }
+            _ => {
+                bytes.push(byte);
+                rest = after;
+            }
+        }
+    }
+    let name = String::from_utf8(bytes).ok()?;
+    let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut kept: String = name.chars().take(UNIT_CHARS).collect();
+    if kept.len() < name.len() {
+        kept.push('…');
+    }
+    (!kept.is_empty()).then_some(kept)
 }
 
 /// A call's outcome, as its caller reads it.
@@ -248,6 +286,7 @@ impl Handler {
         conversation: ConversationId,
         tool: &str,
         args: Value,
+        unit: Option<String>,
     ) -> Result<Value, Failure> {
         let slots = {
             let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
@@ -261,6 +300,7 @@ impl Handler {
                 conversation,
                 tool: tool.to_owned(),
                 args,
+                unit,
                 reply,
             };
             self.calls.send(call).map_err(|_| Failure::closed())?;
@@ -329,6 +369,7 @@ mod tests {
 
     /// A call is the VM's whose process made its connection, whatever the
     /// request says of itself; one that no VM's process made is nobody's.
+    /// The unit the guest names comes with it, decoded.
     #[tokio::test]
     async fn a_call_is_the_vms_that_made_its_connection() {
         let dir = sockets("whose");
@@ -350,7 +391,7 @@ mod tests {
         }
         let asked = async |socket: &PathBuf| {
             let request = "POST /tools/say HTTP/1.1\r\nHost: max\r\nmax-conversation: 7\r\n\
-                 Content-Length: 2\r\nConnection: close\r\n\r\n{}";
+                 x-max-unit: nightly%20%E6%9E%84%E5%BB%BA\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
             let mut stream = UnixStream::connect(socket).await.unwrap();
             stream.write_all(request.as_bytes()).await.unwrap();
             let mut reply = String::new();
@@ -361,12 +402,14 @@ mod tests {
         let actor = async {
             let Some(Signal::Call {
                 conversation,
+                unit,
                 reply,
                 ..
             }) = called.recv().await
             else {
                 panic!("no call came");
             };
+            assert_eq!(unit.as_deref(), Some("nightly 构建"));
             let _ = reply.send(Ok(json!({ "of": conversation.get() })));
         };
         let (reply, ()) = tokio::join!(asked(&mine), actor);

@@ -71,6 +71,10 @@ impl Conversation {
                 text: text.trim().to_owned(),
             }],
         };
+        let mark = match by {
+            By::Vm => Mark::Vm,
+            _ => Mark::Wake,
+        };
         let mut conn = self.shared.services.pool.acquire().await?;
         let (now, offset) = (Utc::now(), self.shared.services.offset);
         let said = ingest::said(&mut conn, &self.place, draft, None, None, by, now, offset);
@@ -81,10 +85,6 @@ impl Conversation {
         };
         let message = Arc::new(message);
         self.committed(&message);
-        let mark = match by {
-            By::Vm => Mark::Vm,
-            _ => Mark::Wake,
-        };
         self.feed(&[(&message, mark)]).await?;
         let wake = Wake {
             ids: vec![message.id],

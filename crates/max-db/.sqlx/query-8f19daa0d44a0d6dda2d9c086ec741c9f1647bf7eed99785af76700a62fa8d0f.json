@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,\n               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,\n               m.nodes as \"nodes: Json<Vec<Node>>\", m.raw ->> 'said_by' as said_by,\n               m.raw ->> 'tool' as tool, m.turn_id,\n               d.status as \"delivery?\"\n        from messages m\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.conversation_id = $1 and m.id > $2 and m.id <= $3\n        order by m.id\n        ",
+  "query": "\n        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,\n               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,\n               m.nodes as \"nodes: Json<Vec<Node>>\", m.raw ->> 'said_by' as said_by,\n               m.raw ->> 'tool' as tool,\n               m.raw ->> 'unit' as unit, m.turn_id,\n               d.status as \"delivery?\"\n        from messages m\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.conversation_id = $1 and m.id > $2 and m.id <= $3\n        order by m.id\n        ",
   "describe": {
     "columns": [
       {
@@ -149,6 +149,12 @@
       },
       {
         "ordinal": 14,
+        "name": "unit",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
         "name": "turn_id",
         "type_info": "Int8",
         "origin": {
@@ -159,7 +165,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "delivery?",
         "type_info": "Text",
         "origin": {
@@ -192,9 +198,10 @@
       false,
       null,
       null,
+      null,
       true,
       true
     ]
   },
-  "hash": "ee5a93358288373b4f97bc5c5cb364897f9eb942785d836c7e0bd1686ea8a99f"
+  "hash": "8f19daa0d44a0d6dda2d9c086ec741c9f1647bf7eed99785af76700a62fa8d0f"
 }

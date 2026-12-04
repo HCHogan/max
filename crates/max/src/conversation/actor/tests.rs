@@ -94,7 +94,7 @@ impl Harness {
 
     /// Asks as a tool called from the group's VM does.
     fn poster(&self) -> Poster {
-        Poster::new(self.mailbox.clone())
+        Poster::new(self.mailbox.clone(), None)
     }
 
     /// The next message Max sends, and its text.
@@ -537,6 +537,7 @@ async fn a_program_says_things_marked_as_its_own(pool: PgPool) {
     let call = Event::Call {
         tool: "say".into(),
         args: serde_json::json!({ "text": "早[split]CI 全绿" }),
+        unit: Some("nightly 构建".into()),
         reply,
     };
     h.mailbox.send(call).unwrap();
@@ -560,10 +561,11 @@ async fn a_program_says_things_marked_as_its_own(pool: PgPool) {
     }
     let result = tokio::time::timeout(PATIENCE, result).await.unwrap();
     assert_eq!(result.unwrap(), Ok(serde_json::json!({ "messages": ids })));
-    let marked = "select count(*) from messages where raw->>'said_by' = 'program'";
+    let marked = "select count(*) from messages
+        where raw->>'said_by' = 'program' and raw->>'unit' = 'nightly 构建'";
     assert_eq!(h.count(marked).await, 2);
 
-    // Max sees them as said with maxx say.
+    // Max sees them as said with maxx say, by the unit that called.
     h.script.push(Answer::says("嗯"));
     h.send(from_xiaoming(0, vec![me(), text(" 刚才谁说的")]));
     h.said().await;
@@ -575,7 +577,7 @@ async fn a_program_says_things_marked_as_its_own(pool: PgPool) {
             _ => None,
         })
         .collect();
-    let line = format!(" #{} sent by maxx say]: 早", ids[0]);
+    let line = format!(" #{} sent by maxx say (nightly 构建)]: 早", ids[0]);
     assert!(shown.contains(&line), "{shown}");
     h.stop().await;
 }
@@ -624,6 +626,7 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
         draft,
         via: Via::Say,
         quiet: false,
+        unit: None,
     });
     h.mailbox.send(Event::Post(say)).unwrap();
     assert_eq!(sent.await.unwrap(), Err(stopped.clone()));
@@ -636,6 +639,7 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
     let call = Event::Call {
         tool: "mute_member".into(),
         args: serde_json::json!({ "member": 1, "seconds": 60 }),
+        unit: None,
         reply,
     };
     h.mailbox.send(call).unwrap();
