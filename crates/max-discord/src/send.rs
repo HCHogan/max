@@ -377,7 +377,7 @@ impl Shared {
             unit: Some(unit), ..
         } = &by
         {
-            text = format!("-# 来自 {unit}\n{text}").trim_end().to_owned();
+            text = format!("-# from {unit}\n{text}").trim_end().to_owned();
         }
         let texts = if text.is_empty() {
             Vec::new()

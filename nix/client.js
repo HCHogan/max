@@ -8,7 +8,6 @@
 // docs/design/tools.md.
 "use strict";
 
-const { execFileSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");
 
 // Where max is, for everything in the guest (guest.nix's max-host).
@@ -35,33 +34,22 @@ function sleep(ms, signal) {
   });
 }
 
-// The unit of the guest's this process is in, as what it says in the
-// chat is shown with: its description, which a background command's title
-// sets, else its name. None for a turn's own call (max-call-…), which is
-// Max's, nor for a command run over SSH (sshd…), nor outside a service.
-// Read at the first call.
+// The unit of the guest's this process is in, by name, as what it says
+// in the chat is shown with. None for a turn's own call (max-call-…),
+// which is Max's, nor for a command run over SSH (sshd…), nor outside a
+// service. Read at the first call.
 let caller;
 function unit() {
   if (caller !== undefined) return caller;
   caller = null;
   let name;
   try {
-    name = readFileSync("/proc/self/cgroup", "utf8").match(/^0::.*\/([^/\n]+)\.service$/m)?.[1];
+    name = readFileSync("/proc/self/cgroup", "utf8").match(/^0::.*\/([^/\n]+\.service)$/m)?.[1];
   } catch {
     return caller;
   }
   if (!name || name.startsWith("max-call-") || name.startsWith("sshd")) return caller;
   caller = name;
-  try {
-    const shown = execFileSync("systemctl", ["show", "--property=Description", "--value", `${name}.service`], {
-      encoding: "utf8",
-      timeout: 2_000,
-      env: { ...process.env, PATH: `/run/current-system/sw/bin:${process.env.PATH ?? ""}` },
-    }).trim();
-    if (shown && shown !== `${name}.service`) caller = shown;
-  } catch {
-    // systemd didn't say: the unit's name is shown.
-  }
   return caller;
 }
 

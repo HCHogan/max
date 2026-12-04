@@ -219,7 +219,7 @@ impl Shared {
             unit: Some(unit), ..
         } = ingest::by(message)
         {
-            text = format!("（来自 {unit}）\n{}", text.trim());
+            text = format!("(from {unit})\n{}", text.trim());
         }
         Ok(match attached {
             Some(attached) => {
