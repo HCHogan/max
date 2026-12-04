@@ -232,7 +232,7 @@ change the answer someone is waiting for.
   once, in the chat or to Max alone, and Max sees both.
 - The line looks like a log line, so that it is plainly the system's: a
   `text` code block holding `error: <what happened>: <cause>`, the cause
-  as it is, whitespace collapsed and cut at 300 characters with `…`:
+  as it is, whitespace collapsed and cut at 2000 characters with `…`:
   - `error: the model call failed: the provider answered 429: …`
   - `error: the context is full: 530000 tokens, limit 524288`; rephrasing
     or pasting less and asking again helps.

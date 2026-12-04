@@ -46,7 +46,7 @@ use crate::worker::Rows;
 const SUBSCRIBED_ROWS: usize = 256;
 /// The most of a reason a failure line shows: a provider's error page
 /// runs to kilobytes.
-const REASON_CHARS: usize = 300;
+const REASON_CHARS: usize = 2000;
 
 /// What an event would have the conversation do, as far as stopping
 /// goes: whether it has Max say or do something, which `/stop` forbids,
