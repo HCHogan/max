@@ -51,6 +51,13 @@ no turn and no classifier call, and a running core is fed it as it is
 others' rows. The platform gives it no id, so it has none, and a
 reaction taken back and given again is two rows.
 
+Max reacts by writing the same form, `[react#45: 👍]`, in what it says
+(see [How replies are written](#how-replies-are-written)): each is a react
+row of Max's account, committed and sent before the words of its
+segment, and a segment of reactions alone says nothing else. A reaction
+to a row that is no message of this timeline is dropped. Where the
+platform has no reactions the row's delivery fails.
+
 What wakes Max from outside the chat is a row too, though nobody said it
 there: the words of a `maxx wake`, a background command's or an agent's
 end among them, and what the VM service tells Max of its VM. The row is
@@ -223,6 +230,9 @@ Placeholders:
   [Resolution and sending](identity.md#resolution-and-sending).
 - `[sticker#id.index]` and `[image#id.index]` each make a message of their
   own, which sends that image; see [Sending images](media.md#sending-images).
+- `[react#id: emoji]` reacts to that row with a Unicode emoji, wherever
+  it is in the segment (see [Reactions](#reactions)); without an emoji,
+  and `[unreact#id: emoji]`, it is only for reading and is removed.
 - Max can't send QQ face emoticons (the official API can't): a
   `[face#id]` the model writes by imitating the history, or a display form
   such as `[face: name]`, is removed. Received ones are shown to the model

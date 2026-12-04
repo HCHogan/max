@@ -44,6 +44,7 @@ struct Recorder {
     answers: Mutex<VecDeque<Result<(), Error>>>,
     created: Mutex<Vec<Create>>,
     deleted: Mutex<Vec<Id<MessageMarker>>>,
+    reacted: Mutex<Vec<(Id<MessageMarker>, String)>>,
 }
 
 impl Api for Recorder {
@@ -61,6 +62,19 @@ impl Api for Recorder {
 
     fn delete<'a>(&'a self, _: Id<ChannelMarker>, message: Id<MessageMarker>) -> Answer<'a, ()> {
         self.deleted.lock().unwrap().push(message);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn react<'a>(
+        &'a self,
+        _: Id<ChannelMarker>,
+        message: Id<MessageMarker>,
+        emoji: &'a str,
+    ) -> Answer<'a, ()> {
+        self.reacted
+            .lock()
+            .unwrap()
+            .push((message, emoji.to_owned()));
         Box::pin(async { Ok(()) })
     }
 }
@@ -177,6 +191,56 @@ fn said(text: &str) -> Draft {
 }
 
 /// A long reply that mentions someone goes out in parts, the first
+/// Max's reaction goes on the message as Discord has it, and so does one
+/// to Max's own, which went out in parts, on the first of them.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_reaction_goes_on_the_message_as_discord_has_it(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let heard = s.hear().await;
+    let long = "字".repeat(1500);
+    let draft = Draft {
+        reply_to: None,
+        nodes: vec![DraftNode::Text {
+            text: format!("{long}\n{long}"),
+        }],
+    };
+    let said = s.say(draft).await;
+    let mine = said.message.clone();
+    s.send_all(vec![said]).await;
+    let mut conn = s.pool.acquire().await.unwrap();
+    let mut reactions = Vec::new();
+    for (target, emoji) in [(heard.id, "👍"), (mine.id, "🎉")] {
+        let by = ingest::By::Max;
+        let row = ingest::react(
+            &mut conn,
+            &s.place,
+            target,
+            emoji.into(),
+            None,
+            by,
+            Utc::now(),
+            offset(),
+        );
+        reactions.push(row.await.unwrap().unwrap());
+    }
+    drop(conn);
+    s.send_all(
+        reactions
+            .iter()
+            .cloned()
+            .map(|row| s.outgoing(row))
+            .collect(),
+    )
+    .await;
+    assert_eq!(
+        *s.api.reacted.lock().unwrap(),
+        [(Id::new(5000), "👍".into()), (Id::new(9001), "🎉".into())]
+    );
+    for row in &reactions {
+        assert_eq!(s.delivery(row).await, (Delivery::Sent, None));
+    }
+}
+
 /// quoting and recorded, each pinging only whom it mentions; deleting it
 /// deletes every part.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]

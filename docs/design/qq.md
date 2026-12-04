@@ -198,6 +198,8 @@ like group ids it stays out of the repository.
   "Which unit said it" in [jobs.md](jobs.md#programs-call-tools)) begins
   with the line `（来自 <unit>）`, as QQ has no small type; a voice
   message or file, which has no text, goes without it.
+- **Reactions**: QQ's bot API has none, so a react row of Max's fails
+  with that as its reason; the model is told of reactions only on Discord.
 - **Rejected or unknown**: a message counts as rejected, and is sent again
   as plain text, only when QQ answers with an error or no connection was
   made. If the request went out and then timed out, or the answer can't be

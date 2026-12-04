@@ -7,7 +7,7 @@
 //! attaches. Each message has a nonce Discord enforces, so one whose answer
 //! was lost is sent once more: Discord gives back the first if it took it.
 //! Twilight's client keeps to Discord's rate limits. An unsend deletes
-//! what its row went out or came in as.
+//! what its row went out or came in as, and a reaction is put on it.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -26,6 +26,7 @@ use max_db::platform;
 use serde::Serialize;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tracing::{info, warn};
+use twilight_http::request::channel::reaction::RequestReactionType;
 use twilight_model::id::Id;
 use twilight_model::id::marker::{ChannelMarker, MessageMarker};
 
@@ -51,6 +52,13 @@ pub trait Api: Send + Sync + 'static {
         &'a self,
         channel: Id<ChannelMarker>,
         message: Id<MessageMarker>,
+    ) -> Answer<'a, ()>;
+    /// Max's reaction, a Unicode emoji, to `message`.
+    fn react<'a>(
+        &'a self,
+        channel: Id<ChannelMarker>,
+        message: Id<MessageMarker>,
+        emoji: &'a str,
     ) -> Answer<'a, ()>;
 }
 
@@ -163,6 +171,21 @@ impl Api for twilight_http::Client {
     ) -> Answer<'a, ()> {
         Box::pin(async move {
             self.delete_message(channel, message)
+                .await
+                .map_err(|e| error(&e))?;
+            Ok(())
+        })
+    }
+
+    fn react<'a>(
+        &'a self,
+        channel: Id<ChannelMarker>,
+        message: Id<MessageMarker>,
+        emoji: &'a str,
+    ) -> Answer<'a, ()> {
+        Box::pin(async move {
+            let emoji = RequestReactionType::Unicode { name: emoji };
+            self.create_reaction(channel, message, &emoji)
                 .await
                 .map_err(|e| error(&e))?;
             Ok(())
@@ -292,6 +315,12 @@ impl Shared {
         let result: Result<Option<Id<MessageMarker>>, Unsent> = match message.content {
             Content::Unsend { target } => self
                 .delete(chat, place.endpoint, target)
+                .await?
+                .map(|()| None),
+            Content::React {
+                target, ref nodes, ..
+            } => self
+                .react(chat, place.endpoint, target, nodes)
                 .await?
                 .map(|()| None),
             _ => self.message(chat, place, message).await?.map(Some),
@@ -482,6 +511,43 @@ impl Shared {
             }
         }
         Ok(Ok(()))
+    }
+
+    /// Puts Max's reaction on `target` as it went out or came in: on the
+    /// first of the messages a row of Max's went out as.
+    async fn react(
+        &self,
+        chat: Chat,
+        endpoint: EndpointId,
+        target: MessageId,
+        nodes: &[Node],
+    ) -> sqlx::Result<Result<(), Unsent>> {
+        let emoji: String = nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Text { text } => Some(text.trim()),
+                _ => None,
+            })
+            .collect();
+        if emoji.is_empty() {
+            return Ok(Err(Unsent::Refused("a reaction with no emoji".to_owned())));
+        }
+        let mut conn = self.pool.acquire().await?;
+        let native = ledger::native(&mut conn, target, endpoint).await?;
+        drop(conn);
+        let Some(id) = native.and_then(|(native_id, _)| native_id.parse().ok()) else {
+            return Ok(Err(Unsent::Refused(
+                "Discord has no such message".to_owned(),
+            )));
+        };
+        Ok(self
+            .api
+            .react(chat.channel(), id, &emoji)
+            .await
+            .map_err(|error| {
+                warn!(%target, %error, "Discord didn't take a reaction");
+                Unsent::from(error)
+            }))
     }
 
     async fn read(&self, attached: &Attached) -> Result<Vec<u8>, String> {

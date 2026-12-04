@@ -2,10 +2,11 @@
 //! `: description` and a `(attributes)` group glued on, the way the model
 //! sees them in history (`[mention#12: 小明]`). Only the id is trusted; the
 //! rest is consumed so that an echoed display form acts instead of leaking.
-//! Max writes quotes, mentions and pictures (`[sticker#7405.0]`, a chunk
-//! of its own); forms that are only for reading (`[face: 吃瓜]`,
-//! `[unsend#7405]`, `[video#7405.0]`, a forward's `[reply: 早]`) are
-//! dropped when echoed, and so is
+//! Max writes quotes, mentions, pictures (`[sticker#7405.0]`, a chunk of
+//! its own) and reactions (`[react#7405: 👍]`); forms that are only for
+//! reading (`[face: 吃瓜]`, `[unsend#7405]`, `[unreact#7405: 👍]`,
+//! `[video#7405.0]`, a forward's `[reply: 早]`) are dropped when echoed,
+//! and so is
 //! a copied row header. Anything else that doesn't parse stays text, and a
 //! marker among it whose id isn't one, `[reply#${id}]`, is noted, for a
 //! program whose variable wasn't filled in. Code fences and inline code
@@ -161,6 +162,12 @@ impl Parsed {
             Token::Picture(message, ordinal) => {
                 self.nodes.push(DraftNode::Picture { message, ordinal });
             }
+            Token::React(target, emoji) => {
+                self.nodes.push(DraftNode::React {
+                    target,
+                    emoji: emoji.to_owned(),
+                });
+            }
             Token::Silence | Token::Display | Token::ToolCall => {}
         }
     }
@@ -208,6 +215,8 @@ enum Token<'a> {
     Mention(PrincipalId, Option<&'a str>),
     /// A picture's or a sticker's handle.
     Picture(MessageId, u16),
+    /// A reaction to a row, with its emoji.
+    React(MessageId, &'a str),
     /// `[silence]`, or `[silence:名字]`, which used to react with a face.
     Silence,
     /// A form that is only for reading.
@@ -226,6 +235,7 @@ fn token(s: &str) -> Option<(Token<'_>, usize)> {
         return Some((Token::Silence, "[silence:".len() + end + 1));
     }
     placeholder(s)
+        .or_else(|| reaction(s))
         .or_else(|| display(s).map(|len| (Token::Display, len)))
         .or_else(|| tool_call(s).map(|len| (Token::ToolCall, len)))
 }
@@ -248,9 +258,27 @@ fn placeholder(s: &str) -> Option<(Token<'_>, usize)> {
     Some((token, p.len))
 }
 
-/// An event placeholder or an id-less form; see `render`. Reactions and
-/// pokes are no longer rendered, but a model may still write one, as old
-/// summaries showed them.
+/// `[react#id: emoji]`, a reaction Max gives the row `id`; without an
+/// emoji it is only for reading.
+fn reaction(s: &str) -> Option<(Token<'_>, usize)> {
+    const OPEN: &str = "[react#";
+    if !s.starts_with(OPEN) {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let (id, len) = chunk::digits(bytes, OPEN.len())?;
+    let at = OPEN.len() + len;
+    if bytes.get(at) != Some(&b':') {
+        return None;
+    }
+    let (close, _) = chunk::closer(bytes, at)?;
+    let emoji = s[at + 1..close].trim();
+    (!emoji.is_empty()).then(|| (Token::React(MessageId::new(id), emoji), close + 1))
+}
+
+/// An event placeholder or an id-less form; see `render`. Pokes are no
+/// longer rendered, but a model may still write one, as old summaries
+/// showed them.
 fn display(s: &str) -> Option<usize> {
     const EVENTS: &[&str] = &["edit", "unsend", "react", "unreact", "poke"];
     const BARE: &[&str] = &[
@@ -345,6 +373,28 @@ mod tests {
                 },
                 text(" 你看 @小红 和")
             ]
+        );
+    }
+
+    /// A reaction with its emoji acts, wherever it is; one without, or one
+    /// taken back, is only for reading; in code it is text.
+    #[test]
+    fn reactions_act() {
+        let react = |id, emoji: &str| DraftNode::React {
+            target: MessageId::new(id),
+            emoji: emoji.into(),
+        };
+        assert_eq!(say("[react#45: 👍]").nodes, vec![react(45, "👍")]);
+        assert_eq!(
+            say("[reply#7] [react#45:🎉] 好").nodes,
+            vec![react(45, "🎉"), text(" 好")]
+        );
+        assert_eq!(parsed("[react#45]"), None);
+        assert_eq!(parsed("[unreact#45: 👍]"), None);
+        assert_eq!(parsed("[react#45: ]"), None);
+        assert_eq!(
+            say("写 `[react#45: 👍]`").nodes,
+            vec![text("写 `[react#45: 👍]`")]
         );
     }
 

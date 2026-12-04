@@ -6,7 +6,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::Result;
 use max_core::ids::{MessageId, TurnId};
-use max_core::message::{Draft, Message};
+use max_core::message::{Draft, DraftNode, Message};
 use max_core::render::Mark;
 use tracing::warn;
 
@@ -73,6 +73,34 @@ impl Conversation {
     ) -> Result<Option<(MessageId, DateTime<Utc>)>> {
         // What a running core is fed, as it is others' rows.
         let fed = matches!(by, By::Program { .. } | By::Host).then(|| project::by_mark(&by));
+        let (reactions, draft) = reactions(draft);
+        let mut receipt = receipt;
+        if !reactions.is_empty() {
+            // The receipt hears of the message, or of the first reaction
+            // when that is all there is.
+            let alone = draft.nodes.is_empty();
+            let mut first = None;
+            for (target, emoji) in reactions {
+                let mut conn = self.shared.services.pool.acquire().await?;
+                let (now, offset) = (Utc::now(), self.shared.services.offset);
+                let by = by.clone();
+                let row =
+                    ingest::react(&mut conn, &self.place, target, emoji, turn, by, now, offset);
+                let row = row.await?;
+                drop(conn);
+                let told = if alone { receipt.take() } else { None };
+                let Some(message) = self.hand_over(row, told, Refused::NoSuchMessage) else {
+                    continue;
+                };
+                if let Some(mark) = fed {
+                    self.feed(&[(&message, mark)]).await?;
+                }
+                first.get_or_insert((message.id, message.at));
+            }
+            if alone {
+                return Ok(first);
+            }
+        }
         let mut conn = self.shared.services.pool.acquire().await?;
         let said = ingest::said(
             &mut conn,
@@ -148,4 +176,34 @@ impl Conversation {
         }
         Some(message)
     }
+}
+
+/// The reactions in `draft`, each a row of its own, and what else it says.
+fn reactions(draft: Draft) -> (Vec<(MessageId, String)>, Draft) {
+    let (reactions, mut nodes): (Vec<_>, Vec<_>) = draft
+        .nodes
+        .into_iter()
+        .partition(|node| matches!(node, DraftNode::React { .. }));
+    // What stood between a reaction and the words.
+    if !reactions.is_empty() {
+        if let Some(DraftNode::Text { text }) = nodes.first_mut() {
+            *text = text.trim_start().to_owned();
+        }
+        if let Some(DraftNode::Text { text }) = nodes.last_mut() {
+            *text = text.trim_end().to_owned();
+        }
+        nodes.retain(|node| !matches!(node, DraftNode::Text { text } if text.is_empty()));
+    }
+    let reactions = reactions
+        .into_iter()
+        .filter_map(|node| match node {
+            DraftNode::React { target, emoji } => Some((target, emoji)),
+            _ => None,
+        })
+        .collect();
+    let draft = Draft {
+        reply_to: draft.reply_to,
+        nodes,
+    };
+    (reactions, draft)
 }

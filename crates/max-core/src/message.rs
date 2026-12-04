@@ -339,6 +339,14 @@ pub enum DraftNode {
     /// Resolved to the person's account on the destination platform when
     /// sent; plain `@名字` where they have none.
     Mention { principal: PrincipalId },
+    /// A reaction to a row, `[react#123: 👍]`: an act of its own, not part
+    /// of the message the rest of the draft says.
+    React {
+        /// The row reacted to.
+        target: MessageId,
+        /// The emoji, as written.
+        emoji: String,
+    },
     /// A row's picture or sticker sent again, by its handle
     /// (`[sticker#123.0]`). Whether Max may send it is checked when it is
     /// committed.

@@ -169,6 +169,9 @@ impl Shared {
                 .recall(chat, place.endpoint, message.id, target)
                 .await?
                 .map(|()| None),
+            Content::React { .. } => Err(Unsent::Refused(
+                "QQ's bot API can't react to a message".to_owned(),
+            )),
             _ => self.message(chat, place.as_ref(), message).await?.map(Some),
         };
         let delivered = match &result {

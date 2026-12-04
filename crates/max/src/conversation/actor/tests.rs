@@ -585,6 +585,7 @@ async fn a_program_says_things_marked_as_its_own(pool: PgPool) {
 /// A reaction is a row of its own, which starts nothing; one taken back,
 /// which the platform names nobody for, shows the name its sender last
 /// spoke with; one to a message the timeline doesn't have is dropped.
+/// Max's own, written in its answer, is a row sent before its words.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn reactions_are_rows_that_start_nothing(pool: PgPool) {
     let mut h = Harness::unprompted(pool, 300).await;
@@ -601,9 +602,24 @@ async fn reactions_are_rows_that_start_nothing(pool: PgPool) {
     h.send(react("MSG0", false, "小红"));
     h.send(react("MSG0", true, ""));
     h.send(react("MSG404", false, "小红"));
-    h.script.push(Answer::says("去"));
+    // Max reacts as it answers: a row of its own, sent first.
+    h.script.push(Answer::says("[react#1: 🙌] 去"));
     h.send(at_max(1, " 去吗"));
-    h.said().await;
+    let reacted = tokio::time::timeout(PATIENCE, h.outbound.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reacted.message.content,
+        Content::React {
+            target: MessageId::new(1),
+            nodes: vec![Node::Text {
+                text: "🙌".into()
+            }],
+            removed: false,
+        }
+    );
+    assert_eq!(h.said().await.1, "去");
     let shown: String = h.script.requests.lock().unwrap()[0]
         .items
         .iter()
@@ -615,7 +631,7 @@ async fn reactions_are_rows_that_start_nothing(pool: PgPool) {
     assert!(shown.contains(" 小红 #2]: [react#1: 👍]"), "{shown}");
     assert!(shown.contains(" 小红 #3]: [unreact#1: 👍]"), "{shown}");
     let reactions = "select count(*) from messages where event in ('react', 'unreact')";
-    assert_eq!(h.count(reactions).await, 2);
+    assert_eq!(h.count(reactions).await, 3);
     assert_eq!(h.turns().await.len(), 1);
     h.stop().await;
 }

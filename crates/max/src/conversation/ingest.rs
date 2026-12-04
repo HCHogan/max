@@ -461,6 +461,8 @@ pub async fn said(
                     files.push(stored.sha256);
                 }
             }
+            // An act of its own, which the actor takes out first.
+            DraftNode::React { .. } => {}
             DraftNode::Made { sha256, mime, size } => {
                 let meta = MediaMeta {
                     kind: MediaKind::Image,
@@ -511,7 +513,18 @@ pub async fn said(
         offset,
     }
     .content(&content);
-    let raw = match by {
+    let raw = raw(by);
+    let message = mine(&mut tx, place, content, &rendered, raw, turn, segment, now).await?;
+    for (ordinal, sha256) in (0..).zip(&files) {
+        media::link(&mut tx, message.id, ordinal, sha256).await?;
+    }
+    tx.commit().await?;
+    Ok(Some(message))
+}
+
+/// What a row of Max's account keeps in `raw` of who said it.
+fn raw(by: By) -> serde_json::Value {
+    match by {
         By::Max => serde_json::Value::Null,
         By::Program { via, quiet, unit } => {
             let mut raw = serde_json::json!({ ledger::SAID_BY: PROGRAM });
@@ -530,12 +543,48 @@ pub async fn said(
         By::Wake => serde_json::json!({ ledger::SAID_BY: WAKE }),
         By::Vm => serde_json::json!({ ledger::SAID_BY: VM }),
         By::Failed => serde_json::json!({ ledger::SAID_BY: FAILED }),
-    };
-    let message = mine(&mut tx, place, content, &rendered, raw, turn, segment, now).await?;
-    for (ordinal, sha256) in (0..).zip(&files) {
-        media::link(&mut tx, message.id, ordinal, sha256).await?;
     }
-    tx.commit().await?;
+}
+
+/// Max reacts to a message of this timeline with `emoji`, `by` whom: a
+/// react row. None if `target` is no message here.
+///
+/// # Errors
+///
+/// If a query fails.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the row's parts, each from the caller"
+)]
+pub async fn react(
+    conn: &mut PgConnection,
+    place: &Place,
+    target: MessageId,
+    emoji: String,
+    turn: Option<TurnId>,
+    by: By,
+    now: DateTime<Utc>,
+    offset: FixedOffset,
+) -> sqlx::Result<Option<Message>> {
+    let row = ledger::row(conn, place.conversation, target).await?;
+    let reactable = row.is_some_and(|row| {
+        matches!(row.message.content, Content::Message { .. }) && self::by(&row.message).sends()
+    });
+    if !reactable {
+        warn!(conversation = %place.conversation, %target, "dropped a reaction to no message here");
+        return Ok(None);
+    }
+    let content = Content::React {
+        target,
+        nodes: vec![Node::Text { text: emoji }],
+        removed: false,
+    };
+    let rendered = Render {
+        people: &BTreeMap::new(),
+        offset,
+    }
+    .content(&content);
+    let message = mine(conn, place, content, &rendered, raw(by), turn, None, now).await?;
     Ok(Some(message))
 }
 

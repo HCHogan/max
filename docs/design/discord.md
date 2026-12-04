@@ -155,6 +155,11 @@ roles after.
   and the bars follow it. Other audio goes as an audio file, which Discord
   plays in the chat. The notes tell the model to make Opus with ffmpeg.
 - **Custom emoji** of Discord's in a row go out as `<:name:id>`.
+- **Reactions**: Max's react row (see [Reactions](ledger.md#reactions))
+  is `PUT /channels/{channel}/messages/{id}/reactions/{emoji}/@me` on the
+  message as it came in, or as the first of the messages Max's row went
+  out as. Only a Unicode emoji; Discord refuses anything else, and the
+  refusal is the delivery's failure.
 - **Deletion**: `DELETE /channels/{channel}/messages/{id}`, at any age.
   Someone else's message needs the Manage Messages permission in the
   channel; a private chat's, only Max's own.
@@ -234,8 +239,8 @@ Discord's rules, which its notes tell the model:
 
 The adapter's notes tell the model that Discord's Markdown has headings
 to `###` and shows neither tables nor LaTeX, so a comparison is a list
-and maths is plain text or a code block; and its rules for recalling and
-muting.
+and maths is plain text or a code block; how to react, `[react#id: 👍]`,
+and how others' reactions read; and its rules for recalling and muting.
 
 ## Open
 
