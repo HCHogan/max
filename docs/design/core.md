@@ -29,7 +29,7 @@ pub struct Run {
     phase: Phase,
     round: u32,
     measured: Option<Measured>,   // the provider's count for the last request and its output, and how much of the transcript that covers
-    unhandled: Vec<Wake>,         // wakes since the run was last waiting, the first ones included, that the model hasn't finished with
+    unhandled: Vec<Wake>,         // the wakes the model hasn't finished with, the first ones included; see "Handled"
     roster: BTreeSet<PrincipalId>,// the base roster plus everyone a later input brought a roster line for
     warned: bool,                 // the model has been shown the nearly-full warning
 }
@@ -123,8 +123,11 @@ one.
   projects afresh from the ledger. This is Max's compaction: rather than
   compressing a transcript, it projects again.
 - **Handled.** An input the model has seen is handled when the model
-  reaches an output with no tool calls and the core becomes waiting,
-  whether or not it said anything; the mark is set at that moment. A
+  reaches an output with no tool calls, whether or not it said anything;
+  the mark is set at that moment. A wake that came during that call the
+  model hasn't seen: it stays unhandled and makes the next call due, and
+  if that call fails, the failure is that wake's, not an @'s that the
+  model had already answered. A
   warned model that says something has also handled what it saw, even if
   the same output calls tools (to hand over to an agent), so a run that
   reports its progress, hands over and then reaches the limit adds no

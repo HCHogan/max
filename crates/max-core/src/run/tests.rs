@@ -252,6 +252,29 @@ fn a_trigger_is_handled_at_the_next_output_without_tools() {
     assert_eq!(run.unhandled(), [wake(3)]);
 }
 
+/// An @ the model answered stays answered when a wake came while it
+/// wrote: if the call that wake makes due fails, the failure is the
+/// wake's, not the @'s.
+#[test]
+fn a_wake_during_an_answer_leaves_what_was_answered_handled() {
+    let mut run = Run::new(spec(400_000, None), base(100), vec![Input::Wake(wake(1))]);
+    call_model(&mut run);
+    // A program wakes Max while the model answers the @.
+    let program = Wake {
+        ids: vec![MessageId::new(2)],
+        reason: Reason::Program,
+        item: None,
+    };
+    run.input(Input::Wake(program.clone())).unwrap();
+    run.model_output(says("好")).unwrap();
+    // The model is through with the @; the wake it hasn't seen is left.
+    assert_eq!(run.unhandled(), std::slice::from_ref(&program));
+    call_model(&mut run);
+    let error = "the provider answered 500".to_owned();
+    run.fail(FailReason::Model { error }).unwrap();
+    assert_eq!(run.unhandled(), [program]);
+}
+
 #[test]
 fn interrupt_closes_open_calls() {
     let mut run = Run::new(spec(400_000, None), base(100), vec![]);

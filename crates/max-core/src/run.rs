@@ -191,8 +191,8 @@ pub struct Run {
     /// The provider's count for the last request and its output. A
     /// provider that doesn't count leaves the one before.
     measured: Option<Measured>,
-    /// The wakes since the run was last waiting, the first ones included:
-    /// the model hasn't finished with them.
+    /// The wakes the model hasn't finished with, the first ones included:
+    /// see [`Run::unhandled`].
     unhandled: Vec<Wake>,
     /// The base roster and everyone a later input brought a roster line
     /// for: whom the model can mention at its next call.
@@ -353,12 +353,7 @@ impl Run {
         // seen are answered as far as this run goes, though it may still
         // hand the rest to a tool.
         if spoke && self.warned {
-            let pending = &self.pending;
-            self.unhandled.retain(|wake| {
-                pending
-                    .iter()
-                    .any(|input| matches!(input, Input::Wake(waiting) if waiting == wake))
-            });
+            self.handle_seen();
         }
         self.transcript.extend(out.items.into_iter().map(Arc::new));
         let malformed = !errors.is_empty();
@@ -367,12 +362,17 @@ impl Run {
         }
         self.phase = if !due.is_empty() {
             Phase::ToolsDue(due)
-        } else if malformed || self.trigger_pending() {
+        } else if malformed {
             Phase::ModelDue
         } else {
-            // The model is through with every wake it saw.
-            self.unhandled.clear();
-            Phase::Waiting
+            // The model is through with every wake it saw. One that came
+            // during the call it hasn't seen: that one has the next call.
+            self.handle_seen();
+            if self.trigger_pending() {
+                Phase::ModelDue
+            } else {
+                Phase::Waiting
+            }
         };
         Ok(())
     }
@@ -624,6 +624,17 @@ impl Run {
 
     fn push(&mut self, item: Item) {
         self.transcript.push(Arc::new(item));
+    }
+
+    /// The wakes the model has seen are handled: those still waiting for
+    /// a model call to show them are what is left.
+    fn handle_seen(&mut self) {
+        let pending = &self.pending;
+        self.unhandled.retain(|wake| {
+            pending
+                .iter()
+                .any(|input| matches!(input, Input::Wake(waiting) if waiting == wake))
+        });
     }
 
     fn trigger_pending(&self) -> bool {
