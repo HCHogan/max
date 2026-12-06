@@ -32,8 +32,9 @@ pub type Found<T> = (T, Vec<usize>);
 /// Chat rows with any of the terms in their text or in a caption of their
 /// pictures or stickers, or with no terms all the sender's: the most terms
 /// first, then the newest. Commands,
-/// events and rows taken back are left out. What /clear hid from
-/// the context is not.
+/// events and rows taken back are left out; a row Max tried to take back
+/// and couldn't is still there, as `ledger::unsent` has it. What /clear
+/// hid from the context is not.
 pub async fn messages(
     conn: &mut PgConnection,
     query: &Query<'_>,
@@ -74,7 +75,11 @@ pub async fn messages(
               and ($4::bigint is null or m.id < $4)
               and ($6::text is null or lower(m.sender_name) like $6)
               and not exists (
-                  select from messages u where u.target_id = m.id and u.event = 'unsend'
+                  select from messages u
+                  left join deliveries d
+                    on d.message_id = u.id and d.endpoint_id = u.endpoint_id
+                  where u.target_id = m.id and u.event = 'unsend'
+                    and d.status is distinct from 'failed'
               )
         ), found as materialized (
             select id, array(
