@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::Mutex;
 
 use chrono::{FixedOffset, TimeZone};
 use max::conversation::ingest;
@@ -266,15 +267,22 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
     };
     let outgoing = s.say(draft).await;
     let message = outgoing.message.clone();
-    // One sender says the row and then takes it back, as the parts are
-    // known only to the sender that sent them.
+    s.send_all(vec![outgoing]).await;
+    // Extra parts resolve back to the row (for reactions and replies), and a
+    // fresh sender (as after a restart) deletes every part from the ledger.
     let mut conn = s.pool.acquire().await.unwrap();
+    assert_eq!(
+        ledger::by_native_id(&mut conn, s.place.endpoint, "9002")
+            .await
+            .unwrap(),
+        Some(message.id)
+    );
     let unsend = ingest::unsend(&mut conn, &s.place, message.id, None, Utc::now(), offset())
         .await
         .unwrap()
         .unwrap();
     drop(conn);
-    s.send_all(vec![outgoing, s.outgoing(unsend.clone())]).await;
+    s.send_all(vec![s.outgoing(unsend.clone())]).await;
 
     let created = s.created();
     assert_eq!(created.len(), 2);
@@ -351,4 +359,30 @@ async fn a_lost_answer_is_asked_again_by_nonce(pool: PgPool) {
     assert_eq!(s.delivery(&two).await, (Delivery::Unknown, None));
     let told = told.await.unwrap().unwrap_err().to_string();
     assert!(told.starts_with("Discord never answered"), "{told}");
+}
+
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_row_that_went_out_in_part_is_said(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    s.api.answers.lock().unwrap().extend([
+        Ok(()),
+        Err(Error::Refused {
+            status: 400,
+            code: 50_035,
+            message: "Invalid Form Body".into(),
+        }),
+    ]);
+    let long = "字".repeat(1500);
+    let (receipt, told) = tokio::sync::oneshot::channel();
+    let outgoing = Outgoing {
+        receipt: Some(receipt),
+        ..s.say(said(&format!("{long}\n{long}"))).await
+    };
+    let message = outgoing.message.clone();
+    s.send_all(vec![outgoing]).await;
+    assert_eq!(
+        s.delivery(&message).await,
+        (Delivery::Sent, Some("9001".into()))
+    );
+    assert_eq!(told.await.unwrap().unwrap(), message.id);
 }

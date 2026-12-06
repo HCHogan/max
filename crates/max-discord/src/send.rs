@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -24,6 +24,7 @@ use max_db::PgPool;
 use max_db::ledger::{self, Sent as Delivered};
 use max_db::platform;
 use serde::Serialize;
+use sqlx::Connection;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tracing::{info, warn};
 use twilight_http::request::channel::reaction::RequestReactionType;
@@ -228,9 +229,6 @@ struct Shared {
     /// Where the pictures, voice messages and files Max sends are, if
     /// anywhere.
     store: Option<Arc<Store>>,
-    /// The messages after the first that rows too long for one went out
-    /// as, for an unsend to delete with it. Lost when Max stops.
-    rest: Mutex<HashMap<MessageId, Vec<Id<MessageMarker>>>>,
 }
 
 /// Until every conversation's sender handle is gone, then until what was
@@ -242,12 +240,7 @@ pub async fn run(
     mut outbound: UnboundedReceiver<Outgoing>,
     drain: Duration,
 ) {
-    let shared = Arc::new(Shared {
-        api,
-        pool,
-        store,
-        rest: Mutex::default(),
-    });
+    let shared = Arc::new(Shared { api, pool, store });
     let mut chats = HashMap::new();
     let mut workers = Scope::new();
     while let Some(outgoing) = outbound.recv().await {
@@ -303,6 +296,20 @@ impl From<Error> for Unsent {
     }
 }
 
+/// What became of delivering one row.
+enum Outcome {
+    /// One Discord message or more went out; `rest` are the parts after
+    /// the first.
+    Sent {
+        first: Id<MessageMarker>,
+        rest: Vec<String>,
+    },
+    /// Done, with no message id of its own (delete, react).
+    Done,
+    /// Nothing went out.
+    Failed(Unsent),
+}
+
 impl Shared {
     async fn deliver(&self, outgoing: Outgoing) -> sqlx::Result<()> {
         let place = &outgoing.place;
@@ -311,62 +318,77 @@ impl Shared {
             warn!(endpoint = place.native_id, "not a Discord chat");
             return Ok(());
         };
-        // None for what has no id of its own.
-        let result: Result<Option<Id<MessageMarker>>, Unsent> = match message.content {
-            Content::Unsend { target } => self
-                .delete(chat, place.endpoint, target)
-                .await?
-                .map(|()| None),
+        let outcome = match message.content {
+            Content::Unsend { target } => match self.delete(chat, place.endpoint, target).await? {
+                Ok(()) => Outcome::Done,
+                Err(error) => Outcome::Failed(error),
+            },
             Content::React {
                 target, ref nodes, ..
-            } => self
-                .react(chat, place.endpoint, target, nodes)
-                .await?
-                .map(|()| None),
-            _ => self.message(chat, place, message).await?.map(Some),
-        };
-        let native_id = result
-            .as_ref()
-            .ok()
-            .copied()
-            .flatten()
-            .map(|id| id.to_string());
-        let delivered = match (&result, &native_id) {
-            (Ok(_), Some(native_id)) => Delivered::Delivered {
-                native_id,
-                quote_id: None,
+            } => match self.react(chat, place.endpoint, target, nodes).await? {
+                Ok(()) => Outcome::Done,
+                Err(error) => Outcome::Failed(error),
             },
-            (Ok(_), None) => Delivered::Done,
-            (Err(Unsent::Refused(error)), _) => Delivered::Failed { error },
-            (Err(Unsent::Unknown(_)), _) => Delivered::Unknown,
+            _ => self.message(chat, place, message).await?,
         };
-        let mut conn = self.pool.acquire().await?;
-        ledger::record_delivery(
-            &mut conn,
-            message.id,
-            place.endpoint,
-            &delivered,
-            Utc::now(),
-        )
-        .await?;
+        let now = Utc::now();
+        let receipt_result = match outcome {
+            Outcome::Sent { first, rest } => {
+                let first_id = first.to_string();
+                let delivered = Delivered::Delivered {
+                    native_id: &first_id,
+                    quote_id: None,
+                };
+                let mut conn = self.pool.acquire().await?;
+                if rest.is_empty() {
+                    ledger::record_delivery(&mut conn, message.id, place.endpoint, &delivered, now)
+                        .await?;
+                } else {
+                    let mut tx = conn.begin().await?;
+                    ledger::record_delivery(&mut tx, message.id, place.endpoint, &delivered, now)
+                        .await?;
+                    ledger::record_delivery_parts(&mut tx, message.id, place.endpoint, &rest)
+                        .await?;
+                    tx.commit().await?;
+                }
+                Ok(message.id)
+            }
+            Outcome::Done => {
+                let mut conn = self.pool.acquire().await?;
+                ledger::record_delivery(
+                    &mut conn,
+                    message.id,
+                    place.endpoint,
+                    &Delivered::Done,
+                    now,
+                )
+                .await?;
+                Ok(message.id)
+            }
+            Outcome::Failed(error) => {
+                let mut conn = self.pool.acquire().await?;
+                let delivered = match &error {
+                    Unsent::Refused(why) => Delivered::Failed { error: why },
+                    Unsent::Unknown(_) => Delivered::Unknown,
+                };
+                ledger::record_delivery(&mut conn, message.id, place.endpoint, &delivered, now)
+                    .await?;
+                Err(error.told())
+            }
+        };
         if let Some(receipt) = outgoing.receipt {
-            let _ = receipt.send(result.map(|_| message.id).map_err(Unsent::told));
+            let _ = receipt.send(receipt_result);
         }
         Ok(())
     }
 
-    /// A row Max says, as one Discord message or more; the first's id.
-    async fn message(
-        &self,
-        chat: Chat,
-        place: &Place,
-        message: &Row,
-    ) -> sqlx::Result<Result<Id<MessageMarker>, Unsent>> {
+    /// A row Max says, as one Discord message or more.
+    async fn message(&self, chat: Chat, place: &Place, message: &Row) -> sqlx::Result<Outcome> {
         let lowered = self.lower(place, &message.content).await?;
         let file = match &lowered.attached {
             Some(attached) => match self.read(attached).await {
                 Ok(bytes) => Some((attached, bytes)),
-                Err(error) => return Ok(Err(Unsent::Refused(error))),
+                Err(error) => return Ok(Outcome::Failed(Unsent::Refused(error))),
             },
             None => None,
         };
@@ -414,9 +436,12 @@ impl Shared {
             voice: false,
         }));
         if messages.is_empty() {
-            return Ok(Err(Unsent::Refused("nothing to send".to_owned())));
+            return Ok(Outcome::Failed(Unsent::Refused(
+                "nothing to send".to_owned(),
+            )));
         }
         let quiet = matches!(by, By::Program { quiet: true, .. });
+        let total = messages.len();
         let mut sent = Vec::new();
         for (n, piece) in messages.into_iter().enumerate() {
             let first = n == 0;
@@ -453,19 +478,19 @@ impl Shared {
                 Err(error) => {
                     warn!(message = %message.id, part = n, %error, "Discord didn't take a message");
                     if sent.is_empty() {
-                        return Ok(Err(Unsent::from(error)));
+                        return Ok(Outcome::Failed(Unsent::from(error)));
                     }
-                    // What went out is the row's; the rest is lost.
+                    // The row was said, in the parts that went out: they are
+                    // its delivery, which reactions, replies and recalls
+                    // find. The rest are only in the log.
+                    warn!(message = %message.id, sent = sent.len(), total, "a row went out in part");
                     break;
                 }
             }
         }
         let first = sent.remove(0);
-        if !sent.is_empty() {
-            let mut rest = self.rest.lock().unwrap_or_else(PoisonError::into_inner);
-            rest.insert(message.id, sent);
-        }
-        Ok(Ok(first))
+        let rest = sent.into_iter().map(|id| id.to_string()).collect();
+        Ok(Outcome::Sent { first, rest })
     }
 
     /// Creates a message, and once more if Discord's answer is lost: the
@@ -494,20 +519,28 @@ impl Shared {
     ) -> sqlx::Result<Result<(), Unsent>> {
         let mut conn = self.pool.acquire().await?;
         let native = ledger::native(&mut conn, target, endpoint).await?;
+        let extra = ledger::delivery_parts(&mut conn, target, endpoint).await?;
         drop(conn);
         let Some(id) = native.and_then(|(native_id, _)| native_id.parse().ok()) else {
             return Ok(Err(Unsent::Refused(
                 "Discord has no such message".to_owned(),
             )));
         };
-        let rest = {
-            let mut rest = self.rest.lock().unwrap_or_else(PoisonError::into_inner);
-            rest.remove(&target).unwrap_or_default()
-        };
-        for id in std::iter::once(id).chain(rest) {
-            if let Err(error) = self.api.delete(chat.channel(), id).await {
-                warn!(%target, %error, "Discord didn't delete a message");
-                return Ok(Err(not_deleted(error)));
+        if let Err(error) = self.api.delete(chat.channel(), id).await {
+            warn!(%target, %error, "Discord didn't delete a message");
+            return Ok(Err(not_deleted(error)));
+        }
+        for id in extra.into_iter().filter_map(|id| id.parse().ok()) {
+            match self.api.delete(chat.channel(), id).await {
+                Ok(())
+                | Err(Error::Refused {
+                    code: UNKNOWN_MESSAGE,
+                    ..
+                }) => {}
+                Err(error) => {
+                    warn!(%target, %error, "Discord didn't delete a message part");
+                    return Ok(Err(not_deleted(error)));
+                }
             }
         }
         Ok(Ok(()))

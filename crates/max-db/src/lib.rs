@@ -118,6 +118,7 @@ mod tests {
                 "conversation_settings",
                 "conversations",
                 "deliveries",
+                "delivery_parts",
                 "endpoints",
                 "gateway_sessions",
                 "identities",

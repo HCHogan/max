@@ -148,8 +148,11 @@ roles after.
   message), a code block that is cut closed at the cut and opened again,
   with its language, after it. The first message is the row's delivery,
   quotes what the row replies to and carries what it attaches; the
-  sender keeps the others' ids in memory, for an unsend to delete with it.
-  A quote of one of the others is found by its text.
+  remaining parts' ids are stored in `delivery_parts` so reactions and
+  replies to any part resolve to the row and an unsend deletes every part
+  even across restarts. A part Discord refuses after the first went out
+  ends the row there: the parts that went out are its delivery, the
+  caller is told it was said, and the log has the rest.
 - **Mentions**: `<@user_id>`. `allowed_mentions` lets a message ping only
   the people it mentions, and everyone only where it mentions everyone;
   a reply pings whom it replies to.

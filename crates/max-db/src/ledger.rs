@@ -574,7 +574,7 @@ pub async fn stretch(
 }
 
 /// The row a platform id names in this endpoint: someone's message, or
-/// one Max sent.
+/// one Max sent (any of its parts).
 pub async fn by_native_id(
     conn: &mut PgConnection,
     endpoint: EndpointId,
@@ -585,6 +585,8 @@ pub async fn by_native_id(
         select id as "id!" from messages where endpoint_id = $1 and native_id = $2
         union all
         select message_id from deliveries where endpoint_id = $1 and native_id = $2
+        union all
+        select message_id from delivery_parts where endpoint_id = $1 and native_id = $2
         limit 1
         "#,
         endpoint.get(),
@@ -728,6 +730,50 @@ pub async fn record_delivery(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// Records the extra platform ids of a row that went out in more than one
+/// message, in order (after the first id recorded on `deliveries`).
+pub async fn record_delivery_parts(
+    conn: &mut PgConnection,
+    message: MessageId,
+    endpoint: EndpointId,
+    parts: &[String],
+) -> sqlx::Result<()> {
+    if parts.is_empty() {
+        return Ok(());
+    }
+    let ordinals: Vec<i32> = (1i32..).take(parts.len()).collect();
+    sqlx::query!(
+        "insert into delivery_parts (message_id, endpoint_id, ordinal, native_id)
+         select $1, $2, ordinal, native_id
+         from unnest($3::integer[], $4::text[]) as t(ordinal, native_id)",
+        message.get(),
+        endpoint.get(),
+        &ordinals,
+        parts
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The extra platform ids of a row that went out in more than one message,
+/// in order.
+pub async fn delivery_parts(
+    conn: &mut PgConnection,
+    message: MessageId,
+    endpoint: EndpointId,
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar!(
+        "select native_id from delivery_parts
+         where message_id = $1 and endpoint_id = $2
+         order by ordinal",
+        message.get(),
+        endpoint.get()
+    )
+    .fetch_all(conn)
+    .await
 }
 
 /// At a sender's start: what Max committed on the platform's endpoints

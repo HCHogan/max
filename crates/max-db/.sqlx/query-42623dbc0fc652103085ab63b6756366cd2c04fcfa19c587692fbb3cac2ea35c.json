@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select native_id from delivery_parts\n         where message_id = $1 and endpoint_id = $2\n         order by ordinal",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "native_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "delivery_parts",
+            "name": "native_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "42623dbc0fc652103085ab63b6756366cd2c04fcfa19c587692fbb3cac2ea35c"
+}
