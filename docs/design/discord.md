@@ -242,9 +242,11 @@ roles after.
 
 Max's commands (see [Commands](commands.md)) are also Discord's slash
 commands, in `commands.rs`: Discord shows them as one types `/`, with
-their options and suggestions, and they need no @. All of it is made
-from Max's own list, `max::command::SPECS`, and its ranks: nothing about
-a command is written in the adapter.
+their options and suggestions, and they need no @. What is declared,
+suggested and submitted is made from Max's own list,
+`max::command::SPECS`, and its ranks; what the adapter writes of a
+command by its name is Discord's own controls for it, the pickers and
+modals below.
 
 - **Declared** as Max starts, `PUT /applications/{app}/commands`, which
   replaces whatever was declared before: global, for servers and the
