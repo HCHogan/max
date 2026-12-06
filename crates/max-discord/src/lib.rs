@@ -109,12 +109,12 @@ impl Discord {
             warn!(%error, "Discord didn't take the slash commands");
         }
         let notes = format!(
-            "这个会话在 Discord 上。Discord 的规矩：\n  \
-            - 消息按 Discord 的 Markdown 显示：标题最多三级（###），表格和 LaTeX 不显示：要对比、罗列就用列表，数学式用普通文字写，长的放进代码块。\n  \
-            - 表情回应：写 [react#消息编号: 👍] 就给那条消息点上这个 emoji（只能是 Unicode emoji），适合只想表个态的时候；可以单独写，也可以和要说的话写在一起。别人点的回应显示成 [react#编号: 👍]，撤掉的显示成 [unreact#编号: 👍]。\n  \
+            "这个会话在 Discord 上。Discord 的支持和限制：\n  \
+            - 消息按 Discord 的 Markdown 显示：标题支持到三级（###），不支持表格和 LaTeX。\n  \
+            - 表情回应：写 [react#消息编号: 👍] 给那条消息点上 Unicode emoji，可以单独写，也可以和正文写在一起。别人点的回应显示成 [react#编号: 👍]，撤掉的显示成 [unreact#编号: 👍]。\n  \
             - 撤回（recall_message）：多久以前的都能撤；别人的，要你在这个频道有“管理消息”权限才能撤。\n  \
             - 禁言（mute_member）：Discord 叫“超时”，要你有“禁言成员”权限、身份组比对方高才能禁，服务器所有者和管理员禁不了；一次最多 {} 天。\n  \
-            - 语音（send_voice）：Ogg Opus 的才发成语音条（ffmpeg -c:a libopus 转），别的格式发成能播放的音频文件。收到的语音消息没有转写：要知道说了什么，用 file 把 audio# 拿到 /work 里自己处理。",
+            - 语音（send_voice）：Ogg Opus 的才发成语音条（ffmpeg -c:a libopus 转），别的格式发成能播放的音频文件。收到的语音消息没有转写，需要内容时用 file 把 audio# 拿到 /work 里自己处理。",
             groups::LONGEST.num_days(),
         );
         Ok(Self {

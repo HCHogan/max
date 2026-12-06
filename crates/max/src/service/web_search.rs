@@ -37,8 +37,7 @@ impl Tool for WebSearch {
     // answered from memory instead, and got plots and prices wrong.
     fn guide() -> String {
         format!(
-            "Searches the web: the first results' titles, links, summaries and publication dates, where known. What you know ends with your training, often months or years before [现在]: versions, releases, prices, schedules, who holds which post and recent events may have changed since, and the results dated nearest [现在] are the ones that hold.\n  \
-            limit is 1 to {MOST}, {DEFAULT} by default; a summary is at most {SNIPPET} characters, so {DEFAULT} results come to about 4 KB. To read a page in full, tools.webread({{url}}), which the same program can do with what it found."
+            "Searches the web (knowledge ends at training, before [现在]; prefer results nearest [现在] for recent facts). limit 1..={MOST} (default {DEFAULT}); snippets up to {SNIPPET} chars. Use tools.webread({{url}}) to read a page in full."
         )
     }
 

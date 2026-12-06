@@ -44,9 +44,7 @@ impl Tool for MuteMember {
     type Output = Muted;
 
     fn guide() -> String {
-        "Mutes someone in this group, or lifts a mute. member is the number in [mention#number]; seconds is how long from now, 0 lifts it. Whether to mute, and for how long, is yours to judge: for flooding, ads or abuse, or when someone asks and the reason is sound; say so briefly in the chat afterwards.\n  \
-        Whom you can mute, and for how long at most, is the platform's to say: the system prompt has its rules. There is no muting in a private chat, nor of yourself, nor of anybody who hasn't spoken in this group. Muting someone already muted moves the end to seconds from now.\n  \
-        It returns once the platform has done it: until is when the mute ends, null when lifted; if it doesn't, the call fails and says why. No row is added to the records."
+        "Mutes member ([mention#N]) in this group for seconds from now (0 lifts; requires admin, platform limits apply; not in private chats or on yourself)."
             .to_owned()
     }
 

@@ -47,10 +47,9 @@ What the prompt says of a reply in a group is short.
   detail. When the others are speaking briefly it is the brief or the
   ordinary one, and the long one when a complicated question needs
   explaining.
-- **Three lines of manners**: a topic to a reply; everyday and not
-  overdone, without hunting for topics; and where someone doesn't like
-  Max or doesn't answer it, it doesn't press, and reads the room before
-  it speaks.
+- **Two lines of manners**: everyday and not overdone, without hunting for
+  topics; and where someone doesn't like Max or doesn't answer it, it
+  doesn't press, and reads the room before it speaks.
 
 No reply has a limit in characters. These are a group's rules, in the
 prompt's section for groups. A private chat is the other party's alone:

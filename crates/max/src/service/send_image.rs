@@ -45,9 +45,7 @@ impl Tool for SendImage {
 
     fn guide() -> String {
         format!(
-            "Sends a picture under /work to this chat: a chart you drew, a screenshot, a downloaded picture. PNG, JPEG, GIF or WebP, at most {} MiB; no symlink on the path.\n  \
-            caption is a line under the picture, in the same message. It returns once the picture is sent, and handle is the handle of that picture in its message.\n  \
-            A picture or sticker the records already have needs none of this: write its handle in your reply.",
+            "Sends an image under /work (PNG/JPEG/GIF/WebP, max {} MiB, no symlinks) to this chat with optional caption. For images/stickers already in records, write the handle directly in your reply instead.",
             PICTURE_BYTES >> 20
         )
     }

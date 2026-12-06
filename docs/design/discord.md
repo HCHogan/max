@@ -256,9 +256,9 @@ Discord's rules, which its notes tell the model:
 ## Notes for the model
 
 The adapter's notes tell the model that Discord's Markdown has headings
-to `###` and shows neither tables nor LaTeX, so a comparison is a list
-and maths is plain text or a code block; how to react, `[react#id: 👍]`,
-and how others' reactions read; and its rules for recalling and muting.
+to `###` and supports neither tables nor LaTeX; how to react,
+`[react#id: 👍]`, and how others' reactions read; and its rules for
+recalling, muting and voice messages.
 
 ## Open
 

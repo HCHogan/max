@@ -74,8 +74,8 @@ impl Qq {
         let client = Arc::new(qqbot::Client::new(credentials)?);
         let bot = client.me().await?;
         let notes = format!(
-            "这个会话在 QQ 上。QQ 的规矩：\n  \
-            - 消息按 Markdown 显示：要对比、罗列数据就写表格；数学式写 LaTeX，行内用 $…$，单独一行用 $$…$$。\n  \
+            "这个会话在 QQ 上。QQ 的支持和限制：\n  \
+            - 消息按 Markdown 显示，支持表格和 LaTeX（行内 $…$，单独一行 $$…$$）。\n  \
             - 小黄脸发不出去。\n  \
             - 撤回（recall_message）：只能撤回 {} 分钟内的消息；别人的，要你是群管理员才能撤，群主和管理员的撤不了。\n  \
             - 禁言（mute_member）：要你是群管理员才能禁言，群主和管理员禁不了；一次最多 {} 天。\n\n\

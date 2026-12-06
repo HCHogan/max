@@ -46,7 +46,7 @@ impl Tool for File {
 
     fn guide() -> String {
         format!(
-            "Copies a file of this chat's records into /work/chat/ and returns {{ path, name, size }}. handle is as the records show it, file#123.0; what the people sent as a picture, a sticker, a video or a voice message has one too (image#123.0). Only what was downloaded is there: at most {} MiB each. Read the copy from there with shell: pdftotext for a PDF, maxx video for a video.",
+            "Copies an attachment from this chat's records into /work/chat/ by handle (file#123.0, image#123.0, etc.; up to {} MiB).",
             KEPT_FILE_BYTES >> 20
         )
     }

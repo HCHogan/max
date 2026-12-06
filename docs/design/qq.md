@@ -192,8 +192,8 @@ like group ids it stays out of the repository.
   `\[…\]` doesn't, so outside code it is turned into `$$…$$`. Markdown
   links, bare links and URLs in plain text are all clickable. Pictures in
   Markdown show only from QQ's own domains. The length limit hasn't been
-  tested. The adapter's notes tell the model to write tables and LaTeX,
-  and that faces can't be sent.
+  tested. The adapter's notes tell the model that QQ's Markdown supports
+  tables and LaTeX, and that faces can't be sent.
 - **Which unit**: a program's row that names the unit that said it (see
   "Which unit said it" in [jobs.md](jobs.md#programs-call-tools)) begins
   with the line `(from <unit>)`, as QQ has no small type; a voice

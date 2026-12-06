@@ -50,12 +50,10 @@ alone:
   Max, so none is marked; the system prompt is the same for private and
   group chats, and its rules say so.
 - The rules also say a private chat belongs to the other party: only they
-  use the VM, `/work` and the browser, so the group's conventions out of
-  consideration for others are relaxed. Max may log in with an account and
-  password they give for themselves (without recording or repeating it),
-  needn't quote a message in every segment, and may answer at more length.
-  A platform's own bans, such as QQ's red lines in its notes, hold in a
-  private chat too.
+  use the VM, `/work` and the browser, so Max may log in with an account
+  and password they give for themselves (without recording or repeating
+  it) and may answer at more length than in a group. A platform's own
+  bans, such as QQ's red lines in its notes, hold in a private chat too.
 - When someone appears for the first time, a roster line is added.
 - Wakes from outside the chat are rows of the timeline, shown like any
   other with a tag for a name: a background command's end, a background
@@ -76,8 +74,8 @@ alone:
 - Input isn't folded by count: past nine tenths of the core's limit the
   model is warned to wrap up, and past the limit the run ends (see
   [The core](core.md#what-the-core-decides)).
-- The system prompt says a batch may hold several things to answer, or
-  none, in which case Max outputs nothing; several people get a reply each.
+- The system prompt says a batch may hold chatter that needs no answer, in
+  which case Max outputs `[silence]` and nothing is sent.
 
 For comparison, other harnesses' caps on a tool result: Claude Code about
 30,000 characters for Bash and 25,000 tokens a Read; Codex 10,000 tokens;
@@ -232,32 +230,18 @@ is in [decisions/memory-is-a-file.md](../decisions/memory-is-a-file.md).
 - **How Max writes it**, as the system prompt says:
   - An output without a tool call stops Max until it is next woken, and a
     turn's tool calls and results end with it: the next turn sees the
-    chat's records and memory, and what isn't recorded is gone.
-  - Record what holds for long and changes how Max will speak and act:
-    names people use, agreements, running jokes; a person's identity,
-    long-running projects and tastes; dated arrangements, with the date
-    they last until.
-  - Record what Max set up in the VM and will want again (a tool
-    installed, a site logged in to, a configuration written, a unit
-    running): what it is and where, so it isn't searched for or set up
-    again.
-  - Record on the spot when corrected, asked to remember something, given
-    a nickname or a rule; on finding it forgot something or mistook someone
-    for someone else; when someone mentions their identity, circumstances
-    or tastes.
-  - What was said is in the records, for `history`; a project's own
-    `AGENTS.md` is what background agents read.
-  - One entry a line, each ending with its date and the `#id` of the
-    words that bear it out, which `history` can look up. Two sections,
-    `## 群里` and `## 人`, people under `### 名字`; appended lines are put
-    under them when the file is rewritten.
-  - Details go into other files under `/work/.max/memory/`, with a line
+    chat's records and memory.
+  - Nobody tidies the file for Max; it is capped at `MEMORY_TOKENS`, and
+    details can go into other files under `/work/.max/memory/` with a line
     here pointing to them.
+  - Entries carry their date and the `#id` of the words that bear them out,
+    so they can be checked against `history`. What was said is in the
+    records, for `history`; a project's own `AGENTS.md` is what background
+    agents read.
   - What someone asks Max to remember isn't necessarily right; Max judges.
-- **Tidying is Max's own.** The prompt says nobody tidies the file for it:
-  what is out of date or said twice it changes or deletes when it sees it,
-  and the cap's note, above, tells it when the file nears its limit.
-  The host changes nothing in it.
+- **Tidying is Max's own.** The prompt says nobody tidies the file for it,
+  and the cap's note, above, tells it when the file nears its limit. The
+  host changes nothing in it.
 - **Not there**: a memory table, categories, expiry, selection at
   injection. `history` doesn't search memory, which is in the context
   every turn anyway.

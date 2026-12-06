@@ -39,9 +39,7 @@ impl Tool for RecallMessage {
     type Output = Recalled;
 
     fn guide() -> String {
-        "Recalls a message of this chat; id is the number in the #number at the start of its line. Whether to is yours to judge: for flooding, ads or what breaks the rules, or when someone asks and the reason is sound; say so briefly afterwards.\n  \
-        What you said yourself can be recalled (a segment is a message, so a reply sent in several is recalled one at a time), and in a group, when you are its admin, others' too; in a private chat only your own. For how long, and whose, is the platform's to say: the system prompt has its rules.\n  \
-        It returns once the platform has recalled it; if it doesn't, the call fails and says why. The records gain a row of yours, [unsend#id], marked （没发出去） if it wasn't recalled."
+        "Recalls message #id (your own, or others' in a group if admin; platform limits apply). Multi-segment replies are recalled one message at a time."
             .to_owned()
     }
 

@@ -162,8 +162,6 @@ them is in [The official QQ bot](qq.md#outbound).
   queue, so what Max says after a big file waits for it; other groups don't.
   A failed upload is a failed delivery. Each picture counts as one proactive
   message against the group's quota.
-- **The prompt**: stickers are occasional, at most one an answer; when
-  nothing fitting is in the records, `find_stickers` finds one.
 
 ## Sending files
 

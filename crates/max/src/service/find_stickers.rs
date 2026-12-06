@@ -49,8 +49,7 @@ impl Tool for FindStickers {
 
     fn guide() -> String {
         format!(
-            "Finds stickers in the library by keywords: the library holds the stickers seen in every chat, each with a description of what it shows and when it fits. query is keywords separated by spaces, at most {MOST_TERMS}, each looked for as written in the descriptions: a feeling, what is in the picture, words written on it. Keep each short, two or three characters for Chinese, and give a few that say the same thing in different words (无语 无奈 翻白眼). Stickers with more of the keywords come first, and of equals those seen last.\n  \
-            It finds and doesn't send: copy a handle into your reply as [sticker#…], and that sticker goes out. limit is 1 to {MOST}, {DEFAULT} by default."
+            "Searches the cross-chat sticker library by up to {MOST_TERMS} space-separated keywords (keep Chinese terms 2–3 chars, include synonyms like 无语 无奈 翻白眼); limit 1..={MOST} (default {DEFAULT}). Does not send: write a returned handle as [sticker#…] in your reply."
         )
     }
 

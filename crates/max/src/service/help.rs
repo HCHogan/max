@@ -39,7 +39,7 @@ impl Tool for Help {
     type Output = Manual;
 
     fn guide() -> String {
-        "A manual for what takes more than one tool, which the rules above only name: units, programs that keep running (units, waking you, saying things, the chat's new messages); agent, handing work to a background agent; browser, its launch flags and extensions, ready-made site tools, and the browser in a script of your own. From shell, maxx help units prints it."
+        "Returns a detailed manual for topic: units (systemd units, maxx wake/say/events), agent (background fx), or browser (flags, extensions, site CLIs, scripts). CLI: maxx help <topic>."
             .to_owned()
     }
 

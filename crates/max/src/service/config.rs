@@ -53,9 +53,7 @@ impl Tool for Config {
             format!("{}–{}", range.start(), range.end())
         };
         format!(
-            "Shows or sets a few of this chat's settings. Without arguments it only shows; one given is set, and 0 puts it back to the default. Returns each one's value now and its default. Whether to change one is yours to judge: when someone asks and the reason holds, or when you do need it; say so briefly afterwards. A group's admins can set them too, with /config, and the last to set one wins.\n  \
-            idle_window_secs: how many seconds after you last spoke an idle turn ends ({}). Called again within the window, you still have what this turn found; called after it, a new turn starts and reads from the records again. The default follows the model. In force at once, for this turn too.\n  \
-            call_time_secs: how many seconds a program or a command waits at most for each call of a Max tool ({}). Raise it when copying a big file runs out of time. In force from the next call.",
+            "Shows or sets chat settings (omit args to show; 0 resets to default; admins can also use /config). idle_window_secs ({}): idle turn timeout, effective immediately. call_time_secs ({}): per-tool-call timeout, effective next call.",
             range(Setting::IdleWindowSecs),
             range(Setting::CallTimeSecs),
         )
