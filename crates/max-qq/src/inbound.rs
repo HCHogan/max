@@ -151,6 +151,7 @@ fn content_nodes(content: &str, message: Option<&Message>) -> Vec<InNode> {
                 platform: Platform::Qq,
                 id: face.id,
                 name: face.name,
+                animated: false,
             })),
         })
         .collect()

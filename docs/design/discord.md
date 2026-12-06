@@ -94,9 +94,13 @@ roles after.
   types @ and Max's name. Another role's mention is `@` and its name, a
   channel's `#` and its name. `@everyone` and `@here` mention everyone
   only when Discord says they did (`mention_everyone`); written by someone
-  without the right, they are text.
+  without the right, they are text. Markup inside fenced code blocks and
+  inline code spans is left literal, so pasted tags don't mention Max.
 - **Custom emoji** `<:name:id>` and `<a:name:id>` are faces, which the model
-  sees by name.
+  sees by name (animated state is preserved).
+- **Timestamps**: `<t:unix>` and `<t:unix:style>` are rendered in the
+  configured local offset (`utc_offset`) so the model sees readable dates
+  and times rather than raw Unix seconds.
 - **Replies**: `message_reference` names the quoted message, which is
   found by its id; `referenced_message` gives its text and files' names,
   to find it by when Max doesn't have its id.
@@ -110,7 +114,9 @@ roles after.
 - **Embeds**: a bot's or a webhook's (`rich`) is a card; a link's preview
   isn't entered, its link being in the text.
 - **Forwards**: a forwarded message is a `[forward]` line followed by its
-  content and attachments. Discord doesn't say whose it was.
+  content and attachments; mentions of Max inside a forward stay plain text
+  so forwarding an old message doesn't wake Max. Discord doesn't say whose
+  it was.
 - **Reactions** (see [Reactions](ledger.md#reactions)): a reaction added
   or removed (`MESSAGE_REACTION_ADD`, `MESSAGE_REACTION_REMOVE`) is an
   `Inbound` whose event names the message by its id and whose node is
@@ -180,7 +186,8 @@ roles after.
   coded at a variable rate, so speech takes bigger packets than a pause,
   and the bars follow it. Other audio goes as an audio file, which Discord
   plays in the chat. The notes tell the model to make Opus with ffmpeg.
-- **Custom emoji** of Discord's in a row go out as `<:name:id>`.
+- **Custom emoji** of Discord's in a row go out as `<:name:id>` or
+  `<a:name:id>` when animated.
 - **Reactions**: Max's react row (see [Reactions](ledger.md#reactions))
   is `PUT /channels/{channel}/messages/{id}/reactions/{emoji}/@me` on the
   message as it came in, or as the first of the messages Max's row went
@@ -267,9 +274,10 @@ Discord's rules, which its notes tell the model:
 ## Notes for the model
 
 The adapter's notes tell the model that Discord's Markdown has headings
-to `###` and supports neither tables nor LaTeX; how to react,
-`[react#id: 👍]`, and how others' reactions read; and its rules for
-recalling, muting and voice messages.
+to `###` and supports neither tables nor LaTeX; that `<t:unix:f>` and
+`<t:unix:R>` render in each viewer's local timezone or as a live
+countdown; how to react, `[react#id: 👍]`, and how others' reactions
+read; and its rules for recalling, muting and voice messages.
 
 ## Open
 

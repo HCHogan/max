@@ -21,6 +21,10 @@ fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap()
 }
 
+fn offset() -> FixedOffset {
+    FixedOffset::east_opt(8 * 3600).unwrap()
+}
+
 /// A server with #general and a thread in it, and roles for its admins
 /// and for Max.
 fn guilds() -> Guilds {
@@ -85,7 +89,7 @@ fn message(id: u64, content: &str, more: Value) -> Message {
 }
 
 fn entered(message: &Message) -> Inbound {
-    inbound(message, Id::new(MAX), &guilds(), now()).unwrap()
+    inbound(message, Id::new(MAX), &guilds(), now(), offset()).unwrap()
 }
 
 fn said(text: &str) -> InNode {
@@ -149,8 +153,9 @@ fn mentions_are_of_people_of_max_and_of_everyone() {
         { "id": OWNER.to_string(), "username": "boss", "discriminator": "0", "avatar": null, "public_flags": 0,
           "member": { "roles": [], "nick": "老板", "deaf": false, "mute": false, "flags": 0 } },
     ]);
-    let content =
-        format!("<@{MAX}> 问 <@!{OWNER}>，<@&{ADMINS}> 看 <#{GENERAL}> <:pepe:42> @everyone");
+    let content = format!(
+        "<@{MAX}> 问 <@!{OWNER}>，<@&{ADMINS}> 看 <#{GENERAL}> <:pepe:42> <a:dance:43> @everyone"
+    );
     let message = message(
         5_004,
         &content,
@@ -177,6 +182,14 @@ fn mentions_are_of_people_of_max_and_of_everyone() {
                 platform: Platform::Discord,
                 id: "42".into(),
                 name: Some("pepe".into()),
+                animated: false,
+            })),
+            said(" "),
+            InNode::Node(Node::Emote(Emote {
+                platform: Platform::Discord,
+                id: "43".into(),
+                name: Some("dance".into()),
+                animated: true,
             })),
             said(" "),
             InNode::Node(Node::Mention {
@@ -253,7 +266,7 @@ fn a_forward_is_a_line_and_what_it_forwards() {
     assert_eq!(
         inbound.nodes,
         [
-            said("\n[forward] "),
+            said("[forward] "),
             said("别处的消息"),
             InNode::Node(Node::Media {
                 media: Some(MediaRef::Remote("https://cdn.example/a.pdf".into())),
@@ -274,19 +287,25 @@ fn max_s_own_a_thread_s_and_notices_are_not_entered() {
     let guilds = guilds();
     let me = Id::new(MAX);
     let mine = message(5_008, "我说的", json!({ "author": user(MAX, "max") }));
-    assert_eq!(inbound(&mine, me, &guilds, now()), Err(Skipped::Mine));
+    assert_eq!(
+        inbound(&mine, me, &guilds, now(), offset()),
+        Err(Skipped::Mine)
+    );
     let threads = message(5_009, "子区里", json!({ "channel_id": THREAD.to_string() }));
     assert_eq!(
-        inbound(&threads, me, &guilds, now()),
+        inbound(&threads, me, &guilds, now(), offset()),
         Err(Skipped::NotAChannel)
     );
     let unknown = message(5_010, "别处", json!({ "channel_id": "777" }));
     assert_eq!(
-        inbound(&unknown, me, &guilds, now()),
+        inbound(&unknown, me, &guilds, now(), offset()),
         Err(Skipped::NotAChannel)
     );
     let pinned = message(5_011, "", json!({ "type": 6 }));
-    assert_eq!(inbound(&pinned, me, &guilds, now()), Err(Skipped::NotSaid));
+    assert_eq!(
+        inbound(&pinned, me, &guilds, now(), offset()),
+        Err(Skipped::NotSaid)
+    );
 }
 
 /// Discord sends a message again when its link's preview arrives, which
@@ -298,14 +317,17 @@ fn an_edit_is_told_from_a_preview_by_its_edit_time() {
     let guilds = guilds();
     let me = Id::new(MAX);
     let preview = message(5_012, "看 https://example.com", json!({}));
-    assert_eq!(edit(&preview, me, &guilds, now()), Err(Skipped::NotEdited));
+    assert_eq!(
+        edit(&preview, me, &guilds, now(), offset()),
+        Err(Skipped::NotEdited)
+    );
     let edited_at = "2026-12-01T12:05:00.000000+00:00";
     let edited = message(
         5_012,
         "看这个 https://example.com",
         json!({ "edited_timestamp": edited_at }),
     );
-    let inbound = edit(&edited, me, &guilds, now()).unwrap();
+    let inbound = edit(&edited, me, &guilds, now(), offset()).unwrap();
     let at = Utc.with_ymd_and_hms(2026, 12, 1, 12, 5, 0).unwrap();
     assert_eq!(inbound.native_id, format!("5012@{}", at.timestamp_micros()));
     assert_eq!(inbound.at, at);
@@ -316,4 +338,77 @@ fn an_edit_is_told_from_a_preview_by_its_edit_time() {
         })
     );
     assert_eq!(inbound.nodes, [text("看这个 https://example.com")]);
+}
+
+#[test]
+fn timestamps_code_blocks_and_forwarded_mentions() {
+    // 2026-12-06 08:00:00 UTC = 2026-12-06 周日 16:00 (+08:00).
+    let ts = Utc
+        .with_ymd_and_hms(2026, 12, 6, 8, 0, 0)
+        .unwrap()
+        .timestamp();
+    let content =
+        format!("开会 <t:{ts}:R> (<t:{ts}:t>) `<@{MAX}> @everyone`\n```\n<@{MAX}> <t:{ts}:f>\n```");
+    let inbound = entered(&message(
+        5_013,
+        &content,
+        json!({ "mention_everyone": true }),
+    ));
+    assert!(!inbound.mentions_me());
+    assert_eq!(
+        inbound.nodes,
+        [
+            said("开会 "),
+            said("2026-12-06 周日 16:00"),
+            said(" ("),
+            said("16:00"),
+            said(") "),
+            said(&format!("`<@{MAX}> @everyone`")),
+            said("\n"),
+            said(&format!("```\n<@{MAX}> <t:{ts}:f>\n```")),
+        ]
+    );
+
+    let forwarded = entered(&message(
+        5_014,
+        "",
+        json!({
+            "message_reference": { "type": 1, "message_id": "4001", "channel_id": "9" },
+            "message_snapshots": [{ "message": {
+                "content": format!("<@{MAX}> <@&{MAX_ROLE}> 旧消息"),
+                "timestamp": "2026-11-30T00:00:00+00:00",
+                "edited_timestamp": null,
+                "mentions": [{ "id": MAX.to_string(), "username": "max", "discriminator": "0", "avatar": null, "public_flags": 0 }],
+                "mention_roles": [],
+                "embeds": [],
+                "attachments": [],
+                "type": 0,
+                "flags": 0,
+            }}],
+        }),
+    ));
+    assert!(!forwarded.mentions_me());
+    assert_eq!(
+        forwarded.nodes,
+        [
+            said("[forward] "),
+            said("@max"),
+            said(" "),
+            said("@Max"),
+            said(" 旧消息")
+        ]
+    );
+}
+
+#[test]
+fn code_ends_where_discord_ends_it() {
+    let mentions = json!([{ "id": MAX.to_string(), "username": "max", "discriminator": "0", "avatar": null, "public_flags": 0 }]);
+    // A code block on one line ends there; one left open isn't code.
+    for content in [
+        format!("```ls```\n<@{MAX}> 看看"),
+        format!("```\n<@{MAX}> 看看"),
+    ] {
+        let inbound = entered(&message(5_015, &content, json!({ "mentions": mentions })));
+        assert!(inbound.mentions_me(), "{content}");
+    }
 }

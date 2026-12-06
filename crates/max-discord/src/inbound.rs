@@ -4,10 +4,11 @@
 //! for it and the message it forwards; a reply quotes the message Discord
 //! sends with it, by its id.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, Utc};
 use max_core::message::{
     Card, Emote, MediaKind, MediaMeta, MediaRef, MentionTarget, Node, Platform, Role,
 };
+use max_core::render::moment;
 use max_db::platform::ConversationKind;
 use twilight_model::channel::Attachment;
 use twilight_model::channel::message::sticker::{MessageSticker, StickerFormatType};
@@ -65,6 +66,7 @@ pub fn inbound(
     me: Id<UserMarker>,
     guilds: &Guilds,
     now: DateTime<Utc>,
+    offset: FixedOffset,
 ) -> Result<Inbound, Skipped> {
     if let Some(skipped) = unsaid(message, me) {
         return Err(skipped);
@@ -94,6 +96,8 @@ pub fn inbound(
         me,
         guild: message.guild_id,
         guilds,
+        offset,
+        allow_mention_me: true,
     };
     let forwarded = message
         .reference
@@ -107,10 +111,19 @@ pub fn inbound(
     nodes.extend(message.sticker_items.iter().map(sticker));
     nodes.extend(message.attachments.iter().map(attachment));
     nodes.extend(message.embeds.iter().filter_map(card));
+    let forward_view = View {
+        allow_mention_me: false,
+        ..view
+    };
     for snapshot in &message.message_snapshots {
         let forward = &snapshot.message;
-        nodes.push(text("\n[forward] "));
-        nodes.extend(view.content(&forward.content, &forward.mentions, false));
+        let prefix = if nodes.is_empty() {
+            "[forward] "
+        } else {
+            "\n[forward] "
+        };
+        nodes.push(text(prefix));
+        nodes.extend(forward_view.content(&forward.content, &forward.mentions, false));
         nodes.extend(forward.sticker_items.iter().map(sticker));
         nodes.extend(forward.attachments.iter().map(attachment));
         nodes.extend(forward.embeds.iter().filter_map(card));
@@ -236,10 +249,11 @@ pub fn reaction(
         .unwrap_or_default();
     let emoji = match &reaction.emoji {
         EmojiReactionType::Unicode { name } => Node::Text { text: name.clone() },
-        EmojiReactionType::Custom { id, name, .. } => Node::Emote(Emote {
+        EmojiReactionType::Custom { id, name, animated } => Node::Emote(Emote {
             platform: Platform::Discord,
             id: id.to_string(),
             name: name.clone(),
+            animated: *animated,
         }),
     };
     Ok(Inbound {
@@ -280,9 +294,10 @@ pub fn edit(
     me: Id<UserMarker>,
     guilds: &Guilds,
     now: DateTime<Utc>,
+    offset: FixedOffset,
 ) -> Result<Inbound, Skipped> {
     let edited = message.edited_timestamp.ok_or(Skipped::NotEdited)?;
-    let mut inbound = inbound(message, me, guilds, now)?;
+    let mut inbound = inbound(message, me, guilds, now, offset)?;
     inbound.native_id = format!("{}@{}", message.id, edited.as_micros());
     inbound.at = DateTime::from_timestamp_micros(edited.as_micros()).unwrap_or(now);
     inbound.quote = None;
@@ -352,7 +367,7 @@ fn shown(quoted: &Message) -> Quote {
     let text: String = tokens(&quoted.content)
         .into_iter()
         .filter_map(|token| match token {
-            Token::Text(text) => Some(text),
+            Token::Text(text) | Token::Code(text) => Some(text),
             _ => None,
         })
         .collect();
@@ -372,6 +387,9 @@ struct View<'a> {
     me: Id<UserMarker>,
     guild: Option<Id<GuildMarker>>,
     guilds: &'a Guilds,
+    offset: FixedOffset,
+    /// False inside forwarded snapshots so a forwarded `@Max` doesn't wake Max.
+    allow_mention_me: bool,
 }
 
 impl View<'_> {
@@ -382,18 +400,32 @@ impl View<'_> {
         for token in tokens(content) {
             match token {
                 Token::Text(piece) if everyone => everyone_in(&piece, &mut nodes),
-                Token::Text(piece) => nodes.push(text(&piece)),
+                Token::Text(piece) | Token::Code(piece) => nodes.push(text(&piece)),
                 Token::User(id) => nodes.push(self.user(id, mentions)),
                 Token::Role(id) => nodes.push(self.role(id)),
                 Token::Channel(id) => nodes.push(text(&format!("#{}", self.channel(id)))),
-                Token::Emoji { id, name } => nodes.push(InNode::Node(Node::Emote(Emote {
-                    platform: Platform::Discord,
-                    id: id.to_string(),
-                    name: Some(name),
-                }))),
+                Token::Emoji { id, name, animated } => {
+                    nodes.push(InNode::Node(Node::Emote(Emote {
+                        platform: Platform::Discord,
+                        id: id.to_string(),
+                        name: Some(name),
+                        animated,
+                    })))
+                }
+                Token::Timestamp { at, style } => nodes.push(text(&self.timestamp(at, style))),
             }
         }
         nodes
+    }
+
+    fn timestamp(&self, at: DateTime<Utc>, style: Option<char>) -> String {
+        let local = at.with_timezone(&self.offset);
+        match style {
+            Some('t') => local.format("%H:%M").to_string(),
+            Some('T') => local.format("%H:%M:%S").to_string(),
+            Some('d' | 'D') => local.format("%Y-%m-%d").to_string(),
+            _ => moment(at, self.offset),
+        }
     }
 
     fn user(&self, id: Id<UserMarker>, mentions: &[Mention]) -> InNode {
@@ -403,7 +435,11 @@ impl View<'_> {
             .or_else(|| mention.map(|mention| mention.name.clone()))
             .unwrap_or_else(|| SOMEONE.to_owned());
         if id == self.me {
-            InNode::MentionMe { display }
+            if self.allow_mention_me {
+                InNode::MentionMe { display }
+            } else {
+                text(&format!("@{display}"))
+            }
         } else {
             InNode::Mention {
                 user: id.to_string(),
@@ -422,7 +458,9 @@ impl View<'_> {
             found.flatten()
         });
         match role {
-            Some(role) if role.bot == Some(self.me) => InNode::MentionMe { display: role.name },
+            Some(role) if role.bot == Some(self.me) && self.allow_mention_me => {
+                InNode::MentionMe { display: role.name }
+            }
             Some(role) => text(&format!("@{}", role.name)),
             None => text("@某个身份组"),
         }
@@ -468,6 +506,8 @@ fn text(text: &str) -> InNode {
 #[derive(Debug, PartialEq, Eq)]
 enum Token {
     Text(String),
+    /// Inside a fenced code block or inline code span: left literal.
+    Code(String),
     /// `<@id>` or `<@!id>`.
     User(Id<UserMarker>),
     /// `<@&id>`.
@@ -478,43 +518,78 @@ enum Token {
     Emoji {
         id: u64,
         name: String,
+        animated: bool,
+    },
+    /// `<t:unix>` or `<t:unix:style>`.
+    Timestamp {
+        at: DateTime<Utc>,
+        style: Option<char>,
     },
 }
 
-/// Content as Discord's markup reads.
+/// Content as Discord's markup reads: mentions, custom emoji and timestamps
+/// outside code. Discord's code is a run of backticks up to the next run as
+/// long, a code block's three on one line or across lines alike; a run that
+/// nothing closes is text.
 fn tokens(content: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut plain = String::new();
-    let mut rest = content;
-    while let Some(open) = rest.find('<') {
-        let (before, from) = rest.split_at(open);
-        plain.push_str(before);
-        let tag = from[1..].find('>').and_then(|close| {
-            let token = tag(&from[1..=close])?;
-            Some((token, close + 2))
-        });
-        match tag {
-            Some((token, len)) => {
-                if !plain.is_empty() {
-                    tokens.push(Token::Text(std::mem::take(&mut plain)));
+    let mut at = 0;
+    let bytes = content.as_bytes();
+    while at < bytes.len() {
+        if bytes[at] == b'`' {
+            let ticks = bytes[at..].iter().take_while(|&&b| b == b'`').count();
+            match code_end(bytes, at + ticks, ticks) {
+                Some(end) => {
+                    flush_plain(&mut plain, &mut tokens);
+                    tokens.push(Token::Code(content[at..end].to_owned()));
+                    at = end;
                 }
-                tokens.push(token);
-                rest = &from[len..];
+                None => {
+                    plain.push_str(&content[at..at + ticks]);
+                    at += ticks;
+                }
             }
-            None => {
-                plain.push('<');
-                rest = &from[1..];
-            }
+            continue;
         }
+        if bytes[at] == b'<'
+            && let Some(close) = content[at + 1..].find('>')
+            && let Some(token) = tag(&content[at + 1..at + 1 + close])
+        {
+            flush_plain(&mut plain, &mut tokens);
+            tokens.push(token);
+            at += close + 2;
+            continue;
+        }
+        let ch = content[at..].chars().next().expect("at < len");
+        plain.push(ch);
+        at += ch.len_utf8();
     }
-    plain.push_str(rest);
-    if !plain.is_empty() {
-        tokens.push(Token::Text(plain));
-    }
+    flush_plain(&mut plain, &mut tokens);
     tokens
 }
 
-/// What is between `<` and `>`, if it is a mention or an emoji.
+fn flush_plain(plain: &mut String, tokens: &mut Vec<Token>) {
+    if !plain.is_empty() {
+        tokens.push(Token::Text(std::mem::take(plain)));
+    }
+}
+
+/// Where code opened by `ticks` backticks ends, after the run that closes
+/// it, looking from `from`.
+fn code_end(bytes: &[u8], from: usize, ticks: usize) -> Option<usize> {
+    let mut at = from;
+    while at < bytes.len() {
+        let run = bytes[at..].iter().take_while(|&&b| b == b'`').count();
+        if run == ticks {
+            return Some(at + run);
+        }
+        at += run.max(1);
+    }
+    None
+}
+
+/// What is between `<` and `>`, if it is a mention, emoji or timestamp.
 fn tag(inner: &str) -> Option<Token> {
     let id = |digits: &str| -> Option<Id<GenericMarker>> {
         let id: u64 = digits.parse().ok()?;
@@ -530,13 +605,34 @@ fn tag(inner: &str) -> Option<Token> {
     if let Some(channel) = inner.strip_prefix('#') {
         return id(channel).map(|id| Token::Channel(id.cast()));
     }
-    let emoji = inner.strip_prefix('a').unwrap_or(inner);
+    if let Some(ts) = inner.strip_prefix("t:") {
+        let (secs, style) = match ts.split_once(':') {
+            Some((secs, style)) => {
+                let mut chars = style.chars();
+                let ch = chars.next()?;
+                if chars.next().is_some() || !matches!(ch, 't' | 'T' | 'd' | 'D' | 'f' | 'F' | 'R')
+                {
+                    return None;
+                }
+                (secs, Some(ch))
+            }
+            None => (ts, None),
+        };
+        let secs: i64 = secs.parse().ok()?;
+        let at = DateTime::from_timestamp(secs, 0)?;
+        return Some(Token::Timestamp { at, style });
+    }
+    let (animated, emoji) = match inner.strip_prefix('a') {
+        Some(rest) => (true, rest),
+        None => (false, inner),
+    };
     let (name, digits) = emoji.strip_prefix(':')?.split_once(':')?;
     let named = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
     let id: u64 = digits.parse().ok()?;
     named.then(|| Token::Emoji {
         id,
         name: name.to_owned(),
+        animated,
     })
 }
 

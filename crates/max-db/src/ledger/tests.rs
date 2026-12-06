@@ -30,6 +30,7 @@ async fn every_kind_of_row_reads_back_as_written(pool: PgPool) -> sqlx::Result<(
                 platform: Platform::Qq,
                 id: "76".into(),
                 name: Some("赞".into()),
+                animated: false,
             })],
         },
         Content::Unsend { target: first },

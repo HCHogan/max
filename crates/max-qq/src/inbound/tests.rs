@@ -91,6 +91,7 @@ fn a_group_message_with_everything() {
                 platform: Platform::Qq,
                 id: "306".into(),
                 name: Some("牛气冲天".into()),
+                animated: false,
             })),
             text(" a<b "),
             InNode::Node(Node::Mention {
@@ -187,6 +188,7 @@ fn a_merged_forward_in_maxs_form() {
                 platform: Platform::Qq,
                 id: "13".into(),
                 name: Some("呲牙".into()),
+                animated: false,
             })),
             text(
                 "\n小明: [forward: 群聊的聊天记录, 2 条]\n  小刚: 早\n    def f():\n        pass\n  小刚: "

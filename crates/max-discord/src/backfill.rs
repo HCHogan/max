@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use color_eyre::eyre::Result;
 use max_core::message::Platform;
 use max_db::PgPool;
@@ -39,6 +39,7 @@ pub(crate) async fn backfill(
     client: &twilight_http::Client,
     pool: &PgPool,
     me: Id<UserMarker>,
+    offset: FixedOffset,
     guilds: &Guilds,
     table: &UnboundedSender<Inbound>,
 ) {
@@ -57,7 +58,7 @@ pub(crate) async fn backfill(
         let Some(chat) = Chat::parse(&native_id) else {
             continue;
         };
-        match chat_backfill(client, chat, at, me, guilds, table).await {
+        match chat_backfill(client, chat, at, me, offset, guilds, table).await {
             Ok(0) => {}
             Ok(read) => info!(
                 chat = native_id,
@@ -76,6 +77,7 @@ async fn chat_backfill(
     chat: Chat,
     at: DateTime<Utc>,
     me: Id<UserMarker>,
+    offset: FixedOffset,
     guilds: &Guilds,
     table: &UnboundedSender<Inbound>,
 ) -> Result<usize> {
@@ -115,7 +117,7 @@ async fn chat_backfill(
                 }
             }
             read += 1;
-            match inbound(&message, me, guilds, Utc::now()) {
+            match inbound(&message, me, guilds, Utc::now(), offset) {
                 Ok(inbound) => {
                     let _ = table.send(inbound);
                 }

@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, Utc};
 use color_eyre::eyre::{Result, WrapErr};
 use max_core::message::{Message, Platform};
 use max_db::PgPool;
@@ -52,6 +52,7 @@ pub struct Discord {
     store: Option<Arc<Store>>,
     me: Bot,
     my_id: Id<UserMarker>,
+    offset: FixedOffset,
     guilds: Arc<Guilds>,
     commands: Arc<Commands>,
     notes: String,
@@ -79,6 +80,7 @@ impl Discord {
         pool: PgPool,
         store: Option<Arc<Store>>,
         models: Vec<String>,
+        offset: FixedOffset,
     ) -> Result<Self> {
         let token = max::config::secret(&config.token_file)?;
         let client = Arc::new(twilight_http::Client::new(token.clone()));
@@ -122,6 +124,7 @@ impl Discord {
         let notes = format!(
             "这个会话在 Discord 上。Discord 的支持和限制：\n  \
             - 消息按 Discord 的 Markdown 显示：标题支持到三级（###），不支持表格和 LaTeX。\n  \
+            - 时间戳：写 <t:unix秒:f> 或 <t:unix秒:R> 会按每个人的本地时区显示具体时间或实时倒计时。\n  \
             - 表情回应：写 [react#消息编号: 👍] 给那条消息点上 Unicode emoji，可以单独写，也可以和正文写在一起。别人点的回应显示成 [react#编号: 👍]，撤掉的显示成 [unreact#编号: 👍]。\n  \
             - 撤回（recall_message）：多久以前的都能撤；别人的，要你在这个频道有“管理消息”权限才能撤。\n  \
             - 禁言（mute_member）：Discord 叫“超时”，要你有“禁言成员”权限、身份组比对方高才能禁，服务器所有者和管理员禁不了；一次最多 {} 天。\n  \
@@ -135,6 +138,7 @@ impl Discord {
             store,
             me,
             my_id: user.id,
+            offset,
             guilds,
             commands,
             notes,
@@ -184,10 +188,12 @@ impl Adapter for Discord {
         table: UnboundedSender<Inbound>,
         stop: CancellationToken,
     ) -> Answer<'static, Result<()>> {
-        let (token, me) = (self.token.clone(), self.my_id);
+        let (token, me, offset) = (self.token.clone(), self.my_id, self.offset);
         let guilds = Arc::clone(&self.guilds);
         let commands = Arc::clone(&self.commands);
-        Box::pin(async move { listen::listen(token, me, &guilds, &commands, &table, stop).await })
+        Box::pin(async move {
+            listen::listen(token, me, offset, &guilds, &commands, &table, stop).await
+        })
     }
 
     /// "Max is typing…", which Discord shows for 10 seconds, or until Max

@@ -634,7 +634,11 @@ impl Shared {
                     platform: Platform::Discord,
                     id,
                     name: Some(name),
-                }) => lowered.text.push_str(&format!("<:{name}:{id}>")),
+                    animated,
+                }) => {
+                    let prefix = if *animated { "a" } else { "" };
+                    lowered.text.push_str(&format!("<{prefix}:{name}:{id}>"));
+                }
                 Node::Media {
                     media: Some(MediaRef::Blob(sha256)),
                     meta,

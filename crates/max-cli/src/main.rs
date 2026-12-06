@@ -322,7 +322,13 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
         platforms.insert(qq.platform(), Arc::new(qq));
     }
     if let Some(discord) = &on.discord {
-        let discord = Discord::connect(discord, pool.clone(), store.clone(), models.references());
+        let discord = Discord::connect(
+            discord,
+            pool.clone(),
+            store.clone(),
+            models.references(),
+            config.utc_offset,
+        );
         let discord = discord.await.wrap_err("checking the Discord token")?;
         platforms.insert(discord.platform(), Arc::new(discord));
     }

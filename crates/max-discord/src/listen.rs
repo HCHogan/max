@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{FixedOffset, Utc};
 use color_eyre::eyre::{Result, eyre};
 use max_core::message::Platform;
 use max_db::platform::{self, GatewaySession};
@@ -58,6 +58,7 @@ pub const INTENTS: Intents = Intents::GUILDS
 pub async fn listen(
     token: String,
     me: Id<UserMarker>,
+    offset: FixedOffset,
     guilds: &Arc<Guilds>,
     commands: &Arc<Commands>,
     table: &UnboundedSender<Inbound>,
@@ -117,11 +118,11 @@ pub async fn listen(
                     let done = backfill_done_tx.clone();
                     scope.spawn(move |_| async move {
                         let _done = BackfillDone(done, generation);
-                        backfill(&client, &pool, me, &guilds, &table).await;
+                        backfill(&client, &pool, me, offset, &guilds, &table).await;
                     });
                     backfilling = Some((generation, scope));
                 }
-                Some(Ok(event)) => handle(&event, me, guilds, &mut |inbound| {
+                Some(Ok(event)) => handle(&event, me, offset, guilds, &mut |inbound| {
                     if backfilling.is_some() {
                         buffered.push(inbound);
                     } else {
@@ -177,13 +178,19 @@ pub async fn listen(
     }
 }
 
-fn handle(event: &Event, me: Id<UserMarker>, guilds: &Guilds, emit: &mut impl FnMut(Inbound)) {
+fn handle(
+    event: &Event,
+    me: Id<UserMarker>,
+    offset: FixedOffset,
+    guilds: &Guilds,
+    emit: &mut impl FnMut(Inbound),
+) {
     let now = Utc::now();
     let events = match event {
-        Event::MessageCreate(created) => return message(created, me, guilds, emit),
+        Event::MessageCreate(created) => return message(created, me, offset, guilds, emit),
         Event::ReactionAdd(added) => vec![reaction(&added.0, false, me, guilds, now)],
         Event::ReactionRemove(taken) => vec![reaction(&taken.0, true, me, guilds, now)],
-        Event::MessageUpdate(updated) => vec![edit(&updated.0, me, guilds, now)],
+        Event::MessageUpdate(updated) => vec![edit(&updated.0, me, guilds, now, offset)],
         Event::MessageDelete(gone) => {
             vec![deleted(
                 gone.id,
@@ -208,8 +215,14 @@ fn handle(event: &Event, me: Id<UserMarker>, guilds: &Guilds, emit: &mut impl Fn
     }
 }
 
-fn message(created: &Message, me: Id<UserMarker>, guilds: &Guilds, emit: &mut impl FnMut(Inbound)) {
-    match inbound(created, me, guilds, Utc::now()) {
+fn message(
+    created: &Message,
+    me: Id<UserMarker>,
+    offset: FixedOffset,
+    guilds: &Guilds,
+    emit: &mut impl FnMut(Inbound),
+) {
+    match inbound(created, me, guilds, Utc::now(), offset) {
         Ok(inbound) => emit(inbound),
         Err(Skipped::NotAChannel) => info!(
             channel = %created.channel_id,

@@ -529,6 +529,7 @@ mod tests {
                             platform: Platform::Qq,
                             id: "271".into(),
                             name: Some("吃瓜".into()),
+                            animated: false,
                         }),
                     ],
                 },

@@ -175,6 +175,9 @@ pub struct Emote {
     pub id: String,
     /// What the platform calls it, where it says.
     pub name: Option<String>,
+    /// Whether the emote is animated (such as Discord's `<a:name:id>`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub animated: bool,
 }
 
 /// A message's media nodes with their ordinals, from 0: `image#<id>.<n>`.
@@ -415,6 +418,7 @@ mod tests {
                         platform: Platform::Qq,
                         id: "212".into(),
                         name: Some("托腮".into()),
+                        animated: false,
                     }),
                     Node::Media {
                         media: None,
