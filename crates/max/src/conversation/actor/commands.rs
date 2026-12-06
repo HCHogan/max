@@ -81,7 +81,10 @@ impl Conversation {
                 self.settings.cleared_upto = Some(committed.message.id);
                 self.save_settings().await?;
                 let how = command::how(self.place.kind, &self.place.my_name, "/unclear");
-                format!("cleared: earlier messages are out of the context; {how} brings them back")
+                let when = self.takes_effect();
+                format!(
+                    "cleared: earlier messages are out of the context; {when}; {how} brings them back"
+                )
             }
             Command::Unclear => self.unclear().await?,
             Command::Config(config) => {
@@ -165,7 +168,10 @@ impl Conversation {
             return Ok("skipped: never cleared".to_owned());
         }
         self.save_settings().await?;
-        Ok("uncleared: the messages before the clear are back in the context".to_owned())
+        let when = self.takes_effect();
+        Ok(format!(
+            "uncleared: the messages before the clear are back in the context; {when}"
+        ))
     }
 
     async fn answer(&mut self, body: &str) -> Result<()> {
@@ -472,9 +478,9 @@ impl Conversation {
         Ok(format!("{answer}; {}", self.takes_effect()))
     }
 
-    /// When a change of model, effort or persona shows: a running core
-    /// keeps what it started with until it ends, which is mostly when it
-    /// has been idle for its window.
+    /// When a change of model, effort, persona or the context's mark
+    /// shows: a running core keeps what it started with until it ends,
+    /// which is mostly when it has been idle for its window.
     fn takes_effect(&self) -> String {
         let Some(active) = &self.core else {
             return "takes effect from the next reply".to_owned();

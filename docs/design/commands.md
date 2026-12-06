@@ -50,8 +50,12 @@ and Discord's slash commands are made from it with `Command::rank`.
   minutes being that turn's idle window. The model and persona are fixed
   when a turn starts (the context is projected for the model's window, and
   the persona is in the system prompt), so `/model`, `/effort` and
-  `/persona` take effect from the next turn. `/config` says when its change
-  takes effect, which differs by setting.
+  `/persona` take effect from the next turn. So do `/clear` and
+  `/unclear`: a turn's base context is projected once, when it starts, and
+  a running turn keeps the rows it began with, each trigger within its
+  idle window prolonging it
+  (`cleared: earlier messages are out of the context; takes effect when the running turn ends, after 5 minutes idle; @maxx /unclear brings them back`).
+  `/config` says when its change takes effect, which differs by setting.
 
 ## Who may run what
 

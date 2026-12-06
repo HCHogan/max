@@ -171,6 +171,10 @@ part at all:
   earlier messages return to the context, back to the tail's mark. There
   is one watermark, so one undo undoes every clear; with none, the reply is
   `skipped: never cleared`.
+- Both move only the watermark, which a turn reads when it starts: a
+  running turn keeps the context it began with until it ends, and the
+  reply says so, as a change of model does (see
+  [Replies](commands.md#replies)).
 - `/stop` and `/start` (group owner and administrators; in a private chat,
   the other party): `/stop` leaves Max in the group without replying,
   `/start` brings it back. The flag is `conversation_settings.stopped`, so
