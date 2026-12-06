@@ -40,6 +40,15 @@ pub const CALL_TIME: Duration = Duration::from_secs(60);
 /// How many calls of Max's tools a VM makes at once, whatever in it makes
 /// them; more wait their turn.
 pub const CALLS_AT_ONCE: usize = 64;
+/// How many connections a VM holds at max's socket at once; one more is
+/// closed as it comes. A call holds its connection while it runs or waits
+/// its turn, and beside the calls a VM holds one for each stream of the
+/// chat's rows, each model call of an agent's, each call of a keyed API
+/// and each ssh into another conversation's VM. Four times
+/// [`CALLS_AT_ONCE`] is room for the calls that run, as many that wait,
+/// and twice that for the rest. What it stops is a guest that opens them
+/// without end, until max has no descriptor left for any conversation.
+pub const CONNECTIONS_AT_ONCE: usize = 4 * CALLS_AT_ONCE;
 
 // What a program shows the model.
 

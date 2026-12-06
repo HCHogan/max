@@ -658,6 +658,13 @@ in
           StandardInput = "socket";
           StandardOutput = "journal";
           StandardError = "journal";
+          # A VM holds up to 256 connections at the socket
+          # (`CONNECTIONS_AT_ONCE` in crates/max-core/src/limits.rs), and
+          # one may have another behind it: a model's, an API's, another
+          # VM's sshd. The VMs of 64 slots, the most there can be, holding
+          # them all come to half of this, with the rest for the database
+          # and the chats; systemd's own limit, 1024, is two VMs'.
+          LimitNOFILE = 65536;
         };
     };
 

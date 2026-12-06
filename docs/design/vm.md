@@ -403,6 +403,21 @@ with no process between them. Why is in
 - **A call waits with its guest** while max restarts: it sits at the socket
   for as long as the guest's caller waits. A connection the guest drops is
   dropped at max, which cancels the call.
+- **A VM holds 256 connections there at most** (`CONNECTIONS_AT_ONCE`,
+  four times the calls it makes at once): its calls, those that wait their
+  turn too, its streams of `/events`, its agents' model calls, the keyed
+  APIs' and its ssh into other VMs. One more is closed as max takes it,
+  unanswered, which the guest's client reports as a failed call,
+  `unreachable`; the place is free again when a connection ends, whichever
+  end closed it. Connections that no VM's process made have 16 between
+  them. Nothing closes a connection for being idle: the cap is what bounds
+  them. That a VM holds them all is logged once, and again only after it
+  has been down to half, so a guest that keeps connecting doesn't fill the
+  log. max's unit has `LimitNOFILE=65536`: the VMs of 64 slots, the most
+  there can be, with all their connections and a second descriptor behind
+  each (a model's, an API's, another VM's sshd) come to half of that, so
+  no guest leaves max without a descriptor for another conversation's
+  call, for systemd or for the database.
 - **An API's hourly limit is all the chats' together**, counted in max's
   memory: the count starts over with max.
 - **A model call from a VM isn't recorded**: its usage isn't read on its

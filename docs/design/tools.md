@@ -224,7 +224,9 @@ channel is plain HTTP, and every caller in a VM one caller, is in
 - **One caller**: a call is the VM's. It goes to the conversation's actor
   (`Signal::Call`, `Conversation::program_call`), which runs it in `side`
   within the conversation's `call_time_secs`, with a `Poster` that names no
-  turn; 64 at once for a VM (`CALLS_AT_ONCE`), the rest queued. When the
+  turn; 64 at once for a VM (`CALLS_AT_ONCE`), the rest queued, each on
+  its connection, of which a VM holds 256 at most (see
+  [A guest's calls reach max](vm.md#a-guests-calls-reach-max)). When the
   caller closes its connection, the handler stops waiting and the actor drops
   the call. The host doesn't know what in the VM called: a turn's program, a
   background command, an agent or a unit of Max's. The guest's client says,

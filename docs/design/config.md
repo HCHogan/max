@@ -271,7 +271,8 @@ in a tool's guide (`RUN_TIME`, `BACKGROUND_TIME`, `SHOWN_BYTES`,
 conversation, so that they stay cached; these would need them rendered per
 conversation, and a change would show only from the next turn. Those that
 cost money (`MEMORY_TOKENS`, say) would be for owners only, like `/model`.
-Those that keep the plumbing honest (`CALLS_AT_ONCE`, the byte caps,
+Those that keep the plumbing honest (`CALLS_AT_ONCE`,
+`CONNECTIONS_AT_ONCE`, the byte caps,
 `MEMORY_FILE_BYTES`) and the classifier's guard `JUDGED_WAKES_PER_HOUR`
 stay fixed.
 

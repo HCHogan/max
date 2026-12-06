@@ -12,7 +12,10 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io::{self, IoSlice};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -28,9 +31,10 @@ use max_core::ids::ConversationId;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
@@ -38,7 +42,7 @@ use tracing::warn;
 use super::Failure;
 use super::tool::{self, Spec};
 use crate::conversation::Signal;
-use max_core::limits::{CALLS_AT_ONCE, Setting};
+use max_core::limits::{CALLS_AT_ONCE, CONNECTIONS_AT_ONCE, Setting};
 
 /// What a call that didn't finish may still have done. Nothing is retried
 /// or classified by its effects: what acts on the group goes through the
@@ -73,10 +77,16 @@ pub type Whose = Arc<dyn Fn(i32) -> BoxFuture<'static, Option<ConversationId>> +
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caller(pub Option<ConversationId>);
 
+/// How many connections that no VM's process made max holds at once:
+/// its own user's, looking at what it answers. Each is one a VM can't
+/// have, so they are few.
+const NOBODYS_AT_ONCE: usize = 16;
+
 /// The socket the VMs' guests reach max at, every VM's port for the host
 /// being a link to it (`vm::machine`). It says whose VM each connection
 /// is from, by the process at its other end, and takes none whose other
-/// end is gone. The socket waits through a restart of max (`maxx.socket`,
+/// end is gone, nor more of one VM's than [`CONNECTIONS_AT_ONCE`] at
+/// once. The socket waits through a restart of max (`maxx.socket`,
 /// nix/module.nix), so a call made meanwhile is there when max is back,
 /// with its request to read, even if its caller has left since: its turn
 /// was cut off, or its unit stopped. Its connection closed when its
@@ -86,6 +96,26 @@ pub struct Caller(pub Option<ConversationId>);
 pub struct Waited {
     listener: UnixListener,
     whose: Whose,
+    /// The most connections a VM holds at once.
+    most: usize,
+    /// What each VM holds of them, and under None what no VM does.
+    held: HashMap<Option<ConversationId>, Places>,
+}
+
+/// The places for one caller's connections.
+struct Places {
+    /// Those nothing holds.
+    free: Arc<Semaphore>,
+    /// Whether it was said that none is left.
+    told: bool,
+}
+
+/// A connection max holds, with its place among its caller's: the place
+/// is free when the connection is dropped, however it ended.
+#[derive(Debug)]
+pub struct Held {
+    stream: UnixStream,
+    _place: OwnedSemaphorePermit,
 }
 
 impl fmt::Debug for Waited {
@@ -99,15 +129,48 @@ impl fmt::Debug for Waited {
 impl Waited {
     /// A listener at `listener`, which `whose` tells each connection's VM.
     pub fn new(listener: UnixListener, whose: Whose) -> Self {
-        Self { listener, whose }
+        Self {
+            listener,
+            whose,
+            most: CONNECTIONS_AT_ONCE,
+            held: HashMap::new(),
+        }
+    }
+
+    /// A place for one more of `caller`'s connections, unless it holds
+    /// all it may. That it does is logged once, and again only after it
+    /// has been down to half of them: a guest that keeps connecting
+    /// doesn't fill the log.
+    fn place(&mut self, caller: Option<ConversationId>) -> Option<OwnedSemaphorePermit> {
+        let most = match caller {
+            Some(_) => self.most,
+            None => NOBODYS_AT_ONCE,
+        };
+        let places = self.held.entry(caller).or_insert_with(|| Places {
+            free: Arc::new(Semaphore::new(most)),
+            told: false,
+        });
+        if let Ok(place) = Arc::clone(&places.free).try_acquire_owned() {
+            if places.free.available_permits() >= most / 2 {
+                places.told = false;
+            }
+            return Some(place);
+        }
+        if !std::mem::replace(&mut places.told, true) {
+            warn!(
+                conversation = caller.map(ConversationId::get),
+                most, "a caller holds every connection it may at max's socket: more are closed"
+            );
+        }
+        None
     }
 }
 
 impl Listener for Waited {
-    type Io = UnixStream;
+    type Io = Held;
     type Addr = Caller;
 
-    async fn accept(&mut self) -> (UnixStream, Caller) {
+    async fn accept(&mut self) -> (Held, Caller) {
         loop {
             let (stream, _) = Listener::accept(&mut self.listener).await;
             if hung_up(&stream) {
@@ -124,7 +187,15 @@ impl Listener for Waited {
                     "a connection at max's socket that no VM's process made"
                 );
             }
-            return (stream, Caller(caller));
+            // One over what its VM may hold is closed here, unanswered.
+            let Some(place) = self.place(caller) else {
+                continue;
+            };
+            let held = Held {
+                stream,
+                _place: place,
+            };
+            return (held, Caller(caller));
         }
     }
 
@@ -137,6 +208,46 @@ impl Listener for Waited {
 impl Connected<IncomingStream<'_, Waited>> for Caller {
     fn connect_info(stream: IncomingStream<'_, Waited>) -> Self {
         *stream.remote_addr()
+    }
+}
+
+impl AsyncRead for Held {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Held {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 
@@ -347,6 +458,7 @@ fn listed(spec: &'static Spec) -> Listed {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicI64, Ordering};
     use std::time::Duration;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -423,6 +535,61 @@ mod tests {
         assert!(reply.contains(r#""code":"bad_request""#), "{reply}");
         assert!(called.try_recv().is_err(), "nobody's call was begun");
 
+        scope.close(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A VM holds only so many connections at once: one more is closed
+    /// unanswered while another VM's is served, and one that closes
+    /// leaves its place to the next.
+    #[tokio::test]
+    async fn a_vm_with_all_its_connections_gets_no_more() {
+        let dir = sockets("held");
+        let socket = dir.join("max.sock");
+        let _ = std::fs::remove_file(&socket);
+        // Whose VM the next connection is taken for.
+        let next = Arc::new(AtomicI64::new(1));
+        let from = Arc::clone(&next);
+        let whose: Whose = Arc::new(move |_| {
+            let conversation = ConversationId::new(from.load(Ordering::Relaxed));
+            Box::pin(async move { Some(conversation) })
+        });
+        let mut listener = Waited::new(UnixListener::bind(&socket).unwrap(), whose);
+        listener.most = 2;
+        let (calls, _called) = tokio::sync::mpsc::unbounded_channel();
+        let mut scope = Scope::new();
+        let app = router(calls, axum::Router::new());
+        scope.spawn(move |stop| serve(listener, app, stop));
+        // A connection max holds answers, and stays open; one it doesn't
+        // only closes.
+        let asked = async || {
+            let mut stream = UnixStream::connect(&socket).await.unwrap();
+            let _ = stream
+                .write_all(b"GET / HTTP/1.1\r\nHost: max\r\n\r\n")
+                .await;
+            let mut answer = [0; 12];
+            let read = stream.read(&mut answer).await.unwrap_or(0);
+            (answer[..read] == *b"HTTP/1.1 404").then_some(stream)
+        };
+
+        let (first, second) = (asked().await, asked().await);
+        assert!(first.is_some() && second.is_some());
+        assert!(asked().await.is_none(), "a third of VM 1's was held");
+        next.store(2, Ordering::Relaxed);
+        let others = asked().await;
+        assert!(others.is_some(), "VM 2 was refused with VM 1");
+
+        // The place is free once max has seen the connection close.
+        next.store(1, Ordering::Relaxed);
+        drop(first);
+        let next_of_1s = loop {
+            if let Some(held) = asked().await {
+                break held;
+            }
+        };
+        assert!(asked().await.is_none(), "one place came free, not two");
+
+        drop((second, others, next_of_1s));
         scope.close(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(dir);
     }
