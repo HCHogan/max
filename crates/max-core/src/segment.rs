@@ -41,6 +41,7 @@ use std::collections::BTreeSet;
 
 use crate::ids::{MessageId, PrincipalId};
 use crate::message::{Draft, DraftNode};
+use crate::render;
 
 /// One message's worth of model output.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,32 +128,60 @@ pub fn card(text: &str, known: &BTreeSet<PrincipalId>) -> Vec<Segment> {
     segments
 }
 
-/// `text` cut at each `[split]` outside a fence and its lines' code spans.
-fn split_marks(text: &str) -> Vec<&str> {
-    const MARK: &str = "[split]";
-    let mut pieces = Vec::new();
-    let (mut start, mut line_start) = (0, 0);
+/// The bytes of `text` that are code: a fence's lines, its own two
+/// among them, and the inline code spans of every other line.
+fn code(text: &str) -> Vec<(usize, usize)> {
+    let mut code = Vec::new();
+    let mut line_start = 0;
     let mut in_fence = false;
     for line in text.split_inclusive('\n') {
         let bare = line.trim_end_matches('\n');
-        if chunk::is_fence(bare.as_bytes()) {
-            in_fence = !in_fence;
-        } else if !in_fence {
+        let fence = chunk::is_fence(bare.as_bytes());
+        if fence || in_fence {
+            code.push((line_start, line_start + line.len()));
+        } else {
             let spans = chunk::code_spans(bare.as_bytes());
-            let mut from = 0;
-            while let Some(found) = bare[from..].find(MARK) {
-                let at = from + found;
-                if spans.iter().all(|&(open, close)| at < open || close <= at) {
-                    pieces.push(&text[start..line_start + at]);
-                    start = line_start + at + MARK.len();
-                }
-                from = at + MARK.len();
-            }
+            code.extend(
+                spans
+                    .into_iter()
+                    .map(|(open, close)| (line_start + open, line_start + close)),
+            );
         }
+        in_fence ^= fence;
         line_start += line.len();
+    }
+    code
+}
+
+fn outside(code: &[(usize, usize)], at: usize) -> bool {
+    code.iter().all(|&(open, close)| at < open || close <= at)
+}
+
+/// `text` cut at each `[split]` outside a fence and its lines' code spans.
+fn split_marks(text: &str) -> Vec<&str> {
+    const MARK: &str = "[split]";
+    let code = code(text);
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    for (at, mark) in text.match_indices(MARK) {
+        if outside(&code, at) {
+            pieces.push(&text[start..at]);
+            start = at + mark.len();
+        }
     }
     pieces.push(&text[start..]);
     pieces
+}
+
+/// The people a text names with a whole `[mention#N]` outside code, in
+/// order: for text a platform shows that isn't cut into messages here,
+/// such as a component's. In code, a marker is shown as written.
+#[must_use]
+pub fn mentions(text: &str) -> Vec<render::Mention> {
+    let code = code(text);
+    render::mentions(text)
+        .filter(|mention| text[mention.end..].starts_with(']') && outside(&code, mention.start))
+        .collect()
 }
 
 /// A draft as messages: each picture one of its own, the text between
