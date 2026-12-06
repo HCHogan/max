@@ -459,7 +459,8 @@ caps, is in
   puts a status icon (`ℹ`/`✓`/`⚠`/`✗`) and the title in bold before it.
   History and search show the title before the body (`title ⏎ body`).
 - **Marked in the record**: rows a tool sent have `raw` `{"said_by":
-  "program", "tool": "say"}` (or `send_image`, `send_file`, `send_voice`),
+  "program", "tool": "say"}` (or `send_image`, `send_file`, `send_voice`,
+  `send_components`),
   and render with the command that sends it (`Mark::Program`, `Via`):
   `[12:00 maxx #45 sent by maxx say]: …`, `sent by maxx send-image`, in
   `history` and the tail alike, so Max can tell what it said from what a

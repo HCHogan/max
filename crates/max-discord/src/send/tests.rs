@@ -298,7 +298,7 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
         Create {
             content: format!("<@2002> <@2002> 在\n{long}"),
             embeds: Vec::new(),
-            components: Vec::new(),
+            components: Components::default(),
             nonce: format!("{id}.0"),
             enforce_nonce: true,
             message_reference: Some(Reference {
@@ -420,6 +420,7 @@ async fn structured_program_notice_goes_out_as_embed(pool: PgPool) {
         unit: Some("backup.service".into()),
         level: Some(ingest::Level::Ok),
         title: Some("每日备份".into()),
+        components: None,
     };
     let message = ingest::said(
         &mut conn,
@@ -489,7 +490,7 @@ async fn a_question_s_options_go_out_as_its_controls(pool: PgPool) {
     let created = s.created();
     assert_eq!(created.len(), 1);
     assert_eq!(created[0].content, "旧备份怎么处理？");
-    let controls = |message| ask_components(message, &options, None);
+    let controls = |message| Components::V1(ask_components(message, &options, None));
     assert_eq!(created[0].components, controls(asked));
 
     // Max's own reply to it doesn't answer it; someone else's does.
@@ -554,5 +555,104 @@ async fn a_question_s_options_go_out_as_its_controls(pool: PgPool) {
     assert_eq!(
         (last.content.as_str(), &last.components),
         ("", &controls(asked))
+    );
+}
+
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn components_v2_sets_flag_resolves_mentions_and_omits_content_and_embeds(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let heard = s.hear().await;
+    let mut conn = s.pool.acquire().await.unwrap();
+    let xiaoming = platform::principals(&mut conn, &[heard.sender.identity])
+        .await
+        .unwrap()[&heard.sender.identity];
+    let components = vec![json!({
+        "type": 17,
+        "accent_color": 3_899_382,
+        "components": [
+            {
+                "type": 10,
+                "content": format!("给 [mention#{xiaoming}] 和 `[mention#{xiaoming}]` 的日报")
+            },
+            { "type": 14, "divider": true, "spacing": 1 }
+        ]
+    })];
+    let draft = Draft {
+        reply_to: Some(heard.id),
+        nodes: vec![
+            DraftNode::Text {
+                text: "给 ".into()
+            },
+            DraftNode::Mention {
+                principal: xiaoming,
+            },
+            DraftNode::Text {
+                text: " 的日报".into(),
+            },
+        ],
+    };
+    let by = ingest::By::Program {
+        via: Some(max_core::render::Via::SendComponents),
+        quiet: true,
+        unit: Some("digest.service".into()),
+        level: None,
+        title: None,
+        components: Some(components),
+    };
+    let message = ingest::said(
+        &mut conn,
+        &s.place,
+        draft,
+        None,
+        None,
+        by,
+        Utc::now(),
+        offset(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drop(conn);
+
+    s.send_all(vec![Outgoing {
+        place: Arc::clone(&s.place),
+        message: Arc::new(message),
+        receipt: None,
+    }])
+    .await;
+
+    let created = s.created();
+    assert_eq!(created.len(), 1);
+    let sent = &created[0];
+    assert_eq!(sent.flags, Some(IS_COMPONENTS_V2 | SUPPRESS_NOTIFICATIONS));
+    assert_eq!(sent.allowed_mentions.parse, Vec::<&str>::new());
+    assert_eq!(sent.allowed_mentions.users, vec!["2002"]);
+    assert_eq!(
+        sent.message_reference,
+        Some(Reference {
+            message_id: "5000".into(),
+            fail_if_not_exists: false,
+        })
+    );
+    // Discord rejects `content` and `embeds` on IS_COMPONENTS_V2 payloads.
+    let wire: Value = serde_json::to_value(sent).unwrap();
+    assert!(wire.get("content").is_none(), "{wire}");
+    assert!(wire.get("embeds").is_none(), "{wire}");
+    assert_eq!(
+        wire["components"],
+        json!([
+            { "type": 10, "content": "-# from digest.service" },
+            {
+                "type": 17,
+                "accent_color": 3_899_382,
+                "components": [
+                    {
+                        "type": 10,
+                        "content": format!("给 <@2002> 和 `[mention#{xiaoming}]` 的日报")
+                    },
+                    { "type": 14, "divider": true, "spacing": 1 }
+                ]
+            }
+        ])
     );
 }

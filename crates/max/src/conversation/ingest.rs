@@ -420,6 +420,7 @@ pub enum By {
         unit: Option<String>,
         level: Option<Level>,
         title: Option<String>,
+        components: Option<Vec<serde_json::Value>>,
     },
     /// maxx itself: a command's answer, or a notice that a trigger went
     /// unanswered. Max didn't write it, and mustn't take it for its own.
@@ -470,6 +471,11 @@ pub fn by(message: &Message) -> By {
                 .get(ledger::TITLE)
                 .and_then(|title| title.as_str())
                 .map(str::to_owned),
+            components: message
+                .raw
+                .get(ledger::COMPONENTS)
+                .and_then(|components| components.as_array())
+                .cloned(),
         },
         Some(HOST) => By::Host,
         Some(WAKE) => By::Wake,
@@ -638,6 +644,7 @@ fn raw(by: By) -> serde_json::Value {
             unit,
             level,
             title,
+            components,
         } => {
             let mut raw = serde_json::json!({ ledger::SAID_BY: PROGRAM });
             if let Some(via) = via {
@@ -654,6 +661,9 @@ fn raw(by: By) -> serde_json::Value {
             }
             if let Some(title) = title {
                 raw[ledger::TITLE] = title.into();
+            }
+            if let Some(components) = components {
+                raw[ledger::COMPONENTS] = serde_json::Value::Array(components);
             }
             raw
         }

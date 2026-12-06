@@ -118,6 +118,8 @@ pub const TITLE: &str = "title";
 /// The key in the `raw` of a row of Max's for the options its question
 /// offers (`[ask: A | B]`), which the platform shows as choices.
 pub const ASK: &str = "ask";
+/// The key in a program's row's `raw` for raw Discord Components V2 JSON.
+pub const COMPONENTS: &str = "components_v2";
 /// The most options a question offers; more are dropped.
 const OPTIONS: usize = 10;
 /// The longest an option is, in characters: Discord's limit on a button's
@@ -171,10 +173,17 @@ pub enum Via {
     SendImage,
     SendFile,
     SendVoice,
+    SendComponents,
 }
 
 impl Via {
-    const ALL: [Self; 4] = [Self::Say, Self::SendImage, Self::SendFile, Self::SendVoice];
+    const ALL: [Self; 5] = [
+        Self::Say,
+        Self::SendImage,
+        Self::SendFile,
+        Self::SendVoice,
+        Self::SendComponents,
+    ];
 
     /// The tool's name, as a row records it.
     #[must_use]
@@ -184,6 +193,7 @@ impl Via {
             Self::SendImage => "send_image",
             Self::SendFile => "send_file",
             Self::SendVoice => "send_voice",
+            Self::SendComponents => "send_components",
         }
     }
 
@@ -200,6 +210,7 @@ impl Via {
             Self::SendImage => " sent by maxx send-image",
             Self::SendFile => " sent by maxx send-file",
             Self::SendVoice => " sent by maxx send-voice",
+            Self::SendComponents => " sent by maxx send-components",
         }
     }
 }

@@ -270,6 +270,8 @@ pub struct SayOptions {
     pub level: Option<ingest::Level>,
     /// Optional single-line card title.
     pub title: Option<String>,
+    /// Raw Discord Components V2 array (`send_components`).
+    pub components: Option<Vec<serde_json::Value>>,
 }
 
 /// What a tool has Max's account say or do.

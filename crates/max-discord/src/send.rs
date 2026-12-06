@@ -9,21 +9,23 @@
 //! Twilight's client keeps to Discord's rate limits. An unsend deletes
 //! what its row went out or came in as, and a reaction is put on it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use max_core::ids::{EndpointId, MessageId};
+use max_core::ids::{EndpointId, MessageId, PrincipalId};
 use max_core::message::{
     Content, Emote, MediaKind, MediaRef, MentionTarget, Message as Row, Node, Platform, Sha256,
 };
+use max_core::segment::mentions;
 use max_db::PgPool;
 use max_db::ledger::{self, Sent as Delivered};
 use max_db::platform;
 use serde::Serialize;
+use serde_json::Value;
 use sqlx::Connection;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tracing::{info, warn};
@@ -84,14 +86,40 @@ pub enum Error {
     Unsent(String),
 }
 
+/// Message components: V1 action rows (`[ask: …]`) or raw V2 layout
+/// components (`send_components`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Components {
+    V1(Vec<Component>),
+    V2(Vec<Value>),
+}
+
+impl Default for Components {
+    fn default() -> Self {
+        Self::V1(Vec::new())
+    }
+}
+
+impl Components {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::V1(rows) => rows.is_empty(),
+            Self::V2(items) => items.is_empty(),
+        }
+    }
+}
+
 /// A message to create, as Discord's `payload_json` has it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Create {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub content: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub embeds: Vec<Embed>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub components: Vec<Component>,
+    #[serde(skip_serializing_if = "Components::is_empty")]
+    pub components: Components,
     pub nonce: String,
     pub enforce_nonce: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,6 +186,8 @@ pub struct Attachment {
 const IS_VOICE_MESSAGE: u32 = 1 << 13;
 /// Discord's flag for a message that notifies nobody, as `@silent` sends.
 const SUPPRESS_NOTIFICATIONS: u32 = 1 << 12;
+/// Discord's flag for a Components V2 layout message (no `content` or `embeds`).
+const IS_COMPONENTS_V2: u32 = 1 << 15;
 
 impl Api for twilight_http::Client {
     fn create<'a>(
@@ -411,6 +441,18 @@ impl Shared {
 
     /// A row Max says, as one Discord message or more.
     async fn message(&self, chat: Chat, place: &Place, message: &Row) -> sqlx::Result<Outcome> {
+        let by = ingest::by(message);
+        if let By::Program {
+            quiet,
+            unit,
+            components: Some(components),
+            ..
+        } = by
+        {
+            return self
+                .components_message(chat, place, message, components, unit, quiet)
+                .await;
+        }
         let lowered = self.lower(place, &message.content).await?;
         let file = match &lowered.attached {
             Some(attached) => match self.read(attached).await {
@@ -419,7 +461,6 @@ impl Shared {
             },
             None => None,
         };
-        let by = ingest::by(message);
         let voice = file
             .as_ref()
             .filter(|(attached, _)| attached.audio)
@@ -532,7 +573,7 @@ impl Shared {
             let create = Create {
                 content: piece.content,
                 embeds: piece.embeds,
-                components: piece.components,
+                components: Components::V1(piece.components),
                 nonce: format!("{}.{n}", message.id.get()),
                 enforce_nonce: true,
                 message_reference: lowered.reply.clone().filter(|_| first).map(|message_id| {
@@ -576,6 +617,143 @@ impl Shared {
         let first = sent.remove(0);
         let rest = sent.into_iter().map(|id| id.to_string()).collect();
         Ok(Outcome::Sent { first, rest })
+    }
+
+    /// A raw Components V2 row (`send_components`): attaches every file from
+    /// the row, resolves `[mention#id]` inside `TextDisplay` nodes, and sends
+    /// with `IS_COMPONENTS_V2`.
+    async fn components_message(
+        &self,
+        chat: Chat,
+        place: &Place,
+        message: &Row,
+        mut components: Vec<Value>,
+        unit: Option<String>,
+        quiet: bool,
+    ) -> sqlx::Result<Outcome> {
+        let mut reply = None;
+        let mut attached = Vec::new();
+        if let Content::Message { reply_to, nodes } = &message.content {
+            if let Some(target) = reply_to {
+                let mut conn = self.pool.acquire().await?;
+                reply = ledger::native(&mut conn, *target, place.endpoint)
+                    .await?
+                    .map(|(native_id, _)| native_id);
+            }
+            for node in nodes {
+                if let Node::Media {
+                    media: Some(MediaRef::Blob(sha256)),
+                    meta,
+                } = node
+                {
+                    // By the name a component's `attachment://` has.
+                    let name = meta.name.clone().unwrap_or_else(|| {
+                        format!("{}.{}", meta.kind, extension(meta.mime.as_deref()))
+                    });
+                    attached.push(Attached {
+                        sha256: sha256.clone(),
+                        name,
+                        audio: false,
+                    });
+                }
+            }
+        }
+        let mut attachments = Vec::with_capacity(attached.len());
+        let mut files = Vec::with_capacity(attached.len());
+        for (index, item) in attached.iter().enumerate() {
+            let bytes = match self.read(item).await {
+                Ok(bytes) => bytes,
+                Err(error) => return Ok(Outcome::Failed(Unsent::Refused(error))),
+            };
+            attachments.push(Attachment {
+                id: index as u64,
+                filename: item.name.clone(),
+                duration_secs: None,
+                waveform: None,
+            });
+            files.push(bytes);
+        }
+        let users = self
+            .resolve_component_mentions(place.endpoint, &mut components)
+            .await?;
+        if let Some(unit) = unit {
+            components.insert(
+                0,
+                serde_json::json!({ "type": 10, "content": format!("-# from {unit}") }),
+            );
+        }
+        let create = Create {
+            content: String::new(),
+            embeds: Vec::new(),
+            components: Components::V2(components),
+            nonce: format!("{}.0", message.id.get()),
+            enforce_nonce: true,
+            message_reference: reply.map(|message_id| Reference {
+                message_id,
+                fail_if_not_exists: false,
+            }),
+            allowed_mentions: AllowedMentions {
+                parse: Vec::new(),
+                users,
+                replied_user: true,
+            },
+            flags: Some(IS_COMPONENTS_V2 | if quiet { SUPPRESS_NOTIFICATIONS } else { 0 }),
+            attachments,
+            files,
+        };
+        match self.create(chat.channel(), &create).await {
+            Ok(first) => Ok(Outcome::Sent {
+                first,
+                rest: Vec::new(),
+            }),
+            Err(error) => {
+                warn!(message = %message.id, %error, "Discord didn't take a components message");
+                Ok(Outcome::Failed(Unsent::from(error)))
+            }
+        }
+    }
+
+    /// Replaces closed `[mention#N]` markers inside `TextDisplay` (`type: 10`)
+    /// nodes with Discord `<@user_id>` mentions (or `@name` where no Discord
+    /// user id is known), returning the unique user ids for `allowed_mentions`.
+    async fn resolve_component_mentions(
+        &self,
+        endpoint: EndpointId,
+        components: &mut [Value],
+    ) -> sqlx::Result<Vec<String>> {
+        let mut principals = Vec::new();
+        for component in components.iter() {
+            collect_component_mentions(component, &mut principals);
+        }
+        if principals.is_empty() {
+            return Ok(Vec::new());
+        }
+        principals.sort_unstable();
+        principals.dedup();
+        let mut conn = self.pool.acquire().await?;
+        let mut resolved: BTreeMap<PrincipalId, ResolvedMention> = BTreeMap::new();
+        for principal in principals {
+            if let Some(speaker) = platform::speaker(&mut conn, endpoint, principal).await? {
+                if let Some(user_id) = platform::native_user_id(&mut conn, speaker.identity).await?
+                {
+                    resolved.insert(principal, ResolvedMention::User(user_id));
+                } else {
+                    resolved.insert(principal, ResolvedMention::Name(speaker.name));
+                }
+            } else if let Some(known) = platform::roster(&mut conn, endpoint, &[principal])
+                .await?
+                .into_iter()
+                .next()
+            {
+                resolved.insert(principal, ResolvedMention::Name(known.name));
+            }
+        }
+        drop(conn);
+        let mut users = Vec::new();
+        for component in components.iter_mut() {
+            rewrite_component_mentions(component, &resolved, &mut users);
+        }
+        Ok(users)
     }
 
     /// Creates a message, and once more if Discord's answer is lost: the
@@ -836,6 +1014,78 @@ struct Attached {
     name: String,
     /// Sent as a voice message, where it is Ogg Opus.
     audio: bool,
+}
+
+/// How a `[mention#id]` inside a Components V2 `TextDisplay` resolves for
+/// Discord.
+enum ResolvedMention {
+    User(String),
+    Name(String),
+}
+
+fn collect_component_mentions(value: &Value, out: &mut Vec<PrincipalId>) {
+    let Some(map) = value.as_object() else {
+        return;
+    };
+    if map.get("type").and_then(Value::as_u64) == Some(10)
+        && let Some(text) = map.get("content").and_then(Value::as_str)
+    {
+        out.extend(mentions(text).iter().map(|mention| mention.principal));
+    }
+    if let Some(children) = map.get("components").and_then(Value::as_array) {
+        for child in children {
+            collect_component_mentions(child, out);
+        }
+    }
+    if let Some(accessory) = map.get("accessory") {
+        collect_component_mentions(accessory, out);
+    }
+}
+
+fn rewrite_component_mentions(
+    value: &mut Value,
+    resolved: &BTreeMap<PrincipalId, ResolvedMention>,
+    users: &mut Vec<String>,
+) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    if map.get("type").and_then(Value::as_u64) == Some(10)
+        && let Some(Value::String(text)) = map.get_mut("content")
+    {
+        let mut out = String::with_capacity(text.len());
+        let mut cursor = 0;
+        for mention in mentions(text) {
+            let Some(target) = resolved.get(&mention.principal) else {
+                continue;
+            };
+            out.push_str(&text[cursor..mention.start]);
+            match target {
+                ResolvedMention::User(user_id) => {
+                    out.push_str(&format!("<@{user_id}>"));
+                    if users.len() < MAX_MENTIONED_USERS && !users.contains(user_id) {
+                        users.push(user_id.clone());
+                    }
+                }
+                ResolvedMention::Name(name) => {
+                    out.push_str(&format!("@{name}"));
+                }
+            }
+            cursor = mention.end + 1;
+        }
+        if cursor > 0 {
+            out.push_str(&text[cursor..]);
+            *text = out;
+        }
+    }
+    if let Some(Value::Array(children)) = map.get_mut("components") {
+        for child in children {
+            rewrite_component_mentions(child, resolved, users);
+        }
+    }
+    if let Some(accessory) = map.get_mut("accessory") {
+        rewrite_component_mentions(accessory, resolved, users);
+    }
 }
 
 #[cfg(test)]

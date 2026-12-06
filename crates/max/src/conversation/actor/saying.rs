@@ -39,6 +39,7 @@ impl Conversation {
                     unit,
                     level: options.level,
                     title: options.title,
+                    components: options.components,
                 };
                 self.say(draft, None, None, by, receipt).await?;
             }
@@ -49,6 +50,7 @@ impl Conversation {
                     unit,
                     level: None,
                     title: None,
+                    components: None,
                 };
                 let said = self.say(draft, None, None, by, None).await?;
                 if let Some(receipt) = receipt {

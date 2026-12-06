@@ -118,6 +118,7 @@ impl Tool for Say {
             quiet: quiet.unwrap_or(false),
             level,
             title,
+            components: None,
         };
         // The title heads the notice's first message; the rest keep its level.
         let sendings: Vec<_> = segments
