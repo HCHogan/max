@@ -30,13 +30,15 @@ impl Conversation {
             Act::Say {
                 draft,
                 via,
-                quiet,
+                options,
                 unit,
             } => {
                 let by = By::Program {
                     via: Some(via),
-                    quiet,
+                    quiet: options.quiet,
                     unit,
+                    level: options.level,
+                    title: options.title,
                 };
                 self.say(draft, None, None, by, receipt).await?;
             }
@@ -45,6 +47,8 @@ impl Conversation {
                     via: Some(via),
                     quiet: false,
                     unit,
+                    level: None,
+                    title: None,
                 };
                 let said = self.say(draft, None, None, by, None).await?;
                 if let Some(receipt) = receipt {

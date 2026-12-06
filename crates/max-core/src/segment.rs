@@ -39,8 +39,8 @@ mod parse;
 
 use std::collections::BTreeSet;
 
-use crate::ids::PrincipalId;
-use crate::message::Draft;
+use crate::ids::{MessageId, PrincipalId};
+use crate::message::{Draft, DraftNode};
 
 /// One message's worth of model output.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +101,95 @@ impl Segmenter {
             })
             .collect()
     }
+}
+
+/// A program's notice (`maxx say --level` / `--title`), as messages: its
+/// paragraphs, breaks and headings stay in one, which is cut only where it
+/// says `[split]`, outside code; a picture's handle is a message of its
+/// own, as in a reply.
+#[must_use]
+pub fn card(text: &str, known: &BTreeSet<PrincipalId>) -> Vec<Segment> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut segments = Vec::new();
+    for source in split_marks(&text) {
+        let Some((draft, unfilled)) = parse::parse(source, known) else {
+            continue;
+        };
+        let mut unfilled = Some(unfilled);
+        for draft in apart(draft) {
+            segments.push(Segment {
+                source: source.to_owned(),
+                draft,
+                unfilled: unfilled.take().unwrap_or_default(),
+            });
+        }
+    }
+    segments
+}
+
+/// `text` cut at each `[split]` outside a fence and its lines' code spans.
+fn split_marks(text: &str) -> Vec<&str> {
+    const MARK: &str = "[split]";
+    let mut pieces = Vec::new();
+    let (mut start, mut line_start) = (0, 0);
+    let mut in_fence = false;
+    for line in text.split_inclusive('\n') {
+        let bare = line.trim_end_matches('\n');
+        if chunk::is_fence(bare.as_bytes()) {
+            in_fence = !in_fence;
+        } else if !in_fence {
+            let spans = chunk::code_spans(bare.as_bytes());
+            let mut from = 0;
+            while let Some(found) = bare[from..].find(MARK) {
+                let at = from + found;
+                if spans.iter().all(|&(open, close)| at < open || close <= at) {
+                    pieces.push(&text[start..line_start + at]);
+                    start = line_start + at + MARK.len();
+                }
+                from = at + MARK.len();
+            }
+        }
+        line_start += line.len();
+    }
+    pieces.push(&text[start..]);
+    pieces
+}
+
+/// A draft as messages: each picture one of its own, the text between
+/// them one each, its quote on the first.
+fn apart(draft: Draft) -> Vec<Draft> {
+    fn close(
+        nodes: &mut Vec<DraftNode>,
+        reply_to: &mut Option<MessageId>,
+        drafts: &mut Vec<Draft>,
+    ) {
+        if let Some(DraftNode::Text { text }) = nodes.first_mut() {
+            *text = text.trim_start().to_owned();
+        }
+        if let Some(DraftNode::Text { text }) = nodes.last_mut() {
+            *text = text.trim_end().to_owned();
+        }
+        nodes.retain(|node| !matches!(node, DraftNode::Text { text } if text.is_empty()));
+        if !nodes.is_empty() {
+            drafts.push(Draft {
+                reply_to: reply_to.take(),
+                nodes: std::mem::take(nodes),
+            });
+        }
+    }
+    let mut reply_to = draft.reply_to;
+    let (mut drafts, mut nodes) = (Vec::new(), Vec::new());
+    for node in draft.nodes {
+        if matches!(node, DraftNode::Picture { .. }) {
+            close(&mut nodes, &mut reply_to, &mut drafts);
+            nodes.push(node);
+            close(&mut nodes, &mut reply_to, &mut drafts);
+        } else {
+            nodes.push(node);
+        }
+    }
+    close(&mut nodes, &mut reply_to, &mut drafts);
+    drafts
 }
 
 /// Whether `text` from the model, whole, says anything: whether a
@@ -276,6 +365,36 @@ mod tests {
                     text: "第一条".into()
                 }],
             }
+        );
+    }
+
+    #[test]
+    fn a_card_keeps_paragraphs_and_breaks_and_is_cut_at_split_and_pictures() {
+        let known = [PrincipalId::new(12)].into();
+        let drafts: Vec<Vec<DraftNode>> = card(
+            "[mention#12] 第一段\n\n---\n\n第二段 `[split]`[split]第三段\n[image#9.0]\n完",
+            &known,
+        )
+        .into_iter()
+        .map(|segment| segment.draft.nodes)
+        .collect();
+        let text = |text: &str| DraftNode::Text { text: text.into() };
+        assert_eq!(
+            drafts,
+            vec![
+                vec![
+                    DraftNode::Mention {
+                        principal: PrincipalId::new(12)
+                    },
+                    text(" 第一段\n\n---\n\n第二段 `[split]`"),
+                ],
+                vec![text("第三段")],
+                vec![DraftNode::Picture {
+                    message: MessageId::new(9),
+                    ordinal: 0
+                }],
+                vec![text("完")],
+            ]
         );
     }
 }

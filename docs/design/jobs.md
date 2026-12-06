@@ -445,6 +445,17 @@ caps, is in
   the program doesn't need to know which platform it is on. For feeds and
   routine reports. The row's `raw` has `"quiet": true`, which the sender
   reads back (`By::Program`).
+- **Structured notices (`level` and `title`)**: `say` takes a status
+  `level` (`info`, `ok`, `warn`, `error`) and a `title` (one line, up to
+  256 characters), kept on the row's `raw` as `level` and `title`. With
+  either, `say` reads the text as a card (`segment::card`): blank lines,
+  headings and `---` dividers stay in one message, which is cut only at
+  `[split]`; a picture's handle is still a message of its own, and
+  placeholders and unfilled ids are read as in a reply. The title heads
+  the first message, and each keeps the level. Discord sends a card as an
+  embed with a colour for its level and `from <unit>` in the footer; QQ
+  puts a status icon (`ℹ`/`✓`/`⚠`/`✗`) and the title in bold before it.
+  History and search show the title before the body (`title ⏎ body`).
 - **Marked in the record**: rows a tool sent have `raw` `{"said_by":
   "program", "tool": "say"}` (or `send_image`, `send_file`, `send_voice`),
   and render with the command that sends it (`Mark::Program`, `Via`):

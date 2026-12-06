@@ -7,16 +7,20 @@
 use max_core::ids::PrincipalId;
 use max_core::project;
 use max_core::render::Via;
-use max_core::segment::Segmenter;
+use max_core::segment::{self, Segmenter};
 use max_db::platform;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::tool::Tool;
 use super::{Context, Failure};
+use crate::conversation::SayOptions;
+use crate::conversation::ingest::Level;
 
 /// The longest text either takes, in characters.
 const LONGEST: u32 = 4000;
+/// The longest title `say` takes, matching Discord's embed title limit.
+const LONGEST_TITLE: u32 = 256;
 
 pub(super) struct Say;
 
@@ -32,6 +36,15 @@ pub(super) struct SayArgs {
         description = "true: the chat isn't notified of it, where the platform can do that (Discord); elsewhere it goes as any message. For what nobody need be called over for: feeds, routine reports"
     )]
     quiet: Option<bool>,
+    #[schemars(
+        description = "status level (info, ok, warn, error): shows a coloured accent bar on Discord (embed) and a lightweight status icon on QQ; keeps the message as one card instead of splitting on blank lines"
+    )]
+    level: Option<Level>,
+    #[schemars(
+        length(min = 1, max = LONGEST_TITLE),
+        description = "optional card title: shown as the embed title on Discord and a bold header on QQ; keeps the message as one card instead of splitting on blank lines"
+    )]
+    title: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -52,20 +65,37 @@ impl Tool for Say {
         "Says something in this chat as Max, written as Max's replies are; as many messages as it is split into. [mention#number] @s someone of this chat for real: their number is in history's people, or a result's person; a typed @name is only text.".to_owned()
     }
 
-    async fn run(context: &Context, SayArgs { text, quiet }: SayArgs) -> Result<Said, Failure> {
+    async fn run(
+        context: &Context,
+        SayArgs {
+            text,
+            quiet,
+            level,
+            title,
+        }: SayArgs,
+    ) -> Result<Said, Failure> {
         let Some(poster) = &context.poster else {
             return Err(Failure::new("unavailable", "nothing can be said from here"));
         };
+        let title = title
+            .map(|title| title.replace(['\n', '\r'], " ").trim().to_owned())
+            .filter(|title| !title.is_empty());
         // As the model's output is read: a handle of someone the group
         // doesn't know stays text.
         let mentioned: Vec<PrincipalId> = project::mentioned(&text).into_iter().collect();
         let mut conn = context.services.pool.acquire().await?;
         let known = platform::roster(&mut conn, context.place.endpoint, &mentioned).await?;
         drop(conn);
-        let mut segmenter =
-            Segmenter::new(known.into_iter().map(|known| known.principal).collect());
-        let mut segments = segmenter.push(&text);
-        segments.extend(segmenter.finish());
+        let known = known.into_iter().map(|known| known.principal).collect();
+        let structured = level.is_some() || title.is_some();
+        let segments = if structured {
+            segment::card(&text, &known)
+        } else {
+            let mut segmenter = Segmenter::new(known);
+            let mut segments = segmenter.push(&text);
+            segments.extend(segmenter.finish());
+            segments
+        };
         if segments.is_empty() {
             return Err(Failure::new("nothing", "there was nothing in it to send"));
         }
@@ -84,9 +114,22 @@ impl Tool for Say {
         // All handed over before any is waited for: a say goes out whole,
         // as Max's own reply does, even once the program has stopped
         // waiting for it. Each message still says how it went.
+        let options = SayOptions {
+            quiet: quiet.unwrap_or(false),
+            level,
+            title,
+        };
+        // The title heads the notice's first message; the rest keep its level.
         let sendings: Vec<_> = segments
             .into_iter()
-            .map(|segment| poster.say(segment.draft, Via::Say, quiet.unwrap_or(false)))
+            .enumerate()
+            .map(|(n, segment)| {
+                let options = SayOptions {
+                    title: options.title.clone().filter(|_| n == 0),
+                    ..options.clone()
+                };
+                poster.say(segment.draft, Via::Say, options)
+            })
             .collect();
         let mut messages = Vec::new();
         let (mut unsent, mut why) = (0, None);

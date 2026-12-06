@@ -137,7 +137,7 @@ Each message stores two things:
   cache shared by every reader. Rows read back carry only its `said_by`
   (who a row of Max's account is by, when not Max: `program`, `host`,
   `wake`, `vm` or `failed`; see [Outbound](#outbound) and [The timeline](#the-timeline)),
-  and of a program's row its `tool`, `quiet` and `unit`.
+  and of a program's row its `tool`, `quiet`, `unit`, `level` and `title`.
 
 Nothing is downgraded on storage. Each boundary has a type of its own:
 

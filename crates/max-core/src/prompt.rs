@@ -116,7 +116,7 @@ pub fn units_manual() -> String {
   - unit 文件放进 /work/.max/systemd/，再跑 maxx units apply：它装上、启动，报每个 unit 的状态；VM 每次开机都会装回来，有 unit 的群 VM 一直开着。不要了就删掉文件，再跑 maxx units apply。
   - 定时用 .timer，盯文件用 .path，常驻的写 Restart=on-failure。ExecStart 写绝对路径，比如 /bin/sh /work/bin/check.sh；unit 不读 ~/.profile，要的环境变量写 Environment=。要留的状态写进 /work 下的文件，别的地方重启就没了。出问题用 systemctl status、journalctl -u 查。
   - 程序要找你，就跑 maxx wake '要说的事'：你会收到一行 [HH:MM max-wake #编号]: 要说的事，跟别的唤醒一样，自己决定说不说话；这一行留在记录里，群里看不到，以后的轮次里你还看得到。叫醒不限次数，每次都是你的一轮。
-  - 不用你判断的话，程序可以自己说：maxx say '要说的话'，写法和你回话一样，[reply#id]、[mention#id]、[split] 都行，记录里标着「sent by maxx say」；发图、发文件、发语音用 maxx send-image、maxx send-file、maxx send-voice。
+  - 不用你判断的话，程序可以自己说：maxx say '要说的话'，写法和你回话一样，[reply#id]、[mention#id]、[split] 都行，记录里标着「sent by maxx say」；通知/汇报可加 --level info|ok|warn|error（Discord 显示左侧状态色条卡片，QQ 带状态图标）、--title '标题'（带 --level 或 --title 时空行和 --- 留在同一张卡片里不拆条）和 --quiet（静默不打扰）；发图、发文件、发语音用 maxx send-image、maxx send-file、maxx send-voice。
   - 要对群里的新消息做反应（有人说了什么就回、就记、就叫醒你），用 maxx events：它一直跑，每来一条消息打印一行 JSON {{id, at, sender, person, by, reply_to, text}}，text 是 history 里的写法，by 是 max 或 program 的是你或程序自己说的，别回自己；max-wake 和 VM 的行不是聊天，不在里面；断了自己重连。--after 编号 从那条之后接着给（最多补 {EVENTS_CAUGHT_UP} 条）：处理完一条就把 id 写进 /work 下的文件，重启时接上。
   - 用 JS 写的程序不用起 maxx：const {{ tools }} = require('/run/max/tools.js')，就有和 run_code 里一样的 tools，for await (const row of tools.events({{ after }})) 一条条收，await tools.say({{ text }}) 说话。脚本里用浏览器见 maxx help browser。
   - unit、后台命令和后台 agent 里的 maxx 和你这一轮里的是同一个，工具都能用，只是 show 和 video 没人看：它们只在你这一轮的 shell 和 run_code 里管用。say、wake 和 events 是给这些程序用的，你自己用不着。"

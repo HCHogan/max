@@ -69,17 +69,16 @@ max_core::names!(Delivery, "delivery status", {
     Unknown => "unknown",
 });
 
-/// The key in a row's `raw` that says who said a row of Max's account
-/// that Max didn't. It, [`TOOL`], [`QUIET`] and [`UNIT`] are all that's
-/// read back of `raw`: the rest is the platform's payload, kept for the
-/// record.
-pub const SAID_BY: &str = "said_by";
+// `SAID_BY`, `TOOL`, `QUIET`, `UNIT`, `LEVEL` and `TITLE` are all that's
+// read of a row's `raw`: the rest is the platform's payload, kept for the
+// record. A row read back has what its line shows: who said it, with the
+// tool, the unit and the title.
 /// The key in a program's row's `raw` that says which tool said it.
 pub const TOOL: &str = "tool";
 /// The key in a program's row's `raw`, true when the chat isn't to be
 /// notified of it, where the platform can do that.
 pub const QUIET: &str = "quiet";
-pub use max_core::render::UNIT;
+pub use max_core::render::{LEVEL, SAID_BY, TITLE, UNIT};
 
 /// The columns a `Content` spreads over.
 struct Columns<'a> {
@@ -231,6 +230,7 @@ struct Raw {
     said_by: Option<String>,
     tool: Option<String>,
     unit: Option<String>,
+    title: Option<String>,
     turn_id: Option<i64>,
     delivery: Option<String>,
 }
@@ -265,6 +265,9 @@ impl Raw {
                         if let Some(unit) = self.unit {
                             raw[UNIT] = unit.into();
                         }
+                        if let Some(title) = self.title {
+                            raw[TITLE] = title.into();
+                        }
                         raw
                     }
                 },
@@ -290,7 +293,8 @@ pub async fn rows(
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,
                m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
                m.raw ->> 'tool' as tool,
-               m.raw ->> 'unit' as unit, m.turn_id,
+               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title,
+               m.turn_id,
                d.status as "delivery?"
         from messages m
         left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id
@@ -325,7 +329,8 @@ pub async fn recent(
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,
                m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
                m.raw ->> 'tool' as tool,
-               m.raw ->> 'unit' as unit, m.turn_id,
+               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title,
+               m.turn_id,
                d.status as "delivery?"
         from messages m
         left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id
@@ -460,7 +465,8 @@ pub async fn picked(
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,
                m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
                m.raw ->> 'tool' as tool,
-               m.raw ->> 'unit' as unit, m.turn_id,
+               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title,
+               m.turn_id,
                d.status as "delivery?"
         from messages m
         left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id

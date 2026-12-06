@@ -256,15 +256,26 @@ pub struct Post {
     pub receipt: Option<Receipt>,
 }
 
+/// Presentation options for [`Poster::say`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SayOptions {
+    /// Suppress push notifications where the platform supports it (Discord).
+    pub quiet: bool,
+    /// Optional status level (`info`, `ok`, `warn`, `error`).
+    pub level: Option<ingest::Level>,
+    /// Optional single-line card title.
+    pub title: Option<String>,
+}
+
 /// What a tool has Max's account say or do.
 #[derive(Debug)]
 pub enum Act {
-    /// Say it, and tell the receipt once it is sent; quiet, without
-    /// notifying the chat, where the platform can.
+    /// Say it, and tell the receipt once it is sent; `options` carries
+    /// quiet/level/title presentation hints.
     Say {
         draft: Draft,
         via: Via,
-        quiet: bool,
+        options: SayOptions,
         unit: Option<String>,
     },
     /// Say, but the receipt hears once the row is committed: it goes out
@@ -347,7 +358,7 @@ impl Poster {
     /// [`Refused`]: the conversation is gone or stopped, nothing in the draft
     /// could be said, or the platform didn't take it.
     pub async fn post(&self, draft: Draft, via: Via) -> Result<MessageId, Refused> {
-        self.say(draft, via, false)?.sent().await
+        self.say(draft, via, SayOptions::default())?.sent().await
     }
 
     /// Hands `draft`, from the tool `via`, to the conversation, which
@@ -357,11 +368,11 @@ impl Poster {
     /// # Errors
     ///
     /// [`Refused::Gone`] if the conversation's actor has stopped.
-    pub fn say(&self, draft: Draft, via: Via, quiet: bool) -> Result<Sending, Refused> {
+    pub fn say(&self, draft: Draft, via: Via, options: SayOptions) -> Result<Sending, Refused> {
         self.act(Act::Say {
             draft,
             via,
-            quiet,
+            options,
             unit: self.unit.clone(),
         })
     }

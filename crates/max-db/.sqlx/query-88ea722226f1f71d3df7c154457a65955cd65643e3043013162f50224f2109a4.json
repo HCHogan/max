@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,\n               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,\n               m.nodes as \"nodes: Json<Vec<Node>>\", m.raw ->> 'said_by' as said_by,\n               m.raw ->> 'tool' as tool,\n               m.raw ->> 'unit' as unit, m.turn_id,\n               d.status as \"delivery?\"\n        from messages m\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.conversation_id = $1 and m.id < $2\n        order by m.id desc\n        limit $3\n        ",
+  "query": "\n        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,\n               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,\n               m.nodes as \"nodes: Json<Vec<Node>>\", m.raw ->> 'said_by' as said_by,\n               m.raw ->> 'tool' as tool,\n               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title,\n               m.turn_id,\n               d.status as \"delivery?\"\n        from messages m\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.conversation_id = $1 and m.id < $2\n        order by m.id desc\n        limit $3\n        ",
   "describe": {
     "columns": [
       {
@@ -155,6 +155,12 @@
       },
       {
         "ordinal": 15,
+        "name": "title",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
         "name": "turn_id",
         "type_info": "Int8",
         "origin": {
@@ -165,7 +171,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "delivery?",
         "type_info": "Text",
         "origin": {
@@ -199,9 +205,10 @@
       null,
       null,
       null,
+      null,
       true,
       false
     ]
   },
-  "hash": "894324f61cd15e162dce94a6222e78a8fce26688dece48e0e6362436046a0964"
+  "hash": "88ea722226f1f71d3df7c154457a65955cd65643e3043013162f50224f2109a4"
 }

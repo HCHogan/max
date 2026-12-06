@@ -102,9 +102,19 @@ pub enum Mark {
     Failed,
 }
 
+/// The key in a row's `raw` that says who said a row of Max's account that
+/// Max didn't. Max's own rows have none.
+pub const SAID_BY: &str = "said_by";
+/// What [`SAID_BY`] says of a row a program said.
+pub const PROGRAM: &str = "program";
 /// The key in a program's row's `raw` that names the unit of the VM's
 /// whose call said it, as the guest named it; none for a turn's own call.
 pub const UNIT: &str = "unit";
+/// The key in a program's row's `raw` for a structured notice's status level
+/// (`info`, `ok`, `warn`, `error`).
+pub const LEVEL: &str = "level";
+/// The key in a program's row's `raw` for a structured notice's title.
+pub const TITLE: &str = "title";
 
 /// Which of Max's tools said a row from the group's VM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,18 +205,14 @@ impl<P: People> Render<'_, P> {
     /// A row's line: its header, its content, and what its mark adds.
     #[must_use]
     pub fn line(&self, message: &Message, mark: Mark) -> String {
-        let content = self.content_of(Some(message.id), &message.content);
+        let content = self.body(message);
         self.header(message, mark) + &content + suffix(mark)
     }
 
     /// The line cut to [`EXCERPT_CHARS`], pointing at the full text.
     #[must_use]
     pub fn excerpt(&self, message: &Message, mark: Mark) -> String {
-        let content: String = self
-            .content_of(Some(message.id), &message.content)
-            .chars()
-            .take(EXCERPT_CHARS)
-            .collect();
+        let content: String = self.body(message).chars().take(EXCERPT_CHARS).collect();
         format!(
             "{}{content}…（太长，全文见 #{}，用 history 读）{}",
             self.header(message, mark),
@@ -253,7 +259,10 @@ impl<P: People> Render<'_, P> {
     /// A stored row's content, as its line shows it after the header.
     #[must_use]
     pub fn body(&self, message: &Message) -> String {
-        self.content_of(Some(message.id), &message.content)
+        titled(
+            title_of(message),
+            self.content_of(Some(message.id), &message.content),
+        )
     }
 
     fn content_of(&self, id: Option<MessageId>, content: &Content) -> String {
@@ -367,6 +376,25 @@ fn labelled(word: &str, label: Option<&str>) -> String {
     match label {
         Some(label) => format!("[{word}: {label}]"),
         None => format!("[{word}]"),
+    }
+}
+
+/// A program's notice's title, which its row's `raw` keeps.
+fn title_of(message: &Message) -> Option<&str> {
+    let raw = &message.raw;
+    if raw.get(SAID_BY)?.as_str()? != PROGRAM {
+        return None;
+    }
+    raw.get(TITLE)?.as_str()
+}
+
+/// A row's content with a notice's title before it, as the row shows.
+#[must_use]
+pub fn titled(title: Option<&str>, content: String) -> String {
+    match title {
+        Some(title) if content.is_empty() => title.to_owned(),
+        Some(title) => format!("{title} ⏎ {content}"),
+        None => content,
     }
 }
 

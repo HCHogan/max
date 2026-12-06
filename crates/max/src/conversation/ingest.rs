@@ -10,7 +10,7 @@ use max_core::ids::{IdentityId, MessageId, PrincipalId, TurnId};
 use max_core::message::{
     Content, Draft, DraftNode, MediaKind, MediaMeta, MediaRef, MentionTarget, Message, Node, Sender,
 };
-use max_core::render::{Mark, Render, Via};
+use max_core::render::{self, Mark, Render, Via};
 use max_db::ledger::{self, NewMessage};
 use max_db::media::{self, Stored};
 use max_db::platform::{self, Account, ConversationKind};
@@ -374,7 +374,7 @@ fn words(text: &str) -> String {
 /// Who said a row of Max's account that Max didn't, under
 /// [`SAID_BY`](ledger::SAID_BY): [`PROGRAM`], [`HOST`], [`WAKE`] or
 /// [`VM`]. Max's own rows have none.
-pub const PROGRAM: &str = "program";
+pub use max_core::render::PROGRAM;
 /// The host said it: a command's answer, or a notice.
 pub const HOST: &str = "host";
 /// Something in the VM woke Max with it.
@@ -383,6 +383,24 @@ pub const WAKE: &str = "wake";
 pub const VM: &str = "vm";
 /// A turn failed with nobody's message to answer with the error.
 pub const FAILED: &str = "failed";
+
+/// The status level of a program's structured notice (`maxx say --level`):
+/// coloured accent bar on Discord, lightweight icon on QQ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Info,
+    Ok,
+    Warn,
+    Error,
+}
+
+max_core::names!(Level, "level", {
+    Info => "info",
+    Ok => "ok",
+    Warn => "warn",
+    Error => "error",
+});
 
 /// Who says a row of Max's account.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -393,11 +411,14 @@ pub enum By {
     /// a turn's own. Which tool, for a row that recorded it; quiet when
     /// the chat isn't to be notified of it, where the platform can do
     /// that; the unit that called, as the guest names it, which the
-    /// chat is shown, none for a turn's own call.
+    /// chat is shown, none for a turn's own call; optional status `level`
+    /// and `title` for structured notices.
     Program {
         via: Option<Via>,
         quiet: bool,
         unit: Option<String>,
+        level: Option<Level>,
+        title: Option<String>,
     },
     /// maxx itself: a command's answer, or a notice that a trigger went
     /// unanswered. Max didn't write it, and mustn't take it for its own.
@@ -438,6 +459,15 @@ pub fn by(message: &Message) -> By {
                 .raw
                 .get(ledger::UNIT)
                 .and_then(|unit| unit.as_str())
+                .map(str::to_owned),
+            level: message
+                .raw
+                .get(ledger::LEVEL)
+                .and_then(|level| level.as_str()?.parse().ok()),
+            title: message
+                .raw
+                .get(ledger::TITLE)
+                .and_then(|title| title.as_str())
                 .map(str::to_owned),
         },
         Some(HOST) => By::Host,
@@ -566,11 +596,18 @@ pub async fn said(
         reply_to: draft.reply_to,
         nodes,
     };
-    let rendered = Render {
-        people: &people,
-        offset,
-    }
-    .content(&content);
+    let title = match &by {
+        By::Program { title, .. } => title.as_deref(),
+        _ => None,
+    };
+    let rendered = render::titled(
+        title,
+        Render {
+            people: &people,
+            offset,
+        }
+        .content(&content),
+    );
     let raw = raw(by);
     let message = mine(&mut tx, place, content, &rendered, raw, turn, segment, now).await?;
     for (ordinal, sha256) in (0..).zip(&files) {
@@ -584,7 +621,13 @@ pub async fn said(
 fn raw(by: By) -> serde_json::Value {
     match by {
         By::Max => serde_json::Value::Null,
-        By::Program { via, quiet, unit } => {
+        By::Program {
+            via,
+            quiet,
+            unit,
+            level,
+            title,
+        } => {
             let mut raw = serde_json::json!({ ledger::SAID_BY: PROGRAM });
             if let Some(via) = via {
                 raw[ledger::TOOL] = via.name().into();
@@ -594,6 +637,12 @@ fn raw(by: By) -> serde_json::Value {
             }
             if let Some(unit) = unit {
                 raw[ledger::UNIT] = unit.into();
+            }
+            if let Some(level) = level {
+                raw[ledger::LEVEL] = level.as_str().into();
+            }
+            if let Some(title) = title {
+                raw[ledger::TITLE] = title.into();
             }
             raw
         }
