@@ -327,6 +327,7 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
             pool.clone(),
             store.clone(),
             models.references(),
+            models.default_model().to_string(),
             config.utc_offset,
         );
         let discord = discord.await.wrap_err("checking the Discord token")?;

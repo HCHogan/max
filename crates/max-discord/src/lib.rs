@@ -80,6 +80,7 @@ impl Discord {
         pool: PgPool,
         store: Option<Arc<Store>>,
         models: Vec<String>,
+        default_model: String,
         offset: FixedOffset,
     ) -> Result<Self> {
         let token = max::config::secret(&config.token_file)?;
@@ -115,6 +116,7 @@ impl Discord {
                 .build(),
             application,
             models,
+            default_model,
             pool: pool.clone(),
             me: me_identity,
         });

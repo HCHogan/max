@@ -6,15 +6,19 @@
 //! Max's answer quotes it as it would a typed one. See "Slash commands" in
 //! docs/design/discord.md.
 
+mod interactive;
+
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use chrono::Utc;
 use color_eyre::eyre::Result;
-use max_core::ids::IdentityId;
+use max_core::ids::{ConversationId, IdentityId};
 use max_core::limits::Setting;
 use max_core::message::{Node, Platform, Role};
 use max_db::PgPool;
-use max_db::platform::{self, ConversationKind};
+use max_db::links::{self, Peer};
+use max_db::platform::{self, ConversationKind, Endpoint, Settings};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{info, warn};
@@ -28,17 +32,19 @@ use twilight_model::application::command::{
 use twilight_model::application::interaction::application_command::{
     CommandData, CommandOptionValue,
 };
+use twilight_model::application::interaction::message_component::MessageComponentInteractionData;
 use twilight_model::application::interaction::{Interaction, InteractionData, InteractionType};
-use twilight_model::channel::message::{AllowedMentions, MessageFlags};
+use twilight_model::channel::message::{AllowedMentions, Message, MessageFlags};
 use twilight_model::guild::Permissions;
 use twilight_model::http::interaction::{
     InteractionResponse, InteractionResponseData, InteractionResponseType,
 };
 use twilight_model::id::Id;
-use twilight_model::id::marker::ApplicationMarker;
+use twilight_model::id::marker::{ApplicationMarker, UserMarker};
 
 use crate::Chat;
 use crate::guilds::Guilds;
+use crate::markdown::LIMIT as MESSAGE_LIMIT;
 use max::command::{Arg, ArgKind, EFFORTS, SPECS, Spec, Suggestions};
 use max::inbound::{Chat as InChat, InNode, Inbound, Person};
 
@@ -57,6 +63,8 @@ pub struct Commands {
     pub application: Id<ApplicationMarker>,
     /// The models `/model` suggests, `provider/model`.
     pub models: Vec<String>,
+    /// The default model, shown on `/model`'s picker.
+    pub default_model: String,
     pub pool: PgPool,
     /// Max's own identity on Discord, to check whether a channel is bound.
     pub me: IdentityId,
@@ -124,37 +132,43 @@ impl Commands {
         Ok(())
     }
 
-    /// Answers an interaction: a command is shown in the channel and
-    /// entered, a word being typed is given suggestions.
+    /// Answers an interaction: a slash command, autocomplete or a
+    /// component's click.
     pub async fn interaction(
         &self,
         interaction: Interaction,
         guilds: &Guilds,
         table: &UnboundedSender<Inbound>,
     ) {
-        let Some(InteractionData::ApplicationCommand(data)) = &interaction.data else {
+        let Some(data) = interaction.data.as_ref() else {
             return;
         };
         let started = std::time::Instant::now();
         // An id's top bits are when Discord made it, in ms since 2015.
         let made = i64::try_from((interaction.id.get() >> 22) + 1_420_070_400_000).unwrap_or(0);
         let age = Utc::now().timestamp_millis() - made;
-        let done = match interaction.kind {
-            InteractionType::ApplicationCommandAutocomplete => {
-                self.suggest(&interaction, data).await
-            }
-            InteractionType::ApplicationCommand => {
-                self.command(&interaction, data, guilds, table).await
-            }
+        let (label, done) = match (interaction.kind, data) {
+            (
+                InteractionType::ApplicationCommandAutocomplete,
+                InteractionData::ApplicationCommand(cmd),
+            ) => (cmd.name.as_str(), self.suggest(&interaction, cmd).await),
+            (InteractionType::ApplicationCommand, InteractionData::ApplicationCommand(cmd)) => (
+                cmd.name.as_str(),
+                self.command(&interaction, cmd, guilds, table).await,
+            ),
+            (InteractionType::MessageComponent, InteractionData::MessageComponent(comp)) => (
+                comp.custom_id.as_str(),
+                self.component(&interaction, comp, guilds, table).await,
+            ),
             _ => return,
         };
         if let Err(error) = done {
             warn!(
-                command = data.name,
+                interaction = label,
                 age_ms = age,
                 took_ms = started.elapsed().as_millis(),
                 error = max::causes::chain(&*error),
-                "Discord didn't take the answer to a slash command"
+                "Discord didn't take the answer to an interaction"
             );
         }
     }
@@ -208,6 +222,8 @@ impl Commands {
 
     /// The command shown in the channel, by the bot for whoever used it,
     /// and entered as their message saying it, an @ of Max in a server.
+    /// Bare configuration commands open an ephemeral picker; the confirmed
+    /// choice enters the ledger publicly like a typed command.
     async fn command(
         &self,
         interaction: &Interaction,
@@ -215,9 +231,101 @@ impl Commands {
         guilds: &Guilds,
         table: &UnboundedSender<Inbound>,
     ) -> Result<()> {
-        let text = text(data);
-        let Some(channel) = interaction.channel.as_ref().map(|channel| channel.id) else {
+        let Some(place) = self
+            .resolve_place(interaction, guilds, data.name == "bind")
+            .await?
+        else {
             return Ok(());
+        };
+        if data.options.is_empty() {
+            match data.name.as_str() {
+                // Models a menu can't hold are shown as the typed command
+                // shows them.
+                "model" => {
+                    let settings = self.settings(place.endpoint).await?;
+                    if let Some(response) = interactive::model_picker(
+                        &self.models,
+                        &self.default_model,
+                        settings.model.as_deref(),
+                    ) {
+                        return self.respond(interaction, &response).await;
+                    }
+                }
+                "effort" => {
+                    let settings = self.settings(place.endpoint).await?;
+                    let response = interactive::effort_picker(settings.effort.as_deref());
+                    return self.respond(interaction, &response).await;
+                }
+                "proactive" => {
+                    let settings = self.settings(place.endpoint).await?;
+                    let response = interactive::proactive_picker(settings.proactive);
+                    return self.respond(interaction, &response).await;
+                }
+                "unlink" => {
+                    let peers = self.linked_peers(place.endpoint).await?;
+                    if peers.is_empty() {
+                        return self.tell(interaction, "No linked conversations.").await;
+                    }
+                    let response = interactive::unlink_picker(&peers);
+                    return self.respond(interaction, &response).await;
+                }
+                _ => {}
+            }
+        }
+        let text = text(data);
+        self.submit(interaction, place.chat, place.owner, &text, table)
+            .await
+    }
+
+    /// A button click or select menu pick: turns the chosen action into the
+    /// corresponding public command row.
+    async fn component(
+        &self,
+        interaction: &Interaction,
+        data: &MessageComponentInteractionData,
+        guilds: &Guilds,
+        table: &UnboundedSender<Inbound>,
+    ) -> Result<()> {
+        let Some(place) = self.resolve_place(interaction, guilds, false).await? else {
+            return Ok(());
+        };
+        let command = match data.custom_id.as_str() {
+            interactive::MODEL => {
+                let Some(chosen) = data.values.first() else {
+                    return Ok(());
+                };
+                format!("/model {chosen}")
+            }
+            interactive::UNLINK => {
+                let Some(chosen) = data.values.first() else {
+                    return Ok(());
+                };
+                format!("/unlink {chosen}")
+            }
+            other => {
+                if let Some(level) = other.strip_prefix(interactive::EFFORT_PREFIX) {
+                    format!("/effort {level}")
+                } else if let Some(state) = other.strip_prefix(interactive::PROACTIVE_PREFIX) {
+                    format!("/proactive {state}")
+                } else {
+                    return Ok(());
+                }
+            }
+        };
+        self.submit(interaction, place.chat, place.owner, &command, table)
+            .await
+    }
+
+    /// Resolves where `interaction` happened, replying ephemerally if it is in
+    /// a thread or an unbound server channel (unless `allow_unbound` for `/bind`).
+    async fn resolve_place(
+        &self,
+        interaction: &Interaction,
+        guilds: &Guilds,
+        allow_unbound: bool,
+    ) -> Result<Option<ResolvedPlace>> {
+        let Some(channel) = interaction.channel.as_ref().map(|channel| channel.id) else {
+            return Ok(None);
         };
         let place = match interaction.guild_id {
             Some(guild) => {
@@ -236,33 +344,70 @@ impl Commands {
             None => Some((Chat::Direct(channel), None)),
         };
         let Some((chat, owner)) = place else {
-            return self
-                .tell(
-                    interaction,
-                    "Max reads only the server's text channels, not threads",
-                )
-                .await;
+            self.tell(
+                interaction,
+                "Max reads only the server's text channels, not threads",
+            )
+            .await?;
+            return Ok(None);
         };
-        if matches!(chat, Chat::Channel { .. }) && data.name != "bind" {
-            let mut conn = self.pool.acquire().await?;
-            let bound =
-                platform::find_endpoint(&mut conn, Platform::Discord, &chat.native_id(), self.me)
-                    .await?
-                    .is_some();
-            drop(conn);
-            if !bound {
-                return self
-                    .tell(
-                        interaction,
-                        "This channel isn't bound to Max yet (use /bind with a code from a DM)",
-                    )
-                    .await;
-            }
+        let mut conn = self.pool.acquire().await?;
+        let endpoint =
+            platform::find_endpoint(&mut conn, Platform::Discord, &chat.native_id(), self.me)
+                .await?;
+        drop(conn);
+        if matches!(chat, Chat::Channel { .. }) && !allow_unbound && endpoint.is_none() {
+            self.tell(
+                interaction,
+                "This channel isn't bound to Max yet (use /bind with a code from a DM)",
+            )
+            .await?;
+            return Ok(None);
         }
+        Ok(Some(ResolvedPlace {
+            chat,
+            owner,
+            endpoint,
+        }))
+    }
+
+    async fn settings(&self, endpoint: Option<Endpoint>) -> Result<Settings> {
+        let Some(endpoint) = endpoint else {
+            return Ok(Settings::default());
+        };
+        let mut conn = self.pool.acquire().await?;
+        Ok(platform::settings(&mut conn, endpoint.conversation).await?)
+    }
+
+    async fn linked_peers(&self, endpoint: Option<Endpoint>) -> Result<Vec<Peer>> {
+        let Some(endpoint) = endpoint else {
+            return Ok(Vec::new());
+        };
+        let mut conn = self.pool.acquire().await?;
+        let mut peers: BTreeMap<ConversationId, Peer> = BTreeMap::new();
+        for peer in links::enterable(&mut conn, endpoint.conversation).await? {
+            peers.insert(peer.conversation, peer);
+        }
+        for peer in links::enterers(&mut conn, endpoint.conversation).await? {
+            peers.entry(peer.conversation).or_insert(peer);
+        }
+        Ok(peers.into_values().collect())
+    }
+
+    /// Shows `text` in the channel, in a message of the bot's for whoever
+    /// used the interaction, and enters it as their row saying it.
+    async fn submit(
+        &self,
+        interaction: &Interaction,
+        chat: Chat,
+        owner: Option<Id<UserMarker>>,
+        text: &str,
+        table: &UnboundedSender<Inbound>,
+    ) -> Result<()> {
         let response = InteractionResponse {
             kind: InteractionResponseType::ChannelMessageWithSource,
             data: Some(InteractionResponseData {
-                content: Some(text.clone()),
+                content: Some(clamp_message(text)),
                 allowed_mentions: Some(AllowedMentions::default()),
                 ..InteractionResponseData::default()
             }),
@@ -277,68 +422,28 @@ impl Commands {
             .await?;
         let Some(shown) = answered.resource.and_then(|resource| resource.message) else {
             warn!(
-                command = data.name,
-                "Discord didn't say which message shows a slash command"
+                command = text,
+                "Discord didn't say which message shows a command interaction"
             );
             return Ok(());
         };
-        let Some(user) = interaction.author() else {
+        let Some(entered) = said_by(interaction, chat, owner, &shown, text) else {
             return Ok(());
         };
-        let member = interaction.member.as_ref();
-        let name = member
-            .and_then(|member| member.nick.clone())
-            .or_else(|| user.global_name.clone())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| user.name.clone());
-        let (kind, role, mut nodes) = match owner {
-            Some(owner) => {
-                let admin = member
-                    .and_then(|member| member.permissions)
-                    .is_some_and(|permissions| permissions.contains(Permissions::ADMINISTRATOR));
-                let role = if user.id == owner {
-                    Role::Owner
-                } else if admin {
-                    Role::Admin
-                } else {
-                    Role::Member
-                };
-                let me = InNode::MentionMe {
-                    display: shown
-                        .author
-                        .global_name
-                        .clone()
-                        .unwrap_or(shown.author.name.clone()),
-                };
-                (
-                    ConversationKind::Group,
-                    Some(role),
-                    vec![me, InNode::Node(Node::Text { text: " ".into() })],
-                )
-            }
-            None => (ConversationKind::Direct, None, Vec::new()),
-        };
-        nodes.push(InNode::Node(Node::Text { text: text.clone() }));
         info!(command = text, "a slash command");
-        let _ = table.send(Inbound {
-            platform: Platform::Discord,
-            chat: InChat {
-                native_id: chat.native_id(),
-                kind,
-            },
-            native_id: shown.id.to_string(),
-            quote_id: None,
-            sender: Person {
-                native_user_id: user.id.to_string(),
-                name,
-                role,
-            },
-            at: Utc::now(),
-            quote: None,
-            nodes,
-            raw: serde_json::to_value(&shown).unwrap_or_default(),
-            event: None,
-        });
+        let _ = table.send(entered);
+        Ok(())
+    }
+
+    async fn respond(
+        &self,
+        interaction: &Interaction,
+        response: &InteractionResponse,
+    ) -> Result<()> {
+        self.answers
+            .interaction(self.application)
+            .create_response(interaction.id, &interaction.token, response)
+            .await?;
         Ok(())
     }
 
@@ -352,11 +457,89 @@ impl Commands {
                 ..InteractionResponseData::default()
             }),
         };
-        self.answers
-            .interaction(self.application)
-            .create_response(interaction.id, &interaction.token, &response)
-            .await?;
-        Ok(())
+        self.respond(interaction, &response).await
+    }
+}
+
+struct ResolvedPlace {
+    chat: Chat,
+    owner: Option<Id<UserMarker>>,
+    endpoint: Option<Endpoint>,
+}
+
+/// `text`, shown in `shown`, as the row of whoever used `interaction`
+/// saying it: in a server, an @ of Max, with their role there.
+fn said_by(
+    interaction: &Interaction,
+    chat: Chat,
+    owner: Option<Id<UserMarker>>,
+    shown: &Message,
+    text: &str,
+) -> Option<Inbound> {
+    let user = interaction.author()?;
+    let member = interaction.member.as_ref();
+    let name = member
+        .and_then(|member| member.nick.clone())
+        .or_else(|| user.global_name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| user.name.clone());
+    let (kind, role, mut nodes) = match owner {
+        Some(owner) => {
+            let admin = member
+                .and_then(|member| member.permissions)
+                .is_some_and(|permissions| permissions.contains(Permissions::ADMINISTRATOR));
+            let role = if user.id == owner {
+                Role::Owner
+            } else if admin {
+                Role::Admin
+            } else {
+                Role::Member
+            };
+            let me = InNode::MentionMe {
+                display: shown
+                    .author
+                    .global_name
+                    .clone()
+                    .unwrap_or(shown.author.name.clone()),
+            };
+            (
+                ConversationKind::Group,
+                Some(role),
+                vec![me, InNode::Node(Node::Text { text: " ".into() })],
+            )
+        }
+        None => (ConversationKind::Direct, None, Vec::new()),
+    };
+    nodes.push(InNode::Node(Node::Text {
+        text: text.to_owned(),
+    }));
+    Some(Inbound {
+        platform: Platform::Discord,
+        chat: InChat {
+            native_id: chat.native_id(),
+            kind,
+        },
+        native_id: shown.id.to_string(),
+        quote_id: None,
+        sender: Person {
+            native_user_id: user.id.to_string(),
+            name,
+            role,
+        },
+        at: Utc::now(),
+        quote: None,
+        nodes,
+        raw: serde_json::to_value(shown).unwrap_or_default(),
+        event: None,
+    })
+}
+
+fn clamp_message(text: &str) -> String {
+    if text.chars().count() <= MESSAGE_LIMIT {
+        text.to_owned()
+    } else {
+        let cut: String = text.chars().take(MESSAGE_LIMIT - 1).collect();
+        format!("{cut}…")
     }
 }
 

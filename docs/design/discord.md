@@ -250,6 +250,16 @@ a command is written in the adapter.
   answer, so `/kill`, which has none, and a channel nobody bound, whose
   messages are dropped, leave no interaction hanging. The gateway's copy
   of the message is Max's own and is dropped.
+- **Interactive pickers**: bare configuration commands open
+  interactive Discord controls as input UI, and every confirmed action
+  still enters the ledger publicly as the corresponding command row (so
+  Max sees every change and the actor enforces all ranks as usual):
+  - `/model` and `/unlink` (without arguments) reply ephemerally with a
+    select menu of available models (with `default`) or linked
+    conversations; models one menu can't hold (25 options, 100
+    characters an option) are shown as the typed `/model` shows them;
+  - `/effort` and `/proactive` (without arguments) reply ephemerally with
+    buttons highlighting the current setting;
 - In a thread, which Max doesn't read, or an unbound server channel (for
   any command other than `/bind`), the command is answered only to whoever
   used it (ephemeral), saying so.
