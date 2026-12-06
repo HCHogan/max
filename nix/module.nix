@@ -653,6 +653,12 @@ in
           # max's own graces come to 65 seconds at the worst (see
           # max-cli's main).
           TimeoutStopSec = 75;
+          # Several times what max takes when all is well. What the
+          # guests can have it hold at once is far more: a request to
+          # /llm or /api is up to 64 MiB, on each of a VM's connections.
+          # Past this max is killed and starts again, and the VMs, units
+          # of their own, stay.
+          MemoryMax = "4G";
         }
         // lib.optionalAttrs vm {
           # The socket, below, is max's standard input: max takes it from

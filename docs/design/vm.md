@@ -419,7 +419,11 @@ with no process between them. Why is in
   there can be, with all their connections and a second descriptor behind
   each (a model's, an API's, another VM's sshd) come to half of that, so
   no guest leaves max without a descriptor for another conversation's
-  call, for systemd or for the database.
+  call, for systemd or for the database. Its memory has a ceiling too,
+  `MemoryMax=4G`, several times what max takes: a request to `/llm` or
+  `/api` is held whole, up to 64 MiB, on each of a VM's connections, so
+  a guest could have max hold more than the host has. Past the ceiling
+  max is killed and starts again, and the VMs stay, as at any restart.
 - **An API's hourly limit is all the chats' together**, counted in max's
   memory: the count starts over with max.
 - **A model call from a VM isn't recorded**: its usage isn't read on its
