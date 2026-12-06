@@ -326,7 +326,7 @@ pkgs.testers.runNixOSTest {
     machine.fail("maxx-ssh 7 true < /dev/null")
     # The screenshot, among the test's outputs.
     machine.succeed("head -c 8 /var/lib/maxx/vm/check/0/work/.max/browser-check.png | grep -q PNG")
-    machine.copy_from_vm("/var/lib/maxx/vm/check/0/work/.max/browser-check.png")
+    machine.copy_from_machine("/var/lib/maxx/vm/check/0/work/.max/browser-check.png")
     print(shown)
 
     # The machine's tailnet, as tank's: another machine on it, behind a
