@@ -46,24 +46,27 @@ fn cost(used: &Used, price: Price) -> f64 {
     (fresh * price.input + cached + used.output as f64 * price.output) / 1e6
 }
 
-/// `in 34.2M · out 360k · cache 79.8% · $5.31`, the cache's the share of
-/// the input that hit it; the cost is a floor, `≥ $5.31`, when some calls
-/// had no price.
+/// `` `$5.31` · 34.2M / 360k · 79.8% cache ``, the cache's the share of
+/// the input that hit it; the cost is a floor, `` `≥$5.31` ``, when some
+/// calls had no price.
 impl fmt::Display for Spent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.input == 0 && self.output == 0 {
             return f.write_str("none");
         }
-        write!(f, "in {} · out {}", tokens(self.input), tokens(self.output))?;
+        let floor = if self.unpriced { "≥" } else { "" };
+        write!(
+            f,
+            "`{floor}${:.2}` · {} / {}",
+            self.cost,
+            tokens(self.input),
+            tokens(self.output)
+        )?;
         if self.input > 0 {
             let rate = self.cached as f64 * 100.0 / self.input as f64;
-            write!(f, " · cache {rate:.1}%")?;
+            write!(f, " · {rate:.1}% cache")?;
         }
-        f.write_str(" · ")?;
-        if self.unpriced {
-            f.write_str("≥ ")?;
-        }
-        write!(f, "${:.2}", self.cost)
+        Ok(())
     }
 }
 

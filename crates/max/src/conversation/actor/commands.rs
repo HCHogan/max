@@ -65,7 +65,10 @@ impl Conversation {
             return self.answer(&format!("refused: {who} only")).await;
         }
         let answer = match command {
-            Command::Status => self.status().await?,
+            Command::Status => {
+                let status = self.status().await?;
+                return self.answer_raw(&status).await;
+            }
             // Not answered: whoever ran it sees Max stop.
             Command::Kill => return self.kill(committed, "kill").await,
             Command::Stop => self.stop_replying(committed).await?,
@@ -166,10 +169,14 @@ impl Conversation {
     }
 
     async fn answer(&mut self, body: &str) -> Result<()> {
+        self.answer_raw(&command::answer(body)).await
+    }
+
+    async fn answer_raw(&mut self, text: &str) -> Result<()> {
         let draft = Draft {
             reply_to: None,
             nodes: vec![DraftNode::Text {
-                text: command::answer(body),
+                text: text.to_owned(),
             }],
         };
         self.say(draft, None, None, By::Host, None).await?;
@@ -188,19 +195,16 @@ impl Conversation {
         Ok(())
     }
 
-    /// A card like the Haskell version's `!version`, in English: a key and
-    /// its value a line, maxx's version first, a line under a key's first
-    /// one going without the key. `/model` and `/persona` show those.
+    /// Native Markdown status report, split into short grouped lines so
+    /// mobile bubbles don't wrap or clip. `/model` and `/persona` show those.
     async fn status(&self) -> Result<String> {
         let [may_enter, open_to] = self.linked().await?;
         let settings = &self.settings;
-        let mut lines = Vec::new();
-        let mut line = |key: &str, value: String| lines.push(format!("{key:<10}{value}"));
-        line("version", format!("maxx {}", crate::VERSION));
-        let (machine, vm_up) = self.machine().await;
-        for (key, value) in machine {
-            line(key, value);
-        }
+        let mut sections = Vec::new();
+
+        // Section 1: version, model (own line), and compact chat state.
+        let mut head = Vec::new();
+        head.push(format!("**maxx** `{}`", crate::VERSION));
         // What the next reply uses; a running core keeps the one it began with.
         let next = self
             .shared
@@ -208,74 +212,95 @@ impl Conversation {
             .turn(settings.model.as_deref(), settings.effort.as_deref())
             .ok()
             .map(|chosen| model(&chosen));
-        let configured = settings.model.as_deref().unwrap_or("default");
-        line(
-            "model",
-            next.clone()
-                .unwrap_or_else(|| format!("{configured} (not configured)")),
-        );
-        let proactive = if settings.proactive { "on" } else { "off" };
-        line("proactive", proactive.to_owned());
-        if settings.stopped {
-            line("state", "stopped".to_owned());
-        }
-        if let Some(set) = self.config_status() {
-            line("config", set);
-        }
-        if let Some(peers) = may_enter {
-            line("may enter", peers);
-        }
-        if let Some(peers) = open_to {
-            line("open to", peers);
-        }
-        line(
-            "core",
-            match &self.core {
-                Some(active) => {
-                    let mut core = format!(
-                        "t#{} · {} · round {}",
-                        active.ordinal,
-                        span(active.started.elapsed()),
-                        active.run.round()
-                    );
-                    let running = model(&active.chosen);
-                    if next.as_ref() != Some(&running) {
-                        let _ = write!(core, " · {running}");
-                    }
-                    core
+        let configured = short_model(settings.model.as_deref().unwrap_or("default"));
+        let shown_model = next
+            .clone()
+            .unwrap_or_else(|| format!("{configured} (not configured)"));
+        head.push(format!("**model** `{shown_model}`"));
+
+        let mut state_line = Vec::new();
+        let core = match &self.core {
+            Some(active) => {
+                let mut core = format!(
+                    "t#{} · {} · round {}",
+                    active.ordinal,
+                    span(active.started.elapsed()),
+                    active.run.round()
+                );
+                let running = model(&active.chosen);
+                if next.as_ref() != Some(&running) {
+                    let _ = write!(core, " · {running}");
                 }
-                None => "idle".to_owned(),
-            },
-        );
-        if let Some(woken) = self.woken.summary(Instant::now()) {
-            line("woken", woken);
+                core
+            }
+            None => "idle".to_owned(),
+        };
+        state_line.push(format!("**core** {core}"));
+        if settings.stopped {
+            state_line.push("**state** stopped".to_owned());
         }
         if let Some(mark) = settings.cleared_upto {
-            line("context", format!("after #{mark}"));
+            state_line.push(format!("**context** `>#{mark}`"));
         }
-        for (key, spent) in self.spent().await? {
-            line(key, spent.to_string());
+        if let Some(woken) = self.woken.summary(Instant::now()) {
+            state_line.push(format!("**woken** {woken}"));
         }
-        let mut up = span(self.shared.started.elapsed());
+        head.push(state_line.join(" · "));
+
+        let mut flags_line = Vec::new();
+        let proactive = if settings.proactive { "on" } else { "off" };
+        flags_line.push(format!("**proactive** {proactive}"));
+        let mut link_parts = Vec::new();
+        if let Some(peers) = may_enter {
+            link_parts.push(format!("→{peers}"));
+        }
+        if let Some(peers) = open_to {
+            link_parts.push(format!("←{peers}"));
+        }
+        if !link_parts.is_empty() {
+            flags_line.push(format!("**links** {}", link_parts.join(" ")));
+        }
+        if let Some(set) = self.config_status() {
+            flags_line.push(format!("**config** {set}"));
+        }
+        head.push(flags_line.join(" · "));
+        sections.push(head.join("\n"));
+
+        // Section 2: 24h and 7d usage.
+        let usage: Vec<String> = self
+            .spent()
+            .await?
+            .into_iter()
+            .map(|(key, spent)| format!("**{key}** {spent}"))
+            .collect();
+        if !usage.is_empty() {
+            sections.push(usage.join("\n"));
+        }
+
+        // Section 3: VM, memory + /work, and units.
+        let (machine, vm_up) = self.machine().await;
+        if !machine.is_empty() {
+            sections.push(machine.join("\n"));
+        }
+
+        // Section 4: uptime.
+        let mut up = format!("maxx {}", span(self.shared.started.elapsed()));
         if let Some(vm) = vm_up {
             let _ = write!(up, " · vm {}", span(vm));
         }
         if let Some(host) = host_uptime() {
             let _ = write!(up, " · host {}", span(host));
         }
-        line("uptime", up);
-        Ok(lines.join("\n"))
+        sections.push(format!("**uptime** {up}"));
+
+        Ok(sections.join("\n\n---\n\n"))
     }
 
     /// The lines of `/status` about the conversation's VM: the NixOS its
-    /// guest runs and the memory in use there, as the guest says them
-    /// when it runs; how much of the disk /work takes, which the host
-    /// counts on its own side; and Max's units, the files in /work, each
-    /// as the guest's systemd has it, or by name alone when nothing says.
-    /// The guest is asked while /work is counted, and neither is waited
-    /// for longer than `VM_WAIT`. With them, how long a guest that
-    /// answered has been up.
-    async fn machine(&self) -> (Vec<(&'static str, String)>, Option<Duration>) {
+    /// guest runs (own line), memory + `/work` together, and its units
+    /// (problems and running services listed; healthy timers summarised by
+    /// count). With them, how long a guest that answered has been up.
+    async fn machine(&self) -> (Vec<String>, Option<Duration>) {
         let conversation = self.place.conversation;
         let work = self.shared.vm_dir.as_deref();
         let work = work.map(|dir| vm::work(dir, conversation));
@@ -306,39 +331,36 @@ impl Conversation {
 
         let mut lines = Vec::new();
         let mut units = Vec::new();
+        let mut memory = None;
         let mut up = None;
         match guest {
             Some(Guest::Up(about)) => {
                 up = Some(about.up);
                 let arch = std::env::consts::ARCH;
-                lines.push(("vm", format!("NixOS {} · {arch}", about.version)));
-                let memory = format!("{} of {}", size(about.used), size(about.memory));
-                lines.push(("memory", memory));
+                lines.push(format!("**vm** NixOS {} · {arch}", about.version));
+                memory = Some(format!("{} / {}", size(about.used), size(about.memory)));
                 units = about.units;
             }
-            Some(Guest::Off) => lines.push(("vm", "off".to_owned())),
-            Some(Guest::Silent) => lines.push(("vm", "no answer".to_owned())),
+            Some(Guest::Off) => lines.push("**vm** off".to_owned()),
+            Some(Guest::Silent) => lines.push("**vm** no answer".to_owned()),
             None => {}
         }
-        match taken {
-            Some((bytes, true)) => lines.push(("/work", size(bytes))),
-            // Not all of it was counted in time.
-            Some((bytes, false)) => lines.push(("/work", format!("over {}", size(bytes)))),
-            None => {}
+        let mut resources = Vec::new();
+        if let Some(memory) = memory {
+            resources.push(format!("**memory** {memory}"));
         }
-        let mut key = "units";
-        for name in names.iter().take(UNITS_SHOWN) {
-            let said = units.iter().find(|unit| unit.name == *name);
-            lines.push((key, said.map_or_else(|| name.clone(), unit)));
-            key = "";
+        if let Some((bytes, exact)) = taken {
+            let shown = if exact {
+                size(bytes)
+            } else {
+                format!(">{}", size(bytes))
+            };
+            resources.push(format!("**/work** {shown}"));
         }
-        if let Some(more) = names
-            .len()
-            .checked_sub(UNITS_SHOWN)
-            .filter(|more| *more > 0)
-        {
-            lines.push(("", format!("and {more} more")));
+        if !resources.is_empty() {
+            lines.push(resources.join(" · "));
         }
+        lines.extend(unit_lines(&names, &units));
         (lines, up)
     }
 
@@ -517,12 +539,19 @@ impl Conversation {
     }
 }
 
-/// A model as `/status` shows it: its reference, and the effort if set.
+/// A model as `/status` shows it: its short name (after the last `/`),
+/// and the effort if set.
 fn model(chosen: &Chosen) -> String {
+    let reference = chosen.reference();
+    let short = short_model(&reference);
     match &chosen.options.effort {
-        Some(effort) => format!("{} · {effort}", chosen.reference()),
-        None => chosen.reference(),
+        Some(effort) => format!("{short} · {effort}"),
+        None => short.to_owned(),
     }
+}
+
+fn short_model(reference: &str) -> &str {
+    reference.rsplit('/').next().unwrap_or(reference)
 }
 
 /// The two largest units: 3d 4h, 2h 13m, 5m 12s, 12s.
@@ -540,25 +569,132 @@ fn span(duration: Duration) -> String {
     }
 }
 
-/// A unit as the guest's systemd has it: `web.service · running 3d 4h ·
-/// 182M · 2 restarts`, with how long it has been so, the memory its
-/// processes hold and how often systemd started it again;
-/// `scrape.service · failed (exit-code) 5m 12s`; and `new.service · not
-/// installed` for a file `maxx units apply` hasn't made a unit of.
-fn unit(unit: &vm::Unit) -> String {
-    let mut shown = unit.name.clone();
+/// The VM's units for `/status`: timers that are waiting or running, and
+/// their services between runs (`dead`), are counted rather than listed;
+/// failed and unloaded units come first, then running services, then the
+/// rest, a stopped timer among them.
+fn unit_lines(names: &[String], units: &[vm::Unit]) -> Vec<String> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let has_timer = |service: &str| {
+        service
+            .strip_suffix(".service")
+            .is_some_and(|stem| names.iter().any(|n| n == &format!("{stem}.timer")))
+    };
+    if units.is_empty() {
+        // VM is off or didn't answer: we only have file names in /work.
+        let timers = names.iter().filter(|n| n.ends_with(".timer")).count();
+        let services: Vec<&str> = names
+            .iter()
+            .filter(|n| !n.ends_with(".timer") && !has_timer(n))
+            .map(|n| n.strip_suffix(".service").unwrap_or(n))
+            .collect();
+        let mut counts = Vec::new();
+        if !services.is_empty() {
+            let word = if services.len() == 1 {
+                "service"
+            } else {
+                "services"
+            };
+            counts.push(format!("{} {word}", services.len()));
+        }
+        if timers > 0 {
+            let word = if timers == 1 { "timer" } else { "timers" };
+            counts.push(format!("{timers} {word}"));
+        }
+        let mut out = vec![format!("**units** {}", counts.join(" · "))];
+        for name in services.iter().take(UNITS_SHOWN) {
+            out.push(format!("- `{name}`"));
+        }
+        if let Some(more) = services.len().checked_sub(UNITS_SHOWN).filter(|&n| n > 0) {
+            out.push(format!("- and {more} more"));
+        }
+        return out;
+    }
+
+    // A timer that will fire again.
+    let ticking = |unit: &vm::Unit| matches!(unit.state.as_str(), "waiting" | "running");
+    let mut failed = Vec::new();
+    let mut running = Vec::new();
+    let mut other = Vec::new();
+    let mut timers = 0usize;
+
+    for name in names {
+        let Some(info) = units.iter().find(|u| u.name == *name) else {
+            other.push(format!("- `{}`", short_unit(name)));
+            continue;
+        };
+        let broken = info.load != "loaded" || info.state == "failed";
+        if broken {
+            failed.push(format!("- ✗ {}", unit(info, true)));
+        } else if name.ends_with(".timer") && ticking(info) {
+            timers += 1;
+        } else if info.state == "dead"
+            && name.strip_suffix(".service").is_some_and(|stem| {
+                let timer = format!("{stem}.timer");
+                units.iter().any(|unit| unit.name == timer && ticking(unit))
+            })
+        {
+            // A ticking timer's service between runs.
+        } else if info.state == "running" {
+            running.push(format!("- {}", unit(info, false)));
+        } else {
+            other.push(format!("- {}", unit(info, true)));
+        }
+    }
+
+    let mut counts = Vec::new();
+    if !running.is_empty() {
+        counts.push(format!("{} running", running.len()));
+    }
+    if !failed.is_empty() {
+        counts.push(format!("{} failed", failed.len()));
+    }
+    if timers > 0 {
+        let word = if timers == 1 { "timer" } else { "timers" };
+        counts.push(format!("{timers} {word}"));
+    }
+    if counts.is_empty() {
+        let word = if other.len() == 1 { "unit" } else { "units" };
+        counts.push(format!("{} {word}", other.len()));
+    }
+    let mut out = vec![format!("**units** {}", counts.join(" · "))];
+    let listed: Vec<String> = failed.into_iter().chain(running).chain(other).collect();
+    for line in listed.iter().take(UNITS_SHOWN) {
+        out.push(line.clone());
+    }
+    if let Some(more) = listed.len().checked_sub(UNITS_SHOWN).filter(|&n| n > 0) {
+        out.push(format!("- and {more} more"));
+    }
+    out
+}
+
+fn short_unit(name: &str) -> &str {
+    name.strip_suffix(".service").unwrap_or(name)
+}
+
+/// A unit as the guest's systemd has it: `` `web` · 3d 4h · 182M · 2 restarts ``
+/// when running, `` `scrape` · failed (exit-code) 5m 12s `` when failed, or
+/// `` `new` · not installed `` when `maxx units apply` hasn't run.
+fn unit(unit: &vm::Unit, show_state: bool) -> String {
+    let mut shown = format!("`{}`", short_unit(&unit.name));
     match unit.load.as_str() {
         "loaded" => {}
         "not-found" => return shown + " · not installed",
         // A file systemd couldn't make a unit of: bad-setting, error.
         load => return format!("{shown} · {load}"),
     }
-    let _ = write!(shown, " · {}", unit.state);
-    if let Some(failure) = &unit.failure {
-        let _ = write!(shown, " ({failure})");
-    }
-    if let Some(since) = unit.since {
-        let _ = write!(shown, " {}", span(since));
+    if show_state {
+        let _ = write!(shown, " · {}", unit.state);
+        if let Some(failure) = &unit.failure {
+            let _ = write!(shown, " ({failure})");
+        }
+        if let Some(since) = unit.since {
+            let _ = write!(shown, " {}", span(since));
+        }
+    } else if let Some(since) = unit.since {
+        let _ = write!(shown, " · {}", span(since));
     }
     if let Some(memory) = unit.memory {
         let _ = write!(shown, " · {}", size(memory));

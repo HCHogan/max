@@ -261,7 +261,8 @@ impl Spec {
 
 /// A command's answer as it is said: the result, any more lines under
 /// it, in a text code block, set apart from what Max says in a turn. It
-/// doesn't name the command, which is the message right above it.
+/// doesn't name the command, which is the message right above it. Only
+/// `/status` is said otherwise, as Markdown of its own.
 #[must_use]
 pub fn answer(body: &str) -> String {
     fenced("text", body)

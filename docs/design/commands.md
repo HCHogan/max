@@ -39,7 +39,8 @@ and Discord's slash commands are made from it with `Command::rank`.
   lines below it. It doesn't repeat the command, which is right above it.
   The tone is brief and mechanical, in English: `switched to …`,
   `error: …`, `refused: Max's owners only`. A fence inside the content (a
-  persona, say) lengthens the block's fence.
+  persona, say) lengthens the block's fence. `/status` alone is Markdown of
+  its own, in short groups of lines (below).
 - Replies are marked `sent by the system` like the host's error lines (see
   [What the group sees](actor.md#what-the-group-sees)), so the next core
   doesn't take their tone for its own.
@@ -73,52 +74,50 @@ only`. The ranks themselves are in [Permissions](identity.md#permissions).
 
 ## The commands
 
-- **`/status`**: a small card of aligned key-value lines. The first is
-  maxx's version: the day (UTC) and the commit of the source built, as
-  NixOS ends its own, `version   maxx 20261123.4999d8f`. The flake sets it
-  as `MAX_VERSION`; a cargo build outside it says dev. Then the VM
-  (below); the model and effort for the
-  next reply; proactive replies; `state stopped` after `/stop`; the
-  settings the conversation has set, if any
-  (`config    idle_window_secs 1800 · call_time_secs 120`); the running turn
-  (`t#N · how long · round N`, with its model if it differs from the next
-  one's) or `idle`; how often the VM woke Max this hour; the context's
-  watermark after `/clear`; what Max's own model calls for this
-  conversation used (not its background agents', which aren't counted) in
-  the last 24 hours and 7 days, a line each
-  (`24h       in 34.2M · out 360k · cache 79.8% · $5.31`: input and output
-  tokens, the share of input from the cache, and the cost at list prices;
-  `none` without calls); and the uptime of maxx, of the conversation's VM
-  when its guest answers, and of the host
-  (`uptime    2m 42s · vm 3d 4h · host 4d 2h`). The persona
-  isn't shown; see `/persona`.
+- **`/status`**: native Markdown split into short sections separated by
+  `---` (no outer code block, so narrow mobile bubbles wrap cleanly
+  without clipping or stray syntax highlighting):
+  1. Max's version (`**maxx** \`20261123.4999d8f\``; `MAX_VERSION` in the
+     flake, `dev` outside it), the short model name (after the last `/`)
+     and effort for the next reply on its own line (`**model** \`…\``), a
+     state line (`**core**`, `**state** stopped` after `/stop`,
+     `**context** >#N` after `/clear`, and hourly wakes), and a line for
+     `**proactive**`, VM `**links**` (`→c#N` / `←c#N`) and any `/config`
+     overrides.
+  2. Model call usage for this conversation (not background agents') over
+     24 hours and 7 days, one line each
+     (`**24h** \`$5.31\` · 34.2M / 360k · 79.8% cache`, or `none`).
+  3. The VM (below): OS and arch on its own line, memory and `/work`
+     together, and units.
+  4. Uptime of maxx, the VM when running, and the host
+     (`**uptime** maxx 2m 42s · vm 3d 4h · host 4d 2h`).
+  The persona isn't shown; see `/persona`.
 - **The VM in `/status`**:
 
-  ```text
-  vm        NixOS 26.05.20261108.ac588ef · x86_64
-  memory    1.21G of 7.76G
-  /work     264M
-  units     web.service · running 3d 4h · 182M · 2 restarts
-            poll.timer · waiting 41s
-            scrape.service · failed (exit-code) 5m 12s
-            new.service · not installed
+  ```markdown
+  **vm** NixOS 26.05.20261108.ac588ef · x86_64
+  **memory** 1.21G / 7.76G · **/work** 264M
+  **units** 1 running · 1 failed · 1 timer
+  - ✗ `scrape` · failed (exit-code) 5m 12s
+  - `web` · 3d 4h · 182M · 2 restarts
   ```
 
   - A running guest is asked (`Vm::about`, `vm/about.rs`): one line over SSH
     reads `/run/current-system/nixos-version`, `/proc/uptime` and
     `/proc/meminfo`, and runs `systemctl show` for the units the files in
     `/work/.max/systemd` name (the names read on the host's side). Memory is
-    `MemTotal` less `MemAvailable`, of `MemTotal`. A unit shows its substate,
-    how long it has been in it, the memory its processes hold, how often
-    systemd restarted it, and how it failed (`Result`); `not installed` for a
-    file `maxx units apply` hasn't run over; `bad-setting` or `error` when
-    systemd couldn't read it. At most 12 units, then `and N more`.
-  - A VM that isn't running isn't started for it: `vm        off`, no
-    `memory`, the units by name alone. One that runs and hasn't answered in
-    2 seconds is `vm        no answer`.
+    `MemTotal` less `MemAvailable`, of `MemTotal`. Timers that are waiting
+    or running, and their services between runs (`dead`), are counted
+    (`N timers`); failed or unloaded units (`not installed`, `bad-setting`,
+    `error`) are listed first with `✗`, then running services (with
+    duration, memory and restarts), then the rest, a timer in any other
+    state among them, at most 12 lines then `and N more`.
+  - A VM that isn't running isn't started for it: `**vm** off`, no
+    `memory`, and the non-timer service names plus timer count. One that
+    runs and hasn't answered in 2 seconds is `**vm** no answer`.
   - `/work` is counted on the host's side (`vm::taken`), whether or not the
     VM runs, as `du` counts: the blocks under it, a file with several names
-    once, no link followed. After 2 seconds it stops at `over 12.3G`.
+    once, no link followed. After 2 seconds it stops at `>12.3G`.
   - The actor waits for both together, at most those 2 seconds. It waits on
     nothing else of a guest's.
 - **`/kill`** ends the running turn quietly (see
