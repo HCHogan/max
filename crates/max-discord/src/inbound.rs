@@ -21,6 +21,7 @@ use twilight_model::id::Id;
 use twilight_model::id::marker::{
     ChannelMarker, GenericMarker, GuildMarker, MessageMarker, RoleMarker, UserMarker,
 };
+use twilight_model::poll::Poll;
 
 use crate::Chat as DiscordChat;
 use crate::guilds::{Guild, Guilds};
@@ -110,7 +111,15 @@ pub fn inbound(
     );
     nodes.extend(message.sticker_items.iter().map(sticker));
     nodes.extend(message.attachments.iter().map(attachment));
-    nodes.extend(message.embeds.iter().filter_map(card));
+    for embed in &message.embeds {
+        push_embed(&mut nodes, embed);
+    }
+    if let Some(poll) = message.poll.as_ref().and_then(poll_node) {
+        if !nodes.is_empty() {
+            nodes.push(text("\n"));
+        }
+        nodes.push(poll);
+    }
     let forward_view = View {
         allow_mention_me: false,
         ..view
@@ -126,7 +135,9 @@ pub fn inbound(
         nodes.extend(forward_view.content(&forward.content, &forward.mentions, false));
         nodes.extend(forward.sticker_items.iter().map(sticker));
         nodes.extend(forward.attachments.iter().map(attachment));
-        nodes.extend(forward.embeds.iter().filter_map(card));
+        for embed in &forward.embeds {
+            push_embed(&mut nodes, embed);
+        }
     }
     let quote = message
         .reference
@@ -683,11 +694,12 @@ fn sticker(sticker: &MessageSticker) -> InNode {
     })
 }
 
-/// A bot's or a webhook's embed, as a card. A link's preview isn't: the
-/// link is in the text.
-fn card(embed: &Embed) -> Option<InNode> {
+/// A bot's or a webhook's embed: a card for its header/description, plus
+/// its fields as text so structured alerts and bot replies aren't truncated
+/// or dropped. A link's preview isn't entered: the link is in the text.
+fn push_embed(nodes: &mut Vec<InNode>, embed: &Embed) {
     if embed.kind != "rich" {
-        return None;
+        return;
     }
     let tag = embed
         .author
@@ -705,8 +717,64 @@ fn card(embed: &Embed) -> Option<InNode> {
         subtitle: embed.description.clone(),
         url: embed.url.clone(),
     };
-    let empty = card.title.is_none() && card.subtitle.is_none();
-    (!empty).then_some(InNode::Node(Node::Card(card)))
+    let has_card = card.title.is_some() || card.subtitle.is_some();
+    if has_card {
+        nodes.push(InNode::Node(Node::Card(card)));
+    }
+    let fields: Vec<String> = embed
+        .fields
+        .iter()
+        .filter_map(|field| {
+            let name = field.name.trim();
+            let value = field.value.trim();
+            match (name.is_empty(), value.is_empty()) {
+                (true, true) => None,
+                (false, true) => Some(name.to_owned()),
+                (true, false) => Some(value.to_owned()),
+                (false, false) => Some(format!("{name}: {value}")),
+            }
+        })
+        .collect();
+    if !fields.is_empty() {
+        let prefix = if nodes.is_empty() { "" } else { "\n" };
+        nodes.push(text(&format!("{prefix}{}", fields.join("\n"))));
+    }
+}
+
+/// A Discord poll as a readable text block.
+fn poll_node(poll: &Poll) -> Option<InNode> {
+    let question = poll.question.text.as_deref()?.trim();
+    if question.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::with_capacity(poll.answers.len() + 1);
+    if poll.allow_multiselect {
+        lines.push(format!("[poll] {question}（多选）"));
+    } else {
+        lines.push(format!("[poll] {question}"));
+    }
+    for answer in &poll.answers {
+        let emoji = answer
+            .poll_media
+            .emoji
+            .as_ref()
+            .and_then(|emoji| emoji.name.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let label = answer
+            .poll_media
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (emoji, label) {
+            (Some(emoji), Some(label)) => lines.push(format!("- {emoji} {label}")),
+            (None, Some(label)) => lines.push(format!("- {label}")),
+            (Some(emoji), None) => lines.push(format!("- {emoji}")),
+            (None, None) => {}
+        }
+    }
+    Some(text(&lines.join("\n")))
 }
 
 #[cfg(test)]

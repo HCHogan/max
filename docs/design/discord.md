@@ -111,8 +111,12 @@ roles after.
   `/work` with `file` and make out what it says itself.
 - **Stickers** are pictures, from Discord's sticker URL; a Lottie sticker
   is its name alone.
-- **Embeds**: a bot's or a webhook's (`rich`) is a card; a link's preview
+- **Embeds**: a bot's or a webhook's (`rich`) is a card, followed by its
+  `fields` as `name: value` lines (so structured alerts and bot replies
+  aren't truncated or dropped when they have only fields); a link's preview
   isn't entered, its link being in the text.
+- **Polls**: a Discord poll is entered as `[poll] <question>` followed by
+  its options.
 - **Forwards**: a forwarded message is a `[forward]` line followed by its
   content and attachments; mentions of Max inside a forward stay plain text
   so forwarding an old message doesn't wake Max. Discord doesn't say whose

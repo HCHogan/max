@@ -412,3 +412,63 @@ fn code_ends_where_discord_ends_it() {
         assert!(inbound.mentions_me(), "{content}");
     }
 }
+
+#[test]
+fn rich_embed_fields_and_polls_are_kept() {
+    let alert = entered(&message(
+        5_015,
+        "",
+        json!({
+            "embeds": [
+                {
+                    "type": "rich",
+                    "author": { "name": "Alertmanager" },
+                    "title": "[FIRING] DiskFull",
+                    "fields": [
+                        { "name": "Host", "value": "tank", "inline": true },
+                        { "name": "Usage", "value": "94%", "inline": true }
+                    ]
+                },
+                {
+                    "type": "rich",
+                    "fields": [
+                        { "name": "TPS", "value": "19.8", "inline": true }
+                    ]
+                }
+            ]
+        }),
+    ));
+    assert_eq!(
+        alert.nodes,
+        [
+            InNode::Node(Node::Card(Card {
+                tag: Some("Alertmanager".into()),
+                title: Some("[FIRING] DiskFull".into()),
+                subtitle: None,
+                url: None,
+            })),
+            said("\nHost: tank\nUsage: 94%"),
+            said("\nTPS: 19.8"),
+        ]
+    );
+
+    let poll = entered(&message(
+        5_016,
+        "",
+        json!({
+            "poll": {
+                "question": { "text": "晚饭吃啥" },
+                "answers": [
+                    { "answer_id": 1, "poll_media": { "text": "火锅", "emoji": { "name": "🍲" } } },
+                    { "answer_id": 2, "poll_media": { "text": "烧烤" } }
+                ],
+                "allow_multiselect": true,
+                "layout_type": 1
+            }
+        }),
+    ));
+    assert_eq!(
+        poll.nodes,
+        [said("[poll] 晚饭吃啥（多选）\n- 🍲 火锅\n- 烧烤")]
+    );
+}
