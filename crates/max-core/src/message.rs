@@ -334,6 +334,21 @@ pub struct Draft {
     pub nodes: Vec<DraftNode>,
 }
 
+impl Draft {
+    /// Takes the white space off both ends of what `nodes` say, and the
+    /// text left empty out of them: what stood between the words and a
+    /// quote, a picture or a reaction that went elsewhere.
+    pub fn trim(nodes: &mut Vec<DraftNode>) {
+        if let Some(DraftNode::Text { text }) = nodes.first_mut() {
+            *text = text.trim_start().to_owned();
+        }
+        if let Some(DraftNode::Text { text }) = nodes.last_mut() {
+            *text = text.trim_end().to_owned();
+        }
+        nodes.retain(|node| !matches!(node, DraftNode::Text { text } if text.is_empty()));
+    }
+}
+
 /// A piece of what the model writes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

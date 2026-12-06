@@ -189,14 +189,7 @@ impl Parsed {
     }
 
     fn finish(mut self) -> Option<(Draft, Vec<String>)> {
-        if let Some(DraftNode::Text { text }) = self.nodes.first_mut() {
-            *text = text.trim_start().to_owned();
-        }
-        if let Some(DraftNode::Text { text }) = self.nodes.last_mut() {
-            *text = text.trim_end().to_owned();
-        }
-        self.nodes
-            .retain(|node| !matches!(node, DraftNode::Text { text } if text.is_empty()));
+        Draft::trim(&mut self.nodes);
         if let Some(options) = self.ask {
             self.nodes.push(DraftNode::Ask { options });
         }

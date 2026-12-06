@@ -107,6 +107,11 @@ pub enum Mark {
 pub const SAID_BY: &str = "said_by";
 /// What [`SAID_BY`] says of a row a program said.
 pub const PROGRAM: &str = "program";
+/// The key in a program's row's `raw` that says which tool said it.
+pub const TOOL: &str = "tool";
+/// The key in a program's row's `raw`, true when the chat isn't to be
+/// notified of it, where the platform can do that.
+pub const QUIET: &str = "quiet";
 /// The key in a program's row's `raw` that names the unit of the VM's
 /// whose call said it, as the guest named it; none for a turn's own call.
 pub const UNIT: &str = "unit";

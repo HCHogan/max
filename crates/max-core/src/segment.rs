@@ -192,13 +192,7 @@ fn apart(draft: Draft) -> Vec<Draft> {
         reply_to: &mut Option<MessageId>,
         drafts: &mut Vec<Draft>,
     ) {
-        if let Some(DraftNode::Text { text }) = nodes.first_mut() {
-            *text = text.trim_start().to_owned();
-        }
-        if let Some(DraftNode::Text { text }) = nodes.last_mut() {
-            *text = text.trim_end().to_owned();
-        }
-        nodes.retain(|node| !matches!(node, DraftNode::Text { text } if text.is_empty()));
+        Draft::trim(nodes);
         if !nodes.is_empty() {
             drafts.push(Draft {
                 reply_to: reply_to.take(),

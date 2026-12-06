@@ -72,13 +72,8 @@ max_core::names!(Delivery, "delivery status", {
 // record. A row read back has what its line shows: who said it, with the
 // tool, the unit and the title, and the options it offers. `QUIET`,
 // `LEVEL` and `COMPONENTS` are for the sender, which has the row as it
-// was committed.
-/// The key in a program's row's `raw` that says which tool said it.
-pub const TOOL: &str = "tool";
-/// The key in a program's row's `raw`, true when the chat isn't to be
-/// notified of it, where the platform can do that.
-pub const QUIET: &str = "quiet";
-pub use max_core::render::{ASK, COMPONENTS, LEVEL, SAID_BY, TITLE, UNIT};
+// was committed. The keys are max-core's, which renders the rows.
+pub use max_core::render::{ASK, COMPONENTS, LEVEL, QUIET, SAID_BY, TITLE, TOOL, UNIT};
 
 /// The columns a `Content` spreads over.
 struct Columns<'a> {

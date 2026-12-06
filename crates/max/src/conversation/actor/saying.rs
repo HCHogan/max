@@ -190,13 +190,7 @@ fn reactions(draft: Draft) -> (Vec<(MessageId, String)>, Draft) {
         .partition(|node| matches!(node, DraftNode::React { .. }));
     // What stood between a reaction and the words.
     if !reactions.is_empty() {
-        if let Some(DraftNode::Text { text }) = nodes.first_mut() {
-            *text = text.trim_start().to_owned();
-        }
-        if let Some(DraftNode::Text { text }) = nodes.last_mut() {
-            *text = text.trim_end().to_owned();
-        }
-        nodes.retain(|node| !matches!(node, DraftNode::Text { text } if text.is_empty()));
+        Draft::trim(&mut nodes);
     }
     let reactions = reactions
         .into_iter()
