@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "delete from gateway_sessions where platform = $1\n         returning session_id, seq, resume_url",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "gateway_sessions",
+            "name": "session_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "gateway_sessions",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "resume_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "gateway_sessions",
+            "name": "resume_url"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "38c796982615290f7233276a96d01549f4de4d46989af2fdd27893248c727c94"
+}

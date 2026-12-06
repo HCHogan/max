@@ -65,7 +65,10 @@ pub async fn listen(
     stop: CancellationToken,
 ) -> Result<()> {
     let mut conn = commands.pool.acquire().await?;
-    let saved = platform::gateway_session(&mut conn, Platform::Discord).await?;
+    // Taken, not read: a start after a crash, which saved none, finds none
+    // and reads back, where resuming from the last stop's place would have
+    // the reactions entered since delivered, and entered, again.
+    let saved = platform::take_gateway_session(&mut conn, Platform::Discord).await?;
     drop(conn);
     let mut config = ConfigBuilder::new(token, INTENTS);
     if let Some(saved) = saved {

@@ -492,6 +492,33 @@ pub async fn gateway_session(
     .transpose()
 }
 
+/// A platform connection's saved session, which is the caller's alone
+/// from then on: nothing is left to resume a second time. For a platform
+/// whose connection reads back what a new session missed, so that a
+/// start after a crash, which saved nothing, doesn't resume from where an
+/// earlier stop was and have what it entered since delivered again.
+pub async fn take_gateway_session(
+    conn: &mut PgConnection,
+    platform: Platform,
+) -> sqlx::Result<Option<GatewaySession>> {
+    let row = sqlx::query!(
+        "delete from gateway_sessions where platform = $1
+         returning session_id, seq, resume_url",
+        platform.as_str()
+    )
+    .fetch_optional(conn)
+    .await?;
+    row.map(|row| {
+        let seq = u64::try_from(row.seq).map_err(|_| unknown("seq", &row.seq.to_string()))?;
+        Ok(GatewaySession {
+            session_id: row.session_id,
+            seq,
+            resume_url: row.resume_url,
+        })
+    })
+    .transpose()
+}
+
 /// Saves where a platform's gateway session has come to, for the next
 /// start to resume from.
 pub async fn save_gateway_session(

@@ -31,9 +31,12 @@ Members.
   both, and messages' content. Twilight's shard keeps the heartbeat, reconnects and resumes.
 - **Resume across restarts**: at shutdown the session's id, last sequence
   number and resume URL are stored in the database, and at startup Max
-  resumes it, so what was said during a restart is delivered again; a
-  message or an edit delivered twice is dropped by the actor, by its id,
-  and a deletion of a row already taken back.
+  takes them from it and resumes, so what was said during a restart is
+  delivered again; a message or an edit delivered twice is dropped by the
+  actor, by its id, and a deletion of a row already taken back. A
+  reaction has no id to be dropped by, which is why a saved session is
+  resumed once: left in the database, it would be resumed after a crash
+  from where the stop before it was.
 - **Reading back**: a session Discord no longer resumes is replaced by a
   new one, which replays nothing; nor is there one to resume after a
   crash. So when a new session starts (`Ready`), the adapter reads over
