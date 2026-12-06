@@ -99,7 +99,9 @@ roles after.
   channel's `#` and its name. `@everyone` and `@here` mention everyone
   only when Discord says they did (`mention_everyone`); written by someone
   without the right, they are text. Markup inside fenced code blocks and
-  inline code spans is left literal, so pasted tags don't mention Max.
+  inline code spans is left literal, so pasted tags don't mention Max;
+  so is what a backslash stands before (`\<@id>`), which Discord shows
+  as text and pings nobody with.
 - **Custom emoji** `<:name:id>` and `<a:name:id>` are faces, which the model
   sees by name (animated state is preserved).
 - **Timestamps**: `<t:unix>` and `<t:unix:style>` are rendered in the

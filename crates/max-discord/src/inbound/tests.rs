@@ -412,6 +412,13 @@ fn code_ends_where_discord_ends_it() {
         let inbound = entered(&message(5_015, &content, json!({ "mentions": mentions })));
         assert!(inbound.mentions_me(), "{content}");
     }
+    // A backslash takes what follows out of the markup, a backtick too.
+    let escaped = entered(&message(5_016, &format!("\\<@{MAX}> 这样写"), json!({})));
+    assert!(!escaped.mentions_me());
+    assert_eq!(escaped.nodes, [said(&format!("\\<@{MAX}> 这样写"))]);
+    let content = format!("\\`<@{MAX}> 看看\\`");
+    let pinged = entered(&message(5_017, &content, json!({ "mentions": mentions })));
+    assert!(pinged.mentions_me());
 }
 
 #[test]

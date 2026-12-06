@@ -541,13 +541,22 @@ enum Token {
 /// Content as Discord's markup reads: mentions, custom emoji and timestamps
 /// outside code. Discord's code is a run of backticks up to the next run as
 /// long, a code block's three on one line or across lines alike; a run that
-/// nothing closes is text.
+/// nothing closes is text. A backslash outside code takes the character
+/// after it out of the markup: `\<@id>` is text, and pings nobody.
 fn tokens(content: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut plain = String::new();
     let mut at = 0;
     let bytes = content.as_bytes();
     while at < bytes.len() {
+        if bytes[at] == b'\\'
+            && let Some(escaped) = content[at + 1..].chars().next()
+        {
+            plain.push('\\');
+            plain.push(escaped);
+            at += 1 + escaped.len_utf8();
+            continue;
+        }
         if bytes[at] == b'`' {
             let ticks = bytes[at..].iter().take_while(|&&b| b == b'`').count();
             match code_end(bytes, at + ticks, ticks) {
