@@ -689,7 +689,9 @@ impl Commands {
 
     /// Answers `card` for whoever used `interaction`: shows `shown` in the
     /// channel, in a message of the bot's, locks the card's controls as
-    /// `locked`, and enters `answer` as their row quoting the card.
+    /// `locked`, and enters `answer` as their row quoting the card. The
+    /// interaction's own answer says nothing: Discord would show it as a
+    /// reply to the card.
     #[expect(clippy::too_many_arguments, reason = "the answer's parts")]
     async fn answer_ask(
         &self,
@@ -704,35 +706,28 @@ impl Commands {
         if !self.take_ask(card.message) {
             return self.tell(interaction, "Already answered.").await;
         }
-        let response = InteractionResponse {
-            kind: InteractionResponseType::ChannelMessageWithSource,
-            data: Some(InteractionResponseData {
-                content: Some(clamp_message(&shown)),
-                allowed_mentions: Some(AllowedMentions::default()),
-                ..InteractionResponseData::default()
-            }),
+        let acknowledged = InteractionResponse {
+            kind: InteractionResponseType::DeferredUpdateMessage,
+            data: None,
         };
-        let answered = match self
-            .answers
-            .interaction(self.application)
-            .create_response(interaction.id, &interaction.token, &response)
-            .with_response()
-            .await
-        {
-            Ok(answered) => answered.model().await?,
+        let posted = match self.respond(interaction, &acknowledged).await {
+            Ok(()) => self
+                .client
+                .create_message(place.chat.channel())
+                .content(&clamp_message(&shown))
+                .allowed_mentions(Some(&AllowedMentions::default()))
+                .await
+                .map_err(Into::into),
+            Err(error) => Err(error),
+        };
+        let shown = match posted {
+            Ok(posted) => posted.model().await?,
             Err(error) => {
                 self.release_ask(card.message);
-                return Err(error.into());
+                return Err(error);
             }
         };
         self.lock_ask(place.chat.channel(), card, locked).await;
-        let Some(shown) = answered.resource.and_then(|resource| resource.message) else {
-            warn!(
-                question = %card.message,
-                "Discord didn't say which message shows an answer"
-            );
-            return Ok(());
-        };
         let text = vec![InNode::Node(Node::Text {
             text: answer.to_owned(),
         })];

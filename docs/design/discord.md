@@ -307,13 +307,16 @@ A question of Max's (see [Outbound](#outbound)) is answered once, by
 whoever answers first, and each answer is a public message and a row, as
 a slash command is:
 
-- **An option picked**, on a button or in the menu: the interaction's
-  answer is a message of the bot's, `-# <name> chose: <option>`, with no
-  pings. That message is the answer's row: its id the row's, its sender
-  whoever picked, their role from the interaction's permissions, its text
-  the option, quoting the question; so Max sees them reply to the
-  question with the option. The question's controls are then disabled,
+- **An option picked**, on a button or in the menu: the bot posts
+  `-# <name> chose: <option>` in the channel, with no pings. That message
+  is the answer's row: its id the row's, its sender whoever picked, their
+  role from the interaction's permissions, its text the option, quoting
+  the question; so Max sees them reply to the question with the option.
+  The question's controls are then disabled,
   `PATCH /channels/{channel}/messages/{message}`, the option marked ✓.
+  The interaction's own answer only acknowledges the click
+  (`DEFERRED_UPDATE_MESSAGE`): a message in it would show as a reply to
+  the question. If the message isn't posted, the question stays open.
 - **`Other…`** opens a modal for an answer in words, at most 1,800
   characters so the message that shows it holds it whole. It is entered
   as a pick is, shown under `-# <name> answered:`, and `Other…` is
