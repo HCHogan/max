@@ -10,8 +10,8 @@ use std::time::Duration;
 use chrono::FixedOffset;
 use color_eyre::eyre::{Result, eyre};
 use max_core::ids::{MessageId, PrincipalId};
-use max_core::intent::Verdict;
 use max_core::intent::classify;
+use max_core::intent::{BatchId, Verdict};
 use max_core::item::{Item, ItemKind};
 use max_core::message::Message;
 use max_core::project::{self, Budgets};
@@ -44,6 +44,8 @@ pub struct Job {
     pub place: Arc<Place>,
     /// The classifier's model.
     pub chosen: Chosen,
+    /// Which batch it is: the verdict says so.
+    pub id: BatchId,
     /// The rows to judge.
     pub batch: Vec<MessageId>,
     /// How many rows before them it is shown.
@@ -52,13 +54,15 @@ pub struct Job {
     pub offset: FixedOffset,
 }
 
-/// Judges `job`'s batch and sends the verdict to `mailbox`; None if it
-/// couldn't.
+/// Judges `job`'s batch and sends the verdict, as that batch's, to
+/// `mailbox`; None if it couldn't.
 pub async fn classify(job: Job, mailbox: UnboundedSender<Event>) {
+    let batch = job.id;
+    let answer = move |verdict| Event::Verdict { batch, verdict };
     // None if the task never got there.
-    let report = Report::new(mailbox, || Event::Verdict(None));
+    let report = Report::new(mailbox, move || answer(None));
     match run(&job).await {
-        Ok(verdict) => report.send(Event::Verdict(verdict)),
+        Ok(verdict) => report.send(answer(verdict)),
         Err(error) => {
             let error = causes::chain(&*error);
             warn!(conversation = %job.place.conversation, error, "classifying failed");

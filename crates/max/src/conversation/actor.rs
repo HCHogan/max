@@ -11,7 +11,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::{Report, Result};
 use max_core::ids::{ConversationId, IdentityId, MessageId, PrincipalId, TurnId};
-use max_core::intent::{Decision, Entry, EntryKind, Intent, Reason};
+use max_core::intent::{BatchId, Decision, Entry, EntryKind, Intent, Reason};
 use max_core::item::{Item, ItemKind};
 use max_core::message::{Message, Platform};
 use max_core::render::Mark;
@@ -375,8 +375,9 @@ impl Conversation {
                 }
                 Ok(())
             }
-            Event::Verdict(verdict) => {
-                let decisions = self.intent.verdict(verdict, std::time::Instant::now());
+            Event::Verdict { batch, verdict } => {
+                let now = std::time::Instant::now();
+                let decisions = self.intent.verdict(batch, verdict, now);
                 self.decide(decisions).await
             }
             Event::Request(request) => self.request(request).await,
@@ -575,12 +576,12 @@ impl Conversation {
                         None => self.start_core(wake).await?,
                     }
                 }
-                Decision::Classify { batch } => match self.shared.models.intent() {
-                    Ok(chosen) => self.classify(chosen, batch),
+                Decision::Classify { id, batch } => match self.shared.models.intent() {
+                    Ok(chosen) => self.classify(chosen, id, batch),
                     Err(error) => {
                         warn!(%error, "no model to classify with");
                         let now = std::time::Instant::now();
-                        decisions.extend(self.intent.verdict(None, now));
+                        decisions.extend(self.intent.verdict(id, None, now));
                     }
                 },
             }
@@ -588,11 +589,12 @@ impl Conversation {
         Ok(())
     }
 
-    fn classify(&mut self, chosen: Chosen, batch: Vec<MessageId>) {
+    fn classify(&mut self, chosen: Chosen, id: BatchId, batch: Vec<MessageId>) {
         let job = classify::Job {
             pool: self.shared.services.pool.clone(),
             place: Arc::clone(&self.place),
             chosen,
+            id,
             batch,
             context_lines: classify::CONTEXT_LINES,
             offset: self.shared.services.offset,

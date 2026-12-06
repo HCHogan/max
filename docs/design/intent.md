@@ -14,7 +14,7 @@ Like [the core](core.md), intent is a pure state machine in `max-core`
 // Synchronous, no I/O, no clock: the actor passes the time in
 impl Intent {
     pub fn observe(&mut self, entry: &Entry) -> Vec<Decision>; // every row entered: others' messages, events and commands
-    pub fn verdict(&mut self, v: Option<Verdict>, now: Instant) -> Vec<Decision>; // the answer for the batch in flight; None on failure
+    pub fn verdict(&mut self, id: BatchId, v: Option<Verdict>, now: Instant) -> Vec<Decision>; // the answer for that batch; None on failure
     pub fn forget(&mut self);                               // /stop: drop what waits for the classifier
     pub fn set_proactive(&mut self, on: bool);              // /proactive
 }
@@ -23,9 +23,10 @@ pub enum EntryKind { Direct /* an @, a reply to Max, a private message */, Comma
 
 pub enum Decision {
     Wake { ids: Vec<MessageId>, reason: Reason }, // feed the core an Input::Wake, or start one
-    Classify { batch: Vec<MessageId> },           // the actor runs the small model in side
+    Classify { id: BatchId, batch: Vec<MessageId> }, // the actor runs the small model in side
 }
 
+pub struct BatchId(u64); // which batch: it goes out with Classify and comes back with the verdict
 pub struct Verdict { pub trigger: bool, pub reason: String }
 ```
 
@@ -78,8 +79,13 @@ options.
   comes next a follow-up. Why the prompt is written so is in
   [decisions/classifier-by-example.md](../decisions/classifier-by-example.md).
 - **Where a verdict goes**: it comes back to the mailbox and the actor
-  passes it to `intent.verdict`. With one classification in flight and its
-  batch remembered, no task id is needed; a failed or panicked
+  passes it to `intent.verdict`. A verdict is for the batch it judged:
+  each batch takes a number (`BatchId`), which goes out in `Classify` and
+  comes back with the verdict, and a verdict for any batch but the one in
+  flight is dropped, uncounted. `/stop` drops the batch in flight while
+  its classifier runs on, so without the number a verdict that comes
+  after `/start` would be taken for the next batch's, and that batch's
+  own would land on nothing or on the one after. A failed or panicked
   classification must still send `None`, or the conversation would never
   classify again. A positive verdict becomes `Wake { reason: Judged }` with
   the batch's ids. Every `Wake`, a direct trigger's too, follows one rule:
@@ -111,5 +117,5 @@ options.
 
 ## State held only in memory
 
-Collected chatter, the batch in flight and the hourly counts live in the
-actor's memory and are lost on restart; there is no table for them.
+Collected chatter, the batch in flight, the batches' count and the hourly
+counts live in the actor's memory and are lost on restart; there is no table for them.

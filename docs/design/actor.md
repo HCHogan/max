@@ -54,7 +54,7 @@ pub enum Event {
     Said { task, segment },     // the segmenter cut a message out of the model's stream
     ModelDone { task, out },
     ToolDone { task, call, out },
-    Verdict(Option<Verdict>),   // the classifier's answer; None if it failed
+    Verdict { batch, verdict }, // the classifier's answer for that batch; None if it failed
     Request(Request),           // a tool asks something of the conversation: configure, wake, may a mute go ahead
     Vm(String),                 // the VM service has something to tell Max about the group's VM
     Call { tool, args, reply }, // something in the group's VM calls one of Max's tools
@@ -348,7 +348,8 @@ of shutdown has to be asked again.
 - The core and intent have synchronous unit tests that feed inputs from a
   script and check outputs, with no tokio and no fake provider; intent's
   time is passed in. Intent's cover direct triggers waking at once, the
-  hourly cap and `/proactive`. The core's cover when inputs
+  hourly cap, `/proactive` and a verdict that comes after its batch was
+  dropped. The core's cover when inputs
   take effect, no model call for chatter alone, the results filled in on
   interruption, malformed calls, the limit, and that the record is what
   the model saw and said.

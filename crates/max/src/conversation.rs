@@ -15,7 +15,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use max_core::ids::{CallId, ConversationId, EndpointId, MessageId};
-use max_core::intent::Verdict;
+use max_core::intent::{BatchId, Verdict};
 use max_core::item::{ModelOutput, Timing, ToolOutput};
 use max_core::limits::Setting;
 use max_core::message::{Draft, Message, Platform};
@@ -66,8 +66,13 @@ pub enum Event {
         /// What it gave.
         out: ToolOutput,
     },
-    /// The classifier's answer; None if it failed.
-    Verdict(Option<Verdict>),
+    /// The classifier's answer.
+    Verdict {
+        /// The batch it judged.
+        batch: BatchId,
+        /// What it said; None if it failed.
+        verdict: Option<Verdict>,
+    },
     /// A tool asks something of the conversation, and waits for the
     /// answer.
     Request(Request),

@@ -182,8 +182,8 @@ part at all:
   - `/stop` first does what `/kill` does: it ends the running turn quietly
     and stops what runs in the VM. It also drops what intent holds (an @
     waiting for the rest of its sentence, chatter waiting for the
-    classifier, the batch in flight, whose verdict then wakes nobody;
-    `Intent::forget`). The reply is
+    classifier, the batch in flight, whose verdict then wakes nobody and
+    isn't taken for a later batch's; `Intent::forget`). The reply is
     `stopped: messages are still recorded, but Max won't reply until @maxx /start`.
   - While stopped, every message is still entered, and the workers and
     `maxx events` see it. Intent doesn't: nothing is classified, and an @

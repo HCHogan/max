@@ -65,10 +65,19 @@ pub enum Decision {
     },
     /// Run the classifier on these, newest last.
     Classify {
+        /// Which batch it is: its verdict comes back with this.
+        id: BatchId,
         /// The rows to judge.
         batch: Vec<MessageId>,
     },
 }
+
+/// Which of the batches intent has had classified one is. A verdict
+/// names the batch it judged: the classifier's task outlives a batch
+/// that `/stop` dropped, and what it says of that one says nothing of
+/// the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchId(u64);
 
 /// What the classifier said, parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,7 +93,9 @@ pub struct Verdict {
 pub struct Intent {
     proactive: bool,
     /// The batch being classified.
-    classifying: Option<Vec<MessageId>>,
+    classifying: Option<(BatchId, Vec<MessageId>)>,
+    /// How many batches have gone to the classifier: the next one's id.
+    batches: u64,
     /// Chatter that came while a classification was in flight.
     waiting: Vec<MessageId>,
     /// When each judged wake went out, the last hour's worth.
@@ -104,6 +115,7 @@ impl Intent {
         Self {
             proactive: true,
             classifying: None,
+            batches: 0,
             waiting: Vec::new(),
             judged: VecDeque::new(),
         }
@@ -127,9 +139,17 @@ impl Intent {
         }
     }
 
-    /// The classifier's answer for the batch in flight; None if it failed.
-    pub fn verdict(&mut self, verdict: Option<Verdict>, now: Instant) -> Vec<Decision> {
-        let Some(batch) = self.classifying.take() else {
+    /// The classifier's answer for batch `id`; None if it failed. One
+    /// for any batch but the one in flight is dropped: it wakes nobody,
+    /// isn't counted, and the batch in flight still waits for its own.
+    pub fn verdict(
+        &mut self,
+        id: BatchId,
+        verdict: Option<Verdict>,
+        now: Instant,
+    ) -> Vec<Decision> {
+        let in_flight = self.classifying.take_if(|(flying, _)| *flying == id);
+        let Some((_, batch)) = in_flight else {
             return Vec::new();
         };
         while self.judged.front().is_some_and(|at| now >= *at + HOUR) {
@@ -154,8 +174,8 @@ impl Intent {
     }
 
     /// `/stop`: drops the chatter waiting for the classifier, and the
-    /// batch in flight, whose verdict then wakes nobody. The hour's judged
-    /// wakes it keeps.
+    /// batch in flight, whose verdict then wakes nobody, whatever is being
+    /// classified when it comes. The hour's judged wakes it keeps.
     pub fn forget(&mut self) {
         self.waiting.clear();
         self.classifying = None;
@@ -177,8 +197,10 @@ impl Intent {
         let mut batch = std::mem::take(&mut self.waiting);
         let skip = batch.len().saturating_sub(BATCH);
         batch.drain(..skip);
-        self.classifying = Some(batch.clone());
-        Some(Decision::Classify { batch })
+        let id = BatchId(self.batches);
+        self.batches += 1;
+        self.classifying = Some((id, batch.clone()));
+        Some(Decision::Classify { id, batch })
     }
 }
 
