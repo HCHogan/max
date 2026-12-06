@@ -632,8 +632,22 @@ fn can_edit(interaction: &Interaction, owner: Option<Id<UserMarker>>) -> bool {
         .is_some_and(|permissions| permissions.contains(Permissions::ADMINISTRATOR))
 }
 
+/// The name whoever used `interaction` goes by here.
+fn name_of(interaction: &Interaction) -> String {
+    let Some(user) = interaction.author() else {
+        return String::new();
+    };
+    interaction
+        .member
+        .as_ref()
+        .and_then(|member| member.nick.clone())
+        .or_else(|| user.global_name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| user.name.clone())
+}
+
 /// `text`, shown in `shown`, as the row of whoever used `interaction`
-/// saying it: in a server, an @ of Max, with their role there.
+/// saying it: in a server, an @ of Max.
 fn said_by(
     interaction: &Interaction,
     chat: Chat,
@@ -641,16 +655,38 @@ fn said_by(
     shown: &Message,
     text: &str,
 ) -> Option<Inbound> {
+    let mut nodes = Vec::new();
+    if owner.is_some() {
+        nodes.push(InNode::MentionMe {
+            display: shown
+                .author
+                .global_name
+                .clone()
+                .unwrap_or(shown.author.name.clone()),
+        });
+        nodes.push(InNode::Node(Node::Text { text: " ".into() }));
+    }
+    nodes.push(InNode::Node(Node::Text {
+        text: text.to_owned(),
+    }));
+    entered(interaction, chat, owner, shown, nodes)
+}
+
+/// `nodes`, shown in `shown`, as the row of whoever used `interaction`: in
+/// a server, with their role there.
+fn entered(
+    interaction: &Interaction,
+    chat: Chat,
+    owner: Option<Id<UserMarker>>,
+    shown: &Message,
+    nodes: Vec<InNode>,
+) -> Option<Inbound> {
     let user = interaction.author()?;
-    let member = interaction.member.as_ref();
-    let name = member
-        .and_then(|member| member.nick.clone())
-        .or_else(|| user.global_name.clone())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| user.name.clone());
-    let (kind, role, mut nodes) = match owner {
+    let (kind, role) = match owner {
         Some(owner) => {
-            let admin = member
+            let admin = interaction
+                .member
+                .as_ref()
                 .and_then(|member| member.permissions)
                 .is_some_and(|permissions| permissions.contains(Permissions::ADMINISTRATOR));
             let role = if user.id == owner {
@@ -660,24 +696,10 @@ fn said_by(
             } else {
                 Role::Member
             };
-            let me = InNode::MentionMe {
-                display: shown
-                    .author
-                    .global_name
-                    .clone()
-                    .unwrap_or(shown.author.name.clone()),
-            };
-            (
-                ConversationKind::Group,
-                Some(role),
-                vec![me, InNode::Node(Node::Text { text: " ".into() })],
-            )
+            (ConversationKind::Group, Some(role))
         }
-        None => (ConversationKind::Direct, None, Vec::new()),
+        None => (ConversationKind::Direct, None),
     };
-    nodes.push(InNode::Node(Node::Text {
-        text: text.to_owned(),
-    }));
     Some(Inbound {
         platform: Platform::Discord,
         chat: InChat {
@@ -688,7 +710,7 @@ fn said_by(
         quote_id: None,
         sender: Person {
             native_user_id: user.id.to_string(),
-            name,
+            name: name_of(interaction),
             role,
         },
         at: Utc::now(),
