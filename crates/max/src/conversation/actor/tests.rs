@@ -519,7 +519,9 @@ async fn a_failed_wake_is_told_to_later_turns(pool: PgPool) {
     let woke = h.poster().wake("agent 做完了".into()).await;
     assert_eq!(woke, Ok("woke Max".to_owned()));
     let deadline = Instant::now() + PATIENCE;
-    while h.turns().await[0].1.is_none() {
+    // The turn's outcome is written first, the row that tells of it after.
+    let told = "select count(*) from messages where raw->>'said_by' = 'failed'";
+    while h.turns().await[0].1.is_none() || h.count(told).await == 0 {
         assert!(Instant::now() < deadline, "the core didn't end");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
