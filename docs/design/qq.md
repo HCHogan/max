@@ -75,7 +75,7 @@ like group ids it stays out of the repository.
   conversation is created (step 1 of the
   [Processing flow](actor.md#processing-flow)). Binding takes two steps:
   1. The owner sends Max `/bind <old group number>` in a private chat, or
-     `/bind` alone for a new conversation. Max answers with a 6-digit code,
+     `/bind` alone for a new conversation. Max answers with a 10-digit code,
      valid for 10 minutes.
   2. The owner sends `@maxx /bind <code>` in the new group. Its endpoint
      joins the old group's conversation (the one holding the `qq_legacy`

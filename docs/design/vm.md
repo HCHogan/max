@@ -200,7 +200,7 @@ own, is in
   of its chat, made only where that is acceptable. B gets into A only by a
   link B→A.
 - **`/link` makes one**, with a code, as `/bind` does: `/link` in A answers
-  with a six-digit code, valid 10 minutes and held in memory; `/link <code>`
+  with a ten-digit code, valid 10 minutes and held in memory; `/link <code>`
   in B makes A→B. The side to be entered redeems the code, since it is the
   one exposed. Both directions take two links. `/unlink c#N` removes the
   edges between this conversation and that one, both ways, from either

@@ -43,7 +43,10 @@ impl<T> Default for Codes<T> {
 }
 
 impl<T: Clone> Codes<T> {
-    /// A six-digit code, valid for ten minutes.
+    /// A ten-digit code, valid for ten minutes. Whoever says a `/bind`
+    /// code in a group becomes the owner who asked for it there, and
+    /// nothing counts wrong guesses: ten digits leave a guess a second for
+    /// the ten minutes six chances in a hundred million.
     pub fn issue(&self, what: T, now: Instant) -> String {
         let mut codes = self
             .codes
@@ -54,7 +57,7 @@ impl<T: Clone> Codes<T> {
             // A code lets whoever says it first tie two conversations:
             // from the generator the VMs' keys are made with, which the
             // OS seeds.
-            let code = format!("{:06}", rand::random_range(0..1_000_000_u32));
+            let code = format!("{:010}", rand::random_range(0..10_000_000_000_u64));
             if !codes.contains_key(&code) {
                 codes.insert(code.clone(), Issued { what, at: now });
                 return code;
@@ -92,9 +95,9 @@ mod tests {
         let codes = Codes::default();
         let now = Instant::now();
         let code = codes.issue(3, now);
-        assert_eq!(code.len(), 6);
+        assert_eq!(code.len(), 10);
         assert!(code.bytes().all(|b| b.is_ascii_digit()));
-        assert_eq!(codes.redeem("000000x", now), None);
+        assert_eq!(codes.redeem("0000000000x", now), None);
         // A look doesn't use it.
         assert_eq!(codes.peek(&code, now), Some(3));
         assert_eq!(codes.redeem(&format!(" {code}\n"), now), Some(3));

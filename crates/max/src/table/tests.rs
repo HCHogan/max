@@ -90,8 +90,8 @@ impl Setup {
         self.send(private(n, command));
         let (chat, said) = self.said().await;
         assert_eq!(chat, "c2c:OWNER");
-        let code: String = said.chars().filter(char::is_ascii_digit).take(6).collect();
-        assert_eq!(code.len(), 6, "{said}");
+        let code: String = said.chars().filter(char::is_ascii_digit).take(10).collect();
+        assert_eq!(code.len(), 10, "{said}");
         code
     }
 
@@ -149,7 +149,7 @@ async fn a_group_is_served_once_bound(pool: PgPool) {
     let mut s = Setup::new(pool).await;
     s.send(from_xiaoming(0, vec![text("有人吗")]));
     let code = s.code(1, "/bind").await;
-    s.send(owner_in_group(2, "/bind 000000"));
+    s.send(owner_in_group(2, "/bind 0000000000"));
     // Not to Max: another bot's, perhaps.
     let mut bare = owner_in_group(5, &format!("/bind {code}"));
     bare.nodes.remove(0);
