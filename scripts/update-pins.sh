@@ -82,7 +82,9 @@ move_cargo() {
   cargo update --quiet
   # A release too new steps back to the newest one old enough above what
   # was locked, or to what was locked. One a dependent's new release needs
-  # waits a round, for the dependent to step back first.
+  # waits a round, for the dependent to step back first. A round that
+  # stepped any back is followed by another: an older release may need
+  # what the lock didn't have, at its newest.
   while :; do
     mapfile -t fresh < <(comm -13 <(locked "$before") <(locked Cargo.lock))
     waiting=()
@@ -111,18 +113,17 @@ move_cargo() {
         waiting+=("$name $new, out since ${since%T*}")
       fi
     done
+    [[ -z $stepped ]] || continue
     ((${#waiting[@]})) || break
-    if [[ -z $stepped ]]; then
-      say "Cargo.lock stays: too new, and not to be held back: ${waiting[*]}"
-      {
-        printf '## Cargo.lock\n\nIt stays as it is: these came out less than %s days ago, ' "$days"
-        printf 'and what needs them will not take an older one:\n\n'
-        printf -- '- %s\n' "${waiting[@]}"
-        printf '\n'
-      } >>"$tmp/report"
-      cp "$before" Cargo.lock
-      return 0
-    fi
+    say "Cargo.lock stays: too new, and not to be held back: ${waiting[*]}"
+    {
+      printf '## Cargo.lock\n\nIt stays as it is: these came out less than %s days ago, ' "$days"
+      printf 'and what needs them will not take an older one:\n\n'
+      printf -- '- %s\n' "${waiting[@]}"
+      printf '\n'
+    } >>"$tmp/report"
+    cp "$before" Cargo.lock
+    return 0
   done
   mapfile -t fresh < <(comm -13 <(locked "$before") <(locked Cargo.lock))
   ((${#fresh[@]})) || return 0
