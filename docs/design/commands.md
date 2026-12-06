@@ -74,30 +74,32 @@ only`. The ranks themselves are in [Permissions](identity.md#permissions).
 
 ## The commands
 
-- **`/status`**: native Markdown split into short sections separated by
-  `---` (no outer code block, so narrow mobile bubbles wrap cleanly
-  without clipping or stray syntax highlighting):
-  1. Max's version (`**maxx** \`20261123.4999d8f\``; `MAX_VERSION` in the
+- **`/status`**: native Markdown in short groups of lines, a blank line
+  between them (no outer code block, so narrow mobile bubbles wrap cleanly
+  without clipping or stray syntax highlighting). A colon follows each
+  bold key (`**core**: idle`), as QQ swallows a space right after bold and
+  the key would run into its value. The groups:
+  1. Max's version (`**maxx**: \`20261123.4999d8f\``; `MAX_VERSION` in the
      flake, `dev` outside it), the short model name (after the last `/`)
-     and effort for the next reply on its own line (`**model** \`…\``), a
-     state line (`**core**`, `**state** stopped` after `/stop`,
-     `**context** >#N` after `/clear`, and hourly wakes), and a line for
+     and effort for the next reply on its own line (`**model**: \`…\``), a
+     state line (`**core**`, `**state**: stopped` after `/stop`,
+     `**context**: >#N` after `/clear`, and hourly wakes), and a line for
      `**proactive**`, VM `**links**` (`→c#N` / `←c#N`) and any `/config`
      overrides.
   2. Model call usage for this conversation (not background agents') over
      24 hours and 7 days, one line each
-     (`**24h** \`$5.31\` · 34.2M / 360k · 79.8% cache`, or `none`).
+     (`**24h**: \`$5.31\` · 34.2M / 360k · 79.8% cache`, or `none`).
   3. The VM (below): OS and arch on its own line, memory and `/work`
      together, and units.
   4. Uptime of maxx, the VM when running, and the host
-     (`**uptime** maxx 2m 42s · vm 3d 4h · host 4d 2h`).
+     (`**uptime**: maxx 2m 42s · vm 3d 4h · host 4d 2h`).
   The persona isn't shown; see `/persona`.
 - **The VM in `/status`**:
 
   ```markdown
-  **vm** NixOS 26.05.20261108.ac588ef · x86_64
-  **memory** 1.21G / 7.76G · **/work** 264M
-  **units** 1 running · 1 failed · 1 timer
+  **vm**: NixOS 26.05.20261108.ac588ef · x86_64
+  **memory**: 1.21G / 7.76G · **/work**: 264M
+  **units**: 1 running · 1 failed · 1 timer
   - ✗ `scrape` · failed (exit-code) 5m 12s
   - `web` · 3d 4h · 182M · 2 restarts
   ```
@@ -112,9 +114,9 @@ only`. The ranks themselves are in [Permissions](identity.md#permissions).
     `error`) are listed first with `✗`, then running services (with
     duration, memory and restarts), then the rest, a timer in any other
     state among them, at most 12 lines then `and N more`.
-  - A VM that isn't running isn't started for it: `**vm** off`, no
+  - A VM that isn't running isn't started for it: `**vm**: off`, no
     `memory`, and the non-timer service names plus timer count. One that
-    runs and hasn't answered in 2 seconds is `**vm** no answer`.
+    runs and hasn't answered in 2 seconds is `**vm**: no answer`.
   - `/work` is counted on the host's side (`vm::taken`), whether or not the
     VM runs, as `du` counts: the blocks under it, a file with several names
     once, no link followed. After 2 seconds it stops at `>12.3G`.

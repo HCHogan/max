@@ -715,7 +715,7 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
     );
     h.send(from_xiaohong(4, vec![me(), text("/status")]));
     let status = h.said().await.1;
-    assert!(status.contains("**state** stopped"), "{status}");
+    assert!(status.contains("**state**: stopped"), "{status}");
     // The programs can't post, wake Max, mute or ask another
     // conversation; they can still read.
     let draft = Draft {

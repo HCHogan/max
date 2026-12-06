@@ -197,6 +197,8 @@ impl Conversation {
 
     /// Native Markdown status report, split into short grouped lines so
     /// mobile bubbles don't wrap or clip. `/model` and `/persona` show those.
+    /// A colon follows each bold key, as QQ swallows a space right after
+    /// bold; a blank line parts the groups.
     async fn status(&self) -> Result<String> {
         let [may_enter, open_to] = self.linked().await?;
         let settings = &self.settings;
@@ -204,7 +206,7 @@ impl Conversation {
 
         // Section 1: version, model (own line), and compact chat state.
         let mut head = Vec::new();
-        head.push(format!("**maxx** `{}`", crate::VERSION));
+        head.push(format!("**maxx**: `{}`", crate::VERSION));
         // What the next reply uses; a running core keeps the one it began with.
         let next = self
             .shared
@@ -216,7 +218,7 @@ impl Conversation {
         let shown_model = next
             .clone()
             .unwrap_or_else(|| format!("{configured} (not configured)"));
-        head.push(format!("**model** `{shown_model}`"));
+        head.push(format!("**model**: `{shown_model}`"));
 
         let mut state_line = Vec::new();
         let core = match &self.core {
@@ -235,21 +237,21 @@ impl Conversation {
             }
             None => "idle".to_owned(),
         };
-        state_line.push(format!("**core** {core}"));
+        state_line.push(format!("**core**: {core}"));
         if settings.stopped {
-            state_line.push("**state** stopped".to_owned());
+            state_line.push("**state**: stopped".to_owned());
         }
         if let Some(mark) = settings.cleared_upto {
-            state_line.push(format!("**context** `>#{mark}`"));
+            state_line.push(format!("**context**: `>#{mark}`"));
         }
         if let Some(woken) = self.woken.summary(Instant::now()) {
-            state_line.push(format!("**woken** {woken}"));
+            state_line.push(format!("**woken**: {woken}"));
         }
         head.push(state_line.join(" · "));
 
         let mut flags_line = Vec::new();
         let proactive = if settings.proactive { "on" } else { "off" };
-        flags_line.push(format!("**proactive** {proactive}"));
+        flags_line.push(format!("**proactive**: {proactive}"));
         let mut link_parts = Vec::new();
         if let Some(peers) = may_enter {
             link_parts.push(format!("→{peers}"));
@@ -258,10 +260,10 @@ impl Conversation {
             link_parts.push(format!("←{peers}"));
         }
         if !link_parts.is_empty() {
-            flags_line.push(format!("**links** {}", link_parts.join(" ")));
+            flags_line.push(format!("**links**: {}", link_parts.join(" ")));
         }
         if let Some(set) = self.config_status() {
-            flags_line.push(format!("**config** {set}"));
+            flags_line.push(format!("**config**: {set}"));
         }
         head.push(flags_line.join(" · "));
         sections.push(head.join("\n"));
@@ -271,7 +273,7 @@ impl Conversation {
             .spent()
             .await?
             .into_iter()
-            .map(|(key, spent)| format!("**{key}** {spent}"))
+            .map(|(key, spent)| format!("**{key}**: {spent}"))
             .collect();
         if !usage.is_empty() {
             sections.push(usage.join("\n"));
@@ -291,9 +293,9 @@ impl Conversation {
         if let Some(host) = host_uptime() {
             let _ = write!(up, " · host {}", span(host));
         }
-        sections.push(format!("**uptime** {up}"));
+        sections.push(format!("**uptime**: {up}"));
 
-        Ok(sections.join("\n\n---\n\n"))
+        Ok(sections.join("\n\n"))
     }
 
     /// The lines of `/status` about the conversation's VM: the NixOS its
@@ -337,17 +339,17 @@ impl Conversation {
             Some(Guest::Up(about)) => {
                 up = Some(about.up);
                 let arch = std::env::consts::ARCH;
-                lines.push(format!("**vm** NixOS {} · {arch}", about.version));
+                lines.push(format!("**vm**: NixOS {} · {arch}", about.version));
                 memory = Some(format!("{} / {}", size(about.used), size(about.memory)));
                 units = about.units;
             }
-            Some(Guest::Off) => lines.push("**vm** off".to_owned()),
-            Some(Guest::Silent) => lines.push("**vm** no answer".to_owned()),
+            Some(Guest::Off) => lines.push("**vm**: off".to_owned()),
+            Some(Guest::Silent) => lines.push("**vm**: no answer".to_owned()),
             None => {}
         }
         let mut resources = Vec::new();
         if let Some(memory) = memory {
-            resources.push(format!("**memory** {memory}"));
+            resources.push(format!("**memory**: {memory}"));
         }
         if let Some((bytes, exact)) = taken {
             let shown = if exact {
@@ -355,7 +357,7 @@ impl Conversation {
             } else {
                 format!(">{}", size(bytes))
             };
-            resources.push(format!("**/work** {shown}"));
+            resources.push(format!("**/work**: {shown}"));
         }
         if !resources.is_empty() {
             lines.push(resources.join(" · "));
@@ -603,7 +605,7 @@ fn unit_lines(names: &[String], units: &[vm::Unit]) -> Vec<String> {
             let word = if timers == 1 { "timer" } else { "timers" };
             counts.push(format!("{timers} {word}"));
         }
-        let mut out = vec![format!("**units** {}", counts.join(" · "))];
+        let mut out = vec![format!("**units**: {}", counts.join(" · "))];
         for name in services.iter().take(UNITS_SHOWN) {
             out.push(format!("- `{name}`"));
         }
@@ -659,7 +661,7 @@ fn unit_lines(names: &[String], units: &[vm::Unit]) -> Vec<String> {
         let word = if other.len() == 1 { "unit" } else { "units" };
         counts.push(format!("{} {word}", other.len()));
     }
-    let mut out = vec![format!("**units** {}", counts.join(" · "))];
+    let mut out = vec![format!("**units**: {}", counts.join(" · "))];
     let listed: Vec<String> = failed.into_iter().chain(running).chain(other).collect();
     for line in listed.iter().take(UNITS_SHOWN) {
         out.push(line.clone());
