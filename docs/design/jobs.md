@@ -371,7 +371,9 @@ tool.
   by the sweep if down. When max starts it reads each
   `<vm.dir>/<conversation>/work/.max/systemd/` and keeps, in order of
   conversation id, up to `kept` of those with unit files (the suffixes `maxx
-  units apply` accepts; links don't count), booting them at once.
+  units apply` accepts; links don't count, and a link at `.max` or at
+  `systemd` isn't followed, so a guest has the host list no directory but
+  its own), booting them at once.
   Conversation 0 is `vm-check`'s, which uses its own directory,
   `<vm.dir>/check`. After that the sweep reads the same directory of every
   VM that runs, each minute (`Service::sweep`): a group with unit files is

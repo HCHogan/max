@@ -20,6 +20,7 @@ use std::time::Duration;
 use color_eyre::eyre::{Result, WrapErr};
 use futures_util::FutureExt;
 use max_core::ids::ConversationId;
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use tokio::net::UnixListener;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::sync::oneshot;
@@ -382,16 +383,39 @@ fn has_units(work: &Path) -> bool {
 }
 
 /// The units Max keeps in a group's /work, by name, in order: the files
-/// `maxx units apply` installs.
+/// `maxx units apply` installs. The guest writes /work, links included,
+/// so the directory is opened a component at a time with none followed,
+/// and what is listed is that directory: a link at `.max` or
+/// `.max/systemd` would have the host list a directory of its own, or
+/// another conversation's. Blocking.
 pub fn units(work: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(work.join(".max/systemd")) else {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::DIRECTORY;
+    let opened = rustix::fs::open(work, flags, Mode::empty())
+        .and_then(|work| rustix::fs::openat(&work, ".max", flags, Mode::empty()))
+        .and_then(|max| rustix::fs::openat(&max, "systemd", flags, Mode::empty()));
+    let Ok(dir) = opened else {
+        return Vec::new();
+    };
+    let Ok(entries) = Dir::read_from(&dir) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
         .filter_map(Result::ok)
-        // Not a link: it could point anywhere on the host.
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter_map(|entry| {
+            Some((
+                entry.file_type(),
+                entry.file_name().to_str().ok()?.to_owned(),
+            ))
+        })
+        // Not a link: it could point anywhere on the host. A filesystem
+        // that doesn't say what an entry is, is asked of the entry itself.
+        .filter(|(kind, name)| match kind {
+            FileType::RegularFile => true,
+            FileType::Unknown => rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|entry| FileType::from_raw_mode(entry.st_mode).is_file()),
+            _ => false,
+        })
+        .map(|(_, name)| name)
         .filter(|name| {
             name.rsplit_once('.')
                 .is_some_and(|(_, kind)| UNIT_KINDS.contains(&kind))
@@ -399,4 +423,39 @@ pub fn units(work: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    /// The guest writes /work: a link among the units isn't one, and a
+    /// link in place of their directory isn't listed.
+    #[test]
+    fn units_are_the_files_in_works_own_directory() {
+        let dir = std::env::temp_dir().join(format!("max-units-{:016x}", rand::random::<u64>()));
+        let (work, other) = (dir.join("7/work"), dir.join("9/work"));
+        for work in [&work, &other] {
+            std::fs::create_dir_all(work.join(".max/systemd")).unwrap();
+        }
+        std::fs::write(other.join(".max/systemd/theirs.service"), "").unwrap();
+        let units_dir = work.join(".max/systemd");
+        std::fs::write(units_dir.join("feed.timer"), "").unwrap();
+        std::fs::write(units_dir.join("feed.service"), "").unwrap();
+        std::fs::write(units_dir.join("notes.txt"), "").unwrap();
+        symlink("/etc/hosts", units_dir.join("hosts.service")).unwrap();
+        assert_eq!(units(&work), ["feed.service", "feed.timer"]);
+
+        std::fs::remove_dir_all(&units_dir).unwrap();
+        symlink(other.join(".max/systemd"), &units_dir).unwrap();
+        assert_eq!(units(&work), Vec::<String>::new());
+        std::fs::remove_file(&units_dir).unwrap();
+        std::fs::remove_dir_all(work.join(".max")).unwrap();
+        symlink(other.join(".max"), work.join(".max")).unwrap();
+        assert_eq!(units(&work), Vec::<String>::new());
+        assert_eq!(units(&other), ["theirs.service"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
