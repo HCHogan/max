@@ -102,8 +102,10 @@ pub async fn listen(
                 Some(Ok(Event::InteractionCreate(created))) => {
                     let (commands, guilds) = (Arc::clone(commands), Arc::clone(guilds));
                     let table = table.clone();
+                    // On the heap: an interaction's answer is a large
+                    // future for a task to hold.
                     answering.spawn(move |_| async move {
-                        commands.interaction(created.0, &guilds, &table).await;
+                        Box::pin(commands.interaction(created.0, &guilds, &table)).await;
                     });
                 }
                 Some(Ok(Event::Ready(ready))) => {
