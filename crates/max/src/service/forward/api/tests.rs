@@ -62,3 +62,20 @@ fn a_call_stays_below_the_base() {
         Some("/emails".into())
     );
 }
+
+/// A redirect that repeats the URL it was asked at would hand the key in
+/// its query to the program.
+#[test]
+fn an_answer_s_header_with_the_key_isn_t_passed_on() {
+    let mut api = mail("https://mail.example/v1/");
+    std::fs::write(&api.secret_file, "s3cret/+\n").unwrap();
+    api.query = BTreeMap::from([("key".into(), "{secret}".into())]);
+    let api = Api::load(&api).unwrap();
+    let header = |value: &str| HeaderValue::from_str(value).unwrap();
+    let (asked, _) = api.url("/emails", None).unwrap();
+    assert!(asked.as_str().ends_with("?key=s3cret%2F%2B"), "{asked}");
+    assert!(api.tells(&header(&format!("{asked}/"))));
+    assert!(api.tells(&header("https://elsewhere.example/?next=s3cret/+")));
+    assert!(!api.tells(&header("https://mail.example/v1/emails/")));
+    assert!(!api.tells(&header("application/json")));
+}

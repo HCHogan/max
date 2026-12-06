@@ -544,9 +544,12 @@ is in [decisions/host-keyed-apis.md](../decisions/host-keyed-apis.md).
     another path around `allow`.
   - The program's `Authorization`, connection headers and `Accept-Encoding`
     aren't forwarded; configured headers override any of the same name.
-  - Redirects aren't followed but returned as they are, since following
-    would send the key wherever the API pointed (reqwest strips only
-    `Authorization`, and only across hosts).
+  - Redirects aren't followed but returned, since following would send
+    the key wherever the API pointed (reqwest strips only `Authorization`,
+    and only across hosts). A header of the answer that holds the key, as
+    a `Location` that repeats a URL with the key in its query does, isn't
+    passed on. The answer's body is: an API that writes the key there
+    isn't one to configure.
   - A failed connection's error has its URL removed, as the key may be in
     the query.
   - Every call and refusal is logged with the group, API, method, path and

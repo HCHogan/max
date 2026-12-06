@@ -73,6 +73,9 @@ impl fmt::Debug for Apis {
 
 struct Api {
     base: Url,
+    /// As the file has it, and as a URL's query would: what an answer's
+    /// header must not hold.
+    secret: [String; 2],
     headers: HeaderMap,
     query: Vec<(String, String)>,
     allow: Option<Vec<Rule>>,
@@ -138,8 +141,13 @@ impl Api {
             .iter()
             .map(|(name, value)| (name.clone(), value.replace("{secret}", &secret)))
             .collect();
+        // As `url` writes it into a query below.
+        let mut asked = api.base_url.url().clone();
+        asked.query_pairs_mut().clear().append_pair("", &secret);
+        let in_query = asked.query().unwrap_or_default()[1..].to_owned();
         Ok(Self {
             base: api.base_url.url().clone(),
+            secret: [secret, in_query],
             headers,
             query,
             allow: api.allow.clone(),
@@ -189,6 +197,18 @@ impl Api {
                 .extend_pairs(&self.query);
         }
         Some((url, below))
+    }
+
+    /// Whether an answer's header holds the key: a redirect's `Location`
+    /// that repeats the URL it was asked at, when the key is in the query.
+    fn tells(&self, value: &HeaderValue) -> bool {
+        let value = value.as_bytes();
+        self.secret.iter().any(|secret| {
+            !secret.is_empty()
+                && value
+                    .windows(secret.len())
+                    .any(|window| window == secret.as_bytes())
+        })
     }
 
     fn allows(&self, method: &Method, below: &str) -> bool {
@@ -316,7 +336,9 @@ async fn call(
     info!(%conversation, api = name, %method, path = %below, status = status.as_u16(), "called an API for the VM");
     let mut response = Response::builder().status(status);
     for (field, value) in answer.headers() {
-        if !UNANSWERED.contains(field) {
+        if api.tells(value) {
+            info!(%conversation, api = name, header = %field, "an API's answer had the key in a header, which isn't passed on");
+        } else if !UNANSWERED.contains(field) {
             response = response.header(field, value);
         }
     }
