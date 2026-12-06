@@ -155,7 +155,7 @@ one.
     idle window, and the next trigger starts afresh.
   - Without the warning, a run that reached the limit lost everything its
     tools had found and said only that it couldn't finish.
-- **Interruption.** Tool calls without a result get `已取消`, so that the
+- **Interruption.** Tool calls without a result get `cancelled`, so that the
   history stays valid: Responses requires an output for every
   `function_call`.
 - **Taking back a call.** `retract` returns a model call that has said

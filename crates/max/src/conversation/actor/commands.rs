@@ -140,8 +140,8 @@ impl Conversation {
         }
         self.settings.stopped = true;
         self.save_settings().await?;
-        // An @ held for the rest of its sentence, and chatter waiting for
-        // the classifier, wake nobody now.
+        // Chatter waiting for the classifier, and the batch it is judging,
+        // wake nobody now.
         self.intent.forget();
         self.kill(committed, "stop").await?;
         let how = command::how(self.place.kind, &self.place.my_name, "/start");

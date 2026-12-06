@@ -11,7 +11,8 @@ classification and the calls of programs in the group's VM are spawned
 as tasks (see [I/O tasks and protocol adapters](core.md#io-tasks-and-protocol-adapters)),
 and their results return to the same mailbox as events. The actor itself
 awaits only the database, never a model, a tool or the network, so a
-`/kill` is always handled at once, and there are never two copies of a
+`/kill` is always handled at once (`/status` alone waits on the VM, two
+seconds at most), and there are never two copies of a
 conversation's state to keep in agreement.
 
 ## State and events
@@ -302,7 +303,7 @@ resumed; why is in
   A busy one goes on as usual, and ends normally if it becomes idle within
   the grace; if not, it ends with `End::Stopped`: `io` is closed, what was
   said is recorded as partial output, finished tools of the batch keep
-  their results and the rest get `已取消`, the outcome is `Interrupted`,
+  their results and the rest get `cancelled`, the outcome is `Interrupted`,
   and the newest unhandled direct trigger gets `error: interrupted: …`,
   which the sender delivers before it exits.
 - **A crash**: nothing is written.

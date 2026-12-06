@@ -180,15 +180,14 @@ part at all:
   `/start` brings it back. The flag is `conversation_settings.stopped`, so
   it survives a restart.
   - `/stop` first does what `/kill` does: it ends the running turn quietly
-    and stops what runs in the VM. It also drops what intent holds (an @
-    waiting for the rest of its sentence, chatter waiting for the
+    and stops what runs in the VM. It also drops what intent holds (chatter waiting for the
     classifier, the batch in flight, whose verdict then wakes nobody and
     isn't taken for a later batch's; `Intent::forget`). The reply is
     `stopped: messages are still recorded, but Max won't reply until @maxx /start`.
   - While stopped, every message is still entered, and the workers and
     `maxx events` see it. Intent doesn't: nothing is classified, and an @
     or a reply starts no turn. Commands are answered, and `/status` shows
-    `state     stopped`. A program's `maxx wake` is refused with
+    `**state**: stopped`. A program's `maxx wake` is refused with
     `Max is stopped here (/stop), so this wasn't done`, and so is a
     background command's end notice: `max-notify@` tries it again every
     minute, so Max hears it after `/start` however long ago the command

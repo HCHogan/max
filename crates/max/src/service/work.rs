@@ -1,9 +1,9 @@
 //! A group's /work as the host sees it. The guest writes it, symlinks
 //! included, so a path in it is opened one component at a time without
-//! following them. Everything the host reads or writes there goes through
-//! here: tool output and job reports too, since 10-30, when a review
-//! found a link the guest put at /work/.max/out would send them anywhere
-//! the maxx user can write.
+//! following them: a link the guest put there would have the host read
+//! or write anywhere the maxx user can. Every file the host reads or
+//! writes there goes through here: what a tool is given, the chat's
+//! files put there, Max's memory.
 
 use std::fs::{File, Metadata};
 use std::io::Read;

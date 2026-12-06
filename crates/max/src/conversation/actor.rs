@@ -138,7 +138,6 @@ pub struct Conversation {
     addressed: HashMap<IdentityId, Instant>,
     /// The wakes from the group's programs lately, and the held ones.
     woken: woken::Woken,
-    /// What the group's programs said lately.
     /// Every row committed, for the programs following the timeline.
     subscribers: broadcast::Sender<Arc<Message>>,
 }
