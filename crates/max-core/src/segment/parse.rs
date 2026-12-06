@@ -316,8 +316,10 @@ fn display(s: &str) -> Option<usize> {
         let (_, end) = chunk::closer(bytes, at + 1 + id_len)?;
         EVENTS.contains(&word).then_some(end)
     } else {
-        let (_, end) = chunk::closer(bytes, at)?;
-        BARE.contains(&word).then_some(end)
+        // With a group glued on it is a Markdown link Max wrote,
+        // `[file](https://…)`: no row shows an id-less form so.
+        let (close, end) = chunk::closer(bytes, at)?;
+        (BARE.contains(&word) && end == close + 1).then_some(end)
     }
 }
 
@@ -417,6 +419,23 @@ mod tests {
             say("写 `[react#45: 👍]`").nodes,
             vec![text("写 `[react#45: 👍]`")]
         );
+    }
+
+    /// An id-less form is dropped when echoed; a Markdown link whose label
+    /// is such a word is Max's own, and stays.
+    #[test]
+    fn a_link_labelled_as_a_display_form_stays() {
+        assert_eq!(say("好 [image: 一只猫] 的").nodes, vec![text("好  的")]);
+        for link in [
+            "[file](https://example.com/a.zip)",
+            "[image](https://example.com/a.png)",
+            "[reply: 早](https://example.com)",
+        ] {
+            assert_eq!(
+                say(&format!("看 {link}")).nodes,
+                vec![text(&format!("看 {link}"))]
+            );
+        }
     }
 
     #[test]

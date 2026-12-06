@@ -258,7 +258,9 @@ Placeholders:
 - Max can't send QQ face emoticons (the official API can't): a
   `[face#id]` the model writes by imitating the history, or a display form
   such as `[face: name]`, is removed. Received ones are shown to the model
-  as `[face: name]`.
+  as `[face: name]`. A Markdown link whose label is such a form's word,
+  `[file](https://…)`, is Max's own and stays: no row shows an id-less
+  form with a group after it.
 - An empty output, or one of only `[silence]`, sends nothing; a quote at
   the start of a segment doesn't change that. With other content,
   `[silence]` is simply removed. `[silence:表情名]`, from the Haskell
