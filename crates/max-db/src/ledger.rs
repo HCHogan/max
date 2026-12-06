@@ -871,5 +871,18 @@ pub async fn ask_card(
     }))
 }
 
+/// The question on `endpoint` that went out as platform message
+/// `native_id`, if it offers options.
+pub async fn ask_card_by_native(
+    conn: &mut PgConnection,
+    endpoint: EndpointId,
+    native_id: &str,
+) -> sqlx::Result<Option<AskCard>> {
+    let Some(message) = by_native_id(conn, endpoint, native_id).await? else {
+        return Ok(None);
+    };
+    ask_card(conn, endpoint, message).await
+}
+
 #[cfg(test)]
 mod tests;

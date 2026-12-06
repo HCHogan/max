@@ -123,6 +123,14 @@ pub async fn listen(
                     backfilling = Some((generation, scope));
                 }
                 Some(Ok(event)) => handle(&event, me, offset, guilds, &mut |inbound| {
+                    // A reply to a question of Max's may answer it.
+                    if inbound.quote.as_ref().is_some_and(|quote| quote.quote_id.is_some()) {
+                        let commands = Arc::clone(commands);
+                        let reply = inbound.clone();
+                        answering.spawn(move |_| async move {
+                            commands.lock_answered(&reply).await;
+                        });
+                    }
                     if backfilling.is_some() {
                         buffered.push(inbound);
                     } else {

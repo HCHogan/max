@@ -748,6 +748,46 @@ impl Commands {
         Ok(())
     }
 
+    /// Locks the question `inbound` quotes, when it is the question's
+    /// answer: the first message of someone else's to quote it. A click's
+    /// answer locked it already.
+    pub async fn lock_answered(&self, inbound: &Inbound) {
+        let Some(quote_id) = inbound.quote.as_ref().and_then(|q| q.quote_id.as_deref()) else {
+            return;
+        };
+        let Some(chat) = Chat::parse(&inbound.chat.native_id) else {
+            return;
+        };
+        let card = async {
+            let mut conn = self.pool.acquire().await?;
+            let native = &inbound.chat.native_id;
+            let Some(endpoint) =
+                platform::find_endpoint(&mut conn, Platform::Discord, native, self.me).await?
+            else {
+                return Ok(None);
+            };
+            ledger::ask_card_by_native(&mut conn, endpoint.id, quote_id).await
+        };
+        let card: sqlx::Result<_> = card.await;
+        let card = match card {
+            Ok(Some(card)) => card,
+            Ok(None) => return,
+            Err(error) => {
+                warn!(%error, "couldn't read what a message quotes");
+                return;
+            }
+        };
+        let earlier = card
+            .answer
+            .as_ref()
+            .is_some_and(|answer| *answer != inbound.native_id);
+        if earlier || !self.take_ask(card.message) {
+            return;
+        }
+        self.lock_ask(chat.channel(), &card, interactive::AskLocked::Replied)
+            .await;
+    }
+
     /// Disables `card`'s controls on Discord, showing how it was answered.
     async fn lock_ask(
         &self,

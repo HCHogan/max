@@ -52,6 +52,8 @@ pub(crate) enum AskLocked {
     Picked(usize),
     /// Someone wrote an answer in the "Other…" modal.
     Other,
+    /// Someone replied to the question in the chat.
+    Replied,
 }
 
 /// What a question's control or modal was used for.

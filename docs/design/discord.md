@@ -318,12 +318,15 @@ a slash command is:
   characters so the message that shows it holds it whole. It is entered
   as a pick is, shown under `-# <name> answered:`, and `Other…` is
   marked.
+- **A reply in the chat**: the first message of someone else's that
+  quotes the question disables its controls, none marked. A message that
+  doesn't quote it, in a DM too, leaves it open.
 
 The ledger says which came first: a question's answer is the first row of
 someone other than Max that quotes it (`ledger::ask_card`), and a click
 on an answered question is told so, alone. Between an answer and its row
 reaching the ledger, the adapter remembers the last 64 questions it
-answered, so a second click doesn't answer again.
+answered, so a second click or reply doesn't answer again.
 
 ## Group management
 
