@@ -214,8 +214,8 @@ impl Download {
         let (got, mime) = match self.receive(&medium.url).await {
             Ok(received) => received,
             Err(Failed::Fetch(error)) if error.is_retryable() => return Err(eyre!("{error}")),
-            // An address that expired, or a file too large: another try
-            // won't do better.
+            // An address that expired, a file too large, or an address that
+            // isn't public: another try won't do better.
             Err(Failed::Fetch(error)) => {
                 warn!(unit = ?medium, "gave up a download: {error}");
                 return Ok(());

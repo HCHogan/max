@@ -36,6 +36,24 @@ version's lessons are noted with the commits that taught them.
   make the model's version; anything else is hashed and written to a
   temporary file as it arrives, so a video of tens of MiB is never held in
   memory.
+- **Only public addresses are downloaded from** (`media/fetch.rs`). A URL
+  in a message is a member's to choose: a card's `preview` is taken as it
+  comes, and an attachment's line in a forward's transcript is read out
+  of text (see [Inbound](qq.md#inbound)). What is downloaded can be taken into the
+  VM with `file`, so without the check a member would have the host fetch
+  what a VM is kept off (see [The host](vm.md#the-host)): the host's own
+  ports, its LAN and its tailnet. Refused are loopback, private
+  (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`),
+  link-local, carrier-grade NAT (`100.64.0.0/10`, the tailnet),
+  unspecified, broadcast and multicast addresses, and an IPv6 address
+  holding one of those as IPv4. `198.18.0.0/15` is not: a transparent
+  proxy's fake-IP DNS answers in it. Every address a download connects to
+  is checked, a redirect's too: the client's resolver keeps only the
+  public addresses of what a name resolves to, and an address written in a
+  URL, which is never resolved, is checked before the request and at each
+  redirect. A refusal is logged with the address and not retried. Behind
+  a proxy named in the environment, which resolves names itself, only the
+  addresses written in URLs are checked.
 - **The model's version** is made once, at download, and its sha256
   recorded in `media`: a picture over 1568 pixels on its long edge or over
   1 MiB becomes a JPEG 1568 on its long edge, a GIF its first frame, and
