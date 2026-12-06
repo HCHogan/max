@@ -92,7 +92,15 @@ impl Running {
     }
 }
 
-type Waiting = Vec<oneshot::Sender<Result<Vm, NoVm>>>;
+type Waiting = Vec<Waiter>;
+
+/// Who waits for a VM that is booting or being attached to.
+struct Waiter {
+    /// Whether it is to boot for them, if it turns out not to run:
+    /// `/status` only asks one that runs how it is.
+    boot: bool,
+    reply: oneshot::Sender<Result<Vm, NoVm>>,
+}
 
 /// Why a boot or an attach left no VM to use.
 enum Unusable {
@@ -208,17 +216,17 @@ impl Service {
                     let _ = reply.send(Ok(running.lend()));
                     return;
                 }
-                self.reattach(conversation, vec![reply]);
+                self.reattach(conversation, vec![Waiter { boot, reply }]);
                 return;
             }
             Some(State::Booting { waiting, .. }) => {
-                waiting.push(reply);
+                waiting.push(Waiter { boot, reply });
                 return;
             }
             None => {}
         }
         if boot {
-            self.start(conversation, vec![reply]);
+            self.start(conversation, vec![Waiter { boot, reply }]);
         } else {
             let _ = reply.send(Err(NoVm::NotRunning));
         }
@@ -242,8 +250,8 @@ impl Service {
             .pop()
             .or_else(|| evict(&mut self.vms, &self.kept, &mut self.stopping))
         else {
-            for reply in waiting {
-                let _ = reply.send(Err(NoVm::Full));
+            for waiter in waiting {
+                let _ = waiter.reply.send(Err(NoVm::Full));
             }
             return;
         };
@@ -424,17 +432,23 @@ impl Service {
                         // Whatever is left of it: one max couldn't attach
                         // to runs.
                         self.stopping.insert(conversation, machine.stop().boxed());
-                        for reply in waiting {
-                            let _ = reply.send(Err(NoVm::Failed(error.clone())));
+                        for waiter in waiting {
+                            let _ = waiter.reply.send(Err(NoVm::Failed(error.clone())));
                         }
                     }
                     Unusable::Gone => {
                         // Nothing runs to stop. A call that found it so
                         // has it boot again, as it would one that was
-                        // never up; a kept one comes back at the sweep.
+                        // never up, and `/status` is told it doesn't run;
+                        // a kept one comes back at the sweep.
                         machine.unroot();
-                        if !waiting.is_empty() {
-                            self.start(conversation, waiting);
+                        let (boot, rest): (Waiting, Waiting) =
+                            waiting.into_iter().partition(|waiter| waiter.boot);
+                        for waiter in rest {
+                            let _ = waiter.reply.send(Err(NoVm::NotRunning));
+                        }
+                        if !boot.is_empty() {
+                            self.start(conversation, boot);
                         }
                     }
                 }
@@ -477,8 +491,8 @@ impl Service {
             busy: None,
             units,
         };
-        for reply in waiting {
-            let _ = reply.send(Ok(running.lend()));
+        for waiter in waiting {
+            let _ = waiter.reply.send(Ok(running.lend()));
         }
         self.vms
             .insert(conversation, State::Running(Box::new(running)));
