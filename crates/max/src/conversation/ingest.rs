@@ -515,6 +515,8 @@ pub async fn said(
     let mut nodes = Vec::with_capacity(draft.nodes.len());
     // The pictures' files, in order.
     let mut files = Vec::new();
+    // The options its question offers, which its `raw` keeps.
+    let mut ask = None;
     for node in draft.nodes {
         match node {
             DraftNode::Text { text } => nodes.push(Node::Text { text }),
@@ -538,6 +540,7 @@ pub async fn said(
             }
             // An act of its own, which the actor takes out first.
             DraftNode::React { .. } => {}
+            DraftNode::Ask { options } => ask = Some(options),
             DraftNode::Made {
                 sha256,
                 mime,
@@ -589,7 +592,8 @@ pub async fn said(
             }
         }
     }
-    if nodes.is_empty() {
+    // Options written after a blank line are a row of their own.
+    if nodes.is_empty() && ask.is_none() {
         return Ok(None);
     }
     let content = Content::Message {
@@ -600,15 +604,21 @@ pub async fn said(
         By::Program { title, .. } => title.as_deref(),
         _ => None,
     };
-    let rendered = render::titled(
-        title,
-        Render {
-            people: &people,
-            offset,
-        }
-        .content(&content),
+    let rendered = render::asking(
+        render::titled(
+            title,
+            Render {
+                people: &people,
+                offset,
+            }
+            .content(&content),
+        ),
+        ask.as_deref(),
     );
-    let raw = raw(by);
+    let mut raw = raw(by);
+    if let Some(options) = ask {
+        raw[ledger::ASK] = options.into();
+    }
     let message = mine(&mut tx, place, content, &rendered, raw, turn, segment, now).await?;
     for (ordinal, sha256) in (0..).zip(&files) {
         media::link(&mut tx, message.id, ordinal, sha256).await?;

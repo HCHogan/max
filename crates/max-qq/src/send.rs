@@ -248,6 +248,17 @@ impl Shared {
             lines.retain(|line| !line.is_empty());
             text = lines.join("\n");
         }
+        // A question's options, numbered, so a reply can answer with one.
+        if let Some(options) = max_core::render::ask_options(&message.raw) {
+            let list: Vec<String> = (1..)
+                .zip(&options)
+                .map(|(n, option)| format!("{n}. {option}"))
+                .collect();
+            text = match text.trim() {
+                "" => list.join("\n"),
+                body => format!("{body}\n\n{}", list.join("\n")),
+            };
+        }
         Ok(match attached {
             Some(attached) => {
                 // Under a picture alone: a voice message and a file have

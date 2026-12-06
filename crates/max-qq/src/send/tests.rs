@@ -361,3 +361,28 @@ async fn structured_program_notice_formats_icon_and_title(pool: PgPool) {
         ]
     );
 }
+
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_question_s_options_go_out_numbered(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let draft = Draft {
+        reply_to: None,
+        nodes: vec![
+            DraftNode::Text {
+                text: "旧备份怎么处理？".into(),
+            },
+            DraftNode::Ask {
+                options: vec!["保留 7 天".into(), "全部归档".into(), "先不动".into()],
+            },
+        ],
+    };
+    let outgoing = s.say(draft).await;
+    s.send_all(vec![outgoing]).await;
+    let bodies: Vec<_> = s.sent().into_iter().map(|(_, m)| m.body).collect();
+    assert_eq!(
+        bodies,
+        [Body::Markdown(
+            "旧备份怎么处理？\n\n1. 保留 7 天\n2. 全部归档\n3. 先不动".into()
+        )]
+    );
+}

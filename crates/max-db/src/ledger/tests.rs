@@ -62,6 +62,40 @@ async fn every_kind_of_row_reads_back_as_written(pool: PgPool) -> sqlx::Result<(
 }
 
 #[sqlx::test]
+async fn a_question_s_options_read_back_on_rows_of_max_s(pool: PgPool) -> sqlx::Result<()> {
+    let mut conn = pool.acquire().await?;
+    let group = group(&mut conn, "group:30001").await?;
+    let conversation = group.endpoint.conversation;
+    let xiaoming = sender(group.xiaoming, "小明", None);
+    let max = sender(group.max, "Max", None);
+    let theirs = commit(&mut conn, &group, &xiaoming, &said("怎么办？"), 0).await?;
+    let turn = crate::turns::start(&mut conn, conversation, &[], theirs, at(0)).await?;
+    let asked = commit(&mut conn, &group, &max, &said("旧备份呢？"), 1).await?;
+    let program = commit(&mut conn, &group, &max, &said("盘满了"), 2).await?;
+    let options = serde_json::json!(["保留", "归档"]);
+    let max_s = serde_json::json!({ ASK: options });
+    let program_s = serde_json::json!({ SAID_BY: "program", TITLE: "备份", ASK: options });
+    // Someone else's payload is their platform's, whatever its keys.
+    let payload = serde_json::json!({ ASK: options, TITLE: "备份" });
+    for (id, turn, raw) in [
+        (theirs, None, &payload),
+        (asked, Some(turn.turn.get()), &max_s),
+        (program, None, &program_s),
+    ] {
+        sqlx::query("update messages set raw = $2, turn_id = $3 where id = $1")
+            .bind(id.get())
+            .bind(raw)
+            .bind(turn)
+            .execute(&mut *conn)
+            .await?;
+    }
+    let rows = rows(&mut conn, conversation, None, program).await?;
+    let raws: Vec<_> = rows.iter().map(|row| &row.message.raw).collect();
+    assert_eq!(raws, [&serde_json::Value::Null, &max_s, &program_s]);
+    Ok(())
+}
+
+#[sqlx::test]
 async fn a_nul_reads_back_as_a_replacement_character(pool: PgPool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let group = group(&mut conn, "group:30001").await?;

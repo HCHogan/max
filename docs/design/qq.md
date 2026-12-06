@@ -207,6 +207,11 @@ like group ids it stays out of the repository.
   (`level` / `title`) adds a lightweight status icon (`ℹ`/`✓`/`⚠`/`✗`) and,
   when given, a bold `**title**` line (`**✓ title**`, or `(✓ from <unit>)`
   when there is a unit and no title).
+- **Questions**: a row that offers options (`ask`, see
+  [How replies are written](ledger.md#how-replies-are-written)) has them
+  numbered under its text (`1. …`), or alone in a row of the options
+  alone, so a reply answers with a number or in its own words. The
+  adapter's notes tell the model so.
 - **Reactions**: QQ's bot API has none, so a react row of Max's fails
   with that as its reason; the model is told of reactions only on Discord.
 - **Rejected or unknown**: a message counts as rejected, and is sent again

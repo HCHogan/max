@@ -69,16 +69,16 @@ max_core::names!(Delivery, "delivery status", {
     Unknown => "unknown",
 });
 
-// `SAID_BY`, `TOOL`, `QUIET`, `UNIT`, `LEVEL` and `TITLE` are all that's
-// read of a row's `raw`: the rest is the platform's payload, kept for the
-// record. A row read back has what its line shows: who said it, with the
-// tool, the unit and the title.
+// `SAID_BY`, `TOOL`, `QUIET`, `UNIT`, `LEVEL`, `TITLE` and `ASK` are all
+// that's read of a row's `raw`: the rest is the platform's payload, kept
+// for the record. A row read back has what its line shows: who said it,
+// with the tool, the unit and the title, and the options it offers.
 /// The key in a program's row's `raw` that says which tool said it.
 pub const TOOL: &str = "tool";
 /// The key in a program's row's `raw`, true when the chat isn't to be
 /// notified of it, where the platform can do that.
 pub const QUIET: &str = "quiet";
-pub use max_core::render::{LEVEL, SAID_BY, TITLE, UNIT};
+pub use max_core::render::{ASK, LEVEL, SAID_BY, TITLE, UNIT};
 
 /// The columns a `Content` spreads over.
 struct Columns<'a> {
@@ -231,6 +231,7 @@ struct Raw {
     tool: Option<String>,
     unit: Option<String>,
     title: Option<String>,
+    ask: Option<serde_json::Value>,
     turn_id: Option<i64>,
     delivery: Option<String>,
 }
@@ -238,6 +239,28 @@ struct Raw {
 impl Raw {
     fn row(self) -> sqlx::Result<Row> {
         let delivery = self.delivery.as_deref().map(named).transpose()?;
+        // A row of Max's account's: someone else's `raw` is their
+        // platform's.
+        let mine = self.said_by.is_some() || self.turn_id.is_some();
+        let mut raw = match self.said_by {
+            None => serde_json::Value::Null,
+            Some(by) => {
+                let mut raw = serde_json::json!({ SAID_BY: by });
+                if let Some(tool) = self.tool {
+                    raw[TOOL] = tool.into();
+                }
+                if let Some(unit) = self.unit {
+                    raw[UNIT] = unit.into();
+                }
+                if let Some(title) = self.title {
+                    raw[TITLE] = title.into();
+                }
+                raw
+            }
+        };
+        if let Some(ask) = self.ask.filter(|_| mine) {
+            raw[ASK] = ask;
+        }
         Ok(Row {
             message: Message {
                 id: MessageId::new(self.id),
@@ -255,22 +278,7 @@ impl Raw {
                     self.nodes.0,
                 )?,
                 turn: self.turn_id.map(TurnId::new),
-                raw: match self.said_by {
-                    None => serde_json::Value::Null,
-                    Some(by) => {
-                        let mut raw = serde_json::json!({ SAID_BY: by });
-                        if let Some(tool) = self.tool {
-                            raw[TOOL] = tool.into();
-                        }
-                        if let Some(unit) = self.unit {
-                            raw[UNIT] = unit.into();
-                        }
-                        if let Some(title) = self.title {
-                            raw[TITLE] = title.into();
-                        }
-                        raw
-                    }
-                },
+                raw,
             },
             endpoint: EndpointId::new(self.endpoint_id),
             command: self.kind == "command",
@@ -293,7 +301,7 @@ pub async fn rows(
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,
                m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
                m.raw ->> 'tool' as tool,
-               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title,
+               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
                m.turn_id,
                d.status as "delivery?"
         from messages m
@@ -329,7 +337,7 @@ pub async fn recent(
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,
                m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
                m.raw ->> 'tool' as tool,
-               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title,
+               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
                m.turn_id,
                d.status as "delivery?"
         from messages m
@@ -465,7 +473,7 @@ pub async fn picked(
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,
                m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
                m.raw ->> 'tool' as tool,
-               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title,
+               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
                m.turn_id,
                d.status as "delivery?"
         from messages m

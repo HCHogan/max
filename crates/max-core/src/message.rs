@@ -353,6 +353,12 @@ pub enum DraftNode {
         /// The emoji, as written.
         emoji: String,
     },
+    /// The options a question offers (`[ask: A | B]`), which the platform
+    /// shows as choices. They go in the row's `raw`, not its nodes.
+    Ask {
+        /// As [`crate::render::options`] leaves them.
+        options: Vec<String>,
+    },
     /// A row's picture or sticker sent again, by its handle
     /// (`[sticker#123.0]`). Whether Max may send it is checked when it is
     /// committed.

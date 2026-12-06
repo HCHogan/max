@@ -115,6 +115,54 @@ pub const UNIT: &str = "unit";
 pub const LEVEL: &str = "level";
 /// The key in a program's row's `raw` for a structured notice's title.
 pub const TITLE: &str = "title";
+/// The key in the `raw` of a row of Max's for the options its question
+/// offers (`[ask: A | B]`), which the platform shows as choices.
+pub const ASK: &str = "ask";
+/// The most options a question offers; more are dropped.
+const OPTIONS: usize = 10;
+/// The longest an option is, in characters: Discord's limit on a button's
+/// label.
+const OPTION_CHARS: usize = 80;
+
+/// A question's options as written, each on one line, trimmed and cut to
+/// what a platform shows; None unless two or more are left.
+#[must_use]
+pub fn options<'a>(written: impl IntoIterator<Item = &'a str>) -> Option<Vec<String>> {
+    let options: Vec<String> = written
+        .into_iter()
+        .map(|option| option.replace(['\n', '\r'], " "))
+        .map(|option| option.trim().chars().take(OPTION_CHARS).collect::<String>())
+        .filter(|option| !option.is_empty())
+        .take(OPTIONS)
+        .collect();
+    (options.len() >= 2).then_some(options)
+}
+
+/// The options a row of Max's offers, which its `raw` keeps.
+#[must_use]
+pub fn ask_options(raw: &serde_json::Value) -> Option<Vec<String>> {
+    options(
+        raw.get(ASK)?
+            .as_array()?
+            .iter()
+            .filter_map(serde_json::Value::as_str),
+    )
+}
+
+/// A row's content with the options it offers after it, as Max writes
+/// them, as the row shows.
+#[must_use]
+pub fn asking(content: String, options: Option<&[String]>) -> String {
+    let Some(options) = options else {
+        return content;
+    };
+    let ask = format!("[ask: {}]", options.join(" | "));
+    if content.is_empty() {
+        ask
+    } else {
+        format!("{content} {ask}")
+    }
+}
 
 /// Which of Max's tools said a row from the group's VM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,9 +307,12 @@ impl<P: People> Render<'_, P> {
     /// A stored row's content, as its line shows it after the header.
     #[must_use]
     pub fn body(&self, message: &Message) -> String {
-        titled(
-            title_of(message),
-            self.content_of(Some(message.id), &message.content),
+        asking(
+            titled(
+                title_of(message),
+                self.content_of(Some(message.id), &message.content),
+            ),
+            options_of(message).as_deref(),
         )
     }
 
@@ -386,6 +437,13 @@ fn title_of(message: &Message) -> Option<&str> {
         return None;
     }
     raw.get(TITLE)?.as_str()
+}
+
+/// The options a row of Max's offers, which its `raw` keeps: someone
+/// else's `raw` is their platform's payload.
+fn options_of(message: &Message) -> Option<Vec<String>> {
+    let mine = message.turn.is_some() || message.raw.get(SAID_BY).is_some();
+    mine.then(|| ask_options(&message.raw)).flatten()
 }
 
 /// A row's content with a notice's title before it, as the row shows.

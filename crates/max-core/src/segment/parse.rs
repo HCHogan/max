@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 use super::chunk::{self, Kind};
 use crate::ids::{MessageId, PrincipalId};
 use crate::message::{Draft, DraftNode};
+use crate::render;
 
 /// The kinds of placeholder whose id Max fills in.
 const MARKERS: [&str; 4] = ["reply", "mention", "sticker", "image"];
@@ -97,6 +98,7 @@ fn without_header(line: &str) -> &str {
 struct Parsed {
     reply_to: Option<MessageId>,
     nodes: Vec<DraftNode>,
+    ask: Option<Vec<String>>,
     unfilled: Vec<String>,
 }
 
@@ -168,6 +170,9 @@ impl Parsed {
                     emoji: emoji.to_owned(),
                 });
             }
+            Token::Ask(options) => {
+                self.ask.get_or_insert(options);
+            }
             Token::Silence | Token::Display | Token::ToolCall => {}
         }
     }
@@ -192,6 +197,9 @@ impl Parsed {
         }
         self.nodes
             .retain(|node| !matches!(node, DraftNode::Text { text } if text.is_empty()));
+        if let Some(options) = self.ask {
+            self.nodes.push(DraftNode::Ask { options });
+        }
         let draft = Draft {
             reply_to: self.reply_to,
             nodes: self.nodes,
@@ -217,6 +225,8 @@ enum Token<'a> {
     Picture(MessageId, u16),
     /// A reaction to a row, with its emoji.
     React(MessageId, &'a str),
+    /// The options a question offers, `[ask: A | B | C]`.
+    Ask(Vec<String>),
     /// `[silence]`, or `[silence:名字]`, which used to react with a face.
     Silence,
     /// A form that is only for reading.
@@ -236,6 +246,7 @@ fn token(s: &str) -> Option<(Token<'_>, usize)> {
     }
     placeholder(s)
         .or_else(|| reaction(s))
+        .or_else(|| ask(s))
         .or_else(|| display(s).map(|len| (Token::Display, len)))
         .or_else(|| tool_call(s).map(|len| (Token::ToolCall, len)))
 }
@@ -274,6 +285,16 @@ fn reaction(s: &str) -> Option<(Token<'_>, usize)> {
     let (close, _) = chunk::closer(bytes, at)?;
     let emoji = s[at + 1..close].trim();
     (!emoji.is_empty()).then(|| (Token::React(MessageId::new(id), emoji), close + 1))
+}
+
+/// `[ask: A | B | C]`, the options a question offers, split at `|` or a
+/// fullwidth `｜`; with fewer than two it is text.
+fn ask(s: &str) -> Option<(Token<'_>, usize)> {
+    const OPEN: &str = "[ask:";
+    let rest = s.strip_prefix(OPEN)?;
+    let close = rest.find(']')?;
+    let options = render::options(rest[..close].split(['|', '｜']))?;
+    Some((Token::Ask(options), OPEN.len() + close + 1))
 }
 
 /// An event placeholder or an id-less form; see `render`. Pokes are no
@@ -419,6 +440,28 @@ mod tests {
         assert_eq!(
             say("[look up=“x”] 数组 [a b]").nodes,
             vec![text("数组 [a b]")]
+        );
+    }
+
+    #[test]
+    fn a_question_s_options_go_apart_from_its_text() {
+        assert_eq!(
+            say("旧备份怎么处理？\n[ask: 保留 7 天 | 全部归档 ｜ 先不动]").nodes,
+            vec![
+                text("旧备份怎么处理？"),
+                DraftNode::Ask {
+                    options: vec!["保留 7 天".into(), "全部归档".into(), "先不动".into()]
+                }
+            ]
+        );
+        // One option is text, and so are options in code.
+        assert_eq!(
+            say("只有一个 [ask: 仅一项]").nodes,
+            vec![text("只有一个 [ask: 仅一项]")]
+        );
+        assert_eq!(
+            say("写法 `[ask: A | B]`").nodes,
+            vec![text("写法 `[ask: A | B]`")]
         );
     }
 }

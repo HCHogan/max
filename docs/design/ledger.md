@@ -137,7 +137,8 @@ Each message stores two things:
   cache shared by every reader. Rows read back carry only its `said_by`
   (who a row of Max's account is by, when not Max: `program`, `host`,
   `wake`, `vm` or `failed`; see [Outbound](#outbound) and [The timeline](#the-timeline)),
-  and of a program's row its `tool`, `quiet`, `unit`, `level` and `title`.
+  and of a program's row its `tool`, `unit` and `title`; a row of Max's
+  or a program's also carries `ask`, the options its question offers.
 
 Nothing is downgraded on storage. Each boundary has a type of its own:
 
@@ -245,6 +246,13 @@ Placeholders:
 - `[react#id: emoji]` reacts to that row with a Unicode emoji, wherever
   it is in the segment (see [Reactions](#reactions)); without an emoji,
   and `[unreact#id: emoji]`, it is only for reading and is removed.
+- `[ask: A | B | …]`, at the end of a question, offers its options: up to
+  ten, split at `|` or a fullwidth `｜`, each on one line and cut to 80
+  characters (Discord's limit on a button's label). They go in the row's
+  `raw` as `ask`, not in its nodes, and its line shows them as written.
+  With fewer than two, or in code, it is text. Options written after a
+  blank line are a row of their own, with no text. QQ shows them as a
+  numbered list (see [Outbound](qq.md#outbound)).
 - Max can't send QQ face emoticons (the official API can't): a
   `[face#id]` the model writes by imitating the history, or a display form
   such as `[face: name]`, is removed. Received ones are shown to the model

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,\n               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,\n               m.nodes as \"nodes: Json<Vec<Node>>\", m.raw ->> 'said_by' as said_by,\n               m.raw ->> 'tool' as tool,\n               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title,\n               m.turn_id,\n               d.status as \"delivery?\"\n        from messages m\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.conversation_id = $1 and m.id = any($2)\n        order by m.id\n        ",
+  "query": "\n        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,\n               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,\n               m.nodes as \"nodes: Json<Vec<Node>>\", m.raw ->> 'said_by' as said_by,\n               m.raw ->> 'tool' as tool,\n               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,\n               m.turn_id,\n               d.status as \"delivery?\"\n        from messages m\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.conversation_id = $1 and m.id = any($2)\n        order by m.id\n        ",
   "describe": {
     "columns": [
       {
@@ -161,6 +161,12 @@
       },
       {
         "ordinal": 16,
+        "name": "ask",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
         "name": "turn_id",
         "type_info": "Int8",
         "origin": {
@@ -171,7 +177,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "delivery?",
         "type_info": "Text",
         "origin": {
@@ -205,9 +211,10 @@
       null,
       null,
       null,
+      null,
       true,
       true
     ]
   },
-  "hash": "a86e68f1e7ad71777d015fe55ac242c8e961874ec96030751a42167b2be51d6f"
+  "hash": "cd4fd20a7aacddf2f522559ea90527baaceec89f0992ee09972f31ef951e403d"
 }
