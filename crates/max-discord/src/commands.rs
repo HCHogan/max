@@ -411,8 +411,8 @@ impl Commands {
         .await
     }
 
-    /// A submitted `/persona` or `/config` modal: enters the changed
-    /// command(s) publicly into the ledger.
+    /// A submitted `/persona` or `/config` modal, which enters the changed
+    /// command(s) publicly into the ledger, or a question's "Other…" modal.
     async fn modal(
         &self,
         interaction: &Interaction,
@@ -423,6 +423,10 @@ impl Commands {
         let Some(place) = self.resolve_place(interaction, guilds, false).await? else {
             return Ok(());
         };
+        if let Some((message, interactive::Ask::Modal)) = interactive::parse_ask_id(&data.custom_id)
+        {
+            return Box::pin(self.ask_modal(interaction, message, data, &place, table)).await;
+        }
         match data.custom_id.as_str() {
             interactive::PERSONA_MODAL => {
                 let command = interactive::persona_submit(data);
@@ -602,7 +606,8 @@ impl Commands {
         Ok(())
     }
 
-    /// A pick on a question's buttons or menu.
+    /// A pick on a question's buttons or menu, or its "Other…" button,
+    /// which opens a modal.
     async fn ask_component(
         &self,
         interaction: &Interaction,
@@ -622,6 +627,12 @@ impl Commands {
                 };
                 picked
             }
+            interactive::Ask::Other => {
+                return self
+                    .respond(interaction, &interactive::ask_modal(message))
+                    .await;
+            }
+            interactive::Ask::Modal => return Ok(()),
         };
         let Some(option) = card.options.get(picked) else {
             return Ok(());
@@ -629,6 +640,27 @@ impl Commands {
         let shown = format!("-# {} chose: {option}", name_of(interaction));
         let locked = interactive::AskLocked::Picked(picked);
         self.answer_ask(interaction, place, &card, locked, shown, option, table)
+            .await
+    }
+
+    /// An answer written in a question's "Other…" modal.
+    async fn ask_modal(
+        &self,
+        interaction: &Interaction,
+        message: MessageId,
+        data: &ModalInteractionData,
+        place: &ResolvedPlace,
+        table: &UnboundedSender<Inbound>,
+    ) -> Result<()> {
+        let Some(answer) = interactive::ask_modal_submit(data) else {
+            return self.tell(interaction, "Nothing written.").await;
+        };
+        let Some(card) = self.open_ask(interaction, place, message).await? else {
+            return Ok(());
+        };
+        let shown = format!("-# {} answered:\n{answer}", name_of(interaction));
+        let locked = interactive::AskLocked::Other;
+        self.answer_ask(interaction, place, &card, locked, shown, &answer, table)
             .await
     }
 

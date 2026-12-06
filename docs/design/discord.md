@@ -223,7 +223,8 @@ roles after.
 - **Questions**: a row that offers options (`ask`, see
   [How replies are written](ledger.md#how-replies-are-written)) has its
   controls under its last message: up to four options are buttons on one
-  row, five to ten a select menu. A row of the options alone, and a row whose last message is a
+  row with `Other…`, five to ten a select menu with `Other…` on a row
+  below. A row of the options alone, and a row whose last message is a
   voice message, has them in a message of its own, with no text. A
   control's `custom_id` is `max:ask:<row id>:<use>`, so a click is
   understood after a restart. What a click does is in
@@ -313,6 +314,10 @@ a slash command is:
   the option, quoting the question; so Max sees them reply to the
   question with the option. The question's controls are then disabled,
   `PATCH /channels/{channel}/messages/{message}`, the option marked ✓.
+- **`Other…`** opens a modal for an answer in words, at most 1,800
+  characters so the message that shows it holds it whole. It is entered
+  as a pick is, shown under `-# <name> answered:`, and `Other…` is
+  marked.
 
 The ledger says which came first: a question's answer is the first row of
 someone other than Max that quotes it (`ledger::ask_card`), and a click

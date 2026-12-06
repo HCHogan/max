@@ -38,14 +38,20 @@ pub(super) const PERSONA_MODAL: &str = "max:persona";
 pub(super) const CONFIG_MODAL: &str = "max:config";
 const ASK_PREFIX: &str = "max:ask:";
 const PERSONA_FIELD: &str = "persona";
+const ASK_OTHER_FIELD: &str = "answer";
 /// Discord's limit on a button's label.
 const MAX_BUTTON_LABEL: usize = 80;
+/// The longest answer the "Other…" modal takes, so the message that shows
+/// it, under a line naming who wrote it, holds it whole.
+const MAX_ANSWER: u16 = 1800;
 
 /// How a question's controls show once it is answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AskLocked {
     /// Someone picked option `n`, from the buttons or the menu.
     Picked(usize),
+    /// Someone wrote an answer in the "Other…" modal.
+    Other,
 }
 
 /// What a question's control or modal was used for.
@@ -55,6 +61,10 @@ pub(super) enum Ask {
     Pick(usize),
     /// The menu, which holds the pick.
     Select,
+    /// The "Other…" button.
+    Other,
+    /// The "Other…" modal's submission.
+    Modal,
 }
 
 /// The question and use a `custom_id` of `max:ask:<message id>:<use>`
@@ -63,14 +73,17 @@ pub(super) fn parse_ask_id(custom_id: &str) -> Option<(MessageId, Ask)> {
     let (id, ask) = custom_id.strip_prefix(ASK_PREFIX)?.split_once(':')?;
     let ask = match ask {
         "select" => Ask::Select,
+        "other" => Ask::Other,
+        "modal" => Ask::Modal,
         n => Ask::Pick(n.parse().ok()?),
     };
     Some((MessageId::new(id.parse().ok()?), ask))
 }
 
 /// The controls of question `message`: up to four options are buttons on
-/// one row; more are a menu. Once it is answered, as `locked` says, every
-/// control is disabled and the answer is marked.
+/// one row with "Other…"; more are a menu, with "Other…" on a row below.
+/// Once it is answered, as `locked` says, every control is disabled and
+/// the answer is marked.
 pub(crate) fn ask_components(
     message: MessageId,
     options: &[String],
@@ -78,8 +91,14 @@ pub(crate) fn ask_components(
 ) -> Vec<Component> {
     let id = message.get();
     let disabled = locked.is_some();
+    let other = marked(
+        format!("{ASK_PREFIX}{id}:other"),
+        "Other…",
+        locked == Some(AskLocked::Other),
+        disabled,
+    );
     if options.len() <= 4 {
-        let buttons: Vec<Component> = options
+        let mut buttons: Vec<Component> = options
             .iter()
             .enumerate()
             .map(|(n, option)| {
@@ -87,6 +106,7 @@ pub(crate) fn ask_components(
                 marked(format!("{ASK_PREFIX}{id}:{n}"), option, picked, disabled)
             })
             .collect();
+        buttons.push(other);
         return vec![action_row(buttons)];
     }
     let picked = match locked {
@@ -121,7 +141,7 @@ pub(crate) fn ask_components(
         }),
         required: None,
     });
-    vec![action_row(vec![menu])]
+    vec![action_row(vec![menu]), action_row(vec![other])]
 }
 
 /// A question's button, marked ✓ when it is the answer.
@@ -137,6 +157,47 @@ fn marked(custom_id: String, label: &str, answer: bool, disabled: bool) -> Compo
         style,
         disabled,
     )
+}
+
+/// The modal a question's "Other…" button opens.
+pub(crate) fn ask_modal(message: MessageId) -> InteractionResponse {
+    #[expect(
+        deprecated,
+        reason = "Discord replaced TextInput.label with Component::Label"
+    )]
+    let input = TextInput {
+        custom_id: ASK_OTHER_FIELD.to_owned(),
+        id: None,
+        label: None,
+        max_length: Some(MAX_ANSWER),
+        min_length: Some(1),
+        placeholder: None,
+        required: Some(true),
+        style: TextInputStyle::Paragraph,
+        value: None,
+    };
+    let field = Component::Label(Label {
+        component: Box::new(Component::TextInput(input)),
+        description: None,
+        id: None,
+        label: "Answer".to_owned(),
+    });
+    InteractionResponse {
+        kind: InteractionResponseType::Modal,
+        data: Some(InteractionResponseData {
+            custom_id: Some(format!("{ASK_PREFIX}{}:modal", message.get())),
+            title: Some("Your answer".to_owned()),
+            components: Some(vec![field]),
+            ..InteractionResponseData::default()
+        }),
+    }
+}
+
+/// The answer written in a question's "Other…" modal, unless it is blank.
+pub(crate) fn ask_modal_submit(data: &ModalInteractionData) -> Option<String> {
+    let values = modal_values(data);
+    let text = values.get(ASK_OTHER_FIELD).copied().unwrap_or("").trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// Button row attached to `/clear` so an admin can undo it in one click.
