@@ -65,8 +65,9 @@ event row whose target is the message and whose nodes are what it says
 now; it reads `[edit#45] 周六去爬山？` under its author's name. Its id is
 the platform's for the edit, by which one said twice is dropped. Someone
 deleting a message is an unsend row on it, `[unsend#45]`; a platform that
-doesn't say who deleted it leaves it to the message's author, and a row
-already taken back, Max's own among them, takes no second. The message's
+doesn't say who deleted it leaves it to the message's author, Max when
+it is one of Max's that someone else deleted, and a row already taken
+back, what Max took back itself among them, takes no second. The message's
 own row is left as it was. Either starts nothing, as a reaction doesn't,
 and one on a message the timeline doesn't have is dropped.
 

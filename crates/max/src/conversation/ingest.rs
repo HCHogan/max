@@ -196,13 +196,14 @@ pub async fn event(
     let (sender, content) = match event {
         InEvent::Unsend { .. } => {
             // The platform doesn't say who deleted it: it is shown as its
-            // author's. Max's own were taken back by a row of Max's, and a
-            // row is taken back once.
+            // author's. A row is taken back once: what Max took back
+            // itself has its row already, and one of Max's that someone
+            // else deleted gets its row here.
             let Some(row) = ledger::row(&mut tx, place.conversation, target).await? else {
                 return Ok(None);
             };
             let sender = row.message.sender;
-            if sender.identity == place.me.identity || ledger::unsent(&mut tx, target).await? {
+            if ledger::unsent(&mut tx, target).await? {
                 return Ok(None);
             }
             (sender, Content::Unsend { target })

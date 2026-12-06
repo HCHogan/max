@@ -667,7 +667,8 @@ async fn reactions_are_rows_that_start_nothing(pool: PgPool) {
 
 /// An edit and a deletion are rows of their own, which start nothing, and
 /// each is entered once however often the platform says it; a deletion,
-/// which the platform names nobody for, is shown as its author's.
+/// which the platform names nobody for, is shown as its author's, one of
+/// what Max said too.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn edits_and_deletions_are_rows_that_start_nothing(pool: PgPool) {
     let mut h = Harness::unprompted(pool, 300).await;
@@ -695,7 +696,8 @@ async fn edits_and_deletions_are_rows_that_start_nothing(pool: PgPool) {
     h.send(delete());
     h.script.push(Answer::says("好"));
     h.send(at_max(1, " 去吗"));
-    assert_eq!(h.said().await.1, "好");
+    let (answer, text) = h.said().await;
+    assert_eq!(text, "好");
     let shown: String = h.script.requests.lock().unwrap()[0]
         .items
         .iter()
@@ -712,7 +714,29 @@ async fn edits_and_deletions_are_rows_that_start_nothing(pool: PgPool) {
     let events = "select count(*) from messages where event in ('edit', 'unsend')";
     assert_eq!(h.count(events).await, 2);
     assert_eq!(h.turns().await.len(), 1);
+    // An admin deletes what Max said: the platform's id of it is its
+    // delivery's, which the sender records.
+    let delivered = "insert into deliveries (message_id, endpoint_id, status, native_id, at) \
+                     select id, endpoint_id, 'sent', 'BOT1', now() from messages where id = $1";
+    sqlx::query(delivered)
+        .bind(answer.id.get())
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let delete = || {
+        let mut inbound = delete();
+        inbound.event = Some(InEvent::Unsend {
+            target: "BOT1".into(),
+        });
+        inbound
+    };
+    h.send(delete());
+    h.send(delete());
     h.stop().await;
+    let own = "select count(*) from messages u join deliveries d on d.message_id = u.target_id \
+               where u.event = 'unsend' and d.native_id = 'BOT1'";
+    assert_eq!(h.count(own).await, 1);
+    assert_eq!(h.count(events).await, 3);
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]

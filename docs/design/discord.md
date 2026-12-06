@@ -146,9 +146,9 @@ roles after.
   Max's own edits aren't entered; Max doesn't edit.
 - **Deletions** (`MESSAGE_DELETE`, and `MESSAGE_DELETE_BULK` for each of
   its messages) are an `Inbound` whose event names the message. Discord
-  doesn't say who deleted it, so the row is shown as its author's.
-  A deletion of Max's own isn't entered: Max's are the unsend rows it
-  sent.
+  doesn't say who deleted it, so the row is shown as its author's, one
+  of Max's that an admin deleted too. A deletion of what Max took back
+  itself isn't entered: that message has the unsend row Max sent.
 - `raw` is the message as twilight reads it, the reaction, or the ids of
   a deleted message.
 
