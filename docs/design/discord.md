@@ -148,7 +148,9 @@ roles after.
   its messages) are an `Inbound` whose event names the message. Discord
   doesn't say who deleted it, so the row is shown as its author's, one
   of Max's that an admin deleted too. A deletion of what Max took back
-  itself isn't entered: that message has the unsend row Max sent.
+  itself isn't entered: that message has the unsend row Max sent. Nor is
+  one of a single message of the several a long row of Max's went out
+  as, the rest of which the chat still has.
 - `raw` is the message as twilight reads it, the reaction, or the ids of
   a deleted message.
 
@@ -168,7 +170,7 @@ roles after.
   quotes what the row replies to and carries what it attaches; the
   remaining parts' ids are stored in `delivery_parts` so reactions and
   replies to any part resolve to the row and an unsend deletes every part
-  even across restarts. A part Discord refuses after the first went out
+  even across restarts, the rest too when someone has deleted the first. A part Discord refuses after the first went out
   ends the row there: the parts that went out are its delivery, the
   caller is told it was said, and the log has the rest.
 - **Mentions**: `<@user_id>`. `allowed_mentions` lets a message ping only

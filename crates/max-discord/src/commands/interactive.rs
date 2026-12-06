@@ -129,7 +129,9 @@ pub(crate) fn ask_components(
                 .iter()
                 .enumerate()
                 .map(|(n, option)| SelectMenuOption {
-                    default: picked == Some(option),
+                    // By its place: two options may read the same, and
+                    // a menu of one choice takes one default.
+                    default: locked == Some(AskLocked::Picked(n)),
                     description: None,
                     emoji: None,
                     label: truncate(option, MAX_OPTION_TEXT),

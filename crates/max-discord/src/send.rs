@@ -789,9 +789,18 @@ impl Shared {
                 "Discord has no such message".to_owned(),
             )));
         };
-        if let Err(error) = self.api.delete(chat.channel(), id).await {
-            warn!(%target, %error, "Discord didn't delete a message");
-            return Ok(Err(not_deleted(error)));
+        match self.api.delete(chat.channel(), id).await {
+            Ok(()) => {}
+            // Someone deleted the first of its messages: the rest are
+            // still to go.
+            Err(Error::Refused {
+                code: UNKNOWN_MESSAGE,
+                ..
+            }) if !extra.is_empty() => {}
+            Err(error) => {
+                warn!(%target, %error, "Discord didn't delete a message");
+                return Ok(Err(not_deleted(error)));
+            }
         }
         for id in extra.into_iter().filter_map(|id| id.parse().ok()) {
             match self.api.delete(chat.channel(), id).await {

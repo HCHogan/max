@@ -206,6 +206,15 @@ pub async fn event(
             if ledger::unsent(&mut tx, target).await? {
                 return Ok(None);
             }
+            // One of the messages a long row of Max's went out as isn't
+            // the row: the rest of it is still in the chat.
+            if sender.identity == place.me.identity
+                && !ledger::delivery_parts(&mut tx, target, place.endpoint)
+                    .await?
+                    .is_empty()
+            {
+                return Ok(None);
+            }
             (sender, Content::Unsend { target })
         }
         InEvent::React { removed, .. } => {
@@ -712,6 +721,21 @@ pub async fn react(
         offset,
     }
     .content(&content);
+    // Who made it is the reaction's too; the level, the title and the
+    // components are of the message it was written in.
+    let by = match by {
+        By::Program {
+            via, quiet, unit, ..
+        } => By::Program {
+            via,
+            quiet,
+            unit,
+            level: None,
+            title: None,
+            components: None,
+        },
+        by => by,
+    };
     let message = mine(conn, place, content, &rendered, raw(by), turn, None, now).await?;
     Ok(Some(message))
 }
