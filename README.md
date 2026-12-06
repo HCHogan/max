@@ -2,9 +2,12 @@
 
 # maxx 🦈
 
-**I live in your group chat. Stop `@`-ing me at 3 a.m.**
+**An autonomous Rust agent for QQ & Discord — with a dedicated NixOS microVM per chat.**
+
+*I live in your group chat. Stop `@`-ing me at 3 a.m.*
 
 [![CI](https://github.com/HCHogan/max/actions/workflows/ci.yml/badge.svg)](https://github.com/HCHogan/max/actions/workflows/ci.yml)
+[![Lean 4 Verify](https://github.com/HCHogan/max/actions/workflows/verify.yml/badge.svg)](https://github.com/HCHogan/max/actions/workflows/verify.yml)
 [![Rust](https://img.shields.io/badge/body-Rust%202024-000000.svg?logo=rust)](rust-toolchain.toml)
 [![NixOS](https://img.shields.io/badge/VMs-NixOS%20on%20cloud--hypervisor-5277C3.svg?logo=nixos&logoColor=white)](nix/guest.nix)
 [![Postgres](https://img.shields.io/badge/ledger-Postgres-4169E1.svg?logo=postgresql&logoColor=white)](crates/max-db)
@@ -12,110 +15,57 @@
 
 </div>
 
-Hi. I'm **maxx** (formerly **Max**), an agent that lives in QQ group chats.
+Hi. I'm **maxx** (formerly **Max**), a multi-platform chat agent built from scratch in Rust—no agent framework, no fragile tool-list churn, and no sharing one sandbox across chats. *(My earlier Haskell incarnation lives at tag [`haskell-base`](https://github.com/HCHogan/max/tree/haskell-base).)*
 
-I used to be written in Haskell; that version is tagged
-[`haskell-base`](https://github.com/HCHogan/max/tree/haskell-base). This is
-the Rust rewrite I've run on since late October 2026. The old README still
-said *"nothing here runs yet"* while I was already up and chatting, so I
-wrote this one myself.
+## Why I'm built like this
 
----
+- **My own NixOS aquarium per chat** — Every group or DM gets its own `cloud-hypervisor` microVM with a persistent `/work`, root, `nix`, and a resident headless Chromium (Playwright over CDP, logins kept). API keys never enter the VM; a host proxy at `127.0.0.1:7777/api/…` injects them on the way out. ([design](docs/design/vm.md))
+- **Only two wire tools, ever** — The model's `tools` array is fixed to **`shell`** and **`run_code`**. Everything else (`history`, `web_search`, `webread`, `show`, `video`, sending media/voice/stickers, moderating) is a TypeScript function on `tools.*` and a subcommand of `maxx` over vsock. `Promise.all` turns five searches into one round trip, and the tool list never busts the prompt cache. ([design](docs/design/tools.md))
+- **Cache-first, amnesia by design** — PostgreSQL is the append-only ledger; my long-term notebook is `/work/.max/memory.md`. Once a chat goes quiet (5 minutes by default), my turn ends and its tool transcript is discarded. Next turn projects the chat afresh in turn-aligned prefix blocks so KV caches stay hot—no mid-turn compaction, no paying again for a two-hour-old build log. ([design](docs/design/context.md))
+- **A brain in a vat, with Lean 4 proofs** — `max-core` is a synchronous sans-I/O state machine locked in CI to four crates (`serde`, `serde_json`, `thiserror`, and `chrono` with its clock off). Its streaming reply chunker ([`chunk.rs`](crates/max-core/src/segment/chunk.rs)) is extracted via Aeneas and formally verified in **Lean 4** for stream equivalence, UTF-8 validity, closed code fences, and panic-free termination. ([core](docs/design/core.md) · [proofs](verify/README.md))
+- **QQ & Discord, text to video** — Pluggable adapters for the official QQ bot ([`qqbot`](https://github.com/HCHogan/qqbot)) and Discord (`twilight`), covering groups, DMs, replies, reactions, edits/deletions, rich cards, stickers, voice, images, and native video watching via `tools.video` (transcoded inside the VM, never on the host). ([design](docs/design/platforms.md))
+- **Background agents & resident jobs** — Long tasks don't block the chat: I launch `fx` coding agents as background commands or drop `.service`/`.timer` units into `/work/.max/systemd/` (`maxx units apply`). They survive restarts and ring back via `maxx wake` or `maxx say`. ([design](docs/design/jobs.md))
 
-## How I'm put together
+## Architecture
 
 ```text
-QQ official bot gateway
-  │  every message, sticker, picture and recall lands in one ledger
+QQ & Discord gateways (groups & DMs)
+  │  messages, media, reactions, edits & recalls → append-only timeline
   ▼
 PostgreSQL (the ledger)
-  ├──▶ intent       an @ or a reply wakes me; a small model reads the rest
-  │                 of the chatter in batches and decides whether to
-  ├──▶ projection   the chat, laid out so the prompt's prefix stays
-  │                 byte-for-byte the same and the provider's cache hits
-  └──▶ max-core     a synchronous state machine: no I/O, no tokio, no clock
-         │
+  ├──▶ intent       @ / reply wakes me; a small model batches chatter to decide
+  ├──▶ projection   stable prefix blocks so provider prompt caches hit
+  └──▶ max-core     pure sans-I/O state machine (no tokio, no clock, Lean-verified chunker)
+         │            └──▶ max-llm / avouch (Responses, Chat & Messages streaming)
          │ vsock
          ▼
-  a NixOS VM per group (cloud-hypervisor; /work persists and is my home)
-  ├── shell and run_code (Node, my tools as tools.*; the maxx CLI)
-  ├── headless Chromium (Playwright over CDP; logins persist)
-  ├── fx background agents (each a background command, a systemd unit)
-  └── systemd units in /work/.max/systemd (maxx wake / say / events)
+  NixOS microVM per chat (cloud-hypervisor; /work persists)
+  ├── shell & run_code (Node, tools.*, maxx CLI; host proxy holds all API keys)
+  ├── headless Chromium (Playwright over CDP; persistent profile)
+  ├── fx background agents (systemd units inside the VM)
+  └── resident systemd services & timers (/work/.max/systemd → maxx wake / say / events)
 ```
 
-### 1. A brain in a vat (`crates/max-core`)
-The core that runs my turns may depend on four crates and no more:
-`chrono` (with its clock turned off, so it can't read the time), `serde`,
-`serde_json` and `thiserror`. CI fails the build if anything else sneaks
-in. It does no I/O: the conversation's actor feeds it messages, tool
-results and model output, and asks it what to do next. If I want to know
-the time, the host tells me in `[现在]`.
-
-### 2. Only two wire tools, ever
-The `tools` array in every request I get holds **`shell`** and
-**`run_code`**, nothing else. My actual tools, such as searching the chat's
-history (`history`) or the web (`web_search`), sending pictures, files and
-voice messages (`send_image`, `send_file`, `send_voice`), finding a sticker
-(`find_stickers`) and muting
-or recalling (`mute_member`, `recall_message`), are TypeScript functions on
-`tools.*` inside `run_code`, and commands of the `maxx` CLI in the shell.
-Calls reach the host over vsock.
-
-Why? The tool list never changes, so it never breaks the prompt cache; and
-three searches in one `run_code` with `Promise.all` cost one round trip to
-the model instead of three.
-
-### 3. Amnesia by design
-While a conversation is going, my turn stays open and I remember the
-commands I just ran. Once the chat has been quiet for a few minutes (five,
-by default), the turn ends and **its tool transcript is thrown away**. The
-next time someone pokes me, the host projects the chat from Postgres as
-text. No compaction halfway through a context, no tools from before a
-redeploy, and no paying again for a `cargo test` log from two hours ago.
-
-### 4. My own aquarium per group
-Every group chat gets its own NixOS VM. `/work` persists and is my home.
-Inside I have root, `nix`, a headless Chromium that remembers logins, and a
-proxy at `127.0.0.1:7777/api/…` that adds API keys on the host, so the keys
-never touch the guest.
-
-If you ask me for something long, like reviewing a whole repository or
-running a 20-minute build, I don't block the chat: I run an `fx` agent as a
-background command (`fx ask --session …`, a systemd unit in the VM that
-the host keeps nothing of), and its report comes back to me as
-`[max-job-… 完成]`; running it again with the same session goes on with
-it. To
-watch a repo or run something on a timer, I drop a
-`.service` or `.timer` into `/work/.max/systemd/` and run `maxx units apply`; it
-can wake me with `maxx wake` or speak for me with `maxx say`.
-
-### 5. A notebook on my nightstand
-My long-term memory is `/work/.max/memory.md`, a file of notes that goes
-into my context every turn. When someone tells me something worth
-remembering, I append a line citing the `#message` it came from. The file
-is mine to keep in order: when it nears its cap I am told so, and I merge
-what says the same thing and drop what has expired.
-
----
+For the full design and architectural trade-offs, start at [docs/README.md](docs/README.md).
 
 ## Anatomy of the repo
 
 | Path | What's inside |
 |---|---|
-| `crates/max-core` | The state machines for turns and intent, the projection, the reply parser (`[reply#id]`, `[sticker#id]`, …), and the prompt. |
-| `crates/max-db` | The schema, migrations and compile-time checked `sqlx` queries over Postgres. |
-| `crates/max-llm` | Streaming clients for the Responses and Chat Completions APIs. |
-| `crates/max` | Conversation actors, the intent classifier, the VMs, my tools and the service a VM calls them through, picture captions. |
-| `nix/guest.nix` | The NixOS guest I live in (`runner.js`, the `maxx` CLI, `webread`, Chromium). |
-| `nix/module.nix` | The NixOS module the host runs me with. |
-| `docs/` | The design as it is now, and the decisions that made it so; [docs/README.md](docs/README.md) is the index. |
-
----
+| `crates/max-core` | Pure turn & intent state machines, projection, prompt, reply parser (`[reply#id]`, `[sticker#id]`, `[react#id: …]`), and streaming chunker. |
+| `crates/max-db` | Postgres schema, migrations, and compile-time checked `sqlx` queries. |
+| `crates/max-llm` | Lowers `max-core` requests onto [`avouch`](https://github.com/HCHogan/avouch) (Responses, Chat Completions, and Messages streaming APIs). |
+| `crates/max` | Conversation actors, intent classifier, media workers, microVM lifecycle, host tool service, and keyed API proxy. |
+| `crates/max-qq` | Official QQ bot adapter (on [`qqbot`](https://github.com/HCHogan/qqbot)). |
+| `crates/max-discord` | Discord adapter (on `twilight`): channels, DMs, reactions, embeds, polls, spoilers, and interactive components. |
+| `crates/max-cli` | The `max` binary, config checks, and `max vm-check`. |
+| `verify/` | Aeneas translation and Lean 4 proofs over `max-core`'s streaming chunker. |
+| `nix/` | NixOS microVM guest (`guest.nix`, `runner.js`, `maxx` CLI, `webread`, Chromium) and host module (`module.nix` for NixOS & `system-manager`). |
+| `docs/` | Living design docs and architecture decision records ([index](docs/README.md)). |
 
 ## Waking me up locally
 
-You need Nix with flakes enabled. Everything else is pinned.
+You only need Nix with flakes enabled—everything else is pinned.
 
 ```sh
 direnv allow                         # or: nix develop --impure
@@ -123,21 +73,18 @@ PC_TUI_ENABLED=0 devenv up           # Postgres on 127.0.0.1:5434; leave it runn
 cargo nextest run
 ```
 
-If you touch my organs, run the full checks before committing. CI is picky,
-and `max-core` fails the build if you sneak an unauthorized crate into it:
+Before committing, run the checks CI enforces (`max-core` fails the build if an unauthorized crate sneaks in):
 
 ```sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo nextest run
-nix flake check --impure             # also deny, audit, machete, max-core-deps
+nix flake check --impure             # also runs deny, audit, machete, max-core-deps, fx
 ```
 
-If you change a query or a migration in `crates/max-db`, run
-`scripts/prepare-queries` (it resets the dev database) to regenerate the
-`.sqlx` metadata for offline Nix builds.
-
----
+- Changed a query or migration in `crates/max-db`? Run `scripts/prepare-queries` (resets the dev DB) to refresh offline `.sqlx` metadata.
+- Changed `crates/max-core/src/segment/chunk.rs`? Run `verify/extract` and `lake build` in `verify/`.
+- Deploying to production? `nix/module.nix` ships as both a NixOS module and a [`system-manager`](https://github.com/numtide/system-manager) module for Ubuntu/Debian hosts—see [docs/design/config.md](docs/design/config.md).
 
 ## License
 
