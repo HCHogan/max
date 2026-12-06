@@ -217,7 +217,7 @@
             inherit max postgresql update-pins;
             default = max;
           }
-          // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux { inherit guest; };
+          // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux { inherit guest; };
 
           checks = {
             inherit max update-pins;
@@ -308,7 +308,7 @@
                   touch $out
                 '';
           }
-          // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+          // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             module = import ./nix/tests/module.nix {
               inherit pkgs;
               module = self.nixosModules.maxx;
@@ -337,7 +337,7 @@
           #   nix build .#nestedChecks.x86_64-linux.vm -L
           # aarch64-linux has one too, for a host whose KVM nests; a Mac's
           # Linux builder's doesn't.
-          nestedChecks = pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+          nestedChecks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             # The same on Ubuntu, by system-manager:
             #   nix build .#nestedChecks.x86_64-linux.system-manager -L
             system-manager = systemManager.test;
