@@ -6,12 +6,13 @@
 
 use chrono::{DateTime, Utc};
 use max_core::message::{
-    Emote, MediaKind, MediaMeta, MediaRef, MentionTarget, Node, Platform, Role,
+    Card, Emote, MediaKind, MediaMeta, MediaRef, MentionTarget, Node, Platform, Role,
 };
 use max_db::platform::ConversationKind;
 use qqbot::content::{self, Segment};
 use qqbot::event::{self, Attachment, AttachmentKind, Element, Message};
 use qqbot::{Dispatch, Event};
+use serde_json::Value;
 
 use super::native_id;
 use max::inbound::{Chat, InNode, Inbound, Person, Quote};
@@ -50,7 +51,8 @@ pub fn inbound(dispatch: &mut Dispatch, now: DateTime<Utc>) -> Option<Inbound> {
     };
     let mut nodes = match message.forward() {
         Some(forward) => forward::nodes(&forward),
-        None => content_nodes(&message.content, Some(message)),
+        None => card(&dispatch.data, &message.attachments)
+            .unwrap_or_else(|| content_nodes(&message.content, Some(message))),
     };
     nodes.extend(message.attachments.iter().map(attachment));
     let quote = message.quotes().map(|quote_id| Quote {
@@ -177,6 +179,67 @@ fn attachment(attachment: &Attachment) -> InNode {
                 .filter(|text| !text.trim().is_empty()),
         },
     })
+}
+
+/// A card (`message_type = 3`): `ark_data` says which kind it is
+/// (`ark_type`) and has its `fields`, which the message's `content` repeats
+/// as `key: value` lines, links and all. It is entered as a card of its
+/// title (or the contact's name), what it says (or the place's address),
+/// where it is from and its link, with its preview picture after it; one
+/// with none of those is its `content`.
+fn card(data: &Value, attachments: &[Attachment]) -> Option<Vec<InNode>> {
+    let ark = data.get("ark_data")?;
+    let fields = ark.get("fields")?;
+    let field = |key: &str| {
+        fields
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let title = field("title").or_else(|| field("nickname"));
+    let said: Vec<String> = [field("desc"), field("address")]
+        .into_iter()
+        .flatten()
+        .collect();
+    let subtitle = (!said.is_empty()).then(|| said.join(" · "));
+    if title.is_none() && subtitle.is_none() {
+        return None;
+    }
+    let tag = field("source").or_else(|| field("tag")).or_else(|| {
+        ark.get("ark_name")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+    let mut nodes = vec![InNode::Node(Node::Card(Card {
+        tag,
+        title,
+        subtitle,
+        url: field("jump_url").filter(|url| is_web(url)),
+    }))];
+    if let Some(preview) = field("preview").filter(|url| is_web(url))
+        && !attachments
+            .iter()
+            .filter_map(Attachment::download_url)
+            .any(|attached| attached == preview)
+    {
+        nodes.push(InNode::Node(Node::Media {
+            media: Some(MediaRef::Remote(preview)),
+            meta: MediaMeta {
+                kind: MediaKind::Image,
+                mime: None,
+                size: None,
+                name: None,
+                description: None,
+            },
+        }));
+    }
+    Some(nodes)
+}
+
+fn is_web(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
 }
 
 mod forward;

@@ -170,9 +170,15 @@ like group ids it stays out of the repository.
   小明: [forward: 群聊的聊天记录, 1 条]
     小刚: 早
   ```
-- **Cards** (tested): `message_type = 3`; `ark_data` holds the title, source
-  and preview picture, and the body a text summary. Mini-program cards
-  (Bilibili, Zhihu) don't carry the original link, so Max sees the title.
+- **Cards** (tested): `message_type = 3`; `ark_data` has the card's kind
+  (`ark_type`: `miniapp`, `tuwen`, `map`, `contact_card`, `feed`), a
+  `prompt` and its `fields`, which `content` repeats as `key: value` lines,
+  links included. The card is entered as a `Card` of its `title` (or a
+  contact card's `nickname`), its `desc` and a place's `address`, where it
+  is from (`source`, `tag` or the kind's name) and its `jump_url`, then its
+  `preview` picture as an image. Mini-program cards (Bilibili, Zhihu)
+  carry no link to the original, so Max sees the title. A card with none
+  of those is its `content`.
 - The gateway doesn't push the bot's own messages, so there is no echo.
 
 ## Outbound
