@@ -260,6 +260,10 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
             DraftNode::Mention {
                 principal: xiaoming,
             },
+            DraftNode::Text { text: " ".into() },
+            DraftNode::Mention {
+                principal: xiaoming,
+            },
             DraftNode::Text {
                 text: format!(" 在\n{long}\n{long}"),
             },
@@ -290,7 +294,7 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
     assert_eq!(
         created[0],
         Create {
-            content: format!("<@2002> 在\n{long}"),
+            content: format!("<@2002> <@2002> 在\n{long}"),
             nonce: format!("{id}.0"),
             enforce_nonce: true,
             message_reference: Some(Reference {

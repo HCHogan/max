@@ -191,7 +191,9 @@ roles after.
   channel; a private chat's, only Max's own.
 - **Which unit**: a program's row that names the unit that said it (see
   "Which unit said it" in [jobs.md](jobs.md#programs-call-tools)) begins
-  with the line `-# from <unit>`, which Discord shows in small grey type.
+  with the line `-# from <unit>`, which Discord shows in small grey type
+  (omitted for a bare voice message with no text, since a voice message
+  carries no text of its own).
 - **Quiet**: a program's row said with `quiet` (see
   [Resident programs](jobs.md#resident-programs)) goes with the flag
   `SUPPRESS_NOTIFICATIONS` (`1 << 12`): it shows, and notifies nobody.

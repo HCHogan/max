@@ -223,6 +223,9 @@ pub(crate) const MISSING_PERMISSIONS: u64 = 50_013;
 /// Discord's code for a message that isn't there.
 const UNKNOWN_MESSAGE: u64 = 10_008;
 
+/// Discord's limit on user ids in `allowed_mentions.users`.
+const MAX_MENTIONED_USERS: usize = 100;
+
 struct Shared {
     api: Arc<dyn Api>,
     pool: PgPool,
@@ -393,11 +396,17 @@ impl Shared {
             None => None,
         };
         let by = ingest::by(message);
+        let voice = file
+            .as_ref()
+            .filter(|(attached, _)| attached.audio)
+            .and_then(|(_, bytes)| voice::voice(bytes));
         let mut text = markdown::discord(lowered.text.trim());
-        // Which unit of the VM's said it: a line in small grey type.
+        // Which unit of the VM's said it: a line in small grey type, but
+        // not alone after a voice message.
         if let By::Program {
             unit: Some(unit), ..
         } = &by
+            && !(voice.is_some() && text.is_empty())
         {
             text = format!("-# from {unit}\n{text}").trim_end().to_owned();
         }
@@ -408,10 +417,6 @@ impl Shared {
         };
         // A voice message has no text: what the row says follows it.
         let mut messages: Vec<Piece> = Vec::new();
-        let voice = file
-            .as_ref()
-            .filter(|(attached, _)| attached.audio)
-            .and_then(|(_, bytes)| voice::voice(bytes));
         let mut texts = texts.into_iter();
         if let Some((attached, bytes)) = file {
             let (filename, content) = match &voice {
@@ -610,7 +615,11 @@ impl Shared {
                 } => match platform::native_user_id(&mut conn, *identity).await? {
                     Some(user) => {
                         lowered.text.push_str(&format!("<@{user}>"));
-                        lowered.users.push(user);
+                        if lowered.users.len() < MAX_MENTIONED_USERS
+                            && !lowered.users.contains(&user)
+                        {
+                            lowered.users.push(user);
+                        }
                     }
                     None => lowered.text.push_str(&format!("@{display}")),
                 },
