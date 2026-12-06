@@ -1,5 +1,5 @@
 {
-  description = "max — a group chat agent for QQ";
+  description = "max — a group chat agent";
 
   inputs = {
     # The nixpkgs revision nix-config deploys with.
