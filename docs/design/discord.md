@@ -149,9 +149,11 @@ roles after.
 ## Outbound
 
 - **Format**: Discord renders Markdown, with headings to `###`, code
-  blocks, quotes, lists and masked links, but not tables or LaTeX. The
-  sender puts a table in a code block, its columns as written, and makes a
-  deeper heading `###`; the model is told to write neither (see
+  blocks, quotes, lists and masked links, but not tables, horizontal rules
+  or LaTeX. The sender puts a table in a code block, its columns as
+  written, turns standalone horizontal rules (`---`) into a grey subtext
+  rule (`-# ────────────────`), and makes a deeper heading `###`; the
+  model is told to write neither tables nor LaTeX (see
   [Notes for the model](#notes-for-the-model)).
 - **Length**: a bot's message holds 2,000 characters. A longer row goes
   out in several, cut where a line ends (within a line longer than a

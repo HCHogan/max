@@ -44,10 +44,25 @@ pub fn discord(text: &str) -> String {
             i += table;
             continue;
         }
+        if is_hr(line) {
+            out.push("-# ────────────────".to_owned());
+            i += 1;
+            continue;
+        }
         out.push(shallow(line));
         i += 1;
     }
     out.join("\n")
+}
+
+/// A standalone Markdown horizontal rule (`---`, `***`, `___`), which
+/// Discord doesn't render as a rule on its own.
+fn is_hr(line: &str) -> bool {
+    let trimmed = line.trim();
+    let Some(first) = trimmed.chars().next() else {
+        return false;
+    };
+    matches!(first, '-' | '*' | '_') && trimmed.len() >= 3 && trimmed.chars().all(|c| c == first)
 }
 
 /// A heading deeper than Discord's as its deepest.
@@ -177,10 +192,10 @@ mod tests {
 
     #[test]
     fn tables_go_in_code_blocks_and_deep_headings_up() {
-        let text = "#### 对比\n| 名 | 价 |\n|:--|--:|\n| 苹果 | 3 |\n\n```\n| 代码里 |\n|---|\n```\n|只一行|";
+        let text = "#### 对比\n| 名 | 价 |\n|:--|--:|\n| 苹果 | 3 |\n\n---\n\n```\n| 代码里 |\n|---|\n---\n```\n|只一行|";
         assert_eq!(
             discord(text),
-            "### 对比\n```\n| 名 | 价 |\n|:--|--:|\n| 苹果 | 3 |\n```\n\n```\n| 代码里 |\n|---|\n```\n|只一行|"
+            "### 对比\n```\n| 名 | 价 |\n|:--|--:|\n| 苹果 | 3 |\n```\n\n-# ────────────────\n\n```\n| 代码里 |\n|---|\n---\n```\n|只一行|"
         );
     }
 
