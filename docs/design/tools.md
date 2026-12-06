@@ -31,6 +31,13 @@ call. The host's tools are in `crates/max/src/service`, the guest's side in
   `{ok: false, error: {code, message}}`. Reading a field of a call not
   awaited fails at once, with a hint to await it. `max` also has the
   browser's `page`, `browser` and `snapshot`.
+- **Why `tools` and `max`**: `tools` holds Max's tools and nothing else,
+  each JSON in and JSON out, the same ones `maxx` calls and the system
+  prompt declares; so the declarations are made from the registry one for
+  one, and no tool's name can meet a helper's. `max` holds what only a JS
+  program can have: `raw`, another way to call a tool rather than a tool,
+  and the browser's live Playwright objects, which no JSON call could
+  return.
 - **Max's tools from a command**: `maxx` (below), so `shell` and programs in
   any language call the same tools.
 - **Declarations**: the system prompt holds the TypeScript declarations of
