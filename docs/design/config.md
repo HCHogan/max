@@ -258,6 +258,11 @@ price = { input = 4, cached = 0.2, output = 20 }
   picks only the effort; there are no profiles that differ only in
   effort. (The Haskell version folded the three layers into one: of
   tank's 23 profiles, 7 had distinct addresses.)
+- A conversation's choice outlives the model it names: taken out of the
+  configuration, the model stays in the conversation's settings. Its
+  turns then run on `llm.default`, with a warning in the log for each,
+  and its idle window is the default's; `/status` names the model that
+  is gone, and `/model` picks another.
 - Intent has no options; its constants are in `max-core` (see
   [Intent](intent.md)).
 

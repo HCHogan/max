@@ -207,18 +207,23 @@ impl Conversation {
         // Section 1: version, model (own line), and compact chat state.
         let mut head = Vec::new();
         head.push(format!("**maxx**: `{}`", crate::VERSION));
-        // What the next reply uses; a running core keeps the one it began with.
-        let next = self
+        // What the next reply uses; a running core keeps the one it began
+        // with. A choice the configuration no longer has gives way to the
+        // default, and the line names it.
+        let (next, gone) = self
             .shared
             .models
-            .turn(settings.model.as_deref(), settings.effort.as_deref())
-            .ok()
-            .map(|chosen| model(&chosen));
-        let configured = short_model(settings.model.as_deref().unwrap_or("default"));
-        let shown_model = next
-            .clone()
-            .unwrap_or_else(|| format!("{configured} (not configured)"));
-        head.push(format!("**model**: `{shown_model}`"));
+            .turn_or_default(settings.model.as_deref(), settings.effort.as_deref())
+            .map_or((None, None), |(chosen, gone)| (Some(model(&chosen)), gone));
+        let mut shown_model = match &next {
+            Some(next) => format!("`{next}`"),
+            None => "`default` (not configured)".to_owned(),
+        };
+        if let Some(gone) = gone {
+            let gone = short_model(gone);
+            let _ = write!(shown_model, " · default, `{gone}` no longer configured");
+        }
+        head.push(format!("**model**: {shown_model}"));
 
         let mut state_line = Vec::new();
         let core = match &self.core {

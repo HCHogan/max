@@ -354,7 +354,8 @@ of shutdown has to be asked again.
   the model saw and said.
 - The actor is tested with a real database (`#[sqlx::test]`), a scripted
   model and a sender that only records, once for each way a turn starts
-  and ends: an @ that is answered, a tool's result going back to the model,
+  and ends: an @ that is answered, one answered on the default model where
+  the conversation's own is gone, a tool's result going back to the model,
   chatter that wakes nobody, rows that reach a running core, a call that
   fails, `/kill`, a stop that outlasts its grace, `/stop` and `/start`, a
   wake by the classifier's verdict, what a program says, what a program

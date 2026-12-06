@@ -111,9 +111,9 @@ impl Conversation {
             None => self
                 .shared
                 .models
-                .turn(settings.model.as_deref(), settings.effort.as_deref())
+                .turn_or_default(settings.model.as_deref(), settings.effort.as_deref())
                 .ok()
-                .map(|chosen| chosen.window),
+                .map(|(chosen, _)| chosen.window),
         };
         Budgets::for_window(window.unwrap_or(0)).single
     }

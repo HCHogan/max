@@ -68,11 +68,14 @@ impl Conversation {
             return Ok(());
         }
         let settings = &self.settings;
-        let chosen = self
+        let (chosen, gone) = self
             .shared
             .models
-            .turn(settings.model.as_deref(), settings.effort.as_deref())?
-            .in_conversation(self.place.conversation);
+            .turn_or_default(settings.model.as_deref(), settings.effort.as_deref())?;
+        if let Some(gone) = gone {
+            warn!(conversation = %self.place.conversation, model = gone, "the conversation's model is no longer configured: the turn uses the default");
+        }
+        let chosen = chosen.in_conversation(self.place.conversation);
         let now = Utc::now();
         let persona = settings.persona.as_deref().unwrap_or(prompt::PERSONA);
         let vms = self.shared.vms.as_ref();

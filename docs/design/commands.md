@@ -81,7 +81,10 @@ only`. The ranks themselves are in [Permissions](identity.md#permissions).
   the key would run into its value. The groups:
   1. Max's version (`**maxx**: \`20261123.4999d8f\``; `MAX_VERSION` in the
      flake, `dev` outside it), the short model name (after the last `/`)
-     and effort for the next reply on its own line (`**model**: \`…\``), a
+     and effort for the next reply on its own line (`**model**: \`…\``;
+     where the conversation's `/model` names a model the configuration no
+     longer has, the default that replies instead and the one that is
+     gone, `` **model**: `gpt-5.6-luna · xhigh` · default, `old` no longer configured ``), a
      state line (`**core**`, `**state**: stopped` after `/stop`,
      `**context**: >#N` after `/clear`, and hourly wakes), and a line for
      `**proactive**`, VM `**links**` (`→c#N` / `←c#N`) and any `/config`

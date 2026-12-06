@@ -31,29 +31,26 @@ struct Harness {
 
 impl Harness {
     async fn new(pool: PgPool, idle_window_secs: u64) -> Self {
-        Self::start(pool, idle_window_secs, false, true).await
+        Self::start(pool, idle_window_secs, false, Settings::default()).await
     }
 
     /// Without proactive replies: chatter starts no classifier call that
     /// races the core's calls for the script's answers.
     async fn unprompted(pool: PgPool, idle_window_secs: u64) -> Self {
-        Self::start(pool, idle_window_secs, false, false).await
+        Self::start(pool, idle_window_secs, false, unprompted()).await
     }
 
-    /// In a group, with 小明 as Max's owner if `xiaoming_owns`.
+    /// In a group that has set `settings`, with 小明 as Max's owner if
+    /// `xiaoming_owns`.
     async fn start(
         pool: PgPool,
         idle_window_secs: u64,
         xiaoming_owns: bool,
-        proactive: bool,
+        settings: Settings,
     ) -> Self {
         let mut conn = pool.acquire().await.unwrap();
         let place = Arc::new(group(&mut conn).await);
-        if !proactive {
-            let settings = Settings {
-                proactive,
-                ..Settings::default()
-            };
+        if settings != Settings::default() {
             platform::save_settings(&mut conn, place.conversation, &settings, Utc::now())
                 .await
                 .unwrap();
@@ -157,6 +154,14 @@ impl Harness {
     }
 }
 
+/// The settings of a conversation with `/proactive off`.
+fn unprompted() -> Settings {
+    Settings {
+        proactive: false,
+        ..Settings::default()
+    }
+}
+
 /// An @ of Max, which a command in a group needs.
 fn me() -> InNode {
     InNode::MentionMe {
@@ -192,6 +197,27 @@ async fn an_at_wakes_a_core_that_answers(pool: PgPool) {
         .count("select count(*) from llm_usage where purpose = 'turn'")
         .await;
     assert_eq!(calls, 1);
+}
+
+/// A conversation whose `/model` chose a model the configuration no
+/// longer has is answered on the default one, and `/status` says so.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_model_that_is_gone_gives_way_to_the_default(pool: PgPool) {
+    let settings = Settings {
+        model: Some("test/gone".into()),
+        ..unprompted()
+    };
+    let mut h = Harness::start(pool, 300, false, settings).await;
+    h.script.push(Answer::says("在"));
+    h.send(at_max(0, " 在吗"));
+    assert_eq!(h.said().await.1, "在");
+    assert_eq!(h.script.requests.lock().unwrap()[0].model.model, "big");
+    h.send(from_xiaoming(1, vec![me(), text("/status")]));
+    let status = h.said().await.1;
+    let line = "**model**: `big · high` · default, `gone` no longer configured\n";
+    assert!(status.contains(line), "{status}");
+    h.stop().await;
+    assert_eq!(h.turns().await[0].1, Some(Outcome::Answered));
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
@@ -692,7 +718,7 @@ async fn edits_and_deletions_are_rows_that_start_nothing(pool: PgPool) {
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
     // 小明 owns Max here, and no classifier call races the core's.
-    let mut h = Harness::start(pool, 300, true, false).await;
+    let mut h = Harness::start(pool, 300, true, unprompted()).await;
     h.script.push(Answer::Hangs);
     h.send(at_max(0, " 写篇长文"));
     calls_reach(&h, 1).await;

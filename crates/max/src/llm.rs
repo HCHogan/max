@@ -293,6 +293,26 @@ impl Models {
         }
     }
 
+    /// What a conversation's next turn runs on: as [`Models::turn`], and
+    /// on the default model where the conversation's own is no longer
+    /// configured, with the choice that is gone. A model taken out of
+    /// the configuration then leaves no conversation unanswered.
+    ///
+    /// # Errors
+    ///
+    /// If the default names no configured model.
+    pub fn turn_or_default<'a>(
+        &self,
+        model: Option<&'a str>,
+        effort: Option<&str>,
+    ) -> Result<(Chosen, Option<&'a str>)> {
+        match self.turn(model, effort) {
+            Ok(chosen) => Ok((chosen, None)),
+            Err(error) if model.is_none() => Err(error),
+            Err(_) => Ok((self.turn(None, effort)?, model)),
+        }
+    }
+
     /// The classifier's model.
     ///
     /// # Errors
