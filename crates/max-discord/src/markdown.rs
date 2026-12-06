@@ -93,13 +93,31 @@ pub fn parts(text: &str) -> Vec<String> {
     }
     let mut parts = Vec::new();
     let mut part = String::new();
-    // The open code block's first line, and its fence.
+    // The open code block's first line (used when reopening), and its fence.
     let mut fence: Option<(String, String)> = None;
     for line in text.split_inclusive('\n') {
-        // Room to close a code block, and to open it again.
-        let room = LIMIT - 200;
+        let bare = line.trim_end_matches('\n');
+        let closes_fence = fence.as_ref().is_some_and(|(_, run)| closes(run, bare));
+        let opens_fence = fence
+            .is_none()
+            .then(|| opens(bare))
+            .flatten()
+            .filter(|run| run.len() < LIMIT / 4);
+        // Reserve room for the closing fence (a newline plus the fence run)
+        // when inside a code block or when this line opens one; a line that
+        // closes the open block needs no extra closing fence.
+        let closing = if closes_fence {
+            0
+        } else if let Some((_, run)) = &fence {
+            run.len() + 1
+        } else if let Some(run) = &opens_fence {
+            run.len() + 1
+        } else {
+            0
+        };
+        let open_len = fence.as_ref().map_or(0, |(first, _)| len(first) + 1);
+        let room = LIMIT.saturating_sub(open_len + closing).max(1);
         for piece in pieces(line, room) {
-            let closing = fence.as_ref().map_or(0, |(_, run)| run.len() + 1);
             if !part.is_empty() && len(&part) + len(piece) + closing > LIMIT {
                 if let Some((_, run)) = &fence {
                     if !part.ends_with('\n') {
@@ -115,11 +133,18 @@ pub fn parts(text: &str) -> Vec<String> {
             }
             part.push_str(piece);
         }
-        let bare = line.trim_end_matches('\n');
-        fence = match fence {
-            Some((_, run)) if closes(&run, bare) => None,
-            Some(open) => Some(open),
-            None => opens(bare).map(|run| (bare.trim_start().to_owned(), run)),
+        fence = if closes_fence {
+            None
+        } else if let Some(run) = opens_fence {
+            let trimmed = bare.trim_start();
+            let first = if len(trimmed) <= 100 {
+                trimmed.to_owned()
+            } else {
+                run.clone()
+            };
+            Some((first, run))
+        } else {
+            fence
         };
     }
     if !part.trim().is_empty() {
@@ -191,5 +216,30 @@ mod tests {
         let parts = parts(&line);
         assert_eq!(parts.concat(), line);
         assert!(parts.iter().all(|part| len(part) <= LIMIT));
+    }
+
+    #[test]
+    fn a_code_block_opening_or_closing_near_the_limit_stays_within_it() {
+        for pad in 1980..=LIMIT {
+            let prose = "字".repeat(pad);
+            let text = format!("{prose}\n```rust\nlet x = 1;\n```\n");
+            let chunks = parts(&text);
+            for chunk in &chunks {
+                assert!(
+                    len(chunk) <= LIMIT,
+                    "pad={pad} produced {} chars",
+                    len(chunk)
+                );
+                let fences = chunk.lines().filter(|line| line.starts_with("```")).count();
+                assert_eq!(fences % 2, 0, "pad={pad}: {chunk}");
+            }
+        }
+        // Closing fence right at the end of a full part shouldn't spawn an empty block.
+        let code = "a".repeat(LIMIT - "```rust\n".len() - "\n```\n".len());
+        let text = format!("```rust\n{code}\n```\n后记");
+        let chunks = parts(&text);
+        assert!(chunks.iter().all(|chunk| len(chunk) <= LIMIT));
+        assert_eq!(chunks[0], format!("```rust\n{code}\n```"));
+        assert_eq!(chunks[1], "后记");
     }
 }
