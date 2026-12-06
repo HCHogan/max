@@ -107,6 +107,10 @@ is in [decisions/lifetimes-to-systemd.md](../decisions/lifetimes-to-systemd.md).
   calls come by, the unit's launcher, the command line. A change to those
   reaches a VM at its next boot; a deploy that can't wait for that stops
   the VMs, `systemctl stop 'maxx-vm@*'`.
+- max asks a guest's sshd whether it is there when it has said nothing
+  for 30 seconds (russh's keepalive), and closes the connection after
+  three askings in a row go unanswered, two minutes of nothing: a guest
+  whose sshd is stopped or starved holds no call at its start.
 - If max's connection to a VM drops while its unit runs (its sshd
   restarting, say), max attaches again (`Service::reattach`) before
   giving the VM up. If the unit no longer runs, the VM ended by itself:

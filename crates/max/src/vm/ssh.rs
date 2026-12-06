@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use color_eyre::eyre::{Result, bail, ensure};
 use russh::client::{self, Handle, Msg};
@@ -16,6 +17,16 @@ use russh::{Channel, ChannelMsg};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+
+/// How long a guest's sshd may say nothing before max asks whether it is
+/// there, and how many askings in a row may go unanswered: after two
+/// minutes of nothing the connection is closed, and the VM service
+/// attaches again or gives the VM up. A guest whose sshd is stopped or
+/// starved would otherwise hold every later call at its start: opening a
+/// channel has no limit of its own.
+const KEEPALIVE: Duration = Duration::from_secs(30);
+/// See [`KEEPALIVE`].
+const KEEPALIVES: usize = 3;
 
 /// The most of a control command's stderr its error keeps.
 const STDERR_KEPT: usize = 1024;
@@ -51,7 +62,11 @@ pub type Connection = Handle<Client>;
 /// If the socket can't be reached, or the guest doesn't let max in.
 pub async fn connect(socket: &Path) -> Result<Connection> {
     let stream = sshd(socket).await?;
-    let config = Arc::new(client::Config::default());
+    let config = Arc::new(client::Config {
+        keepalive_interval: Some(KEEPALIVE),
+        keepalive_max: KEEPALIVES,
+        ..client::Config::default()
+    });
     let mut connection = client::connect_stream(config, stream, Client).await?;
     let auth = connection.authenticate_none("root").await?;
     ensure!(auth.success(), "the guest didn't let max in");
