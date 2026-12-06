@@ -336,10 +336,9 @@ impl Conversation {
                     debug!(%task, "dropped a stale Said");
                     return Ok(());
                 };
-                let (turn, index) = (active.turn, active.voice.says(segment.source));
-                let said = self
-                    .say(segment.draft, Some(turn), Some(index), By::Max, None)
-                    .await?;
+                let turn = active.turn;
+                active.voice.says(segment.source);
+                let said = self.say(segment.draft, Some(turn), By::Max, None).await?;
                 if let Some((_, at)) = said
                     && let Some(active) = self.core.as_mut()
                 {

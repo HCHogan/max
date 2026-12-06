@@ -144,7 +144,6 @@ impl Setup {
             &self.place,
             draft,
             None,
-            None,
             ingest::By::Max,
             Utc::now(),
             offset(),
@@ -422,19 +421,10 @@ async fn structured_program_notice_goes_out_as_embed(pool: PgPool) {
         title: Some("每日备份".into()),
         components: None,
     };
-    let message = ingest::said(
-        &mut conn,
-        &s.place,
-        draft,
-        None,
-        None,
-        by,
-        Utc::now(),
-        offset(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let message = ingest::said(&mut conn, &s.place, draft, None, by, Utc::now(), offset())
+        .await
+        .unwrap()
+        .unwrap();
     drop(conn);
     assert_eq!(
         max_core::render::Render {
@@ -599,19 +589,10 @@ async fn components_v2_sets_flag_resolves_mentions_and_omits_content_and_embeds(
         title: None,
         components: Some(components),
     };
-    let message = ingest::said(
-        &mut conn,
-        &s.place,
-        draft,
-        None,
-        None,
-        by,
-        Utc::now(),
-        offset(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let message = ingest::said(&mut conn, &s.place, draft, None, by, Utc::now(), offset())
+        .await
+        .unwrap()
+        .unwrap();
     drop(conn);
 
     s.send_all(vec![Outgoing {

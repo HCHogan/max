@@ -48,7 +48,6 @@ async fn a_core_sees_the_tail_and_its_trigger(pool: PgPool) {
         &place,
         reply,
         None,
-        None,
         ingest::By::Max,
         at(1),
         offset(),

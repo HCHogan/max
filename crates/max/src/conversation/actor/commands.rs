@@ -185,7 +185,7 @@ impl Conversation {
                 text: text.to_owned(),
             }],
         };
-        self.say(draft, None, None, By::Host, None).await?;
+        self.say(draft, None, By::Host, None).await?;
         Ok(())
     }
 

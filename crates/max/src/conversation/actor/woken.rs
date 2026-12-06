@@ -77,7 +77,7 @@ impl Conversation {
         };
         let mut conn = self.shared.services.pool.acquire().await?;
         let (now, offset) = (Utc::now(), self.shared.services.offset);
-        let said = ingest::said(&mut conn, &self.place, draft, None, None, by, now, offset);
+        let said = ingest::said(&mut conn, &self.place, draft, None, by, now, offset);
         let said = said.await?;
         drop(conn);
         let Some(message) = said else {

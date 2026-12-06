@@ -39,8 +39,6 @@ pub struct Call<'a> {
     pub effort: Option<&'a str>,
     /// What the provider says it used.
     pub usage: Usage,
-    /// Millionths of a US dollar, when the price is known.
-    pub cost_micros: Option<i64>,
     /// When max measured it.
     pub timing: Option<Timing>,
     /// When it ended.
@@ -54,9 +52,9 @@ pub async fn record(conn: &mut PgConnection, call: &Call<'_>) -> sqlx::Result<()
         r#"
         insert into llm_usage (
             conversation_id, turn_id, purpose, provider, model, effort,
-            input, cached, output, reasoning, cost_micros,
+            input, cached, output, reasoning,
             first_ms, took_ms, quiet_ms, at
-        ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
         "#,
         call.conversation.map(ConversationId::get),
         call.turn.map(TurnId::get),
@@ -68,7 +66,6 @@ pub async fn record(conn: &mut PgConnection, call: &Call<'_>) -> sqlx::Result<()
         i64::from(usage.cached),
         i64::from(usage.output),
         i64::from(usage.reasoning),
-        call.cost_micros,
         timing.and_then(|timing| timing.first).map(ms),
         timing.map(|timing| ms(timing.took)),
         timing.map(|timing| ms(timing.quiet)),

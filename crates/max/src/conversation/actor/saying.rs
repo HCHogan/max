@@ -41,7 +41,7 @@ impl Conversation {
                     title: options.title,
                     components: options.components,
                 };
-                self.say(draft, None, None, by, receipt).await?;
+                self.say(draft, None, by, receipt).await?;
             }
             Act::Queue { draft, via, unit } => {
                 let by = By::Program {
@@ -52,7 +52,7 @@ impl Conversation {
                     title: None,
                     components: None,
                 };
-                let said = self.say(draft, None, None, by, None).await?;
+                let said = self.say(draft, None, by, None).await?;
                 if let Some(receipt) = receipt {
                     let row = said.map(|(id, _)| id);
                     let _ = receipt.send(row.ok_or(Refused::NothingToSay));
@@ -73,7 +73,6 @@ impl Conversation {
         &mut self,
         draft: Draft,
         turn: Option<TurnId>,
-        segment: Option<i32>,
         by: By,
         receipt: Option<Receipt>,
     ) -> Result<Option<(MessageId, DateTime<Utc>)>> {
@@ -113,7 +112,6 @@ impl Conversation {
             &self.place,
             draft,
             turn,
-            segment,
             by,
             Utc::now(),
             self.shared.services.offset,

@@ -226,7 +226,6 @@ impl Chosen {
             model: &self.tag.model,
             effort: self.options.effort.as_deref(),
             usage,
-            cost_micros: None,
             timing,
             at: Utc::now(),
         }

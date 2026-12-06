@@ -290,7 +290,7 @@ impl Conversation {
                     text: command::fenced("text", why),
                 }],
             };
-            self.say(draft, None, None, By::Host, None).await?;
+            self.say(draft, None, By::Host, None).await?;
             return Ok(());
         }
         let left: Vec<String> = unhandled
@@ -309,16 +309,7 @@ impl Conversation {
         };
         let mut conn = self.shared.services.pool.acquire().await?;
         let (now, offset) = (Utc::now(), self.shared.services.offset);
-        let said = ingest::said(
-            &mut conn,
-            &self.place,
-            draft,
-            None,
-            None,
-            By::Failed,
-            now,
-            offset,
-        );
+        let said = ingest::said(&mut conn, &self.place, draft, None, By::Failed, now, offset);
         let said = said.await?;
         drop(conn);
         if let Some(message) = said {

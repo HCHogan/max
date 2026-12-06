@@ -56,12 +56,11 @@ impl Voice {
         });
     }
 
-    /// The call in flight said a segment: its number among the core's.
-    pub(super) fn says(&mut self, source: String) -> i32 {
+    /// The call in flight said a segment.
+    pub(super) fn says(&mut self, source: String) {
         self.said.push(source);
         self.segments += 1;
         self.said_at = Some(Instant::now());
-        self.segments
     }
 
     /// The call in flight ended by itself.

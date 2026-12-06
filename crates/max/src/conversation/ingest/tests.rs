@@ -37,19 +37,10 @@ async fn mentions_quotes_and_commands(pool: PgPool) {
             text: "在的，说吧".into(),
         }],
     };
-    let mine = said(
-        &mut conn,
-        &place,
-        draft,
-        None,
-        None,
-        By::Max,
-        at(1),
-        offset(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let mine = said(&mut conn, &place, draft, None, By::Max, at(1), offset())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(mine.sender.identity, place.me.identity);
 
     // Quoted by an id QQ never gave us, found by its text.

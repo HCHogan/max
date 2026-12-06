@@ -36,8 +36,6 @@ pub struct NewMessage<'a> {
     pub text: &'a str,
     /// For what Max says: the turn that says it.
     pub turn: Option<TurnId>,
-    /// Where in its turn's output a segment Max said came.
-    pub segment: Option<i32>,
 }
 
 /// A stored row, with what the reader needs besides the message.
@@ -172,9 +170,9 @@ pub async fn insert(conn: &mut PgConnection, new: &NewMessage<'_>) -> sqlx::Resu
         insert into messages (
             conversation_id, endpoint_id, sender_identity_id, sender_name, sender_role,
             native_id, quote_id, sent_at, received_at, kind, event, reply_to_id, target_id,
-            nodes, raw, text, turn_id, segment
+            nodes, raw, text, turn_id
         ) values (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
         )
         returning id
         "#,
@@ -194,8 +192,7 @@ pub async fn insert(conn: &mut PgConnection, new: &NewMessage<'_>) -> sqlx::Resu
         nodes,
         raw,
         &*rendered,
-        new.turn.map(TurnId::get),
-        new.segment
+        new.turn.map(TurnId::get)
     )
     .fetch_one(conn)
     .await?;

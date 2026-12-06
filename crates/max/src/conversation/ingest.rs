@@ -136,7 +136,6 @@ pub async fn inbound(
             raw: &inbound.raw,
             text: &rendered,
             turn: None,
-            segment: None,
         },
     )
     .await?;
@@ -253,7 +252,6 @@ pub async fn event(
             raw: &inbound.raw,
             text: &rendered,
             turn: None,
-            segment: None,
         },
     )
     .await?;
@@ -497,10 +495,7 @@ pub fn by(message: &Message) -> By {
 /// What Max's account says, `by` whom. A quote of something that isn't a
 /// message on this timeline is dropped, and so is a picture Max may not
 /// send; None if nothing is left.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the row's parts, each from the caller"
-)]
+///
 /// # Errors
 ///
 /// If a query fails.
@@ -509,7 +504,6 @@ pub async fn said(
     place: &Place,
     draft: Draft,
     turn: Option<TurnId>,
-    segment: Option<i32>,
     by: By,
     now: DateTime<Utc>,
     offset: FixedOffset,
@@ -635,7 +629,7 @@ pub async fn said(
     if let Some(options) = ask {
         raw[ledger::ASK] = options.into();
     }
-    let message = mine(&mut tx, place, content, &rendered, raw, turn, segment, now).await?;
+    let message = mine(&mut tx, place, content, &rendered, raw, turn, now).await?;
     for (ordinal, sha256) in (0..).zip(&files) {
         media::link(&mut tx, message.id, ordinal, sha256).await?;
     }
@@ -736,7 +730,7 @@ pub async fn react(
         },
         by => by,
     };
-    let message = mine(conn, place, content, &rendered, raw(by), turn, None, now).await?;
+    let message = mine(conn, place, content, &rendered, raw(by), turn, now).await?;
     Ok(Some(message))
 }
 
@@ -766,12 +760,11 @@ pub async fn unsend(
     }
     .content(&content);
     let raw = serde_json::Value::Null;
-    let message = mine(conn, place, content, &rendered, raw, turn, None, now).await?;
+    let message = mine(conn, place, content, &rendered, raw, turn, now).await?;
     Ok(Some(message))
 }
 
 /// Commits a row in Max's name.
-#[expect(clippy::too_many_arguments, reason = "each is a column of the row")]
 async fn mine(
     conn: &mut PgConnection,
     place: &Place,
@@ -779,7 +772,6 @@ async fn mine(
     rendered: &str,
     raw: serde_json::Value,
     turn: Option<TurnId>,
-    segment: Option<i32>,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Message> {
     let sender = Sender {
@@ -802,7 +794,6 @@ async fn mine(
             raw: &raw,
             text: rendered,
             turn,
-            segment,
         },
     )
     .await?;

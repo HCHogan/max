@@ -182,7 +182,6 @@ impl Setup {
             &self.place,
             draft,
             None,
-            None,
             ingest::By::Max,
             Utc::now(),
             offset(),
@@ -305,7 +304,6 @@ async fn structured_program_notice_formats_icon_and_title(pool: PgPool) {
         &s.place,
         said("共 41.0G"),
         None,
-        None,
         ingest::By::Program {
             via: Some(max_core::render::Via::Say),
             quiet: false,
@@ -324,7 +322,6 @@ async fn structured_program_notice_formats_icon_and_title(pool: PgPool) {
         &mut conn,
         &s.place,
         said("磁盘余量不足"),
-        None,
         None,
         ingest::By::Program {
             via: Some(max_core::render::Via::Say),
