@@ -270,7 +270,7 @@ numbers in descriptions and guides refer to constants. The registry
   objects.
 - Checks before the call: string lengths (in characters) and numeric ranges
   against the schema, with messages such as
-  `history 的 before 要在 0 到 50 之间`; types, required and unknown fields when
+  `history: before is from 0 to 50`; types, required and unknown fields when
   serde reads the arguments. Out-of-range values are errors, never silently
   cut.
 - The TypeScript in the system prompt: `/** guide */` and a signature from

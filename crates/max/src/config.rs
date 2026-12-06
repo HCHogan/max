@@ -195,7 +195,7 @@ pub struct Api {
     pub query: BTreeMap<String, String>,
     /// The calls it allows, such as `POST /emails`; without it, any.
     pub allow: Option<Vec<Rule>>,
-    /// Calls an hour, from each chat's VM.
+    /// Calls an hour, every chat's VM's together.
     pub per_hour: Option<u32>,
     /// What the model reads about it: what it is for, where its docs are.
     pub about: String,

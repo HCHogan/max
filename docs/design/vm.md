@@ -392,8 +392,10 @@ with no process between them. Why is in
   `machine::whose`), once a connection, a few milliseconds:
   `maxx-vm@7.service` is conversation 7's (`service::Caller`,
   `service::Calling`). Nothing in a guest chooses that process, so no VM
-  speaks for another's, and only max's user reaches the socket. A call on a
-  connection that no VM's process made is refused, 400. `/proc` doesn't
+  speaks for another's, and only max's user reaches the socket. What is
+  some VM's to ask (a tool, a keyed API, its chat's rows, the way into
+  another VM) is refused, 400, on a connection that no VM's process made;
+  the list of tools and a model call need no VM's name. `/proc` doesn't
   say: each unit has a user namespace of its own, and with
   `ProtectProc=invisible` sees none of another's processes.
 - **max answers everything there**: the tools and `/events`, and

@@ -381,8 +381,7 @@
     in
     {
       packages = forEachSystem (system: all.${system}.packages);
-      # One module per name and host; see nix/module.nix. tank runs maxx
-      # beside the Haskell max until the Rust version takes the name over.
+      # One module per name and host; see nix/module.nix.
       nixosModules = modules "nixos";
       # The same for another distribution, as system-manager's modules.
       systemManagerModules = modules "system-manager";

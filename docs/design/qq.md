@@ -245,7 +245,7 @@ like group ids it stays out of the repository.
   [Sending images](media.md#sending-images),
   [Sending files](media.md#sending-files) and
   [Sending voice messages](media.md#sending-voice-messages).
-- **Voice messages** (`file_type = 3`, tested 2026-11-18): MP3, WAV and Ogg
+- **Voice messages** (`file_type = 3`, tested): MP3, WAV and Ogg
   were each uploaded without a `file_name`, and an MP3 sent to a group
   showed as a voice bar that played. QQ converts the audio itself: bytes
   that aren't audio answer 400 with 40093008 "音频转换失败". Its

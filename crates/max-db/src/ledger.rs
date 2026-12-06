@@ -69,10 +69,11 @@ max_core::names!(Delivery, "delivery status", {
     Unknown => "unknown",
 });
 
-// `SAID_BY`, `TOOL`, `QUIET`, `UNIT`, `LEVEL`, `TITLE` and `ASK` are all
-// that's read of a row's `raw`: the rest is the platform's payload, kept
-// for the record. A row read back has what its line shows: who said it,
-// with the tool, the unit and the title, and the options it offers.
+// `SAID_BY`, `TOOL`, `UNIT`, `TITLE` and `ASK` are all that's read back
+// of a row's `raw`: the rest is the platform's payload, kept for the
+// record. A row read back has what its line shows: who said it, with the
+// tool, the unit and the title, and the options it offers. `QUIET` and
+// `LEVEL` are for the sender, which has the row as it was committed.
 /// The key in a program's row's `raw` that says which tool said it.
 pub const TOOL: &str = "tool";
 /// The key in a program's row's `raw`, true when the chat isn't to be
