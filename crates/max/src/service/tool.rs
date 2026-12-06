@@ -26,6 +26,7 @@ use super::mute_member::MuteMember;
 use super::program::{Say, Wake};
 use super::recall_message::RecallMessage;
 use super::rows::Rows;
+use super::send_components::SendComponents;
 use super::send_file::SendFile;
 use super::send_image::SendImage;
 use super::send_voice::SendVoice;
@@ -101,6 +102,7 @@ pub static TOOLS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         spec::<Config>(),
         spec::<Help>(),
         spec::<Say>(),
+        spec::<SendComponents>(),
         spec::<Wake>(),
         spec::<Rows>(),
     ]

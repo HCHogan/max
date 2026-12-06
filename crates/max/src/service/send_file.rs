@@ -167,7 +167,7 @@ pub(super) async fn keep(
 
 /// The name a file is shown and saved under: one path component, without
 /// control characters.
-fn named(name: &str) -> Result<String, Failure> {
+pub(super) fn named(name: &str) -> Result<String, Failure> {
     let name = name.trim();
     let bad = |why: String| Failure::new("bad_name", format!("the file name {why}"));
     if name.is_empty() || name == "." || name == ".." {

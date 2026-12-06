@@ -48,10 +48,12 @@ call. The host's tools are in `crates/max/src/service`, the guest's side in
 - **Manuals**: what takes more than one tool and is seldom done, the
   system prompt only names, with the manual that says how: `help` is a host
   tool (`service/help.rs`) that returns one by its topic, `units` (resident
-  programs, `maxx wake`, `say` and `events`), `agent` (a background agent)
-  or `browser` (launch flags and extensions, ready-made site tools, the
-  browser in a script of Max's own). The texts are with the prompt's, in
-  `max_core::prompt`, in Chinese. `maxx help units` prints one as text. Reading one is a
+  programs, `maxx wake`, `say` and `events`), `agent` (a background agent),
+  `browser` (launch flags and extensions, ready-made site tools, the
+  browser in a script of Max's own) or `components` (Discord Components V2
+  types and examples for `send_components`, named only in Discord's
+  notes). The texts are with the prompt's, in `max_core::prompt`, in
+  Chinese. `maxx help units` prints one as text. Reading one is a
   tool call like any other, so the tools array doesn't change, and the core
   needs no active tool set, `tool_search` or meta-tools. What a manual holds
   the turn that read it sees; a later one reads it again. Why is in

@@ -466,7 +466,7 @@ caps, is in
   `history` and the tail alike, so Max can tell what it said from what a
   program said. The ledger's older rows name no tool and render `sent from
   the VM`. That includes what a turn's own tools send (`send_image`,
-  `send_file`, `send_voice`, a command's `say`), since the host can't tell
+  `send_file`, `send_voice`, `send_components`, a command's `say`), since the host can't tell
   who called; the prompt says so. A script can be tried once through
   `shell`, and what it sends is marked the same.
 - **Which unit said it**: a call names the unit that made it (see "One
@@ -565,7 +565,8 @@ One function answers what an event may do (`Conversation::refuses`):
   has ended, so this wasn't done`.
 - After `/stop`, what would have Max say or do something is refused with `Max
   is stopped here (/stop), so this wasn't done`: `say`, `send_image`,
-  `send_file`, `send_voice` and `recall_message` as their posts reach the actor;
+  `send_file`, `send_voice`, `send_components` and `recall_message` as
+  their posts reach the actor;
   `mute_member`, which asks the actor first (`Request::Act`); starting a
   background command, an agent among them; and `wake`. VM notices are dropped.
   What reads still works: `history`, the searches, `/api`, `maxx events`.

@@ -140,6 +140,53 @@ pub const BROWSER_MANUAL: &str = "浏览器的其他用法：
   - 现成的命令行工具：B 站、知乎、小红书这类常见网站，网上有现成的命令行工具，比如 npm 上的 @jackwener/opencli：设 OPENCLI_CDP_ENDPOINT=http://127.0.0.1:9222 它就用本群浏览器的登录状态，会把一个标签页导航走；要用就自己装。
   - 自己写的脚本里（unit、后台命令）：const max = require('/run/max/browser.js')，就有 max.browser()、max.page()、max.snapshot()，用法和 run_code 里一样；脚本做完了调 process.exit()，连着浏览器的进程自己不退。";
 
+/// The manual for sending raw Discord Components V2 messages.
+pub const COMPONENTS_MANUAL: &str = r####"Discord Components V2（仅 Discord 会话可用）：
+  - 调用方式：run_code 里 await tools.send_components({ components, files?, reply_to?, quiet? })，shell 或常驻脚本里 maxx send-components '{...}'（长 JSON 可用 stdin）。返回 { message } 为发出的 #编号；Discord 拒收时会直接返回原生报错。
+  - 硬限制：整条消息最多 40 个组件（含嵌套），所有 TextDisplay 正文总计最多 4000 字；不允许任何带 custom_id 的交互组件（选单/普通按钮请用 [ask: 选项A | 选项B]），仅允许 style: 5 的跳转链接按钮。
+  - 提及与附件：TextDisplay.content 里写 [mention#编号] 会转成真实 @ 提醒（不会误触发 @everyone）；files 传 /work 下的本地路径（最多 10 个，文件名不可重复，只能是英文字母、数字和 . _ -），组件里用 "attachment://<文件名>" 引用。
+
+常用组件 type：
+  - 17 Container:    { type: 17, accent_color?: 0x3B82F6, spoiler?: false, components: [...] }
+  - 10 TextDisplay:  { type: 10, content: "Markdown 正文（支持标题、列表、链接、[mention#7]）" }
+  - 14 Separator:    { type: 14, divider?: true, spacing?: 1 }   // spacing: 1 小 / 2 大
+  - 9  Section:      { type: 9, components: [/* 1-3 个 TextDisplay */], accessory: Thumbnail | LinkButton }
+  - 11 Thumbnail:    { type: 11, media: { url: "https://... 或 attachment://..." }, description?: "...", spoiler?: false }
+  - 12 MediaGallery: { type: 12, items: [{ media: { url: "..." }, description?: "...", spoiler?: false }] }  // 1-10 张
+  - 13 File:         { type: 13, file: { url: "attachment://report.pdf" }, spoiler?: false }
+  - 1  ActionRow:    { type: 1, components: [{ type: 2, style: 5, label: "查看", url: "https://..." }] }     // 仅链接按钮，1-5 个
+
+示例 1（带左侧色条、真分割线与右侧跳转按钮的卡片）：
+{
+  "components": [{
+    "type": 17, "accent_color": 3899382,
+    "components": [
+      { "type": 10, "content": "### 今日简报\n给 [mention#7] 的汇总" },
+      { "type": 14, "divider": true, "spacing": 1 },
+      {
+        "type": 9,
+        "components": [{ "type": 10, "content": "**项目 A**\n新增 3 个提交" }],
+        "accessory": { "type": 2, "style": 5, "label": "打开", "url": "https://example.com" }
+      }
+    ]
+  }]
+}
+
+示例 2（附带 /work 本地图片的多图画廊）：
+{
+  "files": ["/work/a.png", "/work/b.png"],
+  "components": [{
+    "type": 17,
+    "components": [
+      { "type": 10, "content": "### 对比图" },
+      { "type": 12, "items": [
+        { "media": { "url": "attachment://a.png" }, "description": "改动前" },
+        { "media": { "url": "attachment://b.png" }, "description": "改动后" }
+      ]}
+    ]
+  }]
+}"####;
+
 const APIS: &str = "宿主替你带 key 调的 HTTP API：在 VM 里请求 http://127.0.0.1:7777/api/名字/路径，路径接在它的地址后面；curl、fetch 都行，用 SDK 就把 base URL 设成 http://127.0.0.1:7777/api/名字，key 随便填。宿主换上真的 key 转过去，回答原样回来；真的 key 只在宿主上。";
 
 /// The prompt for `persona`, `tools` the Max tools' TypeScript

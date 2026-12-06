@@ -223,6 +223,24 @@ roles after.
   leading `-# from` line. Because Discord doesn't ping mentions inside an
   embed's description, any real mentions are also echoed on the outer
   `content` line of the first part so notifications still fire.
+- **Components V2 (`send_components`)**: a Discord-only host tool
+  (`TURN = false`, named only in Discord's platform notes; `maxx help
+  components` holds the component reference) that sends a raw Discord
+  Components V2 JSON array with `IS_COMPONENTS_V2` (`1 << 15`), omitting
+  `content` and `embeds`. Interactive controls (`custom_id`, non-link
+  buttons, select menus, text inputs) are rejected; display components and
+  link buttons (`style: 5`) pass through. Optional `/work` paths in `files`
+  (up to 10, unique filenames of ASCII letters, digits, `.`, `_` and `-`,
+  since Discord renames any other and the reference then finds nothing)
+  are stored and attached for `attachment://` references, whole
+  `[mention#id]` markers outside code in `TextDisplay` nodes
+  (`segment::mentions`) resolve to
+  `<@user_id>` with matching `allowed_mentions.users` (and no `@everyone`),
+  and a resident unit prepends a `-# from <unit>` `TextDisplay`. The raw
+  array is kept in `raw["components_v2"]`, while extracted text, link
+  labels/URLs, image descriptions and attached files are stored in the
+  row's nodes so search and later turns read them. Other platforms refuse
+  the call.
 - **Quiet**: a program's row said with `quiet` (see
   [Resident programs](jobs.md#resident-programs)) goes with the flag
   `SUPPRESS_NOTIFICATIONS` (`1 << 12`): it shows, and notifies nobody.

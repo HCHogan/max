@@ -13,6 +13,7 @@ mod mute_member;
 mod program;
 mod recall_message;
 pub(crate) mod rows;
+mod send_components;
 mod send_file;
 mod send_image;
 mod send_voice;
