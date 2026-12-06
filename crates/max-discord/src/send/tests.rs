@@ -295,6 +295,7 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
         created[0],
         Create {
             content: format!("<@2002> <@2002> 在\n{long}"),
+            embeds: Vec::new(),
             nonce: format!("{id}.0"),
             enforce_nonce: true,
             message_reference: Some(Reference {
@@ -389,4 +390,77 @@ async fn a_row_that_went_out_in_part_is_said(pool: PgPool) {
         (Delivery::Sent, Some("9001".into()))
     );
     assert_eq!(told.await.unwrap().unwrap(), message.id);
+}
+
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn structured_program_notice_goes_out_as_embed(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let heard = s.hear().await;
+    let mut conn = s.pool.acquire().await.unwrap();
+    let xiaoming = platform::principals(&mut conn, &[heard.sender.identity])
+        .await
+        .unwrap()[&heard.sender.identity];
+    let draft = Draft {
+        reply_to: None,
+        nodes: vec![
+            DraftNode::Mention {
+                principal: xiaoming,
+            },
+            DraftNode::Text {
+                text: " 备份完成\n\n---\n\n共 41.0G".into(),
+            },
+        ],
+    };
+    let by = ingest::By::Program {
+        via: Some(max_core::render::Via::Say),
+        quiet: true,
+        unit: Some("backup.service".into()),
+        level: Some(ingest::Level::Ok),
+        title: Some("每日备份".into()),
+    };
+    let message = ingest::said(
+        &mut conn,
+        &s.place,
+        draft,
+        None,
+        None,
+        by,
+        Utc::now(),
+        offset(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drop(conn);
+    assert_eq!(
+        max_core::render::Render {
+            people: &std::collections::BTreeMap::new(),
+            offset: offset(),
+        }
+        .body(&message),
+        "每日备份 ⏎ @小明 备份完成 ⏎  ⏎ --- ⏎  ⏎ 共 41.0G"
+    );
+    s.send_all(vec![Outgoing {
+        place: Arc::clone(&s.place),
+        message: Arc::new(message),
+        receipt: None,
+    }])
+    .await;
+
+    let created = s.created();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].content, "<@2002>");
+    assert_eq!(created[0].flags, Some(SUPPRESS_NOTIFICATIONS));
+    assert_eq!(created[0].allowed_mentions.users, vec!["2002"]);
+    assert_eq!(
+        created[0].embeds,
+        vec![Embed {
+            title: Some("每日备份".into()),
+            description: Some("<@2002> 备份完成\n\n-# ────────────────\n\n共 41.0G".into()),
+            color: Some(0x22_C5_5E),
+            footer: Some(EmbedFooter {
+                text: "from backup.service".into(),
+            }),
+        }]
+    );
 }

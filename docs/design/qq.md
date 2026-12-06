@@ -200,10 +200,13 @@ like group ids it stays out of the repository.
   Markdown show only from QQ's own domains. The length limit hasn't been
   tested. The adapter's notes tell the model that QQ's Markdown supports
   tables and LaTeX, and that faces can't be sent.
-- **Which unit**: a program's row that names the unit that said it (see
-  "Which unit said it" in [jobs.md](jobs.md#programs-call-tools)) begins
-  with the line `(from <unit>)`, as QQ has no small type; a voice
-  message or file, which has no text, goes without it.
+- **Which unit and notices**: a program's row that names the unit that said
+  it (see "Which unit said it" in [jobs.md](jobs.md#programs-call-tools))
+  begins with the line `(from <unit>)`, as QQ has no small type; a voice
+  message or file, which has no text, goes without it. A structured notice
+  (`level` / `title`) adds a lightweight status icon (`ℹ`/`✓`/`⚠`/`✗`) and,
+  when given, a bold `**title**` line (`**✓ title**`, or `(✓ from <unit>)`
+  when there is a unit and no title).
 - **Reactions**: QQ's bot API has none, so a react row of Max's fails
   with that as its reason; the model is told of reactions only on Discord.
 - **Rejected or unknown**: a message counts as rejected, and is sent again

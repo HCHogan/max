@@ -295,3 +295,69 @@ async fn a_lost_answer_is_neither_resent_nor_failed(pool: PgPool) {
     let told = told.await.unwrap().unwrap_err().to_string();
     assert!(told.starts_with("QQ never answered"), "{told}");
 }
+
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn structured_program_notice_formats_icon_and_title(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let mut conn = s.pool.acquire().await.unwrap();
+    let with_title = ingest::said(
+        &mut conn,
+        &s.place,
+        said("共 41.0G"),
+        None,
+        None,
+        ingest::By::Program {
+            via: Some(max_core::render::Via::Say),
+            quiet: false,
+            unit: Some("backup.service".into()),
+            level: Some(ingest::Level::Ok),
+            title: Some("每日备份".into()),
+        },
+        Utc::now(),
+        offset(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let icon_only = ingest::said(
+        &mut conn,
+        &s.place,
+        said("磁盘余量不足"),
+        None,
+        None,
+        ingest::By::Program {
+            via: Some(max_core::render::Via::Say),
+            quiet: false,
+            unit: Some("disk.service".into()),
+            level: Some(ingest::Level::Warn),
+            title: None,
+        },
+        Utc::now(),
+        offset(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drop(conn);
+    s.send_all(vec![
+        Outgoing {
+            place: Arc::clone(&s.place),
+            message: Arc::new(with_title),
+            receipt: None,
+        },
+        Outgoing {
+            place: Arc::clone(&s.place),
+            message: Arc::new(icon_only),
+            receipt: None,
+        },
+    ])
+    .await;
+    let bodies: Vec<_> = s.sent().into_iter().map(|(_, m)| m.body).collect();
+    assert_eq!(
+        bodies,
+        [
+            Body::Markdown("(from backup.service)\n**✓ 每日备份**\n共 41.0G".into()),
+            Body::Markdown("(⚠ from disk.service)\n磁盘余量不足".into()),
+        ]
+    );
+}

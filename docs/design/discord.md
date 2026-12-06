@@ -208,6 +208,15 @@ roles after.
   with the line `-# from <unit>`, which Discord shows in small grey type
   (omitted for a bare voice message with no text, since a voice message
   carries no text of its own).
+- **Structured notices**: a program's row said with `level` (`info`, `ok`,
+  `warn`, `error`) or `title` goes as an embed (up to 4096 characters per
+  embed description, split across multiple embeds if longer), with a fixed
+  accent colour per level (`info` blue `#3B82F6`, `ok` green `#22C55E`,
+  `warn` amber `#F59E0B`, `error` red `#EF4444`; default grey when only
+  `title` is given) and `from <unit>` in the embed footer instead of a
+  leading `-# from` line. Because Discord doesn't ping mentions inside an
+  embed's description, any real mentions are also echoed on the outer
+  `content` line of the first part so notifications still fire.
 - **Quiet**: a program's row said with `quiet` (see
   [Resident programs](jobs.md#resident-programs)) goes with the flag
   `SUPPRESS_NOTIFICATIONS` (`1 << 12`): it shows, and notifies nobody.

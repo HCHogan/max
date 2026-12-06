@@ -3,6 +3,8 @@
 
 /// The most characters a message of a bot's holds.
 pub const LIMIT: usize = 2000;
+/// The most characters a Discord embed's description holds.
+pub const EMBED_LIMIT: usize = 4096;
 
 /// `text` as Discord renders it: it shows a table's pipes as they are, so
 /// a table goes in a code block, its columns as written; it has headings
@@ -103,7 +105,14 @@ fn closes(open: &str, line: &str) -> bool {
 /// is closed at the cut and opened again, with its language, after it.
 #[must_use]
 pub fn parts(text: &str) -> Vec<String> {
-    if text.chars().count() <= LIMIT {
+    parts_within(text, LIMIT)
+}
+
+/// Like [`parts`], with a caller-chosen character limit (such as
+/// [`EMBED_LIMIT`] for an embed's description).
+#[must_use]
+pub fn parts_within(text: &str, limit: usize) -> Vec<String> {
+    if text.chars().count() <= limit {
         return vec![text.to_owned()];
     }
     let mut parts = Vec::new();
@@ -117,7 +126,7 @@ pub fn parts(text: &str) -> Vec<String> {
             .is_none()
             .then(|| opens(bare))
             .flatten()
-            .filter(|run| run.len() < LIMIT / 4);
+            .filter(|run| run.len() < limit / 4);
         // Reserve room for the closing fence (a newline plus the fence run)
         // when inside a code block or when this line opens one; a line that
         // closes the open block needs no extra closing fence.
@@ -131,9 +140,9 @@ pub fn parts(text: &str) -> Vec<String> {
             0
         };
         let open_len = fence.as_ref().map_or(0, |(first, _)| len(first) + 1);
-        let room = LIMIT.saturating_sub(open_len + closing).max(1);
+        let room = limit.saturating_sub(open_len + closing).max(1);
         for piece in pieces(line, room) {
-            if !part.is_empty() && len(&part) + len(piece) + closing > LIMIT {
+            if !part.is_empty() && len(&part) + len(piece) + closing > limit {
                 if let Some((_, run)) = &fence {
                     if !part.ends_with('\n') {
                         part.push('\n');

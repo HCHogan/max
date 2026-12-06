@@ -33,7 +33,7 @@ use twilight_model::id::marker::{ChannelMarker, MessageMarker};
 
 use crate::Chat;
 use crate::{markdown, voice};
-use max::conversation::ingest::{self, By};
+use max::conversation::ingest::{self, By, Level};
 use max::conversation::{Outgoing, Place, Refused};
 use max::media::store::Store;
 use max::scope::Scope;
@@ -87,6 +87,8 @@ pub enum Error {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Create {
     pub content: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub embeds: Vec<Embed>,
     pub nonce: String,
     pub enforce_nonce: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,6 +102,25 @@ pub struct Create {
     pub attachments: Vec<Attachment>,
     #[serde(skip)]
     pub files: Vec<Vec<u8>>,
+}
+
+/// A Discord embed for a program's structured notice (`maxx say --level` /
+/// `--title`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Embed {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub footer: Option<EmbedFooter>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EmbedFooter {
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -400,28 +421,72 @@ impl Shared {
             .as_ref()
             .filter(|(attached, _)| attached.audio)
             .and_then(|(_, bytes)| voice::voice(bytes));
-        let mut text = markdown::discord(lowered.text.trim());
-        // Which unit of the VM's said it: a line in small grey type, but
-        // not alone after a voice message.
-        if let By::Program {
-            unit: Some(unit), ..
-        } = &by
-            && !(voice.is_some() && text.is_empty())
-        {
-            text = format!("-# from {unit}\n{text}").trim_end().to_owned();
-        }
-        let texts = if text.is_empty() {
-            Vec::new()
-        } else {
-            markdown::parts(&text)
+        let text = markdown::discord(lowered.text.trim());
+        let mut bodies: Vec<Piece> = match &by {
+            // A program's notice (`maxx say --level` / `--title`): embeds
+            // coloured for its level, the unit in the last one's footer.
+            // Discord pings no one an embed mentions, so the first message
+            // mentions them itself.
+            By::Program {
+                unit, level, title, ..
+            } if (level.is_some() || title.is_some()) && (!text.is_empty() || title.is_some()) => {
+                let descriptions = if text.is_empty() {
+                    vec![String::new()]
+                } else {
+                    markdown::parts_within(&text, markdown::EMBED_LIMIT)
+                };
+                let last = descriptions.len() - 1;
+                let mut ping = Some(mention_line(lowered.everyone, &lowered.users));
+                descriptions
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, description)| Piece {
+                        content: ping.take().unwrap_or_default(),
+                        embeds: vec![Embed {
+                            title: title.clone().filter(|_| n == 0),
+                            description: (!description.is_empty()).then_some(description),
+                            color: level.map(level_color),
+                            footer: unit.clone().filter(|_| n == last).map(|unit| EmbedFooter {
+                                text: format!("from {unit}"),
+                            }),
+                        }],
+                        ..Piece::default()
+                    })
+                    .collect()
+            }
+            by => {
+                // Which unit of the VM's said it: a line in small grey type,
+                // but not alone after a voice message.
+                let text = match by {
+                    By::Program {
+                        unit: Some(unit), ..
+                    } if !(voice.is_some() && text.is_empty()) => {
+                        format!("-# from {unit}\n{text}").trim_end().to_owned()
+                    }
+                    _ => text,
+                };
+                let parts = if text.is_empty() {
+                    Vec::new()
+                } else {
+                    markdown::parts(&text)
+                };
+                parts
+                    .into_iter()
+                    .map(|content| Piece {
+                        content,
+                        ..Piece::default()
+                    })
+                    .collect()
+            }
         };
-        // A voice message has no text: what the row says follows it.
-        let mut messages: Vec<Piece> = Vec::new();
-        let mut texts = texts.into_iter();
+        let mut messages = Vec::new();
+        // The file goes with the first message; a voice message has no text,
+        // so what the row says follows it.
         if let Some((attached, bytes)) = file {
-            let (filename, content) = match &voice {
-                Some(_) => ("voice-message.ogg".to_owned(), String::new()),
-                None => (attached.name.clone(), texts.next().unwrap_or_default()),
+            let (filename, body) = match &voice {
+                Some(_) => ("voice-message.ogg".to_owned(), Piece::default()),
+                None if bodies.is_empty() => (attached.name.clone(), Piece::default()),
+                None => (attached.name.clone(), bodies.remove(0)),
             };
             let attachment = Attachment {
                 id: 0,
@@ -430,16 +495,12 @@ impl Shared {
                 waveform: voice.as_ref().map(|voice| voice.waveform.clone()),
             };
             messages.push(Piece {
-                content,
                 file: Some((attachment, bytes)),
                 voice: voice.is_some(),
+                ..body
             });
         }
-        messages.extend(texts.map(|content| Piece {
-            content,
-            file: None,
-            voice: false,
-        }));
+        messages.extend(bodies);
         if messages.is_empty() {
             return Ok(Outcome::Failed(Unsent::Refused(
                 "nothing to send".to_owned(),
@@ -453,6 +514,7 @@ impl Shared {
             let (attachments, files) = piece.file.into_iter().unzip();
             let create = Create {
                 content: piece.content,
+                embeds: piece.embeds,
                 nonce: format!("{}.{n}", message.id.get()),
                 enforce_nonce: true,
                 message_reference: lowered.reply.clone().filter(|_| first).map(|message_id| {
@@ -717,9 +779,34 @@ struct Lowered {
     attached: Option<Attached>,
 }
 
+/// Fixed accent colours for structured notice levels on Discord.
+fn level_color(level: Level) -> u32 {
+    match level {
+        Level::Info => 0x3B_82_F6,
+        Level::Ok => 0x22_C5_5E,
+        Level::Warn => 0xF5_9E_0B,
+        Level::Error => 0xEF_44_44,
+    }
+}
+
+/// Outer ping line for an embed message, since Discord doesn't notify on
+/// mentions inside an embed's description.
+fn mention_line(everyone: bool, users: &[String]) -> String {
+    let mut parts = Vec::with_capacity(usize::from(everyone) + users.len());
+    if everyone {
+        parts.push("@everyone".to_owned());
+    }
+    for id in users {
+        parts.push(format!("<@{id}>"));
+    }
+    parts.join(" ")
+}
+
 /// One Discord message of a row's.
+#[derive(Default)]
 struct Piece {
     content: String,
+    embeds: Vec<Embed>,
     /// What it attaches, and its bytes.
     file: Option<(Attachment, Vec<u8>)>,
     voice: bool,

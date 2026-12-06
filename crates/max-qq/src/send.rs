@@ -35,7 +35,7 @@ use tokio::time::{Instant, sleep_until};
 use tracing::{info, warn};
 
 use super::chat;
-use max::conversation::ingest::{self, By};
+use max::conversation::ingest::{self, By, Level};
 use max::conversation::{Outgoing, Place, Refused};
 use max::media::prepare;
 use max::media::store::Store;
@@ -213,13 +213,40 @@ impl Shared {
             attached,
         } = lower(&mut conn, place.kind, &message.content).await?;
         drop(conn);
-        // Which unit of the VM's said it: QQ has no small type, so a line
-        // of its own.
+        // QQ has no small type or embeds: the unit is a line of its own and
+        // a notice's title is bold. Its level's icon goes before the title,
+        // or else in the unit's line, or else before the text.
         if let By::Program {
-            unit: Some(unit), ..
+            unit, level, title, ..
         } = ingest::by(message)
         {
-            text = format!("(from {unit})\n{}", text.trim());
+            let body = text.trim();
+            let icon = level.map(level_icon);
+            let (on_title, on_unit, on_body) = match (&title, &unit) {
+                (Some(_), _) => (icon, None, None),
+                (None, Some(_)) => (None, icon, None),
+                (None, None) => (None, None, icon),
+            };
+            let marked = |icon: Option<&str>, text: &str| match icon {
+                Some(icon) => format!("{icon} {text}"),
+                None => text.to_owned(),
+            };
+            let mut lines = Vec::new();
+            if let Some(unit) = unit {
+                lines.push(format!("({})", marked(on_unit, &format!("from {unit}"))));
+            }
+            if let Some(title) = title {
+                lines.push(format!("**{}**", marked(on_title, &title)));
+            }
+            match on_body {
+                Some(icon) if !body.is_empty() && !starts_with_block_markdown(body) => {
+                    lines.push(marked(Some(icon), body));
+                }
+                Some(icon) => lines.extend([icon.to_owned(), body.to_owned()]),
+                None => lines.push(body.to_owned()),
+            }
+            lines.retain(|line| !line.is_empty());
+            text = lines.join("\n");
         }
         Ok(match attached {
             Some(attached) => {
@@ -474,6 +501,26 @@ fn refusal(error: &api::Error) -> String {
             format!("QQ never answered, so it isn't known whether it was recalled: {error}")
         }
     }
+}
+
+fn level_icon(level: Level) -> &'static str {
+    match level {
+        Level::Info => "ℹ",
+        Level::Ok => "✓",
+        Level::Warn => "⚠",
+        Level::Error => "✗",
+    }
+}
+
+fn starts_with_block_markdown(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with("```")
+        || trimmed.starts_with("~~~")
+        || trimmed.starts_with('#')
+        || trimmed.starts_with('>')
+        || trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with('|')
 }
 
 /// A row of Max's for QQ.
