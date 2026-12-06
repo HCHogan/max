@@ -666,6 +666,7 @@ fn attachment(attachment: &Attachment) -> InNode {
                 .description
                 .clone()
                 .filter(|text| !text.trim().is_empty()),
+            spoiler: attachment.filename.starts_with("SPOILER_"),
         },
     })
 }
@@ -690,6 +691,7 @@ fn sticker(sticker: &MessageSticker) -> InNode {
             size: None,
             name: Some(sticker.name.clone()),
             description: None,
+            spoiler: false,
         },
     })
 }

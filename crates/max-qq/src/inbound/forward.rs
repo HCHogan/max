@@ -99,6 +99,7 @@ impl Out {
                     size: None,
                     name: file.name.clone(),
                     description: None,
+                    spoiler: false,
                 },
             }));
         }

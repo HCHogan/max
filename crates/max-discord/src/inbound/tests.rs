@@ -276,6 +276,7 @@ fn a_forward_is_a_line_and_what_it_forwards() {
                     size: Some(2048),
                     name: Some("a.pdf".into()),
                     description: None,
+                    spoiler: false,
                 },
             }),
         ]

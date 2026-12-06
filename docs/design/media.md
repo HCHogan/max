@@ -129,15 +129,16 @@ them is in [The official QQ bot](qq.md#outbound).
   conversations' stickers only, since pictures don't leave their
   conversation; the kind is the node's in that message. A handle not found,
   not downloaded or not allowed is dropped, with a warning.
-- **`send_image({ path, caption? })`** sends a picture made or fetched in
-  the VM: a chart, a screenshot, a download. It is read on the host from
-  the group's `/work` without following symlinks (see
+- **`send_image({ path, caption?, spoiler? })`** sends a picture made or
+  fetched in the VM: a chart, a screenshot, a download. It is read on the
+  host from the group's `/work` without following symlinks (see
   [Reading files](#reading-files)), PNG, JPEG, GIF or WebP by their header,
   kept as it is (a platform that doesn't take one converts it as it sends
   it), at most 10 MiB (`PICTURE_BYTES`). It is stored, written
   to `media`, entered with a `Post`, and once the sender reports back, its
   handle is returned. `caption` is text under the picture, in the same
-  message.
+  message; `spoiler: true` hides it behind a spoiler mask where supported
+  (Discord).
 - **`find_stickers({ query, limit? })`** searches the sticker library by
   keywords and sends nothing: `{ stickers: { handle, description }[] }`,
   `limit` 1 to 10, 5 by default; the model picks one and writes its handle.
@@ -165,8 +166,8 @@ them is in [The official QQ bot](qq.md#outbound).
 
 ## Sending files
 
-- **`send_file({ path, name? })`** sends a file from the VM: a document, a
-  spreadsheet, a PDF, an archive. Read like `send_image`'s, from `/work`
+- **`send_file({ path, name?, spoiler? })`** sends a file from the VM: a
+  document, a spreadsheet, a PDF, an archive. Read like `send_image`'s, from `/work`
   without following symlinks; empty files aren't sent; at most
   `SENT_FILE_BYTES` (200 MiB), copied into the content store a MiB at a time.
   An upload of that size takes a minute or two, longer than a call's 60

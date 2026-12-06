@@ -265,6 +265,9 @@ pub struct MediaMeta {
     pub name: Option<String>,
     /// The caption or summary. Never blank: no caption is None.
     pub description: Option<String>,
+    /// Whether hidden behind a spoiler mask (Discord's `SPOILER_` prefix).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spoiler: bool,
 }
 
 /// What a medium is sent as.
@@ -366,6 +369,9 @@ pub enum DraftNode {
         mime: String,
         /// Its size in bytes.
         size: u64,
+        /// Hide behind a spoiler mask where the platform supports it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        spoiler: bool,
     },
     /// A file a tool sends, in the content store already, shown under
     /// `name`. The model can't write it.
@@ -375,6 +381,9 @@ pub enum DraftNode {
         name: String,
         /// Its size in bytes.
         size: u64,
+        /// Hide behind a spoiler mask where the platform supports it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        spoiler: bool,
     },
     /// A voice message a tool sends, in the content store already. The
     /// model can't write it.
@@ -428,6 +437,7 @@ mod tests {
                             size: None,
                             name: None,
                             description: Some("一只猫".into()),
+                            spoiler: false,
                         },
                     },
                     Node::Card(Card {

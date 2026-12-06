@@ -643,9 +643,12 @@ impl Shared {
                     media: Some(MediaRef::Blob(sha256)),
                     meta,
                 } if lowered.attached.is_none() => {
-                    let name = meta.name.clone().unwrap_or_else(|| {
+                    let mut name = meta.name.clone().unwrap_or_else(|| {
                         format!("{}.{}", meta.kind, extension(meta.mime.as_deref()))
                     });
+                    if meta.spoiler && !name.starts_with("SPOILER_") {
+                        name = format!("SPOILER_{name}");
+                    }
                     lowered.attached = Some(Attached {
                         sha256: sha256.clone(),
                         name,

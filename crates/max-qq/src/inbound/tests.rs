@@ -106,6 +106,7 @@ fn a_group_message_with_everything() {
                     size: Some(1024),
                     name: Some("a.png".into()),
                     description: None,
+                    spoiler: false,
                 },
             }),
         ]
@@ -124,6 +125,7 @@ fn medium(kind: MediaKind, name: &str, url: &str) -> InNode {
             size: None,
             name: Some(name.into()),
             description: None,
+            spoiler: false,
         },
     })
 }
@@ -241,6 +243,7 @@ fn a_card_is_its_fields_and_its_preview() {
                     size: None,
                     name: None,
                     description: None,
+                    spoiler: false,
                 },
             }),
         ]

@@ -38,6 +38,10 @@ pub(super) struct Args {
         description = "the file name shown in the chat; the path's by default"
     )]
     name: Option<String>,
+    #[schemars(
+        description = "true: hide behind a spoiler mask where the platform supports it (Discord); ignored elsewhere"
+    )]
+    spoiler: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -64,7 +68,14 @@ impl Tool for SendFile {
     }
 }
 
-async fn send(context: &Context, Args { path, name }: Args) -> Result<Sent, Failure> {
+async fn send(
+    context: &Context,
+    Args {
+        path,
+        name,
+        spoiler,
+    }: Args,
+) -> Result<Sent, Failure> {
     let (Some(work), Some(store), Some(poster)) = (
         &context.work,
         &context.services.store,
@@ -100,7 +111,12 @@ async fn send(context: &Context, Args { path, name }: Args) -> Result<Sent, Fail
     drop(conn);
     let draft = Draft {
         reply_to: None,
-        nodes: vec![DraftNode::File { sha256, name, size }],
+        nodes: vec![DraftNode::File {
+            sha256,
+            name,
+            size,
+            spoiler: spoiler.unwrap_or(false),
+        }],
     };
     let id = poster
         .queue(draft, Via::SendFile)

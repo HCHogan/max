@@ -488,6 +488,7 @@ mod tests {
                 size: None,
                 name: None,
                 description: description.map(Into::into),
+                spoiler: false,
             },
         }
     }

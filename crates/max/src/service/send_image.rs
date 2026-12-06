@@ -29,6 +29,10 @@ pub(super) struct Args {
     path: String,
     #[schemars(description = "a caption under the picture; may be left out")]
     caption: Option<String>,
+    #[schemars(
+        description = "true: hide behind a spoiler mask where the platform supports it (Discord); ignored elsewhere"
+    )]
+    spoiler: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -55,7 +59,14 @@ impl Tool for SendImage {
     }
 }
 
-async fn send(context: &Context, Args { path, caption }: Args) -> Result<Sent, Failure> {
+async fn send(
+    context: &Context,
+    Args {
+        path,
+        caption,
+        spoiler,
+    }: Args,
+) -> Result<Sent, Failure> {
     let (Some(work), Some(store), Some(poster)) = (
         &context.work,
         &context.services.store,
@@ -108,6 +119,7 @@ async fn send(context: &Context, Args { path, caption }: Args) -> Result<Sent, F
         sha256,
         mime: mime.to_owned(),
         size,
+        spoiler: spoiler.unwrap_or(false),
     }];
     if let Some(caption) = caption.map(|caption| caption.trim().to_owned())
         && !caption.is_empty()

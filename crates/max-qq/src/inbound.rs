@@ -177,6 +177,7 @@ fn attachment(attachment: &Attachment) -> InNode {
                 .asr_refer_text
                 .clone()
                 .filter(|text| !text.trim().is_empty()),
+            spoiler: false,
         },
     })
 }
@@ -232,6 +233,7 @@ fn card(data: &Value, attachments: &[Attachment]) -> Option<Vec<InNode>> {
                 size: None,
                 name: None,
                 description: None,
+                spoiler: false,
             },
         }));
     }

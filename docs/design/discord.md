@@ -177,9 +177,10 @@ roles after.
   waiting where they say.
 - **Attachments**: a picture, voice message or file goes in the first
   message, under its name (made from its kind and MIME type where it has
-  none), with the text as the message. WebP is sent as it is. A server
-  without boosts takes 10 MiB a file; Discord's refusal of a larger one is
-  the delivery's failure.
+  none; prefixed with `SPOILER_` when marked as a spoiler), with the text
+  as the message. WebP is sent as it is. A server without boosts takes
+  10 MiB a file; Discord's refusal of a larger one is the delivery's
+  failure.
 - **Voice messages**: audio that is Ogg Opus (`send_voice`'s) goes as a
   voice message: flag `IS_VOICE_MESSAGE` (`1 << 13`), no text (what else
   the row says follows in a message of its own), and the attachment's
@@ -278,10 +279,11 @@ Discord's rules, which its notes tell the model:
 ## Notes for the model
 
 The adapter's notes tell the model that Discord's Markdown has headings
-to `###` and supports neither tables nor LaTeX; that `<t:unix:f>` and
-`<t:unix:R>` render in each viewer's local timezone or as a live
-countdown; how to react, `[react#id: 👍]`, and how others' reactions
-read; and its rules for recalling, muting and voice messages.
+to `###` and supports neither tables nor LaTeX; how to mask spoilers
+(`||text||`, and `spoiler: true` on `send_image` / `send_file`); that
+`<t:unix:f>` and `<t:unix:R>` render in each viewer's local timezone or as
+a live countdown; how to react, `[react#id: 👍]`, and how others'
+reactions read; and its rules for recalling, muting and voice messages.
 
 ## Open
 

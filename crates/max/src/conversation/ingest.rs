@@ -499,6 +499,7 @@ pub async fn said(
                         size: Some(stored.size),
                         name: None,
                         description: None,
+                        spoiler: false,
                     };
                     let media = Some(MediaRef::Blob(stored.sha256.clone()));
                     nodes.push(Node::Media { media, meta });
@@ -507,25 +508,37 @@ pub async fn said(
             }
             // An act of its own, which the actor takes out first.
             DraftNode::React { .. } => {}
-            DraftNode::Made { sha256, mime, size } => {
+            DraftNode::Made {
+                sha256,
+                mime,
+                size,
+                spoiler,
+            } => {
                 let meta = MediaMeta {
                     kind: MediaKind::Image,
                     mime: Some(mime),
                     size: Some(size),
                     name: None,
                     description: None,
+                    spoiler,
                 };
                 let media = Some(MediaRef::Blob(sha256.clone()));
                 nodes.push(Node::Media { media, meta });
                 files.push(sha256);
             }
-            DraftNode::File { sha256, name, size } => {
+            DraftNode::File {
+                sha256,
+                name,
+                size,
+                spoiler,
+            } => {
                 let meta = MediaMeta {
                     kind: MediaKind::File,
                     mime: None,
                     size: Some(size),
                     name: Some(name),
                     description: None,
+                    spoiler,
                 };
                 let media = Some(MediaRef::Blob(sha256.clone()));
                 nodes.push(Node::Media { media, meta });
@@ -538,6 +551,7 @@ pub async fn said(
                     size: Some(size),
                     name: None,
                     description: None,
+                    spoiler: false,
                 };
                 let media = Some(MediaRef::Blob(sha256.clone()));
                 nodes.push(Node::Media { media, meta });
