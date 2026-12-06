@@ -136,7 +136,7 @@ whatever is stuck inside it.
 | Retry backoff for a turn's model call | once, in the model call's task: 1, 2, 4 and 8 seconds, only while nothing has been said, as many times as the provider's `retries` | Policy. |
 | Typing | once, in the actor's `typing`: every 5 seconds while the chat is shown that Max is writing, in a task of the core's scope | Policy: Discord shows it for 10 seconds. |
 | The sender waiting for quota | once, in the QQ sender: past the per-minute quota of proactive messages, it waits until the earliest of them is a minute old | Policy: wait rather than drop. |
-| Shutdown graces | once, in `main`: intake 5 seconds, the stop grace 20, the conversation table 25, the sender's drain 15, the runtime 10, all within systemd's 60. Workers aren't waited for | No hang. |
+| Shutdown graces | once, in `main`: intake 5 seconds, the stop grace 20, the conversation table 25, the sender's drain 15, the runtime 10; the table's scope and the senders' wait 5 more than what is in them, so at the worst 65, within systemd's 75. Workers aren't waited for | No hang. |
 
 Review rule: `timeout(` and `sleep(` appear only in the places above.
 

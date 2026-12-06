@@ -43,7 +43,10 @@ mod vm_check;
 
 use self::vm_check::vm_check;
 
-// Stopping, in order, within systemd's TimeoutStopSec of 60 seconds.
+// Stopping, in order, within systemd's TimeoutStopSec of 75 seconds: at
+// the worst 5 for intake, 30 for the conversations, 20 for the senders
+// and 10 for the runtime, the two in the middle with the 5 their scopes
+// wait past the grace given to what is in them.
 /// The platforms stop listening, as their gateways save their sessions.
 const INTAKE_GRACE: Duration = Duration::from_secs(5);
 /// A conversation's core may go on this long, then is interrupted;

@@ -650,7 +650,9 @@ in
           # whatever is left after it exits is killed with the cgroup. The
           # VMs aren't in it: they are units of their own, and stay.
           KillMode = "mixed";
-          TimeoutStopSec = 60;
+          # max's own graces come to 65 seconds at the worst (see
+          # max-cli's main).
+          TimeoutStopSec = 75;
         }
         // lib.optionalAttrs vm {
           # The socket, below, is max's standard input: max takes it from
