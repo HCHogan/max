@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use max::command::EFFORTS;
+use max_core::ids::MessageId;
 use max_core::limits::{Overrides, Setting};
 use max_db::links::Peer;
 use max_db::platform::Settings;
@@ -35,7 +36,108 @@ pub(super) const UNLINK: &str = "max:unlink";
 pub(super) const UNCLEAR: &str = "max:unclear";
 pub(super) const PERSONA_MODAL: &str = "max:persona";
 pub(super) const CONFIG_MODAL: &str = "max:config";
+const ASK_PREFIX: &str = "max:ask:";
 const PERSONA_FIELD: &str = "persona";
+/// Discord's limit on a button's label.
+const MAX_BUTTON_LABEL: usize = 80;
+
+/// How a question's controls show once it is answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AskLocked {
+    /// Someone picked option `n`, from the buttons or the menu.
+    Picked(usize),
+}
+
+/// What a question's control or modal was used for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ask {
+    /// Option `n`'s button.
+    Pick(usize),
+    /// The menu, which holds the pick.
+    Select,
+}
+
+/// The question and use a `custom_id` of `max:ask:<message id>:<use>`
+/// names.
+pub(super) fn parse_ask_id(custom_id: &str) -> Option<(MessageId, Ask)> {
+    let (id, ask) = custom_id.strip_prefix(ASK_PREFIX)?.split_once(':')?;
+    let ask = match ask {
+        "select" => Ask::Select,
+        n => Ask::Pick(n.parse().ok()?),
+    };
+    Some((MessageId::new(id.parse().ok()?), ask))
+}
+
+/// The controls of question `message`: up to four options are buttons on
+/// one row; more are a menu. Once it is answered, as `locked` says, every
+/// control is disabled and the answer is marked.
+pub(crate) fn ask_components(
+    message: MessageId,
+    options: &[String],
+    locked: Option<AskLocked>,
+) -> Vec<Component> {
+    let id = message.get();
+    let disabled = locked.is_some();
+    if options.len() <= 4 {
+        let buttons: Vec<Component> = options
+            .iter()
+            .enumerate()
+            .map(|(n, option)| {
+                let picked = locked == Some(AskLocked::Picked(n));
+                marked(format!("{ASK_PREFIX}{id}:{n}"), option, picked, disabled)
+            })
+            .collect();
+        return vec![action_row(buttons)];
+    }
+    let picked = match locked {
+        Some(AskLocked::Picked(n)) => options.get(n),
+        _ => None,
+    };
+    let menu = Component::SelectMenu(SelectMenu {
+        channel_types: None,
+        custom_id: format!("{ASK_PREFIX}{id}:select"),
+        default_values: None,
+        disabled,
+        id: None,
+        kind: SelectMenuType::Text,
+        max_values: Some(1),
+        min_values: Some(1),
+        options: Some(
+            options
+                .iter()
+                .enumerate()
+                .map(|(n, option)| SelectMenuOption {
+                    default: picked == Some(option),
+                    description: None,
+                    emoji: None,
+                    label: truncate(option, MAX_OPTION_TEXT),
+                    value: n.to_string(),
+                })
+                .collect(),
+        ),
+        placeholder: Some(match picked {
+            Some(option) => truncate(&format!("✓ {option}"), MAX_OPTION_TEXT),
+            None => "Choose…".to_owned(),
+        }),
+        required: None,
+    });
+    vec![action_row(vec![menu])]
+}
+
+/// A question's button, marked ✓ when it is the answer.
+fn marked(custom_id: String, label: &str, answer: bool, disabled: bool) -> Component {
+    let (label, style) = if answer {
+        (format!("✓ {label}"), ButtonStyle::Success)
+    } else {
+        (label.to_owned(), ButtonStyle::Secondary)
+    };
+    button_state(
+        custom_id,
+        truncate(&label, MAX_BUTTON_LABEL),
+        style,
+        disabled,
+    )
+}
 
 /// Button row attached to `/clear` so an admin can undo it in one click.
 pub(super) fn unclear_row() -> Component {
@@ -345,9 +447,13 @@ fn action_row(components: Vec<Component>) -> Component {
 }
 
 fn button(custom_id: String, label: String, style: ButtonStyle) -> Component {
+    button_state(custom_id, label, style, false)
+}
+
+fn button_state(custom_id: String, label: String, style: ButtonStyle, disabled: bool) -> Component {
     Component::Button(Button {
         custom_id: Some(custom_id),
-        disabled: false,
+        disabled,
         emoji: None,
         id: None,
         label: Some(label),

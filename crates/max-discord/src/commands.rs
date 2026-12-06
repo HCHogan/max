@@ -6,18 +6,18 @@
 //! Max's answer quotes it as it would a typed one. See "Slash commands" in
 //! docs/design/discord.md.
 
-mod interactive;
+pub(crate) mod interactive;
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::Utc;
 use color_eyre::eyre::Result;
-use max_core::ids::{ConversationId, IdentityId};
+use max_core::ids::{ConversationId, IdentityId, MessageId};
 use max_core::limits::Setting;
 use max_core::message::{Node, Platform, Role};
 use max_db::PgPool;
-use max_db::ledger;
+use max_db::ledger::{self, AskCard};
 use max_db::links::{self, Peer};
 use max_db::platform::{self, ConversationKind, Endpoint, Settings};
 use serde_json::{Value, json};
@@ -42,13 +42,17 @@ use twilight_model::http::interaction::{
     InteractionResponse, InteractionResponseData, InteractionResponseType,
 };
 use twilight_model::id::Id;
-use twilight_model::id::marker::{ApplicationMarker, UserMarker};
+use twilight_model::id::marker::{ApplicationMarker, ChannelMarker, MessageMarker, UserMarker};
 
 use crate::Chat;
 use crate::guilds::Guilds;
 use crate::markdown::LIMIT as MESSAGE_LIMIT;
 use max::command::{Arg, ArgKind, EFFORTS, SPECS, Spec, Suggestions};
-use max::inbound::{Chat as InChat, InNode, Inbound, Person};
+use max::inbound::{Chat as InChat, InNode, Inbound, Person, Quote};
+
+/// How many questions [`Commands::answering`] keeps: one falls out long
+/// after its answer is in the ledger.
+const ANSWERING: usize = 64;
 
 /// The most suggestions Discord shows.
 const SUGGESTED: usize = 25;
@@ -70,6 +74,9 @@ pub struct Commands {
     pub pool: PgPool,
     /// Max's own identity on Discord, to check whether a channel is bound.
     pub me: IdentityId,
+    /// The questions this process answered last, newest last: what keeps
+    /// a second answer out until the first is in the ledger.
+    pub answering: Mutex<VecDeque<MessageId>>,
 }
 
 /// The commands, as Discord's JSON, from Max's list: in a server and in
@@ -312,8 +319,9 @@ impl Commands {
             .await
     }
 
-    /// A button click or select menu pick: turns the chosen action into the
-    /// corresponding public command row.
+    /// A button click or select menu pick: an answer to a question of
+    /// Max's, or a picker's choice, turned into the corresponding public
+    /// command row.
     async fn component(
         &self,
         interaction: &Interaction,
@@ -324,6 +332,9 @@ impl Commands {
         let Some(place) = self.resolve_place(interaction, guilds, false).await? else {
             return Ok(());
         };
+        if let Some(ask) = interactive::parse_ask_id(&data.custom_id) {
+            return Box::pin(self.ask_component(interaction, ask, data, &place, table)).await;
+        }
         let command = match data.custom_id.as_str() {
             interactive::MODEL => {
                 let Some(chosen) = data.values.first() else {
@@ -589,6 +600,175 @@ impl Commands {
             .create_response(interaction.id, &interaction.token, response)
             .await?;
         Ok(())
+    }
+
+    /// A pick on a question's buttons or menu.
+    async fn ask_component(
+        &self,
+        interaction: &Interaction,
+        (message, action): (MessageId, interactive::Ask),
+        data: &MessageComponentInteractionData,
+        place: &ResolvedPlace,
+        table: &UnboundedSender<Inbound>,
+    ) -> Result<()> {
+        let Some(card) = self.open_ask(interaction, place, message).await? else {
+            return Ok(());
+        };
+        let picked = match action {
+            interactive::Ask::Pick(picked) => picked,
+            interactive::Ask::Select => {
+                let Some(picked) = data.values.first().and_then(|value| value.parse().ok()) else {
+                    return Ok(());
+                };
+                picked
+            }
+        };
+        let Some(option) = card.options.get(picked) else {
+            return Ok(());
+        };
+        let shown = format!("-# {} chose: {option}", name_of(interaction));
+        let locked = interactive::AskLocked::Picked(picked);
+        self.answer_ask(interaction, place, &card, locked, shown, option, table)
+            .await
+    }
+
+    /// Question `message` in this chat, unless it has been answered; then
+    /// whoever used `interaction` is told so.
+    async fn open_ask(
+        &self,
+        interaction: &Interaction,
+        place: &ResolvedPlace,
+        message: MessageId,
+    ) -> Result<Option<AskCard>> {
+        let card = match &place.endpoint {
+            Some(endpoint) => {
+                let mut conn = self.pool.acquire().await?;
+                ledger::ask_card(&mut conn, endpoint.id, message).await?
+            }
+            None => None,
+        };
+        match card {
+            None => self.tell(interaction, "No such question.").await?,
+            Some(card) if card.answer.is_none() => return Ok(Some(card)),
+            Some(_) => self.tell(interaction, "Already answered.").await?,
+        }
+        Ok(None)
+    }
+
+    /// Answers `card` for whoever used `interaction`: shows `shown` in the
+    /// channel, in a message of the bot's, locks the card's controls as
+    /// `locked`, and enters `answer` as their row quoting the card.
+    #[expect(clippy::too_many_arguments, reason = "the answer's parts")]
+    async fn answer_ask(
+        &self,
+        interaction: &Interaction,
+        place: &ResolvedPlace,
+        card: &AskCard,
+        locked: interactive::AskLocked,
+        shown: String,
+        answer: &str,
+        table: &UnboundedSender<Inbound>,
+    ) -> Result<()> {
+        if !self.take_ask(card.message) {
+            return self.tell(interaction, "Already answered.").await;
+        }
+        let response = InteractionResponse {
+            kind: InteractionResponseType::ChannelMessageWithSource,
+            data: Some(InteractionResponseData {
+                content: Some(clamp_message(&shown)),
+                allowed_mentions: Some(AllowedMentions::default()),
+                ..InteractionResponseData::default()
+            }),
+        };
+        let answered = match self
+            .answers
+            .interaction(self.application)
+            .create_response(interaction.id, &interaction.token, &response)
+            .with_response()
+            .await
+        {
+            Ok(answered) => answered.model().await?,
+            Err(error) => {
+                self.release_ask(card.message);
+                return Err(error.into());
+            }
+        };
+        self.lock_ask(place.chat.channel(), card, locked).await;
+        let Some(shown) = answered.resource.and_then(|resource| resource.message) else {
+            warn!(
+                question = %card.message,
+                "Discord didn't say which message shows an answer"
+            );
+            return Ok(());
+        };
+        let text = vec![InNode::Node(Node::Text {
+            text: answer.to_owned(),
+        })];
+        let Some(mut entered) = entered(interaction, place.chat, place.owner, &shown, text) else {
+            return Ok(());
+        };
+        entered.quote = Some(Quote {
+            quote_id: Some(card.native_id.clone()),
+            ..Quote::default()
+        });
+        info!(question = %card.message, "a question's answer");
+        let _ = table.send(entered);
+        Ok(())
+    }
+
+    /// Disables `card`'s controls on Discord, showing how it was answered.
+    async fn lock_ask(
+        &self,
+        channel: Id<ChannelMarker>,
+        card: &AskCard,
+        locked: interactive::AskLocked,
+    ) {
+        let Some(id) = card
+            .native_id
+            .parse()
+            .ok()
+            .and_then(Id::<MessageMarker>::new_checked)
+        else {
+            return;
+        };
+        let components = interactive::ask_components(card.message, &card.options, Some(locked));
+        if let Err(error) = self
+            .client
+            .update_message(channel, id)
+            .components(Some(&components))
+            .await
+        {
+            warn!(
+                question = %card.message,
+                discord_message = %card.native_id,
+                %error,
+                "Discord didn't lock a question's controls"
+            );
+        }
+    }
+
+    /// Whether this process may answer question `message` now: nobody else
+    /// is, as far as it knows.
+    fn take_ask(&self, message: MessageId) -> bool {
+        let mut answering = self
+            .answering
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if answering.contains(&message) {
+            return false;
+        }
+        if answering.len() == ANSWERING {
+            answering.pop_front();
+        }
+        answering.push_back(message);
+        true
+    }
+
+    fn release_ask(&self, message: MessageId) {
+        self.answering
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|taken| *taken != message);
     }
 
     /// Says `what` to whoever used the command, alone.

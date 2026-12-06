@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        select m.raw,\n               coalesce(\n                   (select p.native_id from delivery_parts p\n                    where p.message_id = m.id and p.endpoint_id = $2\n                    order by p.ordinal desc limit 1),\n                   (select d.native_id from deliveries d\n                    where d.message_id = m.id and d.endpoint_id = $2)\n               ) as native_id,\n               (select coalesce(r.native_id, '') from messages r\n                where r.conversation_id = m.conversation_id and r.id > m.id\n                  and r.reply_to_id = m.id\n                  and r.sender_identity_id <> m.sender_identity_id\n                order by r.id limit 1) as answer\n        from messages m\n        where m.id = $1 and m.endpoint_id = $2 and m.raw ? 'ask'\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "raw",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "raw"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "native_id",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "answer",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "adbd44048de4957f2f357a0cdb979a8046ff8220b5b2c2f71370e8b6df9c8e24"
+}

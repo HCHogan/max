@@ -220,6 +220,14 @@ roles after.
 - **Quiet**: a program's row said with `quiet` (see
   [Resident programs](jobs.md#resident-programs)) goes with the flag
   `SUPPRESS_NOTIFICATIONS` (`1 << 12`): it shows, and notifies nobody.
+- **Questions**: a row that offers options (`ask`, see
+  [How replies are written](ledger.md#how-replies-are-written)) has its
+  controls under its last message: up to four options are buttons on one
+  row, five to ten a select menu. A row of the options alone, and a row whose last message is a
+  voice message, has them in a message of its own, with no text. A
+  control's `custom_id` is `max:ask:<row id>:<use>`, so a click is
+  understood after a restart. What a click does is in
+  [Questions](#questions).
 - **Typing**: `POST /channels/{channel}/typing`, which Discord shows as
   "maxx is typing…" for 10 seconds, or until Max sends a message; when
   the actor shows it is in [What the group sees](actor.md#what-the-group-sees).
@@ -292,6 +300,26 @@ a command is written in the adapter.
   Discord refuses is logged with how old the interaction was when it
   came and how long the answer took.
 
+## Questions
+
+A question of Max's (see [Outbound](#outbound)) is answered once, by
+whoever answers first, and each answer is a public message and a row, as
+a slash command is:
+
+- **An option picked**, on a button or in the menu: the interaction's
+  answer is a message of the bot's, `-# <name> chose: <option>`, with no
+  pings. That message is the answer's row: its id the row's, its sender
+  whoever picked, their role from the interaction's permissions, its text
+  the option, quoting the question; so Max sees them reply to the
+  question with the option. The question's controls are then disabled,
+  `PATCH /channels/{channel}/messages/{message}`, the option marked ✓.
+
+The ledger says which came first: a question's answer is the first row of
+someone other than Max that quotes it (`ledger::ask_card`), and a click
+on an answered question is told so, alone. Between an answer and its row
+reaching the ledger, the adapter remembers the last 64 questions it
+answered, so a second click doesn't answer again.
+
 ## Group management
 
 What `recall_message` and `mute_member` check of their own is in
@@ -314,7 +342,8 @@ to `###` and supports neither tables nor LaTeX; how to mask spoilers
 (`||text||`, and `spoiler: true` on `send_image` / `send_file`); that
 `<t:unix:f>` and `<t:unix:R>` render in each viewer's local timezone or as
 a live countdown; how to react, `[react#id: 👍]`, and how others'
-reactions read; and its rules for recalling, muting and voice messages.
+reactions read; how a question's options show and how an answer reads;
+and its rules for recalling, muting and voice messages.
 
 ## Open
 

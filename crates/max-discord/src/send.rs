@@ -28,6 +28,7 @@ use sqlx::Connection;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tracing::{info, warn};
 use twilight_http::request::channel::reaction::RequestReactionType;
+use twilight_model::channel::message::Component;
 use twilight_model::id::Id;
 use twilight_model::id::marker::{ChannelMarker, MessageMarker};
 
@@ -89,6 +90,8 @@ pub struct Create {
     pub content: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub embeds: Vec<Embed>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<Component>,
     pub nonce: String,
     pub enforce_nonce: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -501,6 +504,20 @@ impl Shared {
             });
         }
         messages.extend(bodies);
+        // A question's controls go under its last message; a voice
+        // message takes none, and a row of the options alone has none, so
+        // then they go in a message of their own.
+        if let Some(options) = max_core::render::ask_options(&message.raw) {
+            let components =
+                crate::commands::interactive::ask_components(message.id, &options, None);
+            match messages.last_mut() {
+                Some(last) if !last.voice => last.components = components,
+                _ => messages.push(Piece {
+                    components,
+                    ..Piece::default()
+                }),
+            }
+        }
         if messages.is_empty() {
             return Ok(Outcome::Failed(Unsent::Refused(
                 "nothing to send".to_owned(),
@@ -515,6 +532,7 @@ impl Shared {
             let create = Create {
                 content: piece.content,
                 embeds: piece.embeds,
+                components: piece.components,
                 nonce: format!("{}.{n}", message.id.get()),
                 enforce_nonce: true,
                 message_reference: lowered.reply.clone().filter(|_| first).map(|message_id| {
@@ -807,6 +825,7 @@ fn mention_line(everyone: bool, users: &[String]) -> String {
 struct Piece {
     content: String,
     embeds: Vec<Embed>,
+    components: Vec<Component>,
     /// What it attaches, and its bytes.
     file: Option<(Attachment, Vec<u8>)>,
     voice: bool,

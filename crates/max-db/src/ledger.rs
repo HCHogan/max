@@ -818,5 +818,58 @@ pub async fn mark_unknown(
     Ok(done.rows_affected())
 }
 
+/// A question of Max's that offers options, as a platform shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskCard {
+    pub message: MessageId,
+    pub options: Vec<String>,
+    /// The platform's id of the message that shows the options: the last
+    /// part, of a row that went out in several.
+    pub native_id: String,
+    /// The platform's id of its answer, the first row of someone else's
+    /// that quotes it.
+    pub answer: Option<String>,
+}
+
+/// Row `message` on `endpoint`, if it is a question that offers options
+/// and went out.
+pub async fn ask_card(
+    conn: &mut PgConnection,
+    endpoint: EndpointId,
+    message: MessageId,
+) -> sqlx::Result<Option<AskCard>> {
+    let found = sqlx::query!(
+        r#"
+        select m.raw,
+               coalesce(
+                   (select p.native_id from delivery_parts p
+                    where p.message_id = m.id and p.endpoint_id = $2
+                    order by p.ordinal desc limit 1),
+                   (select d.native_id from deliveries d
+                    where d.message_id = m.id and d.endpoint_id = $2)
+               ) as native_id,
+               (select coalesce(r.native_id, '') from messages r
+                where r.conversation_id = m.conversation_id and r.id > m.id
+                  and r.reply_to_id = m.id
+                  and r.sender_identity_id <> m.sender_identity_id
+                order by r.id limit 1) as answer
+        from messages m
+        where m.id = $1 and m.endpoint_id = $2 and m.raw ? 'ask'
+        "#,
+        message.get(),
+        endpoint.get()
+    )
+    .fetch_optional(conn)
+    .await?;
+    Ok(found.and_then(|found| {
+        Some(AskCard {
+            message,
+            options: max_core::render::ask_options(&found.raw)?,
+            native_id: found.native_id?,
+            answer: found.answer,
+        })
+    }))
+}
+
 #[cfg(test)]
 mod tests;

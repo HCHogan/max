@@ -3,14 +3,16 @@ use std::sync::Mutex;
 
 use chrono::{FixedOffset, TimeZone};
 use max::conversation::ingest;
-use max::inbound::{Chat as InChat, InNode, Inbound, Person};
+use max::inbound::{Chat as InChat, InNode, Inbound, Person, Quote};
 use max_core::message::{Draft, DraftNode, Role};
+use max_core::segment::Segmenter;
 use max_db::PgConnection;
 use max_db::ledger::Delivery;
 use max_db::platform::ConversationKind;
 use serde_json::json;
 
 use super::*;
+use crate::commands::interactive::ask_components;
 
 const CHANNEL: &str = "channel:1000/1001";
 
@@ -296,6 +298,7 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
         Create {
             content: format!("<@2002> <@2002> 在\n{long}"),
             embeds: Vec::new(),
+            components: Vec::new(),
             nonce: format!("{id}.0"),
             enforce_nonce: true,
             message_reference: Some(Reference {
@@ -462,5 +465,94 @@ async fn structured_program_notice_goes_out_as_embed(pool: PgPool) {
                 text: "from backup.service".into(),
             }),
         }]
+    );
+}
+
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_question_s_options_go_out_as_its_controls(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let options = vec!["保留 7 天".to_owned(), "全部归档".to_owned()];
+    let question = Draft {
+        reply_to: None,
+        nodes: vec![
+            DraftNode::Text {
+                text: "旧备份怎么处理？".into(),
+            },
+            DraftNode::Ask {
+                options: options.clone(),
+            },
+        ],
+    };
+    let outgoing = s.say(question).await;
+    let asked = outgoing.message.id;
+    s.send_all(vec![outgoing]).await;
+    let created = s.created();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].content, "旧备份怎么处理？");
+    let controls = |message| ask_components(message, &options, None);
+    assert_eq!(created[0].components, controls(asked));
+
+    // Max's own reply to it doesn't answer it; someone else's does.
+    let mut conn = s.pool.acquire().await.unwrap();
+    let card = ledger::ask_card(&mut conn, s.place.endpoint, asked)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((&card.options, &card.answer), (&options, &None));
+    let again = s
+        .say(Draft {
+            reply_to: Some(asked),
+            nodes: vec![DraftNode::Text {
+                text: "选一个吧".into(),
+            }],
+        })
+        .await;
+    s.send_all(vec![again]).await;
+    let answer = Inbound {
+        platform: Platform::Discord,
+        chat: InChat {
+            native_id: CHANNEL.into(),
+            kind: ConversationKind::Group,
+        },
+        native_id: "5001".into(),
+        quote_id: None,
+        sender: Person {
+            native_user_id: "2002".into(),
+            name: "小明".into(),
+            role: Some(Role::Member),
+        },
+        at: Utc.with_ymd_and_hms(2026, 12, 1, 4, 1, 0).unwrap(),
+        quote: Some(Quote {
+            quote_id: Some(card.native_id.clone()),
+            ..Quote::default()
+        }),
+        nodes: vec![InNode::Node(Node::Text {
+            text: "保留 7 天".into(),
+        })],
+        raw: json!({}),
+        event: None,
+    };
+    ingest::inbound(&mut conn, &s.place, answer, Utc::now(), offset())
+        .await
+        .unwrap();
+    let card = ledger::ask_card(&mut conn, s.place.endpoint, asked)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(card.answer.as_deref(), Some("5001"));
+
+    // After a blank line, the options are a row of their own, as the
+    // segmenter cuts it, and go out as the controls alone.
+    let mut segmenter = Segmenter::new(Default::default());
+    let mut segments = segmenter.push("旧备份怎么处理？\n\n[ask: 保留 7 天 | 全部归档]");
+    segments.extend(segmenter.finish());
+    let alone = s.say(segments.pop().unwrap().draft).await;
+    let asked = alone.message.id;
+    s.send_all(vec![alone]).await;
+    let created = s.created();
+    let last = created.last().unwrap();
+    assert_eq!(
+        (last.content.as_str(), &last.components),
+        ("", &controls(asked))
     );
 }

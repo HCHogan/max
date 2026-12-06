@@ -251,8 +251,10 @@ Placeholders:
   characters (Discord's limit on a button's label). They go in the row's
   `raw` as `ask`, not in its nodes, and its line shows them as written.
   With fewer than two, or in code, it is text. Options written after a
-  blank line are a row of their own, with no text. QQ shows them as a
-  numbered list (see [Outbound](qq.md#outbound)).
+  blank line are a row of their own, with no text. Each platform shows
+  them as choices: Discord as controls (see
+  [Questions](discord.md#questions)), QQ as a numbered list (see
+  [Outbound](qq.md#outbound)).
 - Max can't send QQ face emoticons (the official API can't): a
   `[face#id]` the model writes by imitating the history, or a display form
   such as `[face: name]`, is removed. Received ones are shown to the model
