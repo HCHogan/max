@@ -266,6 +266,10 @@ a command is written in the adapter.
     shown as the typed `/persona` shows it, to be set by typing. Each
     `/config` setting changed is a command of its own: the first is the
     interaction's answer, the rest follow-ups, each a message and a row;
+  - `/clear` attaches an `Undo (/unclear)` button to its public command
+    message. For the server's owner and admins, a click takes the button
+    off and submits `/unclear` while that `/clear` is the context's last;
+    after a later `/clear` or an `/unclear` it only says so.
 - In a thread, which Max doesn't read, or an unbound server channel (for
   any command other than `/bind`), the command is answered only to whoever
   used it (ephemeral), saying so.

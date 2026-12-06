@@ -32,9 +32,19 @@ pub(super) const MODEL: &str = "max:model";
 pub(super) const EFFORT_PREFIX: &str = "max:effort:";
 pub(super) const PROACTIVE_PREFIX: &str = "max:proactive:";
 pub(super) const UNLINK: &str = "max:unlink";
+pub(super) const UNCLEAR: &str = "max:unclear";
 pub(super) const PERSONA_MODAL: &str = "max:persona";
 pub(super) const CONFIG_MODAL: &str = "max:config";
 const PERSONA_FIELD: &str = "persona";
+
+/// Button row attached to `/clear` so an admin can undo it in one click.
+pub(super) fn unclear_row() -> Component {
+    action_row(vec![button(
+        UNCLEAR.to_owned(),
+        "Undo (/unclear)".to_owned(),
+        ButtonStyle::Secondary,
+    )])
+}
 
 /// Ephemeral select menu for bare `/model`; none when the models don't fit
 /// in one, past its 25 options or an option's 100 characters.

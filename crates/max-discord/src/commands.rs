@@ -17,6 +17,7 @@ use max_core::ids::{ConversationId, IdentityId};
 use max_core::limits::Setting;
 use max_core::message::{Node, Platform, Role};
 use max_db::PgPool;
+use max_db::ledger;
 use max_db::links::{self, Peer};
 use max_db::platform::{self, ConversationKind, Endpoint, Settings};
 use serde_json::{Value, json};
@@ -35,7 +36,7 @@ use twilight_model::application::interaction::application_command::{
 use twilight_model::application::interaction::message_component::MessageComponentInteractionData;
 use twilight_model::application::interaction::modal::ModalInteractionData;
 use twilight_model::application::interaction::{Interaction, InteractionData, InteractionType};
-use twilight_model::channel::message::{AllowedMentions, Message, MessageFlags};
+use twilight_model::channel::message::{AllowedMentions, Component, Message, MessageFlags};
 use twilight_model::guild::Permissions;
 use twilight_model::http::interaction::{
     InteractionResponse, InteractionResponseData, InteractionResponseType,
@@ -291,11 +292,23 @@ impl Commands {
                     let response = interactive::config_modal(&settings.overrides);
                     return self.respond(interaction, &response).await;
                 }
+                "clear" => {
+                    return self
+                        .submit(
+                            interaction,
+                            place.chat,
+                            place.owner,
+                            &["/clear".to_owned()],
+                            Some(vec![interactive::unclear_row()]),
+                            table,
+                        )
+                        .await;
+                }
                 _ => {}
             }
         }
         let text = text(data);
-        self.submit(interaction, place.chat, place.owner, &[text], table)
+        self.submit(interaction, place.chat, place.owner, &[text], None, table)
             .await
     }
 
@@ -324,6 +337,48 @@ impl Commands {
                 };
                 format!("/unlink {chosen}")
             }
+            interactive::UNCLEAR => {
+                let Some(shown) = &interaction.message else {
+                    return Ok(());
+                };
+                if !can_edit(interaction, place.owner) {
+                    return self
+                        .tell(
+                            interaction,
+                            "Only the server's owner and admins can undo a /clear",
+                        )
+                        .await;
+                }
+                // The button undoes its own /clear, while it is the last.
+                let last = match place.endpoint {
+                    Some(endpoint) => {
+                        let mut conn = self.pool.acquire().await?;
+                        let clear =
+                            ledger::by_native_id(&mut conn, endpoint.id, &shown.id.to_string())
+                                .await?;
+                        let settings = platform::settings(&mut conn, endpoint.conversation).await?;
+                        clear.is_some() && clear == settings.cleared_upto
+                    }
+                    None => false,
+                };
+                let taken_off = self
+                    .client
+                    .update_message(shown.channel_id, shown.id)
+                    .components(Some(&[]))
+                    .await;
+                if let Err(error) = taken_off {
+                    warn!(%error, "couldn't take a /clear's Undo button off");
+                }
+                if !last {
+                    return self
+                        .tell(
+                            interaction,
+                            "That /clear is undone or a later one replaced it",
+                        )
+                        .await;
+                }
+                "/unclear".to_owned()
+            }
             other => {
                 if let Some(level) = other.strip_prefix(interactive::EFFORT_PREFIX) {
                     format!("/effort {level}")
@@ -334,8 +389,15 @@ impl Commands {
                 }
             }
         };
-        self.submit(interaction, place.chat, place.owner, &[command], table)
-            .await
+        self.submit(
+            interaction,
+            place.chat,
+            place.owner,
+            &[command],
+            None,
+            table,
+        )
+        .await
     }
 
     /// A submitted `/persona` or `/config` modal: enters the changed
@@ -353,8 +415,15 @@ impl Commands {
         match data.custom_id.as_str() {
             interactive::PERSONA_MODAL => {
                 let command = interactive::persona_submit(data);
-                self.submit(interaction, place.chat, place.owner, &[command], table)
-                    .await
+                self.submit(
+                    interaction,
+                    place.chat,
+                    place.owner,
+                    &[command],
+                    None,
+                    table,
+                )
+                .await
             }
             interactive::CONFIG_MODAL => {
                 let current = self.settings(place.endpoint).await?;
@@ -362,7 +431,7 @@ impl Commands {
                 if commands.is_empty() {
                     return self.tell(interaction, "No settings changed.").await;
                 }
-                self.submit(interaction, place.chat, place.owner, &commands, table)
+                self.submit(interaction, place.chat, place.owner, &commands, None, table)
                     .await
             }
             _ => Ok(()),
@@ -449,14 +518,15 @@ impl Commands {
 
     /// Shows each of `commands` in the channel, in a message of the bot's
     /// for whoever used the interaction, and enters it as their row saying
-    /// it. The first is the interaction's answer; the rest are follow-ups,
-    /// each a message, and a row, of its own.
+    /// it. The first is the interaction's answer, with `components`; the
+    /// rest are follow-ups, each a message, and a row, of its own.
     async fn submit(
         &self,
         interaction: &Interaction,
         chat: Chat,
         owner: Option<Id<UserMarker>>,
         commands: &[String],
+        mut components: Option<Vec<Component>>,
         table: &UnboundedSender<Inbound>,
     ) -> Result<()> {
         let none = AllowedMentions::default();
@@ -468,6 +538,7 @@ impl Commands {
                     data: Some(InteractionResponseData {
                         content: Some(shown_text),
                         allowed_mentions: Some(none.clone()),
+                        components: components.take(),
                         ..InteractionResponseData::default()
                     }),
                 };
@@ -542,8 +613,8 @@ struct ResolvedPlace {
 
 /// Whether whoever used `interaction` may change a chat on Discord: in a
 /// DM, or as the server's owner or a member with Administrator. They get
-/// bare `/persona`'s and `/config`'s modals; the actor still holds them to
-/// Max's own ranks.
+/// bare `/persona`'s and `/config`'s modals, and may undo a `/clear`; the
+/// actor still holds them to Max's own ranks.
 fn can_edit(interaction: &Interaction, owner: Option<Id<UserMarker>>) -> bool {
     let Some(owner) = owner else {
         return true;
