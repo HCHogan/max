@@ -521,9 +521,12 @@ pub async fn save_gateway_session(
     Ok(())
 }
 
-/// Each of a platform's chats that has rows, by its native id, with when
-/// its latest row was sent: where a connection that lost its session reads
-/// on from.
+/// Each of a platform's chats that someone other than Max has said
+/// something in, by its native id, with when the latest such row was sent:
+/// where a connection that lost its session reads on from. What Max said
+/// since doesn't count: it says nothing of what the platform sent, and a
+/// program's row from while the connection was down would hide what was
+/// said before it.
 pub async fn latest_rows(
     conn: &mut PgConnection,
     platform: Platform,
@@ -532,7 +535,7 @@ pub async fn latest_rows(
         r#"
         select e.native_id, max(m.sent_at) as "at!"
         from endpoints e join messages m on m.endpoint_id = e.id
-        where e.platform = $1
+        where e.platform = $1 and m.sender_identity_id <> e.self_identity_id
         group by e.native_id
         "#,
         platform.as_str()

@@ -37,9 +37,10 @@ Members.
 - **Reading back**: a session Discord no longer resumes is replaced by a
   new one, which replays nothing; nor is there one to resume after a
   crash. So when a new session starts (`Ready`), the adapter reads over
-  REST in a background task what each chat with rows was sent since a
-  minute before its latest row (a margin for clock skew; what was entered
-  already is dropped by its id), oldest first, while the gateway loop
+  REST in a background task what each chat was sent since a minute before
+  the latest row in it that isn't Max's own (a margin for clock skew; what
+  was entered already is dropped by its id; what Max or a program of its
+  said since says nothing of what Discord sent), oldest first, while the gateway loop
   keeps heartbeating, answering slash commands and buffering incoming
   message events until the readback finishes so backfilled rows enter
   first. A message read so names neither its server nor its author's

@@ -1,5 +1,6 @@
 //! What was said while Max had no gateway session: read over REST when a
-//! new session starts, for each chat with rows, from its latest row on.
+//! new session starts, for each chat someone has spoken in, from the latest
+//! row that isn't Max's own on.
 //! See "Connection" in docs/design/discord.md.
 
 use std::collections::HashMap;
@@ -24,7 +25,7 @@ use max::inbound::Inbound;
 /// Discord's epoch, 2015-01-01, in Unix milliseconds: a snowflake's top
 /// bits are milliseconds since it.
 const EPOCH_MS: i64 = 1_420_070_400_000;
-/// Margin subtracted from the latest row's timestamp so a host clock ahead
+/// Margin subtracted from that row's timestamp so a host clock ahead
 /// of Discord's doesn't skip messages; already-entered rows are dropped by
 /// the actor by their id.
 const SKEW_MARGIN: TimeDelta = TimeDelta::seconds(60);
@@ -33,8 +34,9 @@ const PAGE: u16 = 100;
 /// Requests a chat is read in at most: what is past them is left.
 const PAGES: usize = 10;
 
-/// Enters what each chat with rows was sent after its latest row, oldest
-/// first. A message already entered is dropped by the actor, by its id.
+/// Enters what each chat was sent after the latest row of someone else's
+/// in it, oldest first. A message already entered is dropped by the actor,
+/// by its id.
 pub(crate) async fn backfill(
     client: &twilight_http::Client,
     pool: &PgPool,
