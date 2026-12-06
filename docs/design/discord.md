@@ -250,7 +250,7 @@ a command is written in the adapter.
   answer, so `/kill`, which has none, and a channel nobody bound, whose
   messages are dropped, leave no interaction hanging. The gateway's copy
   of the message is Max's own and is dropped.
-- **Interactive pickers**: bare configuration commands open
+- **Interactive pickers and modals**: bare configuration commands open
   interactive Discord controls as input UI, and every confirmed action
   still enters the ledger publicly as the corresponding command row (so
   Max sees every change and the actor enforces all ranks as usual):
@@ -260,6 +260,12 @@ a command is written in the adapter.
     characters an option) are shown as the typed `/model` shows them;
   - `/effort` and `/proactive` (without arguments) reply ephemerally with
     buttons highlighting the current setting;
+  - `/persona` and `/config` (without arguments, for admins or in a DM)
+    open a modal pre-filled with the current persona (multiline) or limit
+    overrides. A persona longer than a modal holds (4,000 characters) is
+    shown as the typed `/persona` shows it, to be set by typing. Each
+    `/config` setting changed is a command of its own: the first is the
+    interaction's answer, the rest follow-ups, each a message and a row;
 - In a thread, which Max doesn't read, or an unbound server channel (for
   any command other than `/bind`), the command is answered only to whoever
   used it (ephemeral), saying so.

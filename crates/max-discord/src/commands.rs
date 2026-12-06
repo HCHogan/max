@@ -33,6 +33,7 @@ use twilight_model::application::interaction::application_command::{
     CommandData, CommandOptionValue,
 };
 use twilight_model::application::interaction::message_component::MessageComponentInteractionData;
+use twilight_model::application::interaction::modal::ModalInteractionData;
 use twilight_model::application::interaction::{Interaction, InteractionData, InteractionType};
 use twilight_model::channel::message::{AllowedMentions, Message, MessageFlags};
 use twilight_model::guild::Permissions;
@@ -132,8 +133,8 @@ impl Commands {
         Ok(())
     }
 
-    /// Answers an interaction: a slash command, autocomplete or a
-    /// component's click.
+    /// Answers an interaction: a slash command, autocomplete, component
+    /// click, or modal submission.
     pub async fn interaction(
         &self,
         interaction: Interaction,
@@ -159,6 +160,10 @@ impl Commands {
             (InteractionType::MessageComponent, InteractionData::MessageComponent(comp)) => (
                 comp.custom_id.as_str(),
                 self.component(&interaction, comp, guilds, table).await,
+            ),
+            (InteractionType::ModalSubmit, InteractionData::ModalSubmit(modal)) => (
+                modal.custom_id.as_str(),
+                self.modal(&interaction, modal, guilds, table).await,
             ),
             _ => return,
         };
@@ -222,8 +227,8 @@ impl Commands {
 
     /// The command shown in the channel, by the bot for whoever used it,
     /// and entered as their message saying it, an @ of Max in a server.
-    /// Bare configuration commands open an ephemeral picker; the confirmed
-    /// choice enters the ledger publicly like a typed command.
+    /// Bare configuration commands open an ephemeral picker or a modal; the
+    /// confirmed choice enters the ledger publicly like a typed command.
     async fn command(
         &self,
         interaction: &Interaction,
@@ -269,11 +274,28 @@ impl Commands {
                     let response = interactive::unlink_picker(&peers);
                     return self.respond(interaction, &response).await;
                 }
+                // A persona longer than a modal holds is shown as the typed
+                // command shows it, to be set by typing.
+                "persona" if can_edit(interaction, place.owner) => {
+                    let settings = self.settings(place.endpoint).await?;
+                    let persona = settings.persona.as_deref();
+                    if persona.is_none_or(|persona| {
+                        persona.chars().count() <= interactive::MAX_MODAL_TEXT
+                    }) {
+                        let response = interactive::persona_modal(persona);
+                        return self.respond(interaction, &response).await;
+                    }
+                }
+                "config" if can_edit(interaction, place.owner) => {
+                    let settings = self.settings(place.endpoint).await?;
+                    let response = interactive::config_modal(&settings.overrides);
+                    return self.respond(interaction, &response).await;
+                }
                 _ => {}
             }
         }
         let text = text(data);
-        self.submit(interaction, place.chat, place.owner, &text, table)
+        self.submit(interaction, place.chat, place.owner, &[text], table)
             .await
     }
 
@@ -312,8 +334,39 @@ impl Commands {
                 }
             }
         };
-        self.submit(interaction, place.chat, place.owner, &command, table)
+        self.submit(interaction, place.chat, place.owner, &[command], table)
             .await
+    }
+
+    /// A submitted `/persona` or `/config` modal: enters the changed
+    /// command(s) publicly into the ledger.
+    async fn modal(
+        &self,
+        interaction: &Interaction,
+        data: &ModalInteractionData,
+        guilds: &Guilds,
+        table: &UnboundedSender<Inbound>,
+    ) -> Result<()> {
+        let Some(place) = self.resolve_place(interaction, guilds, false).await? else {
+            return Ok(());
+        };
+        match data.custom_id.as_str() {
+            interactive::PERSONA_MODAL => {
+                let command = interactive::persona_submit(data);
+                self.submit(interaction, place.chat, place.owner, &[command], table)
+                    .await
+            }
+            interactive::CONFIG_MODAL => {
+                let current = self.settings(place.endpoint).await?;
+                let commands = interactive::config_submit(data, &current);
+                if commands.is_empty() {
+                    return self.tell(interaction, "No settings changed.").await;
+                }
+                self.submit(interaction, place.chat, place.owner, &commands, table)
+                    .await
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Resolves where `interaction` happened, replying ephemerally if it is in
@@ -394,44 +447,64 @@ impl Commands {
         Ok(peers.into_values().collect())
     }
 
-    /// Shows `text` in the channel, in a message of the bot's for whoever
-    /// used the interaction, and enters it as their row saying it.
+    /// Shows each of `commands` in the channel, in a message of the bot's
+    /// for whoever used the interaction, and enters it as their row saying
+    /// it. The first is the interaction's answer; the rest are follow-ups,
+    /// each a message, and a row, of its own.
     async fn submit(
         &self,
         interaction: &Interaction,
         chat: Chat,
         owner: Option<Id<UserMarker>>,
-        text: &str,
+        commands: &[String],
         table: &UnboundedSender<Inbound>,
     ) -> Result<()> {
-        let response = InteractionResponse {
-            kind: InteractionResponseType::ChannelMessageWithSource,
-            data: Some(InteractionResponseData {
-                content: Some(clamp_message(text)),
-                allowed_mentions: Some(AllowedMentions::default()),
-                ..InteractionResponseData::default()
-            }),
-        };
-        let answered = self
-            .answers
-            .interaction(self.application)
-            .create_response(interaction.id, &interaction.token, &response)
-            .with_response()
-            .await?
-            .model()
-            .await?;
-        let Some(shown) = answered.resource.and_then(|resource| resource.message) else {
-            warn!(
-                command = text,
-                "Discord didn't say which message shows a command interaction"
-            );
-            return Ok(());
-        };
-        let Some(entered) = said_by(interaction, chat, owner, &shown, text) else {
-            return Ok(());
-        };
-        info!(command = text, "a slash command");
-        let _ = table.send(entered);
+        let none = AllowedMentions::default();
+        for (n, text) in commands.iter().enumerate() {
+            let shown_text = clamp_message(text);
+            let shown = if n == 0 {
+                let response = InteractionResponse {
+                    kind: InteractionResponseType::ChannelMessageWithSource,
+                    data: Some(InteractionResponseData {
+                        content: Some(shown_text),
+                        allowed_mentions: Some(none.clone()),
+                        ..InteractionResponseData::default()
+                    }),
+                };
+                let answered = self
+                    .answers
+                    .interaction(self.application)
+                    .create_response(interaction.id, &interaction.token, &response)
+                    .with_response()
+                    .await?
+                    .model()
+                    .await?;
+                answered.resource.and_then(|resource| resource.message)
+            } else {
+                let followed = self
+                    .answers
+                    .interaction(self.application)
+                    .create_followup(&interaction.token)
+                    .content(&shown_text)
+                    .allowed_mentions(Some(&none))
+                    .await?
+                    .model()
+                    .await?;
+                Some(followed)
+            };
+            let Some(shown) = shown else {
+                warn!(
+                    command = text,
+                    "Discord didn't say which message shows a command interaction"
+                );
+                return Ok(());
+            };
+            let Some(entered) = said_by(interaction, chat, owner, &shown, text) else {
+                return Ok(());
+            };
+            info!(command = text, "a slash command");
+            let _ = table.send(entered);
+        }
         Ok(())
     }
 
@@ -465,6 +538,27 @@ struct ResolvedPlace {
     chat: Chat,
     owner: Option<Id<UserMarker>>,
     endpoint: Option<Endpoint>,
+}
+
+/// Whether whoever used `interaction` may change a chat on Discord: in a
+/// DM, or as the server's owner or a member with Administrator. They get
+/// bare `/persona`'s and `/config`'s modals; the actor still holds them to
+/// Max's own ranks.
+fn can_edit(interaction: &Interaction, owner: Option<Id<UserMarker>>) -> bool {
+    let Some(owner) = owner else {
+        return true;
+    };
+    let Some(user) = interaction.author() else {
+        return false;
+    };
+    if user.id == owner {
+        return true;
+    }
+    interaction
+        .member
+        .as_ref()
+        .and_then(|member| member.permissions)
+        .is_some_and(|permissions| permissions.contains(Permissions::ADMINISTRATOR))
 }
 
 /// `text`, shown in `shown`, as the row of whoever used `interaction`
