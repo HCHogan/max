@@ -17,6 +17,9 @@ use super::{Context, Failure, internal};
 use crate::media::prepare::prepare;
 use max_core::limits::PICTURE_BYTES;
 
+/// The longest caption, in characters: as long as what a program says.
+const LONGEST_CAPTION: u32 = 4000;
+
 pub(super) struct SendImage;
 
 #[derive(Deserialize, JsonSchema)]
@@ -27,7 +30,10 @@ pub(super) struct Args {
         description = "a path under /work; a relative one is from /work"
     )]
     path: String,
-    #[schemars(description = "a caption under the picture; may be left out")]
+    #[schemars(
+        length(max = LONGEST_CAPTION),
+        description = "a caption under the picture; may be left out"
+    )]
     caption: Option<String>,
     #[schemars(
         description = "true: hide behind a spoiler mask where the platform supports it (Discord); ignored elsewhere"

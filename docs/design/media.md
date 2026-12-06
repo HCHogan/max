@@ -152,7 +152,8 @@ them is in [The official QQ bot](qq.md#outbound).
   host from the group's `/work` without following symlinks (see
   [Reading files](#reading-files)), PNG, JPEG, GIF or WebP by their header,
   kept as it is (a platform that doesn't take one converts it as it sends
-  it), at most 10 MiB (`PICTURE_BYTES`). It is stored, written
+  it), at most 10 MiB (`PICTURE_BYTES`); the caption is at most 4000
+  characters, as what a program says is. It is stored, written
   to `media`, entered with a `Post`, and once the sender reports back, its
   handle is returned. `caption` is text under the picture, in the same
   message; `spoiler: true` hides it behind a spoiler mask where supported
