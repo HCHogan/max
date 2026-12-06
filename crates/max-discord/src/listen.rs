@@ -10,7 +10,6 @@ use std::sync::Arc;
 use chrono::Utc;
 use color_eyre::eyre::{Result, eyre};
 use max_core::message::Platform;
-use max_db::PgPool;
 use max_db::platform::{self, GatewaySession};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
@@ -52,11 +51,10 @@ pub async fn listen(
     me: Id<UserMarker>,
     guilds: &Arc<Guilds>,
     commands: &Arc<Commands>,
-    pool: &PgPool,
     table: &UnboundedSender<Inbound>,
     stop: CancellationToken,
 ) -> Result<()> {
-    let mut conn = pool.acquire().await?;
+    let mut conn = commands.pool.acquire().await?;
     let saved = platform::gateway_session(&mut conn, Platform::Discord).await?;
     drop(conn);
     let mut config = ConfigBuilder::new(token, INTENTS);
@@ -93,7 +91,7 @@ pub async fn listen(
                     // replayed, so it is read back before what comes next.
                     info!(session = ready.session_id, "a new Discord gateway session");
                     guilds.apply(&Event::Ready(ready));
-                    backfill(&commands.client, pool, me, guilds, table).await;
+                    backfill(&commands.client, &commands.pool, me, guilds, table).await;
                 }
                 Some(Ok(event)) => handle(&event, me, guilds, table),
                 Some(Err(error)) => warn!(%error, "a Discord gateway message Max couldn't take"),
@@ -109,7 +107,7 @@ pub async fn listen(
             seq: session.sequence(),
             resume_url: shard.resume_url().map(str::to_owned),
         };
-        let mut conn = pool.acquire().await?;
+        let mut conn = commands.pool.acquire().await?;
         platform::save_gateway_session(&mut conn, Platform::Discord, &saved, Utc::now()).await?;
         info!(
             seq = saved.seq,

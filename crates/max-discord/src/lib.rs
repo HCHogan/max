@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use color_eyre::eyre::{Result, WrapErr};
 use max_core::message::{Message, Platform};
 use max_db::PgPool;
-use max_db::platform::Speaker;
+use max_db::platform::{self, Speaker};
 use serde::Deserialize;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
@@ -96,6 +96,15 @@ impl Discord {
             .model()
             .await?
             .id;
+        let me = Bot {
+            id: user.id.to_string(),
+            name: user.global_name.unwrap_or(user.name),
+        };
+        let mut conn = pool.acquire().await?;
+        let me_identity = platform::account(&mut conn, Platform::Discord, &me.id, &me.name)
+            .await?
+            .identity;
+        drop(conn);
         let commands = Arc::new(Commands {
             client: Arc::clone(&client),
             answers: twilight_http::Client::builder()
@@ -104,6 +113,8 @@ impl Discord {
                 .build(),
             application,
             models,
+            pool: pool.clone(),
+            me: me_identity,
         });
         if let Err(error) = commands.declare().await {
             warn!(%error, "Discord didn't take the slash commands");
@@ -122,10 +133,7 @@ impl Discord {
             client,
             pool,
             store,
-            me: Bot {
-                id: user.id.to_string(),
-                name: user.global_name.unwrap_or(user.name),
-            },
+            me,
             my_id: user.id,
             guilds,
             commands,
@@ -177,11 +185,9 @@ impl Adapter for Discord {
         stop: CancellationToken,
     ) -> Answer<'static, Result<()>> {
         let (token, me) = (self.token.clone(), self.my_id);
-        let (guilds, pool) = (Arc::clone(&self.guilds), self.pool.clone());
+        let guilds = Arc::clone(&self.guilds);
         let commands = Arc::clone(&self.commands);
-        Box::pin(
-            async move { listen::listen(token, me, &guilds, &commands, &pool, &table, stop).await },
-        )
+        Box::pin(async move { listen::listen(token, me, &guilds, &commands, &table, stop).await })
     }
 
     /// "Max is typing…", which Discord shows for 10 seconds, or until Max

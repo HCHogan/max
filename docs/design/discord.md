@@ -228,8 +228,9 @@ a command is written in the adapter.
   answer, so `/kill`, which has none, and a channel nobody bound, whose
   messages are dropped, leave no interaction hanging. The gateway's copy
   of the message is Max's own and is dropped.
-- In a thread, which Max doesn't read, the command is answered only to
-  whoever used it (ephemeral), saying so.
+- In a thread, which Max doesn't read, or an unbound server channel (for
+  any command other than `/bind`), the command is answered only to whoever
+  used it (ephemeral), saying so.
 - The interactions are answered in tasks of the listener's, apart from
   the gateway loop, through a client of their own without twilight's
   ratelimiter: twilight puts every interaction's answer in one bucket,

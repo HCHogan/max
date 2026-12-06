@@ -10,9 +10,11 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use color_eyre::eyre::Result;
+use max_core::ids::IdentityId;
 use max_core::limits::Setting;
 use max_core::message::{Node, Platform, Role};
-use max_db::platform::ConversationKind;
+use max_db::PgPool;
+use max_db::platform::{self, ConversationKind};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{info, warn};
@@ -55,6 +57,9 @@ pub struct Commands {
     pub application: Id<ApplicationMarker>,
     /// The models `/model` suggests, `provider/model`.
     pub models: Vec<String>,
+    pub pool: PgPool,
+    /// Max's own identity on Discord, to check whether a channel is bound.
+    pub me: IdentityId,
 }
 
 /// The commands, as Discord's JSON, from Max's list: in a server and in
@@ -238,6 +243,22 @@ impl Commands {
                 )
                 .await;
         };
+        if matches!(chat, Chat::Channel { .. }) && data.name != "bind" {
+            let mut conn = self.pool.acquire().await?;
+            let bound =
+                platform::find_endpoint(&mut conn, Platform::Discord, &chat.native_id(), self.me)
+                    .await?
+                    .is_some();
+            drop(conn);
+            if !bound {
+                return self
+                    .tell(
+                        interaction,
+                        "This channel isn't bound to Max yet (use /bind with a code from a DM)",
+                    )
+                    .await;
+            }
+        }
         let response = InteractionResponse {
             kind: InteractionResponseType::ChannelMessageWithSource,
             data: Some(InteractionResponseData {
