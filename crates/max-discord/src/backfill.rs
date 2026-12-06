@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use color_eyre::eyre::Result;
 use max_core::message::Platform;
 use max_db::PgPool;
@@ -18,12 +18,16 @@ use twilight_model::id::marker::{GuildMarker, MessageMarker, UserMarker};
 
 use crate::Chat;
 use crate::guilds::Guilds;
-use crate::inbound::inbound;
+use crate::inbound::{inbound, unsaid};
 use max::inbound::Inbound;
 
 /// Discord's epoch, 2015-01-01, in Unix milliseconds: a snowflake's top
 /// bits are milliseconds since it.
 const EPOCH_MS: i64 = 1_420_070_400_000;
+/// Margin subtracted from the latest row's timestamp so a host clock ahead
+/// of Discord's doesn't skip messages; already-entered rows are dropped by
+/// the actor by their id.
+const SKEW_MARGIN: TimeDelta = TimeDelta::seconds(60);
 /// Messages a request returns at most.
 const PAGE: u16 = 100;
 /// Requests a chat is read in at most: what is past them is left.
@@ -99,11 +103,16 @@ async fn chat_backfill(
         after = last.id;
         let full = page.len() == usize::from(PAGE);
         for mut message in page {
+            if unsaid(&message, me).is_some() {
+                continue;
+            }
             if let Some(guild) = guild {
                 // A message read over REST names neither its server nor its
                 // author's nickname and roles, as the gateway's does.
                 message.guild_id = Some(guild);
-                message.member = member(client, guild, &message, &mut members).await;
+                if message.webhook_id.is_none() {
+                    message.member = member(client, guild, &message, &mut members).await;
+                }
             }
             read += 1;
             match inbound(&message, me, guilds, Utc::now()) {
@@ -168,8 +177,12 @@ async fn member(
     found
 }
 
-/// The smallest message id Discord could have given at `at`.
+/// The smallest message id Discord could have given `SKEW_MARGIN` before `at`.
 fn snowflake(at: DateTime<Utc>) -> Option<Id<MessageMarker>> {
-    let since = u64::try_from(at.timestamp_millis() - EPOCH_MS).ok()?;
+    if at.timestamp_millis() < EPOCH_MS {
+        return None;
+    }
+    let since = ((at - SKEW_MARGIN).timestamp_millis() - EPOCH_MS).max(1);
+    let since = u64::try_from(since).ok()?;
     Id::new_checked(since << 22)
 }

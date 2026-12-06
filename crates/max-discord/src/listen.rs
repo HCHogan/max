@@ -11,7 +11,7 @@ use chrono::Utc;
 use color_eyre::eyre::{Result, eyre};
 use max_core::message::Platform;
 use max_db::platform::{self, GatewaySession};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use twilight_gateway::{
@@ -28,6 +28,15 @@ use crate::guilds::Guilds;
 use crate::inbound::{Skipped, deleted, edit, inbound, reaction};
 use max::inbound::Inbound;
 use max::scope::Scope;
+
+/// Signals the gateway loop when a backfill task ends, even if it unwinds.
+struct BackfillDone(UnboundedSender<u64>, u64);
+
+impl Drop for BackfillDone {
+    fn drop(&mut self) {
+        let _ = self.0.send(self.1);
+    }
+}
 
 /// What Max is sent: servers, their channels and roles, and messages in
 /// them and in private chats, with what they say, their edits and
@@ -71,6 +80,13 @@ pub async fn listen(
     let mut shard = Shard::with_config(ShardId::ONE, config.build());
     // The interactions being answered: Discord waits 3 seconds for each.
     let mut answering = Scope::new();
+    // REST backfill runs outside the gateway loop so heartbeats, slash
+    // commands and shutdown aren't blocked; gateway message events that
+    // arrive meanwhile wait in `buffered` so backfilled rows enter first.
+    let mut backfilling: Option<(u64, Scope)> = None;
+    let mut backfill_gen: u64 = 0;
+    let (backfill_done_tx, mut backfill_done_rx) = mpsc::unbounded_channel::<u64>();
+    let mut buffered: Vec<Inbound> = Vec::new();
     let mut closed: Option<CloseFrame<'static>> = None;
     let ended = loop {
         tokio::select! {
@@ -88,20 +104,56 @@ pub async fn listen(
                 }
                 Some(Ok(Event::Ready(ready))) => {
                     // A new session: what was said without one isn't
-                    // replayed, so it is read back before what comes next.
+                    // replayed, so it is read back in the background while
+                    // live message events buffer until it finishes.
                     info!(session = ready.session_id, "a new Discord gateway session");
-                    guilds.apply(&Event::Ready(ready));
-                    backfill(&commands.client, &commands.pool, me, guilds, table).await;
+                    backfill_gen += 1;
+                    let generation = backfill_gen;
+                    let mut scope = Scope::new();
+                    let client = Arc::clone(&commands.client);
+                    let pool = commands.pool.clone();
+                    let guilds = Arc::clone(guilds);
+                    let table = table.clone();
+                    let done = backfill_done_tx.clone();
+                    scope.spawn(move |_| async move {
+                        let _done = BackfillDone(done, generation);
+                        backfill(&client, &pool, me, &guilds, &table).await;
+                    });
+                    backfilling = Some((generation, scope));
                 }
-                Some(Ok(event)) => handle(&event, me, guilds, table),
+                Some(Ok(event)) => handle(&event, me, guilds, &mut |inbound| {
+                    if backfilling.is_some() {
+                        buffered.push(inbound);
+                    } else {
+                        let _ = table.send(inbound);
+                    }
+                }),
                 Some(Err(error)) => warn!(%error, "a Discord gateway message Max couldn't take"),
                 None => break Some(closed.take()),
             },
+            Some(done_gen) = backfill_done_rx.recv() => {
+                if backfilling.as_ref().is_some_and(|(generation, _)| *generation == done_gen) {
+                    backfilling = None;
+                    for inbound in buffered.drain(..) {
+                        let _ = table.send(inbound);
+                    }
+                }
+            }
             () = stop.cancelled() => break None,
         }
     };
-    // Without a close frame, the session stays one to resume.
-    if let Some(session) = shard.session() {
+    // A read-back cut short leaves part of what was said unread, and what
+    // waited for it would put the chats' latest rows past it. Neither is
+    // entered and the session isn't saved: the next start begins a new one,
+    // which reads it all back. Reactions, edits and deletions that waited
+    // are lost, as any said without a session are.
+    if backfilling.take().is_some() {
+        info!(
+            waiting = buffered.len(),
+            "stopped while reading back; the next start reads back again"
+        );
+    } else if let Some(session) = shard.session() {
+        // Without a close frame, the session stays one to resume.
         let saved = GatewaySession {
             session_id: session.id().to_owned(),
             seq: session.sequence(),
@@ -125,10 +177,10 @@ pub async fn listen(
     }
 }
 
-fn handle(event: &Event, me: Id<UserMarker>, guilds: &Guilds, table: &UnboundedSender<Inbound>) {
+fn handle(event: &Event, me: Id<UserMarker>, guilds: &Guilds, emit: &mut impl FnMut(Inbound)) {
     let now = Utc::now();
     let events = match event {
-        Event::MessageCreate(created) => return message(created, me, guilds, table),
+        Event::MessageCreate(created) => return message(created, me, guilds, emit),
         Event::ReactionAdd(added) => vec![reaction(&added.0, false, me, guilds, now)],
         Event::ReactionRemove(taken) => vec![reaction(&taken.0, true, me, guilds, now)],
         Event::MessageUpdate(updated) => vec![edit(&updated.0, me, guilds, now)],
@@ -150,24 +202,15 @@ fn handle(event: &Event, me: Id<UserMarker>, guilds: &Guilds, table: &UnboundedS
     };
     for event in events {
         match event {
-            Ok(inbound) => {
-                let _ = table.send(inbound);
-            }
+            Ok(inbound) => emit(inbound),
             Err(skipped) => debug!(?skipped, "an event on a message isn't entered"),
         }
     }
 }
 
-fn message(
-    created: &Message,
-    me: Id<UserMarker>,
-    guilds: &Guilds,
-    table: &UnboundedSender<Inbound>,
-) {
+fn message(created: &Message, me: Id<UserMarker>, guilds: &Guilds, emit: &mut impl FnMut(Inbound)) {
     match inbound(created, me, guilds, Utc::now()) {
-        Ok(inbound) => {
-            let _ = table.send(inbound);
-        }
+        Ok(inbound) => emit(inbound),
         Err(Skipped::NotAChannel) => info!(
             channel = %created.channel_id,
             "a message in a thread or a channel Max doesn't know isn't entered"

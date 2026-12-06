@@ -36,15 +36,20 @@ Members.
   and a deletion of a row already taken back.
 - **Reading back**: a session Discord no longer resumes is replaced by a
   new one, which replays nothing; nor is there one to resume after a
-  crash. So when a new session starts (`Ready`), before the events that
-  follow, the adapter reads over REST what each chat with rows was sent
-  since its latest row, oldest first, and enters it as it would the
-  gateway's: what was entered already is dropped by its id. A message
-  read so names neither its server nor its author's nickname and roles,
-  which are added, a member asked once a chat. At most 1,000 messages a
-  chat are read; what is past them is left, with a warning in the log.
-  Edits and deletions made without a session aren't read back: REST
-  gives no history of them.
+  crash. So when a new session starts (`Ready`), the adapter reads over
+  REST in a background task what each chat with rows was sent since a
+  minute before its latest row (a margin for clock skew; what was entered
+  already is dropped by its id), oldest first, while the gateway loop
+  keeps heartbeating, answering slash commands and buffering incoming
+  message events until the readback finishes so backfilled rows enter
+  first. A message read so names neither its server nor its author's
+  nickname and roles, which are added for non-webhook members, asked once
+  a chat. At most 1,000 messages a chat are read; what is past them is
+  left, with a warning in the log. Edits and deletions made without a
+  session aren't read back: REST gives no history of them. When max stops
+  during a read-back, neither the rest of it nor what waited is entered,
+  and the session isn't saved: the next start begins a new one and reads
+  back again.
 - A close code Discord gives for good (a token it no longer takes, an
   intent not allowed) ends listening with an error, and max stops.
 

@@ -42,6 +42,19 @@ pub enum Skipped {
     NotEdited,
 }
 
+/// Why `message` isn't one to enter, wherever it is: Max's own, or not
+/// said by anyone.
+#[must_use]
+pub fn unsaid(message: &Message, me: Id<UserMarker>) -> Option<Skipped> {
+    if message.author.id == me {
+        Some(Skipped::Mine)
+    } else if !matches!(message.kind, MessageType::Regular | MessageType::Reply) {
+        Some(Skipped::NotSaid)
+    } else {
+        None
+    }
+}
+
 /// A message said in a chat Max is in, as an `Inbound`.
 ///
 /// # Errors
@@ -53,11 +66,8 @@ pub fn inbound(
     guilds: &Guilds,
     now: DateTime<Utc>,
 ) -> Result<Inbound, Skipped> {
-    if message.author.id == me {
-        return Err(Skipped::Mine);
-    }
-    if !matches!(message.kind, MessageType::Regular | MessageType::Reply) {
-        return Err(Skipped::NotSaid);
+    if let Some(skipped) = unsaid(message, me) {
+        return Err(skipped);
     }
     let (chat, kind, role) = match message.guild_id {
         Some(guild) => {
