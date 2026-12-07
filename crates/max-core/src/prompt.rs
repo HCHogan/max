@@ -151,7 +151,7 @@ pub const COMPONENTS_MANUAL: &str = r####"Discord Components V2（仅 Discord �
   - 17 Container:    { type: 17, accent_color?: 0x3B82F6, spoiler?: false, components: [...] }
   - 10 TextDisplay:  { type: 10, content: "Markdown 正文（支持标题、列表、链接、[mention#7]）" }
   - 14 Separator:    { type: 14, divider?: true, spacing?: 1 }   // spacing: 1 小 / 2 大
-  - 9  Section:      { type: 9, components: [/* 1-3 个 TextDisplay */], accessory: Thumbnail | LinkButton }
+  - 9  Section:      { type: 9, components: [/* 1-3 个 TextDisplay */], accessory: Thumbnail | Button }
   - 11 Thumbnail:    { type: 11, media: { url: "https://... 或 attachment://..." }, description?: "...", spoiler?: false }
   - 12 MediaGallery: { type: 12, items: [{ media: { url: "..." }, description?: "...", spoiler?: false }] }  // 1-10 张
   - 13 File:         { type: 13, file: { url: "attachment://report.pdf" }, spoiler?: false }

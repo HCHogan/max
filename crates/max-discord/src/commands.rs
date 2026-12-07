@@ -405,28 +405,28 @@ impl Commands {
             }
             None => false,
         };
-        let taken_off = self.controls(shown.channel_id, shown.id, Vec::new());
-        if let Err(error) = taken_off.await {
+        let answer = if !last {
+            self.tell(
+                interaction,
+                "That /clear is undone or a later one replaced it",
+            )
+            .await
+        } else {
+            let command = "/unclear".to_owned();
+            self.submit(
+                interaction,
+                place.chat,
+                place.owner,
+                &[command],
+                None,
+                table,
+            )
+            .await
+        };
+        if let Err(error) = self.controls(shown.channel_id, shown.id, Vec::new()).await {
             warn!(%error, "couldn't take a /clear's Undo button off");
         }
-        if !last {
-            return self
-                .tell(
-                    interaction,
-                    "That /clear is undone or a later one replaced it",
-                )
-                .await;
-        }
-        let command = "/unclear".to_owned();
-        self.submit(
-            interaction,
-            place.chat,
-            place.owner,
-            &[command],
-            None,
-            table,
-        )
-        .await
+        answer
     }
 
     /// A choice on a command's card: the card becomes `command`, said by

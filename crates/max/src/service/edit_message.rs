@@ -129,9 +129,15 @@ async fn edit(
         (Some(text), None) if !sent_as_components => (written(context, &text).await?, None),
         (None, Some(components)) if sent_as_components => {
             validate(&components)?;
+            let mut nodes = summary(context, &components).await?;
+            if nodes.is_empty() {
+                nodes.push(DraftNode::Text {
+                    text: "[components]".to_owned(),
+                });
+            }
             let draft = Draft {
                 reply_to: None,
-                nodes: summary(context, &components).await?,
+                nodes,
             };
             (draft, Some(components))
         }
