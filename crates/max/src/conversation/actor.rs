@@ -26,6 +26,8 @@ use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep_until};
 use tracing::{debug, warn};
 
+use crate::media::pictures::Seen;
+
 use self::follow_up::Voice;
 use super::ingest::{self, By};
 use super::project;
@@ -174,6 +176,9 @@ struct Active {
     spoke: bool,
     /// Handle for the active typing-indicator task, if any.
     typing: Option<AbortHandle>,
+    /// Pictures this turn's calls have resolved, shared with each model call
+    /// so a message keeps the pictures it was first sent with.
+    seen: Arc<std::sync::Mutex<Seen>>,
 }
 
 enum End {

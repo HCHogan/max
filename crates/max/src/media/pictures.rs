@@ -4,9 +4,9 @@
 //! images and videos from tool results, reading bytes from the content store.
 //! See `docs/design/platforms.md` and `docs/design/tools.md`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -29,6 +29,14 @@ const WAIT: Duration = Duration::from_secs(10);
 /// Polling interval while waiting for pending image downloads.
 const POLL: Duration = Duration::from_millis(250);
 
+/// What a turn's calls have resolved for each image so far: `None` for one
+/// left out. See [`Pictures::read`].
+#[derive(Debug, Default)]
+pub struct Seen {
+    rows: HashMap<Image, Option<Media>>,
+    files: HashMap<Sha256, Option<Media>>,
+}
+
 /// Loads images and videos from the content store for LLM requests.
 #[derive(Debug)]
 pub struct Pictures {
@@ -42,12 +50,56 @@ impl Pictures {
     /// Loads all images and videos referenced by `request` (from both message
     /// items and tool results). Missing or unreadable blobs are logged and
     /// omitted while preserving their handles in the prompt.
-    pub async fn read(&self, request: &Request) -> max_llm::Pictures {
+    ///
+    /// `seen` is the turn's: an image is resolved once, by the first call
+    /// that shows its item, and later calls reuse what it found, or leave it
+    /// out as it did. So a picture that arrives late, or a read that fails
+    /// once, never changes a message the model was already sent, which would
+    /// break the prompt cache and the thinking blocks after it.
+    pub async fn read(&self, request: &Request, seen: &Mutex<Seen>) -> max_llm::Pictures {
+        let (files, rows) = {
+            let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+            let files: Vec<Sha256> = shown(request)
+                .into_iter()
+                .filter(|sha256| !seen.files.contains_key(*sha256))
+                .cloned()
+                .collect();
+            let rows: HashSet<Image> = wanted(request)
+                .into_iter()
+                .filter(|image| !seen.rows.contains_key(image))
+                .collect();
+            (files, rows)
+        };
+        let mut found_files = Vec::new();
+        for sha256 in files {
+            let picture = match self.picture(&sha256).await {
+                Ok(picture) => Some(picture),
+                Err(error) => {
+                    warn!(%sha256, %error, "reading a tool's picture for a model call");
+                    None
+                }
+            };
+            found_files.push((sha256, picture));
+        }
+        let found_rows = self.rows(rows).await;
         let mut pictures = max_llm::Pictures::default();
-        for sha256 in shown(request) {
-            match self.picture(sha256).await {
-                Ok(picture) => pictures.add_file(sha256.clone(), picture),
-                Err(error) => warn!(%sha256, %error, "reading a tool's picture for a model call"),
+        {
+            let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+            for (sha256, picture) in found_files {
+                seen.files.entry(sha256).or_insert(picture);
+            }
+            for (image, picture) in found_rows {
+                seen.rows.entry(image).or_insert(picture);
+            }
+            for sha256 in shown(request) {
+                if let Some(Some(picture)) = seen.files.get(sha256) {
+                    pictures.add_file(sha256.clone(), picture.clone());
+                }
+            }
+            for image in wanted(request) {
+                if let Some(Some(picture)) = seen.rows.get(&image) {
+                    pictures.add_row(image, picture.clone());
+                }
             }
         }
         for sha256 in videos(request) {
@@ -60,35 +112,38 @@ impl Pictures {
                 Err(error) => warn!(%sha256, %error, "reading a tool's video for a model call"),
             }
         }
-        let wanted: HashSet<Image> = request
-            .items
-            .iter()
-            .flat_map(|item| match &item.kind {
-                ItemKind::User { images, .. } => images.as_slice(),
-                _ => &[],
-            })
-            .copied()
-            .collect();
+        pictures
+    }
+
+    /// Resolves the message images in `wanted`, `None` for each one that
+    /// can't be found or read.
+    async fn rows(&self, wanted: HashSet<Image>) -> Vec<(Image, Option<Media>)> {
         if wanted.is_empty() {
-            return pictures;
+            return Vec::new();
         }
         let found = match self.find(&wanted).await {
             Ok(found) => found,
             Err(error) => {
                 warn!(%error, "finding the pictures for a model call");
-                return pictures;
+                Vec::new()
             }
         };
+        let mut rows: Vec<(Image, Option<Media>)> = Vec::new();
         for (image, sha256) in found {
             match self.picture(&sha256).await {
-                Ok(picture) => pictures.add_row(image, picture),
+                Ok(picture) => rows.push((image, Some(picture))),
                 Err(error) => {
                     let handle = image.handle();
                     warn!(handle, %error, "reading a picture for a model call");
                 }
             }
         }
-        pictures
+        for image in wanted {
+            if !rows.iter().any(|(got, _)| *got == image) {
+                rows.push((image, None));
+            }
+        }
+        rows
     }
 
     /// Resolves model-ready `sha256` hashes for `wanted` images, polling up to
@@ -131,6 +186,19 @@ impl Pictures {
             data: bytes.into(),
         })
     }
+}
+
+/// Message images referenced by user items in `request`.
+fn wanted(request: &Request) -> HashSet<Image> {
+    request
+        .items
+        .iter()
+        .flat_map(|item| match &item.kind {
+            ItemKind::User { images, .. } => images.as_slice(),
+            _ => &[],
+        })
+        .copied()
+        .collect()
 }
 
 /// Iterates over tool result parts in `request`, newest first.
@@ -182,4 +250,66 @@ fn videos(request: &Request) -> Vec<&Sha256> {
         }
     }
     videos
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use max_core::ids::CallId;
+    use max_core::item::{Item, ModelTag, Protocol, ToolOutput};
+    use sqlx::postgres::PgPoolOptions;
+
+    use super::*;
+    use crate::media::store;
+
+    /// A picture a turn's first call couldn't read stays out of the turn's
+    /// later calls, so the message it belongs to stays as it was first sent;
+    /// the next turn reads it afresh.
+    #[tokio::test]
+    async fn a_message_keeps_the_pictures_it_was_first_sent_with() {
+        let dir = std::env::temp_dir().join(format!("max-pictures-{}", std::process::id()));
+        let store = Arc::new(Store::open(&dir).await.unwrap());
+        let pictures = Pictures {
+            // Never connects: the request has no message images to look up.
+            pool: PgPoolOptions::new()
+                .connect_lazy("postgres://localhost/unused")
+                .unwrap(),
+            store: Arc::clone(&store),
+        };
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        let (sha256, png) = store::named(png).await.unwrap();
+        let shown = ToolOutput {
+            parts: vec![Part::Media {
+                media: MediaRef::Blob(sha256.clone()),
+            }],
+            ..ToolOutput::text("", false, 0)
+        };
+        let result = ItemKind::ToolResult {
+            call: CallId::new("c1"),
+            output: shown,
+        };
+        let request = || Request {
+            model: ModelTag {
+                protocol: Protocol::Messages,
+                model: "claude-opus-5-5".into(),
+            },
+            items: vec![Arc::new(Item::new(result.clone(), 0))],
+            tools: &[],
+            max_output: None,
+            roster: BTreeSet::new(),
+        };
+
+        let seen = Mutex::default();
+        assert!(pictures.read(&request(), &seen).await.is_empty());
+        store.put(png).await.unwrap();
+        assert!(pictures.read(&request(), &seen).await.is_empty());
+        assert!(
+            !pictures
+                .read(&request(), &Mutex::default())
+                .await
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

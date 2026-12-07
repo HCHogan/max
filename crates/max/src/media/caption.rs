@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
@@ -213,7 +213,7 @@ impl Captioner {
             max_output: chosen.max_output,
             roster: BTreeSet::default(),
         };
-        let pictures = self.pictures.read(&request).await;
+        let pictures = self.pictures.read(&request, &Mutex::default()).await;
         if pictures.is_empty() {
             bail!("the picture can't be read");
         }

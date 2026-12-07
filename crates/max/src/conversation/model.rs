@@ -3,7 +3,7 @@
 //! Streams deltas through the segmenter, emitting `Event::Said` for each
 //! complete segment, and always finishes with a single `Event::ModelDone`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use max_core::item::{ItemKind, ModelOutput, Timing};
@@ -16,7 +16,7 @@ use super::report::Report;
 use super::{Event, ModelFailed, TaskId};
 use crate::causes;
 use crate::llm::Chosen;
-use crate::media::pictures::Pictures;
+use crate::media::pictures::{Pictures, Seen};
 
 /// Maximum delay between retry attempts.
 const MAX_BACKOFF: Duration = Duration::from_secs(8);
@@ -27,6 +27,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(8);
 pub async fn call(
     chosen: Chosen,
     pictures: Option<Arc<Pictures>>,
+    seen: Arc<Mutex<Seen>>,
     request: Request,
     task: TaskId,
     mailbox: UnboundedSender<Event>,
@@ -37,7 +38,7 @@ pub async fn call(
         billed: Vec::new(),
     });
     let pictures = match pictures {
-        Some(pictures) => pictures.read(&request).await,
+        Some(pictures) => pictures.read(&request, &seen).await,
         None => max_llm::Pictures::default(),
     };
     let mut attempt = 0;

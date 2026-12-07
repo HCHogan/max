@@ -21,7 +21,15 @@ fn request(chosen: &Chosen) -> Request {
 async fn run(script: &Arc<Script>) -> (Vec<String>, Result<(), String>) {
     let chosen = models(script).turn(None, None).unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    call(chosen.clone(), None, request(&chosen), TaskId::new(1), tx).await;
+    call(
+        chosen.clone(),
+        None,
+        Arc::default(),
+        request(&chosen),
+        TaskId::new(1),
+        tx,
+    )
+    .await;
     let mut said = Vec::new();
     while let Ok(event) = rx.try_recv() {
         match event {

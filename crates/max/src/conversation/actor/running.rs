@@ -127,6 +127,7 @@ impl Conversation {
             started: Instant::now(),
             spoke: false,
             typing: None,
+            seen: Arc::default(),
         });
         Ok(())
     }
@@ -166,9 +167,10 @@ impl Conversation {
                     let chosen = active.chosen.clone();
                     let mailbox = self.mailbox.clone();
                     let pictures = self.shared.pictures.clone();
-                    let abort = active
-                        .io
-                        .spawn(move |_| model::call(chosen, pictures, request, task, mailbox));
+                    let seen = Arc::clone(&active.seen);
+                    let abort = active.io.spawn(move |_| {
+                        model::call(chosen, pictures, seen, request, task, mailbox)
+                    });
                     active.voice.calls(task, abort);
                     return Ok(());
                 }
