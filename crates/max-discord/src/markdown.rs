@@ -3,8 +3,10 @@
 
 /// The most characters a message of a bot's holds.
 pub const LIMIT: usize = 2000;
-/// The most characters a Discord embed's description holds.
-pub const EMBED_LIMIT: usize = 4096;
+/// The most characters a card's body takes in one message: Components V2
+/// holds 4,000 in all of a message's text, and the card's title and its
+/// unit's line take some.
+pub const CARD_LIMIT: usize = 3600;
 
 /// `text` as Discord renders it: it shows a table's pipes as they are, so
 /// a table goes in a code block, its columns as written; it has headings
@@ -109,7 +111,7 @@ pub fn parts(text: &str) -> Vec<String> {
 }
 
 /// Like [`parts`], with a caller-chosen character limit (such as
-/// [`EMBED_LIMIT`] for an embed's description).
+/// [`CARD_LIMIT`] for a card's body).
 #[must_use]
 pub fn parts_within(text: &str, limit: usize) -> Vec<String> {
     if text.chars().count() <= limit {

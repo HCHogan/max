@@ -307,8 +307,7 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
         created[0],
         Create {
             content: format!("<@2002> <@2002> 在\n{long}"),
-            embeds: Vec::new(),
-            components: Components::default(),
+            components: Vec::new(),
             nonce: format!("{id}.0"),
             enforce_nonce: true,
             message_reference: Some(Reference {
@@ -406,7 +405,6 @@ async fn an_edit_changes_the_parts_in_place(pool: PgPool) {
             Id::new(9_001),
             Update {
                 content: Some("-# from nightly.service\n短了".into()),
-                embeds: Some(Vec::new()),
                 components: None,
                 allowed_mentions: AllowedMentions {
                     parse: Vec::new(),
@@ -491,8 +489,11 @@ async fn a_row_that_went_out_in_part_is_said(pool: PgPool) {
     assert_eq!(told.await.unwrap().unwrap(), message.id);
 }
 
+/// A program's notice goes as a Components V2 container with its level's
+/// colour, its title heading it and its unit under it, mentioning whom it
+/// mentions where Discord pings them.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn structured_program_notice_goes_out_as_embed(pool: PgPool) {
+async fn structured_program_notice_goes_out_as_a_card(pool: PgPool) {
     let s = Setup::new(pool).await;
     let heard = s.hear().await;
     let mut conn = s.pool.acquire().await.unwrap();
@@ -540,19 +541,23 @@ async fn structured_program_notice_goes_out_as_embed(pool: PgPool) {
 
     let created = s.created();
     assert_eq!(created.len(), 1);
-    assert_eq!(created[0].content, "<@2002>");
-    assert_eq!(created[0].flags, Some(SUPPRESS_NOTIFICATIONS));
+    assert_eq!(created[0].content, "");
+    assert_eq!(
+        created[0].flags,
+        Some(IS_COMPONENTS_V2 | SUPPRESS_NOTIFICATIONS)
+    );
     assert_eq!(created[0].allowed_mentions.users, vec!["2002"]);
     assert_eq!(
-        created[0].embeds,
-        vec![Embed {
-            title: Some("每日备份".into()),
-            description: Some("<@2002> 备份完成\n\n-# ────────────────\n\n共 41.0G".into()),
-            color: Some(0x22_C5_5E),
-            footer: Some(EmbedFooter {
-                text: "from backup.service".into(),
-            }),
-        }]
+        created[0].components,
+        vec![json!({
+            "type": 17,
+            "accent_color": 0x22_C5_5E,
+            "components": [
+                { "type": 10, "content": "### 每日备份" },
+                { "type": 10, "content": "<@2002> 备份完成\n\n-# ────────────────\n\n共 41.0G" },
+                { "type": 10, "content": "-# from backup.service" },
+            ]
+        })]
     );
 }
 
@@ -576,9 +581,21 @@ async fn a_question_s_options_go_out_as_its_controls(pool: PgPool) {
     s.send_all(vec![outgoing]).await;
     let created = s.created();
     assert_eq!(created.len(), 1);
-    assert_eq!(created[0].content, "旧备份怎么处理？");
-    let controls = |message| Components::V1(ask_components(message, &options, None));
-    assert_eq!(created[0].components, controls(asked));
+    let controls = |message| {
+        let rows = ask_components(message, &options, None);
+        rows.iter()
+            .map(|row| serde_json::to_value(row).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let text = json!({ "type": 10, "content": "旧备份怎么处理？" });
+    let laid = std::iter::once(text)
+        .chain(controls(asked))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        (created[0].content.as_str(), &created[0].components),
+        ("", &laid)
+    );
+    assert_eq!(created[0].flags, Some(IS_COMPONENTS_V2));
 
     // Max's own reply to it doesn't answer it; someone else's does.
     let mut conn = s.pool.acquire().await.unwrap();
@@ -712,7 +729,7 @@ async fn components_v2_sets_flag_resolves_mentions_and_omits_content_and_embeds(
             fail_if_not_exists: false,
         })
     );
-    // Discord rejects `content` and `embeds` on IS_COMPONENTS_V2 payloads.
+    // Discord rejects `content` on IS_COMPONENTS_V2 payloads.
     let wire: Value = serde_json::to_value(sent).unwrap();
     assert!(wire.get("content").is_none(), "{wire}");
     assert!(wire.get("embeds").is_none(), "{wire}");

@@ -27,12 +27,11 @@ use max_db::PgPool;
 use max_db::ledger::{self, Sent as Delivered};
 use max_db::platform;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::Connection;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tracing::{info, warn};
 use twilight_http::request::channel::reaction::RequestReactionType;
-use twilight_model::channel::message::Component;
 use twilight_model::id::Id;
 use twilight_model::id::marker::{ChannelMarker, MessageMarker};
 
@@ -95,40 +94,14 @@ pub enum Error {
     Unsent(String),
 }
 
-/// Message components: V1 action rows (`[ask: …]`) or raw V2 layout
-/// components (`send_components`).
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum Components {
-    V1(Vec<Component>),
-    V2(Vec<Value>),
-}
-
-impl Default for Components {
-    fn default() -> Self {
-        Self::V1(Vec::new())
-    }
-}
-
-impl Components {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        match self {
-            Self::V1(rows) => rows.is_empty(),
-            Self::V2(items) => items.is_empty(),
-        }
-    }
-}
-
 /// A message to create, as Discord's `payload_json` has it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Create {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub content: String,
+    /// A Components V2 layout, with `IS_COMPONENTS_V2` and no content.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub embeds: Vec<Embed>,
-    #[serde(skip_serializing_if = "Components::is_empty")]
-    pub components: Components,
+    pub components: Vec<Value>,
     pub nonce: String,
     pub enforce_nonce: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -151,29 +124,8 @@ pub struct Update {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub embeds: Option<Vec<Embed>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub components: Option<Components>,
+    pub components: Option<Vec<Value>>,
     pub allowed_mentions: AllowedMentions,
-}
-
-/// A Discord embed for a program's structured notice (`maxx say --level` /
-/// `--title`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Embed {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub color: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub footer: Option<EmbedFooter>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct EmbedFooter {
-    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -208,7 +160,7 @@ pub struct Attachment {
 const IS_VOICE_MESSAGE: u32 = 1 << 13;
 /// Discord's flag for a message that notifies nobody, as `@silent` sends.
 const SUPPRESS_NOTIFICATIONS: u32 = 1 << 12;
-/// Discord's flag for a Components V2 layout message (no `content` or `embeds`).
+/// Discord's flag for a Components V2 layout message, which has no `content`.
 const IS_COMPONENTS_V2: u32 = 1 << 15;
 
 impl Api for twilight_http::Client {
@@ -526,7 +478,12 @@ impl Shared {
                 waveform: voice.as_ref().map(|voice| voice.waveform.clone()),
             };
             messages.push(Piece {
-                file: Some((attachment, bytes)),
+                file: Some(Filed {
+                    attachment,
+                    bytes,
+                    picture: attached.picture,
+                    spoiler: attached.spoiler,
+                }),
                 voice: voice.is_some(),
                 ..body
             });
@@ -536,12 +493,12 @@ impl Shared {
         // message takes none, and a row of the options alone has none, so
         // then they go in a message of their own.
         if let Some(options) = max_core::render::ask_options(&message.raw) {
-            let components =
-                crate::commands::interactive::ask_components(message.id, &options, None);
+            let rows = crate::commands::interactive::ask_components(message.id, &options, None);
+            let rows = rows.iter().filter_map(|row| serde_json::to_value(row).ok());
             match messages.last_mut() {
-                Some(last) if !last.voice => last.components = components,
+                Some(last) if !last.voice => last.components.extend(rows),
                 _ => messages.push(Piece {
-                    components,
+                    components: rows.collect(),
                     ..Piece::default()
                 }),
             }
@@ -556,11 +513,10 @@ impl Shared {
         let mut sent = Vec::new();
         for (n, piece) in messages.into_iter().enumerate() {
             let first = n == 0;
-            let (attachments, files) = piece.file.into_iter().unzip();
+            let laid = piece.laid_out();
             let create = Create {
-                content: piece.content,
-                embeds: piece.embeds,
-                components: Components::V1(piece.components),
+                content: laid.content,
+                components: laid.components,
                 nonce: format!("{}.{n}", message.id.get()),
                 enforce_nonce: true,
                 message_reference: lowered.reply.clone().filter(|_| first).map(|message_id| {
@@ -579,12 +535,13 @@ impl Shared {
                     replied_user: true,
                 },
                 flags: Some(
-                    if piece.voice { IS_VOICE_MESSAGE } else { 0 }
+                    if laid.voice { IS_VOICE_MESSAGE } else { 0 }
+                        | if laid.v2 { IS_COMPONENTS_V2 } else { 0 }
                         | if quiet { SUPPRESS_NOTIFICATIONS } else { 0 },
                 )
                 .filter(|flags| *flags != 0),
-                attachments,
-                files,
+                attachments: laid.attachments,
+                files: laid.files,
             };
             match self.create(chat.channel(), &create).await {
                 Ok(id) => sent.push(id),
@@ -641,6 +598,8 @@ impl Shared {
                         sha256: sha256.clone(),
                         name,
                         audio: false,
+                        picture: false,
+                        spoiler: false,
                     });
                 }
             }
@@ -665,8 +624,7 @@ impl Shared {
             .await?;
         let create = Create {
             content: String::new(),
-            embeds: Vec::new(),
-            components: Components::V2(components),
+            components,
             nonce: format!("{}.0", message.id.get()),
             enforce_nonce: true,
             message_reference: reply.map(|message_id| Reference {
@@ -757,8 +715,7 @@ impl Shared {
                     .await?;
                 vec![Update {
                     content: None,
-                    embeds: None,
-                    components: Some(Components::V2(components)),
+                    components: Some(components),
                     allowed_mentions: AllowedMentions {
                         parse: Vec::new(),
                         users,
@@ -783,11 +740,13 @@ impl Shared {
                 };
                 bodies(by, &lowered, false)
                     .into_iter()
-                    .map(|piece| Update {
-                        content: Some(piece.content),
-                        embeds: Some(piece.embeds),
-                        components: None,
-                        allowed_mentions: allowed_mentions.clone(),
+                    .map(|piece| {
+                        let laid = piece.laid_out();
+                        Update {
+                            content: (!laid.v2).then_some(laid.content),
+                            components: laid.v2.then_some(laid.components),
+                            allowed_mentions: allowed_mentions.clone(),
+                        }
                     })
                     .collect()
             }
@@ -1036,6 +995,8 @@ impl Shared {
                         sha256: sha256.clone(),
                         name,
                         audio: meta.kind == MediaKind::Audio,
+                        picture: matches!(meta.kind, MediaKind::Image | MediaKind::Sticker),
+                        spoiler: meta.spoiler,
                     });
                 }
                 Node::Emote(_)
@@ -1106,34 +1067,43 @@ struct Lowered {
 fn bodies(by: &By, lowered: &Lowered, voice: bool) -> Vec<Piece> {
     let text = markdown::discord(lowered.text.trim());
     match by {
-        // A program's notice (`maxx say --level` / `--title`): embeds
-        // coloured for its level, the unit in the last one's footer.
-        // Discord pings no one an embed mentions, so the first message
-        // mentions them itself.
+        // A program's notice (`maxx say --level` / `--title`): a container
+        // with its level's colour down its side, the title heading the
+        // first, the unit under the last.
         By::Program {
             unit, level, title, ..
         } if (level.is_some() || title.is_some()) && (!text.is_empty() || title.is_some()) => {
-            let descriptions = if text.is_empty() {
+            let bodies = if text.is_empty() {
                 vec![String::new()]
             } else {
-                markdown::parts_within(&text, markdown::EMBED_LIMIT)
+                markdown::parts_within(&text, markdown::CARD_LIMIT)
             };
-            let last = descriptions.len() - 1;
-            let mut ping = Some(mention_line(lowered.everyone, &lowered.users));
-            descriptions
+            let last = bodies.len() - 1;
+            bodies
                 .into_iter()
                 .enumerate()
-                .map(|(n, description)| Piece {
-                    content: ping.take().unwrap_or_default(),
-                    embeds: vec![Embed {
-                        title: title.clone().filter(|_| n == 0),
-                        description: (!description.is_empty()).then_some(description),
-                        color: level.map(level_color),
-                        footer: unit.clone().filter(|_| n == last).map(|unit| EmbedFooter {
-                            text: format!("from {unit}"),
-                        }),
-                    }],
-                    ..Piece::default()
+                .map(|(n, body)| {
+                    let title = title
+                        .as_ref()
+                        .filter(|_| n == 0)
+                        .map(|title| format!("### {title}"));
+                    let unit = unit
+                        .as_ref()
+                        .filter(|_| n == last)
+                        .map(|unit| format!("-# from {unit}"));
+                    let texts = title.into_iter().chain(Some(body)).chain(unit);
+                    let texts: Vec<Value> = texts
+                        .filter(|text| !text.is_empty())
+                        .map(|text| json!({ "type": TEXT_DISPLAY, "content": text }))
+                        .collect();
+                    let mut container = json!({ "type": CONTAINER, "components": texts });
+                    if let Some(level) = level {
+                        container["accent_color"] = level_color(*level).into();
+                    }
+                    Piece {
+                        components: vec![container],
+                        ..Piece::default()
+                    }
                 })
                 .collect()
         }
@@ -1174,28 +1144,88 @@ fn level_color(level: Level) -> u32 {
     }
 }
 
-/// Outer ping line for an embed message, since Discord doesn't notify on
-/// mentions inside an embed's description.
-fn mention_line(everyone: bool, users: &[String]) -> String {
-    let mut parts = Vec::with_capacity(usize::from(everyone) + users.len());
-    if everyone {
-        parts.push("@everyone".to_owned());
-    }
-    for id in users {
-        parts.push(format!("<@{id}>"));
-    }
-    parts.join(" ")
-}
-
 /// One Discord message of a row's.
 #[derive(Default)]
 struct Piece {
+    /// Its text.
     content: String,
-    embeds: Vec<Embed>,
-    components: Vec<Component>,
-    /// What it attaches, and its bytes.
-    file: Option<(Attachment, Vec<u8>)>,
+    /// What it lays out in Components V2: a card's container, a question's
+    /// controls.
+    components: Vec<Value>,
+    file: Option<Filed>,
     voice: bool,
+}
+
+/// A file a message attaches.
+struct Filed {
+    attachment: Attachment,
+    bytes: Vec<u8>,
+    /// Shown as a picture.
+    picture: bool,
+    spoiler: bool,
+}
+
+/// A message as Discord takes it.
+struct Laid {
+    content: String,
+    components: Vec<Value>,
+    attachments: Vec<Attachment>,
+    files: Vec<Vec<u8>>,
+    voice: bool,
+    /// With `IS_COMPONENTS_V2`.
+    v2: bool,
+}
+
+/// Discord's component types the sender lays out.
+const TEXT_DISPLAY: u64 = 10;
+const MEDIA_GALLERY: u64 = 12;
+const FILE: u64 = 13;
+const CONTAINER: u64 = 17;
+
+impl Piece {
+    /// A message of text and a file as it is; one with components as a
+    /// Components V2 layout, which holds no text of its own: its text
+    /// first, then its file (V2 shows no file a component doesn't), then
+    /// its components.
+    fn laid_out(self) -> Laid {
+        let shown = self.file.as_ref().map(|filed| {
+            let media = json!({ "url": format!("attachment://{}", filed.attachment.filename) });
+            if filed.picture {
+                json!({ "type": MEDIA_GALLERY, "items": [{ "media": media, "spoiler": filed.spoiler }] })
+            } else {
+                json!({ "type": FILE, "file": media, "spoiler": filed.spoiler })
+            }
+        });
+        let (attachments, files): (Vec<_>, Vec<_>) = self
+            .file
+            .into_iter()
+            .map(|filed| (filed.attachment, filed.bytes))
+            .unzip();
+        if self.components.is_empty() {
+            return Laid {
+                content: self.content,
+                components: Vec::new(),
+                attachments,
+                files,
+                voice: self.voice,
+                v2: false,
+            };
+        }
+        let mut components = Vec::new();
+        if !self.content.is_empty() {
+            components.push(json!({ "type": TEXT_DISPLAY, "content": self.content }));
+        }
+        components.extend(shown);
+        components.extend(self.components);
+        Laid {
+            content: String::new(),
+            components,
+            attachments,
+            files,
+            voice: false,
+            v2: true,
+        }
+    }
 }
 
 struct Attached {
@@ -1203,6 +1233,9 @@ struct Attached {
     name: String,
     /// Sent as a voice message, where it is Ogg Opus.
     audio: bool,
+    /// Shown as a picture.
+    picture: bool,
+    spoiler: bool,
 }
 
 /// How a `[mention#id]` inside a Components V2 `TextDisplay` resolves for

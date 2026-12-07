@@ -213,7 +213,7 @@ roles after.
   [Edits and deletions](ledger.md#edits-and-deletions)) changes what its
   row went out as with `PATCH /channels/{channel}/messages/{id}`, at any
   age, in the row's form: text as the row would go out now (its unit's
-  `-# from` line, a card's embeds), part by part, with the parts the new
+  `-# from` line, a card's container), part by part, with the parts the new
   words don't need deleted and dropped from `delivery_parts`, and none
   added: words that need more messages than the row went out as fail. A
   row sent as components gets its new components, prepared as
@@ -229,20 +229,26 @@ roles after.
   with the line `-# from <unit>`, which Discord shows in small grey type
   (omitted for a bare voice message with no text, since a voice message
   carries no text of its own).
+- **Components V2**: what Max sends with a layout or controls, a card and
+  a question's controls, goes as a Components V2 message (flag
+  `IS_COMPONENTS_V2`, `1 << 15`), which has no `content` and no embeds:
+  its text is a `TextDisplay`, whose mentions ping as a message's do, and
+  its file a `MediaGallery` (a picture) or a `File` that names it by
+  `attachment://`, since such a message shows no file a component
+  doesn't. A message of text alone goes as text.
 - **Structured notices**: a program's row said with `level` (`info`, `ok`,
-  `warn`, `error`) or `title` goes as an embed (up to 4096 characters per
-  embed description, split across multiple embeds if longer), with a fixed
+  `warn`, `error`) or `title` goes as a card: a `Container` with a fixed
   accent colour per level (`info` blue `#3B82F6`, `ok` green `#22C55E`,
-  `warn` amber `#F59E0B`, `error` red `#EF4444`; default grey when only
-  `title` is given) and `from <unit>` in the embed footer instead of a
-  leading `-# from` line. Because Discord doesn't ping mentions inside an
-  embed's description, any real mentions are also echoed on the outer
-  `content` line of the first part so notifications still fire.
+  `warn` amber `#F59E0B`, `error` red `#EF4444`; none when only `title`
+  is given), the title as a `###` heading in the first, the body, and
+  `-# from <unit>` under the last instead of a leading line. A body longer
+  than 3,600 characters (a V2 message holds 4,000 of text in all) is cut
+  as a long row is, a container a message.
 - **Components V2 (`send_components`)**: a Discord-only host tool
   (`TURN = false`, named only in Discord's platform notes; `maxx help
   components` holds the component reference) that sends a raw Discord
   Components V2 JSON array with `IS_COMPONENTS_V2` (`1 << 15`), omitting
-  `content` and `embeds`. Buttons and select menus may carry a
+  `content`. Buttons and select menus may carry a
   `custom_id` of the caller's (see [Controls](#controls)): 1 to 100
   characters, none twice in a message, and none starting with `max:`,
   which is the adapter's for Max's own controls; text inputs and labels,
@@ -264,9 +270,10 @@ roles after.
   `SUPPRESS_NOTIFICATIONS` (`1 << 12`): it shows, and notifies nobody.
 - **Questions**: a row that offers options (`ask`, see
   [How replies are written](ledger.md#how-replies-are-written)) has its
-  controls under its last message: up to four options are buttons on one
-  row with `Other…`, five to ten a select menu with `Other…` on a row
-  below. A row of the options alone, and a row whose last message is a
+  controls under its last message, which then goes as Components V2, its
+  text and file followed by the controls: up to four options are buttons
+  on one row with `Other…`, five to ten a select menu with `Other…` on a
+  row below. A row of the options alone, and a row whose last message is a
   voice message, has them in a message of its own, with no text. A
   control's `custom_id` is `max:ask:<row id>:<use>`, so a click is
   understood after a restart. What a click does is in
@@ -356,8 +363,11 @@ a slash command is:
   is the answer's row: its id the row's, its sender whoever picked, their
   role from the interaction's permissions, its text the option, quoting
   the question; so Max sees them reply to the question with the option.
-  The question's controls are then disabled,
-  `PATCH /channels/{channel}/messages/{message}`, the option marked ✓.
+  The question's controls are then disabled, the option marked ✓: the
+  adapter reads the message and sends it back with its text and file as
+  they are and the controls locked, `PATCH
+  /channels/{channel}/messages/{message}`, since Discord takes a V2
+  layout whole.
   The interaction's own answer only acknowledges the click
   (`DEFERRED_UPDATE_MESSAGE`): a message in it would show as a reply to
   the question. If the message isn't posted, the question stays open.

@@ -835,7 +835,27 @@ impl Commands {
         else {
             return;
         };
-        let components = interactive::ask_components(card.message, &card.options, Some(locked));
+        // What the message shows besides the controls, its text and its
+        // file, stays: Discord takes a Components V2 layout whole.
+        let shown = async {
+            let message = self.client.message(channel, id).await?.model().await?;
+            Ok::<_, color_eyre::Report>(message.components)
+        };
+        let mut components: Vec<Component> = match shown.await {
+            Ok(components) => components
+                .into_iter()
+                .filter(|component| !matches!(component, Component::ActionRow(_)))
+                .collect(),
+            Err(error) => {
+                warn!(question = %card.message, %error, "couldn't read a question's message");
+                return;
+            }
+        };
+        components.extend(interactive::ask_components(
+            card.message,
+            &card.options,
+            Some(locked),
+        ));
         if let Err(error) = self
             .client
             .update_message(channel, id)

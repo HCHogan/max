@@ -454,8 +454,9 @@ caps, is in
   headings and `---` dividers stay in one message, which is cut only at
   `[split]`; a picture's handle is still a message of its own, and
   placeholders and unfilled ids are read as in a reply. The title heads
-  the first message, and each keeps the level. Discord sends a card as an
-  embed with a colour for its level and `from <unit>` in the footer; QQ
+  the first message, and each keeps the level. Discord sends a card as a
+  Components V2 container with a colour for its level and `from <unit>`
+  under it; QQ
   puts a status icon (`ℹ`/`✓`/`⚠`/`✗`) and the title in bold before it.
   History and search show the title before the body (`title ⏎ body`).
 - **Marked in the record**: rows a tool sent have `raw` `{"said_by":

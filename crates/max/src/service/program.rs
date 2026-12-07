@@ -19,7 +19,7 @@ use crate::conversation::ingest::Level;
 
 /// The longest text either takes, in characters.
 const LONGEST: u32 = 4000;
-/// The longest title `say` takes, matching Discord's embed title limit.
+/// The longest title `say` takes, in characters.
 const LONGEST_TITLE: u32 = 256;
 
 pub(super) struct Say;
@@ -37,12 +37,12 @@ pub(super) struct SayArgs {
     )]
     quiet: Option<bool>,
     #[schemars(
-        description = "status level (info, ok, warn, error): shows a coloured accent bar on Discord (embed) and a lightweight status icon on QQ; keeps the message as one card instead of splitting on blank lines"
+        description = "status level (info, ok, warn, error): shows a coloured accent bar on Discord and a lightweight status icon on QQ; keeps the message as one card instead of splitting on blank lines"
     )]
     level: Option<Level>,
     #[schemars(
         length(min = 1, max = LONGEST_TITLE),
-        description = "optional card title: shown as the embed title on Discord and a bold header on QQ; keeps the message as one card instead of splitting on blank lines"
+        description = "optional card title: shown as the card's heading on Discord and a bold header on QQ; keeps the message as one card instead of splitting on blank lines"
     )]
     title: Option<String>,
 }
