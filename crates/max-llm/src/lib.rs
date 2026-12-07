@@ -82,6 +82,7 @@ fn output(output: avouch::Output, model: &ModelTag) -> ModelOutput {
     let usage = Usage {
         input: output.usage.input,
         cached: output.usage.cache_read,
+        written: output.usage.cache_write.unwrap_or(0),
         output: output.usage.output,
         reasoning: output.usage.reasoning.unwrap_or(0),
     };

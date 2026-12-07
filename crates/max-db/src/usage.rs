@@ -52,9 +52,9 @@ pub async fn record(conn: &mut PgConnection, call: &Call<'_>) -> sqlx::Result<()
         r#"
         insert into llm_usage (
             conversation_id, turn_id, purpose, provider, model, effort,
-            input, cached, output, reasoning,
+            input, cached, cache_write, output, reasoning,
             first_ms, took_ms, quiet_ms, at
-        ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         "#,
         call.conversation.map(ConversationId::get),
         call.turn.map(TurnId::get),
@@ -64,6 +64,7 @@ pub async fn record(conn: &mut PgConnection, call: &Call<'_>) -> sqlx::Result<()
         call.effort,
         i64::from(usage.input),
         i64::from(usage.cached),
+        i64::from(usage.written),
         i64::from(usage.output),
         i64::from(usage.reasoning),
         timing.and_then(|timing| timing.first).map(ms),
@@ -89,6 +90,8 @@ pub struct Used {
     pub input: i64,
     /// Subset of `input` served from prompt cache.
     pub cached: i64,
+    /// Subset of `input` written to prompt cache.
+    pub written: i64,
     /// Total output tokens.
     pub output: i64,
 }
@@ -106,6 +109,7 @@ pub async fn used(
         select provider, model,
             sum(input)::bigint as "input!",
             sum(cached)::bigint as "cached!",
+            sum(cache_write)::bigint as "written!",
             sum(output)::bigint as "output!"
         from llm_usage
         where conversation_id = $1 and at >= $2

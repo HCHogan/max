@@ -36,12 +36,13 @@ impl Spent {
     }
 }
 
-/// Computes USD cost for a single usage record, applying the cached-input rate
-/// when configured and the regular input rate otherwise.
+/// Computes USD cost for a single usage record, applying the cache read and
+/// write rates when configured and the regular input rate otherwise.
 fn cost(used: &Used, price: Price) -> f64 {
-    let fresh = (used.input - used.cached).max(0) as f64;
+    let fresh = (used.input - used.cached - used.written).max(0) as f64;
     let cached = used.cached as f64 * price.cached.unwrap_or(price.input);
-    (fresh * price.input + cached + used.output as f64 * price.output) / 1e6
+    let written = used.written as f64 * price.written.unwrap_or(price.input);
+    (fresh * price.input + cached + written + used.output as f64 * price.output) / 1e6
 }
 
 /// Formats usage as `` `$5.31` · 34.2M / 360k · 79.8% cache ``, prefixing the

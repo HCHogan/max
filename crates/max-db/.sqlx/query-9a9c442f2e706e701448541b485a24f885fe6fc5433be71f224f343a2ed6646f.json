@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        select provider, model,\n            sum(input)::bigint as \"input!\",\n            sum(cached)::bigint as \"cached!\",\n            sum(output)::bigint as \"output!\"\n        from llm_usage\n        where conversation_id = $1 and at >= $2\n        group by provider, model\n        order by provider, model\n        ",
+  "query": "\n        select provider, model,\n            sum(input)::bigint as \"input!\",\n            sum(cached)::bigint as \"cached!\",\n            sum(cache_write)::bigint as \"written!\",\n            sum(output)::bigint as \"output!\"\n        from llm_usage\n        where conversation_id = $1 and at >= $2\n        group by provider, model\n        order by provider, model\n        ",
   "describe": {
     "columns": [
       {
@@ -39,6 +39,12 @@
       },
       {
         "ordinal": 4,
+        "name": "written!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
         "name": "output!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -55,8 +61,9 @@
       false,
       null,
       null,
+      null,
       null
     ]
   },
-  "hash": "4c3ed7ee4961351871b3d567026b9d18fb4d377a01eac384a4e7d9c9f9091ad7"
+  "hash": "9a9c442f2e706e701448541b485a24f885fe6fc5433be71f224f343a2ed6646f"
 }

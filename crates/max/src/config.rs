@@ -639,6 +639,9 @@ pub struct Price {
     pub input: f64,
     /// Cached input price; defaults to `input` if omitted.
     pub cached: Option<f64>,
+    /// Cache write price (Anthropic: 1.25x input for `5m`, 2x for `1h`);
+    /// defaults to `input` if omitted.
+    pub written: Option<f64>,
     /// Output token price (including reasoning tokens).
     pub output: f64,
 }

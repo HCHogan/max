@@ -25,7 +25,7 @@ Every TOML struct uses `#[serde(deny_unknown_fields)]`. Optional subsystems (`vm
 ### Three-Layer LLM Configuration
 
 1. **Providers (`[llm.providers.<name>]`)**: Provider names cannot contain `/`. Configures `base_url`, `protocol` (`responses`, `chat`, `messages`), `api_key_file`, custom `headers`, `retries`, `stream_idle_timeout_secs` (per-chunk idle timeout, not total duration), `idle_window_secs` (default `300`), `cache_breakpoints` (Chat/NInfer), and `cache_ttl` (`5m` or `1h`, Anthropic Messages).
-2. **Models (`[llm.providers.<p>.models."<id>"]`)**: Declares `context_window`, optional `max_output`, `temperature`, `top_p`, `video` (enables `tools.video`), and optional `price` (`{ input, cached?, output }` in USD per million tokens; unpriced calls show a `≥` floor in `/status`).
+2. **Models (`[llm.providers.<p>.models."<id>"]`)**: Declares `context_window`, optional `max_output`, `temperature`, `top_p`, `video` (enables `tools.video`), and optional `price` (`{ input, cached?, written?, output }` in USD per million tokens, `written` being the cache write price; unpriced calls show a `≥` floor in `/status`).
 3. **Selections (`[llm]`)**: `default`, `intent`, optional `caption` (must support vision), and optional `job` (background `fx` agents; must use `chat` or `responses`). Referenced as `provider/model`.
 
 If a conversation's saved `/model` is later removed from config, turns automatically fall back to `llm.default` (and its `idle_window_secs`), logging a warning and showing `default (fallback from ...)` in `/status`.

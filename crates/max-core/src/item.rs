@@ -197,6 +197,10 @@ pub struct Usage {
     pub input: u32,
     /// Input tokens served from provider prompt cache.
     pub cached: u32,
+    /// Input tokens written to the provider's prompt cache, where it says
+    /// (Anthropic bills them above the input price).
+    #[serde(default)]
+    pub written: u32,
     /// Total output tokens, including reasoning tokens.
     pub output: u32,
     /// Subset of `output` spent on reasoning.
