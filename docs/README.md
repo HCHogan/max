@@ -1,28 +1,16 @@
-# Max's documentation
+# Documentation
 
-How Max is built, as it is now. Start with [architecture.md](architecture.md),
-then read the part of [design/](design/) you are working on.
+Start with [architecture.md](architecture.md) for the end-to-end system overview, crate boundaries, concurrency model, and core design trade-offs.
 
-| Where | What it holds |
-| --- | --- |
-| [architecture.md](architecture.md) | Goals, principles, the task tree, the technology and the crates |
-| [design/](design/) | Each part of Max as it is now |
-| [decisions/](decisions/) | Why each part is as it is now: one subject a file, [listed](decisions/README.md) |
-| [research/](research/) | What was looked at and what came of it |
-| [archive/](archive/) | Finished history: v1, the rewrite's go-live, the import, the parity checklist with the Haskell version, and the steps by which lifetimes moved to systemd |
+## Subsystem Design
 
-The design, in reading order:
+Each document covers one area in depth, including its protocols, failure handling, and design rationale:
 
-1. [core.md](design/core.md): the turn's state machine
-2. [actor.md](design/actor.md): the conversation actor that drives it
-3. [lifetimes.md](design/lifetimes.md): scopes, cancellation and timeouts
-4. [ledger.md](design/ledger.md): the ledger, entries, turn records and the schema
-5. [context.md](design/context.md): what a request holds, memory and recall
-6. [intent.md](design/intent.md): what wakes Max
-7. [tools.md](design/tools.md): codemode, the tools and the guest's calls
-8. [vm.md](design/vm.md): the group VMs and how their guests reach max
-9. [jobs.md](design/jobs.md): agents, background commands, resident programs
-10. [commands.md](design/commands.md), [identity.md](design/identity.md), [config.md](design/config.md)
-11. [platforms.md](design/platforms.md), [qq.md](design/qq.md), [discord.md](design/discord.md), [media.md](design/media.md)
+- [design/runtime.md](design/runtime.md) — Turn state machine (`max-core`), conversation actor, intent classification, scopes, cancellation, and timeouts.
+- [design/storage-and-context.md](design/storage-and-context.md) — PostgreSQL ledger schema, identity and permissions, context projection, prompt caching, memory, and history search.
+- [design/vm-and-jobs.md](design/vm-and-jobs.md) — Per-chat NixOS microVMs, host–guest networking, cross-chat VM links, background agents (`fx`), and resident systemd units.
+- [design/tools.md](design/tools.md) — Fixed two-tool model interface (`shell` / `run_code`), codemode runner, `maxx` CLI, host-keyed API proxy, Chromium, and web search.
+- [design/platforms.md](design/platforms.md) — Platform adapter contract, QQ and Discord specifics, interactive components, and media ingestion/captioning.
+- [design/operations.md](design/operations.md) — Configuration reference, NixOS / `system-manager` deployment, chat slash commands, and `max vm-check`.
 
-How to keep these files is in [AGENTS.md](../AGENTS.md#documentation).
+Documentation conventions live in [AGENTS.md](../AGENTS.md#documentation).

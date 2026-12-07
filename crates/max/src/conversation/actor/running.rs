@@ -254,18 +254,12 @@ impl Conversation {
         info!(turn = %active.turn, ?outcome, rounds = active.run.round(), warned = active.run.is_warned(), "the core ends");
         drop(conn);
         let why = match how {
-            End::Failed(FailReason::Model { error }) => failure("the model call failed", &error),
+            End::Failed(FailReason::Model { error }) => failure("model request failed", &error),
             End::Failed(FailReason::ContextExhausted) => {
                 let Fill { tokens, limit } = active.run.fill();
-                let reason = format!("{tokens} tokens, limit {limit}");
-                failure("the context is full", &reason)
+                format!("error: context limit reached ({tokens}/{limit} tokens)")
             }
-            End::Stopped => {
-                let grace = self.shared.stop_grace;
-                let reason =
-                    format!("Max is shutting down, and the turn outlasted the {grace:?} grace");
-                failure("interrupted", &reason)
-            }
+            End::Stopped => failure("interrupted", "server is restarting"),
             End::Kill(_) | End::Idle => return Ok(()),
         };
         self.report_unanswered(&active.run, &why).await

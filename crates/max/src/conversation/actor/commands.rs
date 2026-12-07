@@ -58,11 +58,11 @@ impl Conversation {
         let needs = command.rank();
         if rank < needs {
             let who = match needs {
-                Rank::Admin => "the group owner and admins",
-                Rank::GroupOwner => "the group owner",
-                Rank::Anyone | Rank::ChatOwner | Rank::Owner => "Max's owners",
+                Rank::Admin => "group admins",
+                Rank::GroupOwner => "group owner",
+                Rank::Anyone | Rank::ChatOwner | Rank::Owner => "bot owner",
             };
-            return self.answer(&format!("refused: {who} only")).await;
+            return self.answer(&format!("permission denied: {who} only")).await;
         }
         let answer = match command {
             Command::Status => {
@@ -82,9 +82,7 @@ impl Conversation {
                 self.save_settings().await?;
                 let how = command::how(self.place.kind, &self.place.my_name, "/unclear");
                 let when = self.takes_effect();
-                format!(
-                    "cleared: earlier messages are out of the context; {when}; {how} brings them back"
-                )
+                format!("context cleared ({when})\nrun {how} to undo")
             }
             Command::Unclear => self.unclear().await?,
             Command::Config(config) => {
@@ -136,7 +134,7 @@ impl Conversation {
     /// restart.
     async fn stop_replying(&mut self, committed: &Committed) -> Result<String> {
         if self.settings.stopped {
-            return Ok("skipped: already stopped".to_owned());
+            return Ok("already stopped".to_owned());
         }
         self.settings.stopped = true;
         self.save_settings().await?;
@@ -145,33 +143,29 @@ impl Conversation {
         self.intent.forget();
         self.kill(committed, "stop").await?;
         let how = command::how(self.place.kind, &self.place.my_name, "/start");
-        Ok(format!(
-            "stopped: messages are still recorded, but Max won't reply until {how}"
-        ))
+        Ok(format!("stopped; run {how} to resume"))
     }
 
     /// `/start`: what was said while stopped isn't answered, but it is in
     /// the next turn's context.
     async fn start_replying(&mut self) -> Result<String> {
         if !self.settings.stopped {
-            return Ok("skipped: not stopped".to_owned());
+            return Ok("already running".to_owned());
         }
         self.settings.stopped = false;
         self.save_settings().await?;
-        Ok("started: Max replies again".to_owned())
+        Ok("resumed".to_owned())
     }
 
     /// Takes `/clear` back: what came before its mark is in the
     /// context again, as far back as the tail goes.
     async fn unclear(&mut self) -> Result<String> {
         if self.settings.cleared_upto.take().is_none() {
-            return Ok("skipped: never cleared".to_owned());
+            return Ok("nothing to restore".to_owned());
         }
         self.save_settings().await?;
         let when = self.takes_effect();
-        Ok(format!(
-            "uncleared: the messages before the clear are back in the context; {when}"
-        ))
+        Ok(format!("context restored ({when})"))
     }
 
     async fn answer(&mut self, body: &str) -> Result<()> {
@@ -227,7 +221,7 @@ impl Conversation {
         };
         if let Some(gone) = gone {
             let gone = short_model(gone);
-            let _ = write!(shown_model, " · default, `{gone}` no longer configured");
+            let _ = write!(shown_model, " · default (fallback from `{gone}`)");
         }
         head.push(format!("**model**: {shown_model}"));
 
@@ -256,7 +250,7 @@ impl Conversation {
             state_line.push(format!("**context**: `>#{mark}`"));
         }
         if let Some(woken) = self.woken.summary(Instant::now()) {
-            state_line.push(format!("**woken**: {woken}"));
+            state_line.push(format!("**wakes**: {woken}"));
         }
         head.push(state_line.join(" · "));
 
@@ -355,7 +349,7 @@ impl Conversation {
                 units = about.units;
             }
             Some(Guest::Off) => lines.push("**vm**: off".to_owned()),
-            Some(Guest::Silent) => lines.push("**vm**: no answer".to_owned()),
+            Some(Guest::Silent) => lines.push("**vm**: unreachable".to_owned()),
             None => {}
         }
         let mut resources = Vec::new();
@@ -408,13 +402,13 @@ impl Conversation {
             // configuration's default is from then on.
             Choice::Default => {
                 self.settings.model = None;
-                format!("switched to the default, {}", models.default_model())
+                format!("model: {} (default)", models.default_model())
             }
             Choice::To(reference) => {
                 if let Err(error) = models.choose(&reference, None) {
-                    return Ok(format!("error: no such model ({error})\navailable: {list}"));
+                    return Ok(format!("error: {error}\navailable: {list}"));
                 }
-                let answer = format!("switched to {reference}");
+                let answer = format!("model: {reference}");
                 self.settings.model = Some(reference);
                 answer
             }
@@ -432,7 +426,7 @@ impl Conversation {
             Choice::Default => "default",
             Choice::To(level) => level,
         };
-        let answer = format!("effort set to {level}; {}", self.takes_effect());
+        let answer = format!("effort: {level}; {}", self.takes_effect());
         self.settings.effort = match choice {
             Choice::Default => None,
             Choice::To(level) => Some(level),
@@ -449,12 +443,8 @@ impl Conversation {
         self.settings.proactive = on;
         self.intent.set_proactive(on);
         self.save_settings().await?;
-        Ok(if on {
-            "proactive on: Max may join in unasked"
-        } else {
-            "proactive off: Max replies only when @-ed or replied to"
-        }
-        .to_owned())
+        let state = if on { "on" } else { "off" };
+        Ok(format!("proactive: {state}"))
     }
 
     async fn persona(&mut self, persona: Persona) -> Result<String> {
@@ -467,7 +457,7 @@ impl Conversation {
             }
             Persona::Reset => {
                 self.settings.persona = None;
-                "persona reset to the default"
+                "persona: default"
             }
             Persona::Set(text) => {
                 self.settings.persona = Some(text);
@@ -483,24 +473,23 @@ impl Conversation {
     /// which is mostly when it has been idle for its window.
     fn takes_effect(&self) -> String {
         let Some(active) = &self.core else {
-            return "takes effect from the next reply".to_owned();
+            return "applies to next turn".to_owned();
         };
         let idle = self.idle_window(active).as_secs();
         let idle = match (idle / 60, idle % 60) {
-            (1, 0) => "a minute".to_owned(),
-            (minutes, 0) => format!("{minutes} minutes"),
-            _ => format!("{idle} seconds"),
+            (minutes, 0) => format!("{minutes}m"),
+            _ => format!("{idle}s"),
         };
-        format!("takes effect when the running turn ends, after {idle} idle")
+        format!("applies after current turn ends (idle timeout: {idle})")
     }
 
     /// The `/bind <码>` that bound this group, which the table hands over
     /// instead of running it.
     pub(super) async fn bound(&mut self, continued: bool) -> Result<()> {
         let text = if continued {
-            "bound: the old group's history goes on here"
+            "bound (migrated history from previous group)"
         } else {
-            "bound: the history starts here"
+            "bound"
         };
         self.answer(text).await
     }
@@ -511,7 +500,7 @@ impl Conversation {
     /// platform's adapter names.
     async fn bind(&mut self, committed: &Committed, argument: Option<&str>) -> Result<String> {
         if self.place.kind != ConversationKind::Direct {
-            return Ok("error: this group is bound already, and can't be bound again".to_owned());
+            return Ok("error: group is already bound".to_owned());
         }
         let conversation = match argument {
             None => None,
@@ -519,18 +508,21 @@ impl Conversation {
                 let platforms = &self.shared.services.platforms;
                 let old = platforms.get(&self.place.platform);
                 let Some((was, native_id)) = old.and_then(|adapter| adapter.old_chat(group)) else {
-                    return Ok("error: there are no old groups here".to_owned());
+                    return Ok(
+                        "error: legacy group migration is not supported on this platform"
+                            .to_owned(),
+                    );
                 };
                 let mut conn = self.shared.services.pool.acquire().await?;
                 let found = platform::conversation_of(&mut conn, was, &native_id).await?;
                 let Some(conversation) = found else {
-                    return Ok(format!("error: no history of old group {group}"));
+                    return Ok(format!("error: legacy group {group} not found"));
                 };
                 let bound =
                     platform::endpoint_on(&mut conn, conversation, self.place.platform).await?;
                 if bound.is_some() {
                     return Ok(format!(
-                        "error: old group {group}'s history goes on in another group already"
+                        "error: legacy group {group} is already bound to another group"
                     ));
                 }
                 Some(conversation)
@@ -541,14 +533,13 @@ impl Conversation {
             owner: committed.sender.principal,
         };
         let code = self.shared.binds.issue(pending, std::time::Instant::now());
-        let target = match argument {
-            Some(group) => format!("to go on with old group {group}'s history"),
-            None => "to start a new history".to_owned(),
-        };
         let how = command::how(ConversationKind::Group, &self.place.my_name, "/bind");
-        Ok(format!(
-            "code issued: send {how} {code} in the group to bind, {target}\nvalid for 10 minutes, once"
-        ))
+        let mut reply =
+            format!("bind code: {code} (valid 10m, single-use)\nrun in target group: {how} {code}");
+        if let Some(group) = argument {
+            let _ = write!(reply, "\nhistory: migrate from {group}");
+        }
+        Ok(reply)
     }
 }
 

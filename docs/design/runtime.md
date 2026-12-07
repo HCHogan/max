@@ -1,0 +1,138 @@
+# Runtime: Core, Actor, Intent, and Lifetimes
+
+This document covers how a conversation runs: waking Max on inbound messages (`Intent`), driving an active turn (`Conversation` actor + sans-I/O `Run` state machine), and enforcing structured concurrency, cancellation safety, and timeouts.
+
+## Turn State Machine (`max-core::run::Run`)
+
+`Run` (`crates/max-core/src/run.rs`) is a pure, synchronous state machine. It performs no I/O, never spawns tasks, and never reads the clock. Invalid state transitions (e.g., `ModelOutput` when not calling, unknown `CallId`, or any input after a terminal phase) return `Err(Rejected)` without mutating state.
+
+```mermaid
+stateDiagram-v2
+    [*] --> ModelDue
+    ModelDue --> Calling: next_step() -> CallModel
+    Calling --> ModelDue: retract() (before first Said)
+    Calling --> ToolsDue: model_output (with tool calls)
+    Calling --> Waiting: model_output (no tool calls)
+    ToolsDue --> Running: next_step() -> RunTools
+    Running --> ModelDue: all tool_result() received
+    Waiting --> ModelDue: Input::Wake arrives
+    Waiting --> [*]: idle window / near_limit -> Answered or Silent
+    Calling --> Failed: model error
+    ModelDue --> Failed: ContextExhausted
+    ModelDue --> Interrupted: interrupt()
+    Calling --> Interrupted: interrupt()
+    Running --> Interrupted: interrupt() (cancels pending calls)
+```
+
+### Fixed Inputs and Request Construction
+
+- A turn starts with a fixed `RunSpec` (`model`, context `window` $C$, optional `max_output` defaulting to $C/8$), an immutable `base` context (system prompt, fixed tools, turn-aligned raw tail, volatile block), and an append-only `transcript`.
+- Every `Step::CallModel(Request)` sends `base + transcript` with the two fixed tools (`run_code`, `shell`). Requests are never trimmed mid-turn (except dropping older images past the vision budget).
+- Malformed tool calls receive an immediate error result inside `Run` and never reach the actor.
+- Inputs arriving during `Calling` queue in `pending` and render as one `[新消息]` block on the next model call; inputs arriving during `Running` take effect once the current tool batch finishes. Plain messages never trigger a model call — only `Wake` inputs do.
+
+### Token Accounting and Context Limits
+
+`max-core` does not estimate tokens. `max` attaches `tiktoken-rs` estimates to base items, follow-up inputs, and tool results, while `ModelOutput` carries the provider's reported usage. Request size is computed from the last non-zero provider input count plus subsequent incremental estimates, confining estimation drift to the latest delta.
+
+- `available = C - output_reserve - C / 20` (reserving $5\%$ as estimation margin).
+- `core_limit = min(available - base_tokens, C / 2)` (clamped to `0`).
+- **Warning (`near_limit`)**: Once `transcript + pending > 0.9 * core_limit`, the next model call appends a one-time warning (`warned = true`) instructing Max to report findings/progress to the chat, hand remaining work to a background agent, and stop calling other tools. An idle turn past 90% ends immediately instead of waiting for the idle window.
+- **Exhaustion (`at_limit`)**: True when `core_limit == 0` or (`transcript + pending > core_limit && warned`). The actor terminates the turn (`End::Idle` if idle, otherwise `End::Failed(ContextExhausted)`). The next trigger projects a fresh context from the ledger.
+
+### Handled Wakes, Retraction, and Interruption
+
+- **Handled semantics**: Seen wakes become handled when a model call finishes with no tool calls (whether Max spoke or answered `[silence]`). A warned model that emits text *and* calls a tool (e.g., handing off to a background agent) also marks seen wakes handled so hitting the context limit does not emit a spurious error.
+- **Retraction (`retract`)**: If a model call is in flight and has not emitted any spoken segment yet, `retract()` resets `Calling` to `ModelDue` so newly arrived follow-up messages can be merged into the request.
+- **Interruption (`interrupt`)**: Synthesizes `cancelled` tool results for every in-flight `CallId` (required by OpenAI Responses, which expects an output for every `function_call`).
+
+## Conversation Actor (`crates/max/src/conversation/actor.rs`)
+
+Each active conversation runs one actor task that owns the conversation's timeline and drives at most one `Active` turn (no request queue).
+
+- **Mailbox and I/O discipline**: The actor reads from an unbounded `mpsc` mailbox (preventing one slow chat from blocking platform intake or deadlocking cross-actor calls). It awaits only PostgreSQL — never model streams, tools, or network — with one bounded exception: `/status` waits up to **2s** (`VM_WAIT`) for VM info and `/work` disk usage.
+- **Unbound chats**: The conversation table drops all messages from unbound groups except `@maxx /bind <code>`. DMs auto-create a conversation on first message.
+- **Event loop**: Selects between the mailbox and a single `sleep_until` deadline (the active turn's `idle_window_secs` or shutdown `stop_grace`). After every event, `advance()` checks stopping/limits and calls `run.next_step()`, spawning model and tool tasks into `active.io`.
+- **Stale tasks and guaranteed receipts**: Each I/O task gets a monotonically increasing `TaskId`; events from tasks no longer in `active.live` are dropped. A RAII `Report` guard ensures every model or tool task emits exactly one completion event (`ModelDone` / `ToolDone`) even on abort or panic, ordered after any `Said` segments.
+
+### Streaming Replies and Retries
+
+The model call task (`conversation/model.rs`) streams deltas through `max-core`'s Lean-verified `Segmenter`. Each completed segment is sent immediately as `Event::Said`, committed to PostgreSQL, and handed to the platform sender while the stream continues.
+
+- Retryable model errors retry with exponential backoff (**1s, 2s, 4s, 8s**, up to provider `retries`) **only while no `Said` segment has been emitted**. Once anything has been spoken, errors fail immediately and the actor saves spoken text via `partial_output` to avoid duplicate messages.
+- Seeing a `run_code` or `shell` tool call in the stream triggers eager VM boot in the background.
+
+### Follow-Up Call Restart (`follow_up.rs`)
+
+Direct triggers are never held back with a debounce timer. Instead, if a user who addressed Max within the last **60s** (`FOLLOW_UP`) sends another message not directed at someone else (no other `@` or quote), the actor aborts and restarts the in-flight model call **provided**:
+
+1. The current call has emitted no spoken text yet;
+2. The turn has not spoken since that user addressed Max; and
+3. The call has been restarted fewer than **3 times** (`MOST_RESTARTS`) since the last completed model call.
+
+Classifier and program wakes never restart an in-flight call.
+
+### User-Visible Status, Errors, and Restarts
+
+- **Typing indicator** (Discord only): Refreshed every **5s** while calling the model or running tools for an unhandled direct trigger (or after Max speaks on a classifier/program wake), and stopped while idle.
+- **Error notifications**: When a turn fails or is interrupted by shutdown, if an unhandled direct trigger exists, the actor replies to the newest one with a fenced `text` code block (whitespace collapsed, truncated at 2,000 chars):
+  - `error: model request failed: <cause>`
+  - `error: context limit reached (<tokens>/<limit> tokens)`
+  - `error: interrupted: server is restarting`
+  - `error: internal error: <cause>`
+  If no unhandled direct trigger exists (classifier or program wake), nothing is posted to the chat; an internal unsent row (`said_by: "failed"`) is committed so future turns see what failed.
+- **Host attribution**: Error notices and command replies are stored with `raw.said_by = "host"` and rendered to future turns as `sent by the system` so the model does not mimic their log tone.
+- **Restarts and crashes**:
+  - *Graceful restart (`SIGTERM`)*: Active turns get a **20s** grace period; unfinished turns end as `Interrupted` with partial output preserved. VM jobs and resident units continue running.
+  - *Crash*: On startup, any turn in `turns` lacking a `turn_outcomes` row is closed as `Lost`.
+  - *Actor error (e.g., DB outage)*: The actor closes unfinished turns as `Lost`, notifies unhandled direct triggers if possible, and exits; the conversation table spawns a fresh actor on the next message.
+
+## Intent Classification (`crates/max-core/src/intent.rs`)
+
+`Intent` is a synchronous, in-memory state machine (reset on restart) deciding whether inbound messages wake Max:
+
+- **Direct triggers (`EntryKind::Direct`)**: `@` mentions, replies to Max, and all DM messages wake Max immediately and are never rate-limited or classified.
+- **Commands (`EntryKind::Command`)**: Handled directly by the actor; never wake `Run`.
+- **Group chatter (`EntryKind::Chatter`)**: When `/proactive` is on, chatter is classified in `side` by `[llm.intent]` (a fast ~4B model). At most one classification runs per conversation at a time; messages arriving meanwhile batch up to **30** rows.
+  - *Prompt*: Shows the latest **15** messages plus the candidate batch, with a 1-line capability summary and **no persona** (including persona caused the small model to chime in on jokes). Uses positive and negative examples covering only two wake cases: calling Max without an `@` (including hand-typed `@maxx`), or an unanswered whole-chat factual/how-to question.
+  - *Output and cap*: Requests one-line JSON with `reason` first (≤ 40 chars, shown as `[判定：...]`) followed by `trigger: bool` (`MAX_OUTPUT = 1000` tokens). Positive verdicts are capped at **20 judged wakes/hour** per conversation (`JUDGED_WAKES_PER_HOUR`) and voided if all batch IDs are already `<= seen`.
+- **Reply restraint in groups**: The group system prompt specifies a casual, concise register (three selectable lengths — brief, ordinary, detailed — with no hard character cap) and frames `[判定：...]` as an error-prone small-model guess so Max answers `[silence]` to most false wakes.
+
+## Lifetimes, Cancellation Safety, and Timeouts
+
+### Resource Termination Rules
+
+Max does not use async drop. All resource lifecycles follow three patterns:
+
+1. **Synchronous `Drop` only**: `Drop` may only initiate cleanup synchronously (never block or spawn).
+2. **Bind external lifetimes to connections/OS primitives**: Model streams end when their HTTP request drops; VM tool calls end when the SSH channel sends EOF (triggering the guest to stop the unit); browser processes live inside their systemd unit cgroups; microVMs live as host systemd units.
+3. **Explicit `close(self).await`**: Used only where draining, flushing, or exit status matters (`Scope::close`, shutdown order). `close` must remain drop-safe.
+
+### Cancellation Safety Rules
+
+- `select!` loops may only use cancel-safe branches: `mpsc::Receiver::recv`, `CancellationToken::cancelled`, `JoinSet::join_next`, `FramedRead::next` (with `LinesCodec` max length), and `sleep_until(deadline)` / pinned reused `Sleep`.
+- Forbidden inside `select!` loops: `read_line`, `read_exact`, `write_all`, and allocating a fresh `sleep(duration)` per iteration.
+- Never hold a lock across `.await`. Blocking work uses `spawn_blocking` with a cancellation flag (except strictly bounded work like hashing ≤ 64 MiB or bounded image decoding).
+
+### Timeout and Sleep Inventory
+
+`timeout(` and `sleep(` are permitted only at these documented boundaries:
+
+| Location | Bound |
+| --- | --- |
+| Actor main loop | Single `sleep_until`: `idle_window_secs` (default 300s) or `stop_grace` (20s); no turn wall-clock limit |
+| VM tool calls | Guest `RuntimeMaxSec` (120s default / 600s max; background 6h / 24h) + 30s host margin (`GUEST_MARGIN`) |
+| Host tool calls from VM | Per-chat `call_time_secs` (default 60s, range 10–600s); HTTP service outer cap 600s |
+| VM boot / attach / SSH | Boot 60s, attach 10s (100ms poll); SSH keepalive 30s × 3 missed; idle sweep every 1m (default 120m idle) |
+| `/status` VM query | `VM_WAIT = 2s` combined for guest SSH + host `/work` disk walk |
+| Event stream (`GET /events`) | 10s subscribe wait; 30s heartbeat (`maxx events` reconnects after 90s idle, 1–30s backoff) |
+| Model & worker calls | Stream idle timeout per provider; turn retry backoff 1/2/4/8s; intent 60s; caption 2m; download 10s connect / 60s total; keyed API 10s connect / 60s chunk |
+| Platform & shutdown | Typing 5s; QQ proactive pacing (1m window); shutdown graces: intake 5s, stop 20s, table 25s, sender drain 15s, runtime 10s |
+
+## Design Rationale
+
+- **In-house sans-I/O loop over agent frameworks (`rig`, `yoagent`, etc.)**: External frameworks bundle provider clients and session stores that conflict with `max-llm` and the PostgreSQL ledger, while adding tens of thousands of lines for a loop that fits cleanly in `max-core`.
+- **Restart-on-follow-up over input debouncing**: Holding direct triggers for a quiet window adds latency to ~93% of messages where no follow-up arrives and risks losing held messages on restart. Restarting a silent in-flight call costs zero latency on single messages while still merging split thoughts.
+- **Example-driven 4B classifier without pre-gates**: Replays showed example-based prompting raised hand-typed `@maxx` recall from 52% to 95% while cutting false wakes and `[silence]` replies; removing "follow-up to Max" stopped cascading wake loops.
+- **Register-based brevity over hard character caps**: Numeric character caps in prompts or host truncation caused dense semicolon-packed replies and broke requested code/explanations; specifying a register and letting the model choose among three lengths preserved tone while curbing walls of text.
+- **No turn checkpointing or mid-turn handover**: Resuming turns across deploys or handing off exhausted cores requires multi-snapshot schemas, side-effect deduplication, and permission re-checks for events that occur rarely and are trivially resolved by re-asking.

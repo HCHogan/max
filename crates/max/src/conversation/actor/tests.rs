@@ -214,7 +214,7 @@ async fn a_model_that_is_gone_gives_way_to_the_default(pool: PgPool) {
     assert_eq!(h.script.requests.lock().unwrap()[0].model.model, "big");
     h.send(from_xiaoming(1, vec![me(), text("/status")]));
     let status = h.said().await.1;
-    let line = "**model**: `big · high` · default, `gone` no longer configured\n";
+    let line = "**model**: `big · high` · default (fallback from `gone`)\n";
     assert!(status.contains(line), "{status}");
     h.stop().await;
     assert_eq!(h.turns().await[0].1, Some(Outcome::Answered));
@@ -440,7 +440,7 @@ async fn a_failed_call_says_so(pool: PgPool) {
     let (message, text) = h.said().await;
     assert_eq!(
         text,
-        "```text\nerror: the model call failed: the provider answered 400: nope\n```"
+        "```text\nerror: model request failed: the provider answered 400: nope\n```"
     );
     let Content::Message { reply_to, .. } = message.content else {
         unreachable!()
@@ -474,7 +474,7 @@ async fn stopping_interrupts_a_call_that_outlasts_the_grace(pool: PgPool) {
     let (_, said) = h.said().await;
     assert_eq!(
         said,
-        "```text\nerror: interrupted: Max is shutting down, and the turn outlasted the 200ms grace\n```"
+        "```text\nerror: interrupted: server is restarting\n```"
     );
 }
 
@@ -593,7 +593,7 @@ async fn a_failed_wake_is_told_to_later_turns(pool: PgPool) {
     // The first thing sent is the next turn's answer.
     assert_eq!(h.said().await.1, "刚才没接上，我看看");
     let line = format!(
-        " 出错 #{failed}]: error: the model call failed: the provider answered 400: nope（这一轮停在这里，没处理完的：#{wake}）\n"
+        " 出错 #{failed}]: error: model request failed: the provider answered 400: nope（这一轮停在这里，没处理完的：#{wake}）\n"
     );
     let shown: String = h.script.requests.lock().unwrap()[1]
         .items
@@ -871,19 +871,14 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
     h.send(from_xiaohong(1, vec![me(), text("/stop")]));
     assert_eq!(
         h.said().await.1,
-        command::answer(
-            "stopped: messages are still recorded, but Max won't reply until @maxx /start"
-        )
+        command::answer("stopped; run @maxx /start to resume")
     );
     assert_eq!(h.turns().await[0].1, Some(Outcome::Interrupted));
 
     // An @ is recorded, but wakes nobody; commands are still answered.
     h.send(at_max(2, " 在吗"));
     h.send(from_xiaohong(3, vec![me(), text("/stop")]));
-    assert_eq!(
-        h.said().await.1,
-        command::answer("skipped: already stopped")
-    );
+    assert_eq!(h.said().await.1, command::answer("already stopped"));
     h.send(from_xiaohong(4, vec![me(), text("/status")]));
     let status = h.said().await.1;
     assert!(status.contains("**state**: stopped"), "{status}");
@@ -927,12 +922,9 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
 
     // 小明 is Max's owner here.
     h.send(from_xiaoming(5, vec![me(), text("/start")]));
-    assert_eq!(
-        h.said().await.1,
-        command::answer("started: Max replies again")
-    );
+    assert_eq!(h.said().await.1, command::answer("resumed"));
     h.send(from_xiaoming(6, vec![me(), text("/start")]));
-    assert_eq!(h.said().await.1, command::answer("skipped: not stopped"));
+    assert_eq!(h.said().await.1, command::answer("already running"));
     h.script.push(Answer::says("在"));
     h.send(from_xiaohong(7, vec![me(), text(" 在吗")]));
     assert_eq!(h.said().await.1, "在");

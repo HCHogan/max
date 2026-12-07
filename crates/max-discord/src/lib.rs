@@ -88,14 +88,18 @@ impl Discord {
         let user = client
             .current_user()
             .await
-            .wrap_err("asking Discord who the bot is")?
+            .wrap_err("failed to fetch Discord bot user")?
             .model()
             .await?;
-        let guilds = Arc::new(load(&client).await.wrap_err("reading the bot's servers")?);
+        let guilds = Arc::new(
+            load(&client)
+                .await
+                .wrap_err("failed to fetch Discord guilds")?,
+        );
         let application = client
             .current_user_application()
             .await
-            .wrap_err("asking Discord for the bot's application")?
+            .wrap_err("failed to fetch Discord application info")?
             .model()
             .await?
             .id;

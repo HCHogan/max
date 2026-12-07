@@ -39,7 +39,7 @@ impl Woken {
     /// For `/status`: the wakes in the last hour.
     pub(super) fn summary(&self, now: Instant) -> Option<String> {
         let recent = self.0.iter().filter(|&&at| at + HOUR > now).count();
-        (recent > 0).then(|| format!("{recent} this hour"))
+        (recent > 0).then(|| format!("{recent}/h"))
     }
 }
 

@@ -456,7 +456,7 @@ pub(super) fn config_card(overrides: &Overrides) -> InteractionResponse {
         .collect();
     card(
         format!(
-            "Chat limits\n{}\nPick one to change it; any other value in range is typed, `/config <setting> <seconds>`.",
+            "Chat limits\n{}\nSelect a preset, or run `/config <setting> <seconds>` for a custom value.",
             shown.join("\n")
         ),
         rows,

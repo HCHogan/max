@@ -305,7 +305,7 @@ impl Conversation {
         drop(conn);
         if let Some(active) = core {
             drop(active.io);
-            let text = failure("the conversation failed", why);
+            let text = failure("internal error", why);
             self.report_unanswered(&active.run, &text).await?;
         }
         Ok(())

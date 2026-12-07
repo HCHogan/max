@@ -24,32 +24,31 @@ impl Conversation {
             let code = codes.issue(here, now);
             let how = command::how(ConversationKind::Group, &self.place.my_name, "/link");
             return Ok(format!(
-                "code issued: {code} lets Max here enter another conversation's VM, and not the other way\n\
-                 send /link {code} there (in a group: {how} {code})\n\
-                 valid for 10 minutes, once"
+                "link code: {code} (valid 10m, single-use)\n\
+                 run in target chat: /link {code} (in a group: {how} {code})\n\
+                 access: one-way (this chat -> target VM)"
             ));
         };
         // Looked at before it is used: said here by mistake, it still
         // works where it was meant for.
         if codes.peek(code, now) == Some(here) {
-            return Ok(
-                "error: that code was issued here; send it in the conversation whose VM Max here is to enter"
-                    .to_owned(),
-            );
+            return Ok(format!(
+                "error: code was issued in this chat; run /link {code} in the target chat"
+            ));
         }
         let Some(from) = codes.redeem(code, now) else {
-            return Ok("error: no such code, or it has run out".to_owned());
+            return Ok("error: invalid or expired code".to_owned());
         };
         let mut conn = self.shared.services.pool.acquire().await?;
         let made = links::link(&mut conn, from, here, Utc::now()).await?;
         let from = peer(&mut conn, from).await?;
         if !made {
-            return Ok(format!("skipped: Max in {from} may enter this VM already"));
+            return Ok(format!("already linked with {from}"));
         }
         let unlink = format!("/unlink c#{}", from.conversation);
         let how = command::how(self.place.kind, &self.place.my_name, &unlink);
         Ok(format!(
-            "linked: Max in {from} may enter this VM now, with all that Max here has, and not the other way\n{how} removes it"
+            "linked: {from} -> this VM (one-way, full access)\nrun {how} to revoke"
         ))
     }
 
@@ -59,18 +58,14 @@ impl Conversation {
             let (kind, me) = (self.place.kind, &self.place.my_name);
             let how = command::how(kind, me, "/unlink c#N");
             let status = command::how(kind, me, "/status");
-            return Ok(format!(
-                "error: say which conversation, as {how}; {status} lists them"
-            ));
+            return Ok(format!("usage: {how} (run {status} to see linked chats)"));
         };
         let mut conn = self.shared.services.pool.acquire().await?;
         if links::unlink(&mut conn, self.place.conversation, other).await? == 0 {
-            return Ok(format!("skipped: no link with c#{other}"));
+            return Ok(format!("not linked with c#{other}"));
         }
         let other = peer(&mut conn, other).await?;
-        Ok(format!(
-            "unlinked: Max here and Max in {other} can't enter each other's VM any more"
-        ))
+        Ok(format!("unlinked: {other}"))
     }
 
     /// Whose VMs Max here may enter, and who may enter its own, as

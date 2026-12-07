@@ -1,7 +1,7 @@
 # Each night update-pins moves Cargo.lock and the flake's inputs, checks
 # them as CI checks a push, and what passes is pushed to main. What didn't
 # pass is in one issue, which the next night they all pass closes. Why:
-# docs/decisions/pins-move-nightly.md.
+# docs/design/operations.md#nightly-pin-updates.
 name: Pins
 
 on:

@@ -1,76 +1,104 @@
-# Platforms
+# Platforms and Media
 
-Max is on chat platforms through adapters, a crate each: QQ's, `max-qq`
-(see [The official QQ bot](qq.md)), and Discord's, `max-discord` (see
-[Discord](discord.md)). An adapter implements
-`max::adapter::Adapter`, and max uses a platform only through it; a row
-records its platform (`max_core::message::Platform`) and nothing more of
-it. Why the line is drawn here is in
-[decisions/platform-adapters.md](../decisions/platform-adapters.md).
+Max isolates chat-platform specifics behind the `max::adapter::Adapter` trait. Each platform lives in its own crate (`max-qq`, `max-discord`) that depends on `max`, `max-core`, `max-db`, and its protocol library; `max` itself depends on no platform crate. `max-cli` parses `[platforms.<name>]`, initializes each configured adapter, and hands them to the runtime.
 
-What a platform writes and expects (its markup, its errors' meanings) is its
-protocol crate's, such as `qqbot`; the adapter maps between that and Max's
-types.
+## Adapter Contract
 
-## What an adapter does
+Every platform adapter is responsible for:
 
-- **Who Max is there**: its account's id and name, which the platform
-  confirms as the adapter starts, so bad credentials stop max at once.
-- **Listening**: what is said on the platform goes to the conversation
-  table as `Inbound`s, until max stops. An adapter that is shut out for
-  good fails, and max stops.
-- **Sending**: each platform has a sender, which takes what conversations
-  say (`Outgoing`, routed by the place's platform) in the order each was
-  committed, says it, and records how each went: it is the only writer of
-  the platform's deliveries. Before it starts, what the last run committed
-  and never heard back about is marked unknown, and isn't said again. When
-  max stops, the sender says what was queued, within the drain.
-- **Typing**: showing the chat that Max is writing, for the few seconds
-  the platform shows it, where it can; see
-  [What the group sees](actor.md#what-the-group-sees).
-- **A chat's title**: asked once as a conversation's actor starts, and kept
-  as the conversation's title, by which other conversations name it.
-- **The platform's rules** for recalling and muting, below.
-- **The chats of an old platform**, which `/bind <old>` goes on with: QQ's
-  are the groups of the QQ before this one, by number.
-- **Notes for the model**: a paragraph at the end of the system prompt in
-  each conversation on the platform. It tells what the platform's Markdown
-  shows (tables, LaTeX), the platform's rules for the tools, and what may
-  not be said there (QQ's red lines), which the shared prompt and the
-  tools' descriptions leave to it.
+1. **Startup verification**: Validate credentials and fetch the bot's identity and display name before serving.
+2. **Inbound intake**: Maintain the platform gateway connection, normalize events into `Inbound`, and send them to the conversation table. Permanent lockouts fail the listener and stop `max`.
+3. **Outbound delivery**: Consume `Outgoing` rows per chat in ledger commit order and act as the sole writer of delivery receipts. On startup, rows left without a response from a previous crash are marked `unknown` and never resent. On shutdown, queued rows drain within the 15s drain budget.
+4. **Platform capabilities**: Typing indicators (where supported), one-time chat title lookup on actor start, legacy chat mapping for `/bind <old>`, prompt notes (formatting rules, platform limits, and red lines), and moderation/message-mutation rules (`recall_message`, `edit_message`, `mute_member`).
 
-`max-cli` hands each `[platforms.<name>]` section of the configuration to
-its adapter's crate to read, which `max check-config` does too, starts the
-adapters, and hands them to max: a section for a platform there is no
-adapter for is an error. An owner is `platform:id` on a platform
-configured.
+### Shared Moderation and Message Mutation Rules
 
-## Group management
+Before invoking an adapter, the host enforces platform-independent checks:
 
-The tools `recall_message` and `mute_member` are the same on every
-platform. Each checks Max's own rules, then asks the adapter for the
-platform's, and what either refuses is refused with the reason, before
-anything is asked of the platform.
+- `recall_message({ id })`: Target must belong to this conversation and not already be recalled. Max's own messages can be recalled only after delivery; other members' messages can be recalled only in groups. Executed in ledger order via an unsend row.
+- `edit_message({ id, text | components })`: Target must be Max's own delivered message in this conversation, not recalled, and not a question (`ask`). Checked by `Adapter::editable` and executed in ledger order via an edit row.
+- `mute_member({ member, seconds })`: Group chats only; cannot mute Max; target must have spoken in the group (uses their most recent account). Refused if the conversation is stopped (`/stop`). Logged without creating a ledger row.
 
-- **`recall_message({ id })`**: Max's rules are that it is a message of this
-  chat, not recalled already; Max's own only if it was sent; and someone
-  else's only in a group. It counts from when the message went out or came
-  in (Max's, still on its way, from now), and the adapter says whether its
-  platform still lets it be recalled, and whose. A recall is an unsend row of
-  Max's, which the sender carries out in ledger order, so recalling what Max
-  just said waits behind its sending.
-- **`edit_message({ id, text | components })`**: Max's rules are that it is
-  a message of Max's account in this chat, that went out and wasn't
-  recalled, and asks no question; the new words are one message of text
-  and mentions, or components for one sent with `send_components` (see
-  [Edits and deletions](ledger.md#edits-and-deletions)). The adapter says
-  whether its platform lets it be edited (`Adapter::editable`): QQ's bot
-  API edits nothing. An edit is an edit row of Max's, which the sender
-  carries out in ledger order.
-- **`mute_member({ member, seconds })`**: Max's rules are no muting in a
-  private chat, nor of Max, nor of someone who hasn't spoken in the group:
-  the platform's id for them is the account they last spoke with there.
-  The actor is asked whether a mute may go ahead (it refuses while the
-  conversation is stopped). The adapter checks the platform's own rules,
-  such as whom and for how long, and mutes. A mute isn't a message: it
-  leaves a log line, no row.
+## Official QQ Bot (`max-qq`)
+
+`max-qq` integrates with the official Tencent QQ Open Platform bot API via the in-house [`qqbot`](https://github.com/HCHogan/qqbot) crate.
+
+### Connection and Sessions
+
+- **Authentication**: Access tokens (`bots.qq.com/app/getAppAccessToken`, ~2h TTL) are refreshed 50s before expiry (new tokens can only be requested in the final 60s). REST calls go to `api.bot.qq.com`; because some failures return HTTP 200, error handling inspects `err_code` in the response body.
+- **Gateway resume**: Uses an outbound WebSocket (no public webhook required; 1,500 new sessions/day limit). On shutdown, `max-qq` persists session ID and last sequence number to PostgreSQL and resumes on startup, deduplicating replayed messages by platform message ID.
+
+### Groups, DMs, and Identity
+
+- **Required group settings**: A group must enable both "receive all group messages" (`GROUP_MESSAGE_CREATE`) and "proactive bot messaging" (off returns `40034105`).
+- **DMs**: Restricted by Tencent's console trial-user allowlist.
+- **Opaque per-chat openids**: QQ assigns separate `member_openid` values per group and a separate `user_openid` in DMs (`group:<group_openid>`, `c2c:<user_openid>`). There is no cross-group user identifier without a QQ Connect app, and DM users have no queryable display name.
+- **Binding**: Unbound groups drop all messages except `@maxx /bind <code>`. Owners issue a 10-digit code (10-minute TTL, in-memory) via DM `/bind` (optionally passing a legacy `qq_legacy` group ID to carry over history) and redeem it in the target group. Redeeming attaches the endpoint and merges the owner's group account into their owner principal.
+
+### Inbound and Outbound Specifics
+
+- **Quote resolution**: QQ messages carry an `id` (for recall) and a 96-byte `msg_idx` / `ref_idx` (for quotes), whose first 16-byte block frequently mutates on media quotes. Resolution checks: (1) `messages.quote_id` / delivery `ref_idx`; (2) newest matching filename in the last 1,000 rows; (3) substring match on the first 16 normalized characters. Nested quote dumps are stripped down to the directly quoted message.
+- **Always proactive outbound**: Passive replies expire after 5 minutes and are capped at 5 per trigger (`40034005` / `40034128`), so all outbound messages go out proactively under per-group queues that throttle to **60/min global** and **20/min (1,000/day) per group**.
+- **Markdown**: Sent as `msg_type = 2`, falling back to plain text only on explicit API refusal or connection failure before send. Uncertain outcomes (timeouts after send) are recorded as `unknown` and never resent. Supports standard Markdown and LaTeX (`\[...\]` is normalized to `$$...$$`). Because QQ swallows spaces immediately after bold text, `/status` puts a colon after bold keys (`**key**: value`).
+- **Unsupported features**: Reactions fail; edits are rejected before committing a row; outgoing QQ faces render literally.
+- **Media uploads (`msg_type = 7`)**: `file_info` is cached in memory by `(endpoint, sha256, filename)` until 1 hour before its 24h expiry. WebP images are transcoded to PNG. Payloads above **5 MiB** switch from direct base64 to multipart upload (`upload_prepare` with MD5, SHA-1, and `md5_10m` over the first 10,002,432 bytes, followed by 10 MiB file chunks or single-part image uploads).
+- **Moderation limits**: Recall requires age ≤ 2 minutes (`40064004`) and admin privileges for non-owner/non-admin members' messages (`40062003`). Muting (`restrict_chat_setting`) is capped at **30 days** (`+08:00` RFC 3339 expiry) for ordinary members only. Member-listing endpoints are allowlist-only (`40012010`), so silent members cannot be enumerated.
+- **Platform red lines**: QQ-specific prompt notes (applied in both groups and DMs regardless of `/persona`) prohibit engagement on Chinese politics, GFW circumvention, pornography, gambling, drugs, and cults.
+
+## Discord (`max-discord`)
+
+`max-discord` builds on `twilight-gateway`, `twilight-http`, and `twilight-model` (reusing workspace `rustls` without `twilight-cache-inmemory`).
+
+### Connection, Backfill, and Routing
+
+- **Permissions and intents**: Requires Message Content Intent (missing returns close `4014`), plus View Channels, Send Messages, Read Message History, Attach Files, Embed Links, and optionally Manage Messages / Moderate Members.
+- **Minimal guild cache**: At startup, `max-discord` fetches guild metadata (names, owners, roles, and non-thread channels) via REST and keeps it updated from gateway events.
+- **Resume and backfill**: Gateway session ID, sequence number, and resume URL are persisted on shutdown and consumed once on startup (preventing duplicate replay of ID-less reactions after a crash). On a fresh `Ready`, a background task backfills each bound channel over REST from 1 minute before the latest non-Max row (up to **1,000 messages/chat**) while buffering live events and continuing to handle slash commands.
+- **Endpoints and identity**: Supports guild text/announcement/voice text channels (`channel:<guild_id>/<channel_id>`) and DMs (`dm:<channel_id>`). Threads and forum posts are ignored. Users have global `user_id`s; server owners map to `Owner`, members with `ADMINISTRATOR` to `Admin`, and others to `Member`.
+
+### Inbound and Outbound Specifics
+
+- **Inbound normalization**: Resolves user/role/channel mentions (respecting code spans and escapes), custom emojis, Discord `<t:...>` timestamps (formatted with `utc_offset`), rich embeds, polls, and forwards (mentions inside forwards stay plain text so forwards do not wake Max). Edits without `edited_timestamp` are ignored; synthetic IDs (`<msg_id>@<edit_time_us>`) deduplicate link-preview updates.
+- **Message splitting and edits**: Outbound Markdown clamps headings to `###`, wraps tables in code blocks, and splits at **2,000 characters** on line boundaries while closing and reopening fenced code blocks. Multi-part message IDs are stored in `delivery_parts` so replies, reactions, edits, and deletions track all parts. Nonces (`<row_id>.<part>` with `enforce_nonce`) allow one safe retry when an HTTP response is lost.
+- **Voice messages**: Ogg Opus attachments are sent with `IS_VOICE_MESSAGE` (`1 << 13`), extracting `duration_secs` and a 256-byte base64 `waveform` directly from Ogg pages without decoding.
+- **Components V2 (`IS_COMPONENTS_V2`, `1 << 15`)**:
+  - Structured notices (`level`/`title`) render as accent-colored `Container` cards (`info` `#3B82F6`, `ok` `#22C55E`, `warn` `#F59E0B`, `error` `#EF4444`), chunked at 3,600 characters.
+  - `send_components` (Discord-only, outside turns) accepts raw V2 JSON arrays with up to 10 `/work` attachments (`attachment://`), resolving `[mention#id]` inside `TextDisplay` and rejecting `max:` custom IDs.
+  - `ask` appends interactive controls (`≤ 4` options as buttons + `Other…`; `5–10` as a select menu + `Other…`). The first answer wins, posts an attribution line, and locks the controls with a checkmark.
+- **Slash commands and interactions**: Global commands are synced at startup from `max::command::SPECS`. Interactions use a dedicated HTTP client without twilight's shared rate-limit bucket to stay inside Discord's 3-second deadline. Bare `/model`, `/effort`, `/proactive`, `/config`, and `/unlink` open interactive V2 cards; bare `/persona` opens a modal; `/clear` attaches an `Undo (/unclear)` button. Non-`max:` component clicks from resident programs are immediately acknowledged (`DEFERRED_UPDATE_MESSAGE`) and logged as use rows for `maxx events`.
+- **Moderation**: Recall deletes messages of any age (requires Manage Messages for others, `50013`). Muting uses Discord timeouts (`communication_disabled_until`), capped at **28 days**, refusing server owners and admins locally.
+
+## Media Pipeline
+
+Media flows through a content-addressed store under `<media.dir>/objects/<sha256[0..2]>/<sha256>` (read-only, atomic temp+rename, deduplicated, no GC). Inbound media nodes receive handles (`image#<msg_id>.<idx>`, `video#`, `audio#`, `file#`) linked via `message_media`.
+
+### Downloads and SSRF Protection
+
+- **Download worker (`media/download.rs`)**: 4 concurrent downloads, 10s connect / 60s total timeout, capped at **64 MiB** (`KEPT_FILE_BYTES`; larger files retain metadata only). Retries transient failures at **1s, 4s, 60s, and 300s**. Startup scan covers the last **1 hour**.
+- **SSRF guard (`media/fetch.rs`)**: Enforces public IPs in the DNS resolver and on literal IPs across every redirect, blocking loopback, RFC 1918, `fc00::/7`, link-local, CGNAT (`100.64.0.0/10`), multicast, and IPv4-in-IPv6. Allows `198.18.0.0/15` for transparent proxy fake-IP DNS.
+- **Model preparation (`media/prepare.rs`)**: At download time, images exceeding 1568px on the long edge or 1 MiB are resized to a 1568px JPEG; GIFs use the first frame. Corrupt or truncated images are excluded from model requests and captioning.
+
+### Captioning and Model Input
+
+- **Caption worker (`media/caption.rs`)**: Uses `[llm.caption]` (2 concurrent, 2 min timeout, 2 attempts max) to write a 1–2 sentence Chinese caption (≤ 300 chars) once per SHA-256 in `media_captions`. Startup scan covers the last **14 days**. Non-sticker images evaluated under the sticker prompt are marked `SKIP` so they stay out of `find_stickers`.
+- **In context**: Historical messages show captions (`[image#123.0: ...]`). Trigger, quoted, and follow-up images are attached as base64 vision inputs (~1,200 estimated tokens each), waiting up to **10s** for images less than 10s old to finish downloading.
+
+### Outbound Media and `/work` Safety
+
+| Operation | Limits & Delivery Behavior |
+| --- | --- |
+| Inline `[sticker#id.idx]` / `[image#id.idx]` | Split by segmenter into its own message; permits current chat's images/stickers and any chat's stickers. |
+| `send_image` | PNG/JPEG/GIF/WebP from `/work`, ≤ **10 MiB** (`PICTURE_BYTES`), caption ≤ 4,000 chars; waits for delivery. |
+| `send_file` | Non-empty file from `/work`, ≤ **200 MiB** (`SENT_FILE_BYTES`), streamed 1 MiB/chunk; queued asynchronously (`Act::Queue`). |
+| `send_voice` | Non-empty audio from `/work`, ≤ **16 MiB** (`SENT_VOICE_BYTES`); queued asynchronously (`Act::Queue`). |
+| `file` | Copies a downloaded attachment (≤ 64 MiB) from this chat into `/work/chat/`. |
+| `find_stickers` | Trigram search over sticker captions (1–10 results, default 5; up to 8 keywords; excludes `SKIP`). |
+
+All host-side `/work` reads and writes go through `max::service::work`, opening directories component-by-component with `O_NOFOLLOW` so guest symlinks cannot escape `/work`.
+
+## Design Rationale
+
+- **Separate adapter crates (`max-qq`, `max-discord`)**: Prevents platform types and quirks from leaking into `max`, while keeping `qqbot` reusable and Max-agnostic. Putting adapters inside `max` would lose compiler enforcement.
+- **Official QQ Bot API over OneBot/NapCat**: Avoids personal account bans, QR maintenance, and reverse-engineered protocols at the cost of missing reactions, edits, and cross-group user IDs.
+- **Discord via `twilight` without in-memory cache**: Avoids maintaining Discord's fast-changing API and per-route rate limits by hand while skipping `serenity`'s framework overhead and `twilight-cache-inmemory`'s extra dependencies.
+- **Deferred / inactive platforms**: Matrix (with multi-endpoint mirroring) is deferred pending `matrix-sdk` / `sqlx` SQLite version alignment. A desktop-client WeChat prototype is archived (`8b33f38d`) because desktop automation lacks stable user IDs and scales poorly.

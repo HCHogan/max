@@ -91,7 +91,7 @@ impl Limits {
             };
             ensure!(
                 range.contains(&value),
-                "{} is {value}, out of {}..={}",
+                "{} must be in {}..={}, got {value}",
                 setting.as_str(),
                 range.start(),
                 range.end()
@@ -130,14 +130,14 @@ impl Search {
             return Ok(Vec::new());
         };
         let keys = lines(file)?;
-        ensure!(!keys.is_empty(), "no key in {}", file.display());
+        ensure!(!keys.is_empty(), "no API keys found in {}", file.display());
         Ok(keys)
     }
 
     fn check(&self) -> Result<()> {
         ensure!(
             self.free || self.api_key_file.is_some(),
-            "nothing to search with: free is false and there is no api_key_file"
+            "search requires either free = true or api_key_file"
         );
         Ok(())
     }
@@ -170,7 +170,7 @@ impl GitHub {
                     .login
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
-            "{:?} isn't a GitHub login",
+            "invalid GitHub login {:?}",
             self.login
         );
         Ok(())
@@ -218,7 +218,7 @@ impl Api {
                 && url.host().is_some()
                 && url.query().is_none()
                 && url.fragment().is_none(),
-            "{:?} isn't an API's base URL",
+            "invalid API base_url {:?}",
             self.base_url.as_str()
         );
         ensure!(
@@ -226,16 +226,16 @@ impl Api {
                 .values()
                 .chain(self.query.values())
                 .any(|value| value.contains("{secret}")),
-            "no header or query parameter carries the {{secret}}"
+            "no header or query parameter contains {{secret}}"
         );
         for (name, value) in &self.headers {
             reqwest::header::HeaderName::from_bytes(name.as_bytes())
-                .wrap_err_with(|| format!("{name:?} isn't a header's name"))?;
+                .wrap_err_with(|| format!("invalid header name {name:?}"))?;
             reqwest::header::HeaderValue::from_str(&value.replace("{secret}", "secret"))
-                .wrap_err_with(|| format!("{value:?} isn't a header's value"))?;
+                .wrap_err_with(|| format!("invalid header value {value:?}"))?;
         }
-        ensure!(self.per_hour != Some(0), "per_hour is 0");
-        ensure!(!self.about.trim().is_empty(), "about is empty");
+        ensure!(self.per_hour != Some(0), "per_hour must be greater than 0");
+        ensure!(!self.about.trim().is_empty(), "about must not be empty");
         Ok(())
     }
 }
@@ -253,7 +253,7 @@ pub struct Rule {
 
 /// Text that isn't a [`Rule`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{0:?} isn't a call like `POST /emails`")]
+#[error("invalid allow rule {0:?} (expected e.g. `POST /emails`)")]
 pub struct NotARule(String);
 
 impl TryFrom<String> for Rule {
@@ -348,7 +348,7 @@ pub struct BaseUrl {
 /// Text that isn't a URL, and why: serde says the whole of it as the
 /// file's error.
 #[derive(Debug, thiserror::Error)]
-#[error("{text:?} isn't a URL: {why}")]
+#[error("invalid URL {text:?}: {why}")]
 pub struct NotAUrl {
     text: String,
     why: <reqwest::Url as FromStr>::Err,
@@ -399,8 +399,11 @@ fn china() -> FixedOffset {
 
 fn offset<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<FixedOffset, D::Error> {
     let text = String::deserialize(deserializer)?;
-    text.parse()
-        .map_err(|_| serde::de::Error::custom(format!("{text:?} isn't an offset like +08:00")))
+    text.parse().map_err(|_| {
+        serde::de::Error::custom(format!(
+            "invalid UTC offset {text:?} (expected e.g. +08:00)"
+        ))
+    })
 }
 
 /// `[log]`.
@@ -488,7 +491,7 @@ pub struct ModelRef {
 
 /// Text that names no model.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{0:?} isn't provider/model")]
+#[error("invalid model {0:?} (expected provider/model)")]
 pub struct NotAModel(String);
 
 impl FromStr for ModelRef {
@@ -739,7 +742,7 @@ pub struct Cidr {
 
 /// Text that isn't an address with its prefix.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{0:?} isn't an address with its prefix, like 10.235.0.2/30")]
+#[error("invalid CIDR {0:?} (expected e.g. 10.235.0.2/30)")]
 pub struct NotACidr(String);
 
 impl FromStr for Cidr {
@@ -780,8 +783,8 @@ impl Config {
     /// something the checks refuse.
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
-            .wrap_err_with(|| format!("reading the configuration {}", path.display()))?;
-        Self::parse(&text).wrap_err_with(|| format!("in the configuration {}", path.display()))
+            .wrap_err_with(|| format!("failed to read config {}", path.display()))?;
+        Self::parse(&text).wrap_err_with(|| format!("invalid config {}", path.display()))
     }
 
     fn parse(text: &str) -> Result<Self> {
@@ -803,7 +806,7 @@ impl Config {
                     && name.bytes().all(|byte| byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
                         || byte == b'-'),
-                "{name:?} isn't an API's name: lowercase letters, digits and -"
+                "invalid API name {name:?} (must use lowercase letters, digits, and '-')"
             );
             api.check().wrap_err_with(|| format!("in api.{name}"))?;
         }
@@ -827,13 +830,16 @@ impl Config {
         lines(path)?
             .into_iter()
             .map(|line| {
-                let (platform, id) = line
-                    .split_once(':')
-                    .ok_or_else(|| eyre!("{}: {line:?} isn't platform:id", path.display()))?;
+                let (platform, id) = line.split_once(':').ok_or_else(|| {
+                    eyre!(
+                        "{}: invalid owner entry {line:?} (expected platform:id)",
+                        path.display()
+                    )
+                })?;
                 let parsed = platform.trim().parse().ok();
                 let Some(platform) = parsed.filter(|platform| on.contains(platform)) else {
                     bail!(
-                        "{}: an owner on a platform Max isn't on: {platform:?}",
+                        "{}: owner references unconfigured platform {platform:?}",
                         path.display()
                     );
                 };
@@ -850,7 +856,10 @@ impl Llm {
     /// Every selection names a model that is configured.
     fn check(&self) -> Result<()> {
         for name in self.providers.keys() {
-            ensure!(!name.contains('/'), "a provider's name has a /: {name:?}");
+            ensure!(
+                !name.contains('/'),
+                "provider name must not contain '/': {name:?}"
+            );
         }
         let selections = [
             ("default", Some(&self.default)),
@@ -868,7 +877,7 @@ impl Llm {
             let (provider, _) = self.model(&job.model)?;
             ensure!(
                 provider.protocol != ProtocolName::Messages,
-                "llm.job: background agents run only on chat and responses providers"
+                "llm.job: background agents only support chat and responses protocols"
             );
         }
         Ok(())
@@ -885,29 +894,29 @@ impl Llm {
         let configured = self
             .providers
             .get(provider)
-            .ok_or_else(|| eyre!("no provider {provider:?}"))?;
+            .ok_or_else(|| eyre!("unknown provider {provider:?}"))?;
         let settings = configured
             .models
             .get(model)
-            .ok_or_else(|| eyre!("{provider:?} has no model {model:?}"))?;
+            .ok_or_else(|| eyre!("unknown model {model:?} for provider {provider:?}"))?;
         Ok((configured, settings))
     }
 }
 
 impl Vm {
     fn check(&self) -> Result<()> {
-        ensure!(!self.slots.is_empty(), "no slots");
+        ensure!(!self.slots.is_empty(), "vm.slots must not be empty");
         let mut taps: Vec<&str> = self.slots.iter().map(|slot| slot.tap.as_str()).collect();
         taps.sort_unstable();
         taps.dedup();
         ensure!(
             taps.len() == self.slots.len(),
-            "two slots have the same tap"
+            "duplicate tap interface in vm.slots"
         );
         // The taps are multi-queue, which cloud-hypervisor opens as such
         // only with two queue pairs or more, and it allows a pair per vCPU.
-        ensure!(self.cpus >= 2, "a VM needs two vCPUs at least");
-        ensure!(self.memory_mib >= 512, "too small a VM");
+        ensure!(self.cpus >= 2, "vm.cpus must be at least 2");
+        ensure!(self.memory_mib >= 512, "vm.memory_mib must be at least 512");
         Ok(())
     }
 }
@@ -930,16 +939,16 @@ impl Provider {
 /// If the file can't be read, or is empty.
 pub fn secret(path: &Path) -> Result<String> {
     let text = fs::read_to_string(path)
-        .wrap_err_with(|| format!("reading the secret {}", path.display()))?;
+        .wrap_err_with(|| format!("failed to read secret {}", path.display()))?;
     let value = text.trim_end_matches(['\r', '\n']);
-    ensure!(!value.is_empty(), "the secret {} is empty", path.display());
+    ensure!(!value.is_empty(), "secret file {} is empty", path.display());
     Ok(value.to_owned())
 }
 
 /// A list file's lines, trimmed, without blank ones and `#` comments.
 fn lines(path: &Path) -> Result<Vec<String>> {
     let text = fs::read_to_string(path)
-        .wrap_err_with(|| format!("reading the list {}", path.display()))?;
+        .wrap_err_with(|| format!("failed to read list {}", path.display()))?;
     Ok(text
         .lines()
         .map(str::trim)

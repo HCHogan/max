@@ -48,7 +48,7 @@ fn with_provider(mut llm: config::Llm, base_url: &str) -> Result<Upstreams> {
         effort: None,
     });
     let agents = Models::new(&llm)?.job().transpose()?;
-    agents.ok_or_else(|| eyre!("no model for vm-check's agent"))
+    agents.ok_or_else(|| eyre!("failed to configure vm-check agent model"))
 }
 
 /// On the last slot, which a running service takes last.
@@ -70,7 +70,7 @@ pub(crate) fn vm_check(path: &Path, command: String) -> Result<()> {
             }
         }
         if out.error {
-            bail!("the check didn't run");
+            bail!("vm-check failed");
         }
     }
     Ok(())
@@ -82,7 +82,7 @@ fn configured(path: &Path) -> Result<(Config, config::Vm)> {
     let mut config = Config::load(path)?;
     logging(config.log.level);
     let Some(mut vm) = config.vm.take() else {
-        bail!("the configuration has no [vm]");
+        bail!("missing [vm] section in config");
     };
     vm.slots.drain(..vm.slots.len() - 1);
     // A directory of its own. The VM service boots again the VMs it finds

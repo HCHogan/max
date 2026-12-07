@@ -49,15 +49,17 @@ and runs on tank.
 A VM outlives max, and max attaches only to a VM that booted the image
 max boots itself: a deploy that changes the guest's image stops the VMs
 that run, with the background commands and agents in them, and each boots
-the new image when it is next needed (see "A VM outlives max" in
-docs/design/vm.md). So both ends of what a guest and max say to each
+the new image when it is next needed (see
+[docs/design/vm-and-jobs.md](docs/design/vm-and-jobs.md#boot-attach-resets-and-deploy-restarts)).
+So both ends of what a guest and max say to each
 other change together: the arguments of what max runs with `maxx`, the
 line a call prints, the runner's input, the routes a guest calls. Any
 change to a guest file is such a deploy, a comment's too.
 
 What the host gives a VM at its boot isn't the image's: the link its
-calls come by (see "A guest's calls reach max" in docs/design/vm.md), the
-unit's launcher in `nix/module.nix`, the command line. A change to those
+calls come by (see
+[docs/design/vm-and-jobs.md](docs/design/vm-and-jobs.md#direct-guest-to-host-http-socket-maxsock)),
+the unit's launcher in `nix/module.nix`, the command line. A change to those
 reaches a VM at its next boot; when it can't wait, the deploy stops the
 VMs, `systemctl stop 'maxx-vm@*'`. The tests of how max tells whose VM a
 call is from are in `crates/max/src/service/http.rs` and the nested test.
@@ -98,7 +100,7 @@ overnight: pull before pushing. A fix that can't wait its seven days is
 taken by hand, `cargo update --package <name> --precise <version>`. The
 nixpkgs revisions, `rust-toolchain.toml` and `Cargo.toml`'s ranges move by
 hand. Why is in
-[docs/decisions/pins-move-nightly.md](docs/decisions/pins-move-nightly.md).
+[docs/design/operations.md](docs/design/operations.md#nightly-pin-updates).
 
 ## Toolchain
 
@@ -107,7 +109,7 @@ rather than a floating `stable`, and crane and the dev shell build with the
 same one; bump it in a commit of its own. No nightly: every nightly feature
 the design might want has a stable alternative.
 
-- Async drop: not wanted; see [How resources end](docs/design/lifetimes.md#how-resources-end).
+- Async drop: not wanted; see [Resource termination rules](docs/design/runtime.md#resource-termination-rules).
 - `async fn` in traits: stable. Where `dyn` is needed (the tool registry),
   the method returns `Pin<Box<dyn Future + Send>>`; no
   `impl_trait_in_assoc_type`.
@@ -129,12 +131,12 @@ the design might want has a stable alternative.
   fixtures; split by content, and a little over is fine. A commit does one
   thing, and compiles and passes the tests by itself.
 - Few crates, split further only when needed; see
-  [Crate layout](docs/architecture.md#crate-layout).
+  [Crate layout](docs/architecture.md#crate-layout-and-dependencies).
 - No legacy or compatibility code: what is removed is removed completely.
 - `timeout(` and `sleep(` appear only in the places listed in
-  [Timeouts](docs/design/lifetimes.md#timeouts); `select!` loops hold only
-  cancel-safe branches, see
-  [Cancellation safety](docs/design/lifetimes.md#cancellation-safety).
+  [Timeout and sleep inventory](docs/design/runtime.md#timeout-and-sleep-inventory);
+  `select!` loops hold only cancel-safe branches, see
+  [Cancellation safety rules](docs/design/runtime.md#cancellation-safety-rules).
 
 ## Testing
 
@@ -148,12 +150,12 @@ the design might want has a stable alternative.
   keep a guest in its `/work`, an API call under its base and a call with
   its own VM. The rest has none: a tool's own rules, the commands' wording,
   the workers, the VM service, the configuration's parsing. A change brings
-  a test when it is of the first kind, not as a matter of course; why is in
-  [docs/decisions/tests-on-the-critical-path.md](docs/decisions/tests-on-the-critical-path.md).
+  a test when it is of the first kind, not as a matter of course; see
+  [Critical-path testing](docs/design/operations.md#critical-path-testing).
 - The core and intent are tested without tokio or a fake provider. The
   actor is tested with a real database, a scripted model and a sender that
   only records, in real time; timeouts and graces elsewhere with tokio's
-  `start_paused` (see [Testing](docs/design/actor.md#testing)).
+  `start_paused`.
 - Database tests use `#[sqlx::test]`, a temporary database each. Locally
   they use the dev shell's Postgres (`devenv up`, port 5434, role and
   database `max`); the flake's nextest check starts its own, on TCP only.
@@ -165,36 +167,30 @@ the design might want has a stable alternative.
 
 ## Documentation
 
-`docs/` is laid out by kind (see [docs/README.md](docs/README.md)); keep
-each kind in its place:
+Documentation is written in plain, direct technical English (with a
+mirror [README.zh-CN.md](README.zh-CN.md) at the repo root) and lives in
+`docs/` (indexed in [docs/README.md](docs/README.md)):
 
-- **`docs/design/` says what is true now**, in the present tense, with no
-  dates and no "until", "previously" or "changed on". When you change how
-  something works, change its description in the same commit. A short "why"
-  belongs there; the story of how it got so doesn't.
-- **`docs/decisions/` says why it is so**, one subject a file, named for
-  what it decides (`own-llm-client.md`) and listed in
-  [docs/decisions/README.md](docs/decisions/README.md). It is kept true as
-  the design is: the present tense, no dates, and nothing of what was
-  there before. It reads as any project's design note does: a line or two
-  on what is decided, then Context, Decision, Why and Cost, with the
-  alternatives that were looked at and why each lost. It gives the
-  reasons, not who decided or on which day. Write one for a genuine
-  trade-off; link it from the design and add it to the index. When a
-  decision changes, rewrite its file in the same commit: what it replaces
-  stays only as an alternative, with the reason it lost, and a subject
-  that is gone takes its file with it. How it got so is in git's history.
-- **Open questions** go in an "Open" section at the end of their design
-  file, not scattered through it.
-- **`docs/research/`** is what was looked at; **`docs/archive/`** finished
-  history (v1, go-live, the import). Neither is kept up to date.
-- **`docs/rust-rewrite.md` is gone.** It was the single design document
-  until 2026-11-15, and many comments in code, Nix files and migrations still
-  name its sections (`See "Memory" in docs/rust-rewrite.md`). Where each
-  section went is the table in `git show cee72765:docs/rust-rewrite.md`.
-  When you touch such a comment, make it name the design file
-  (`See "Memory" in docs/design/context.md`). Never edit a migration to
-  update one: sqlx checks an applied migration's checksum.
-  Changing a comment in a guest file (`nix/guest.nix`, the scripts and JS
-  under `nix/`) changes the guest image, so leave those for a commit that
-  changes the guest anyway.
+- **`docs/architecture.md`** is the single end-to-end overview: system
+  diagram, request lifecycle, crate boundaries, concurrency/shutdown
+  model, core invariants, and top-level architectural trade-offs.
+- **`docs/design/*.md`** holds six self-contained subsystem documents
+  (`runtime.md`, `storage-and-context.md`, `vm-and-jobs.md`, `tools.md`,
+  `platforms.md`, `operations.md`). When changing how a subsystem works,
+  update the corresponding document in the same commit.
+- **Inline rationale, no separate `decisions/` directory.** Explain why a
+  design choice was made (and what alternatives were rejected) concisely
+  in the relevant section or its `Design Rationale` subsection. Do not
+  create standalone per-decision files.
+- **Describe contracts and mental models, not code transcriptions.** Write
+  in the present tense without dates or historical narratives. Do not copy
+  Rust struct definitions, exact dependency versions from `Cargo.toml`, or
+  verbatim command wording unless the wire contract requires it. Keep
+  diagrams inline (Mermaid or ASCII); never link to external diagram URLs.
+- **Stale comment references.** Older comments in Rust code, Nix files,
+  and migrations may reference removed files (`docs/rust-rewrite.md`,
+  `docs/decisions/*`, or older `docs/design/*` names). Update them to the
+  current `docs/design/*.md` file when touching that code. Never edit an
+  applied SQL migration (sqlx checks checksums), and do not edit comments
+  in guest files (`nix/guest.nix` and guest scripts/JS under `nix/`)
+  unless already changing the guest image.

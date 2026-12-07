@@ -195,7 +195,7 @@ impl Chosen {
             Ok::<_, max_llm::Error>((call.finish()?, timing))
         })
         .await
-        .map_err(|_| eyre!("no answer in {limit:?}"))??;
+        .map_err(|_| eyre!("model request timed out after {limit:?}"))??;
         let call = self.usage(purpose, conversation, None, out.usage, Some(timing));
         record(pool, &call).await;
         Ok(out
@@ -250,7 +250,7 @@ impl Models {
                     .collect(),
                 idle_timeout: Duration::from_secs(provider.stream_idle_timeout_secs),
             })
-            .wrap_err_with(|| format!("the client for provider {name}"))?;
+            .wrap_err_with(|| format!("failed to initialize client for provider {name}"))?;
             Ok(Arc::new(client))
         })
     }
@@ -368,7 +368,7 @@ impl Models {
         }
         let default = all
             .get(&job.model.to_string())
-            .ok_or_else(|| eyre!("llm.job names no configured model: {}", job.model))?;
+            .ok_or_else(|| eyre!("llm.job references unknown model: {}", job.model))?;
         Ok(Upstreams {
             default: Arc::clone(default),
             effort: job.effort.clone(),

@@ -67,13 +67,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Serve.
+    /// Run the bot server.
     Run(Args),
-    /// Check a configuration file without reading the secrets it names.
+    /// Validate a config file without reading secret files.
     CheckConfig(Args),
-    /// Boot a VM on the last slot, run a command as the shell tool does
-    /// and two programs as run_code does, and print what the model would
-    /// be shown.
+    /// Boot a VM on the last slot and run end-to-end tool checks.
     VmCheck {
         #[command(flatten)]
         args: Args,
@@ -84,7 +82,7 @@ enum Command {
 
 #[derive(clap::Args)]
 struct Args {
-    /// The configuration file.
+    /// Path to the config file.
     #[arg(long)]
     config: PathBuf,
 }
@@ -139,12 +137,12 @@ fn load(path: &Path) -> Result<(Config, Platforms)> {
     let config = Config::load(path)?;
     let mut platforms = Platforms::default();
     for (name, section) in &config.platforms {
-        let within = || format!("in platforms.{name} of {}", path.display());
+        let within = || format!("invalid platforms.{name} in {}", path.display());
         let section = toml::Value::Table(section.clone());
         match name.as_str() {
             "qq" => platforms.qq = Some(section.try_into().wrap_err_with(within)?),
             "discord" => platforms.discord = Some(section.try_into().wrap_err_with(within)?),
-            _ => bail!("{}: Max can't be on platforms.{name}", path.display()),
+            _ => bail!("{}: unknown platform {name:?}", path.display()),
         }
     }
     Ok((config, platforms))
@@ -194,11 +192,11 @@ struct Running {
 async fn database(url: &str) -> Result<PgPool> {
     let pool = PgPool::connect(url)
         .await
-        .wrap_err("connecting to the database")?;
+        .wrap_err("failed to connect to database")?;
     max_db::MIGRATOR
         .run(&pool)
         .await
-        .wrap_err("migrating the database")?;
+        .wrap_err("failed to run database migrations")?;
     info!("migrations applied");
     table::close_unfinished(&pool).await?;
     Ok(pool)
@@ -226,7 +224,7 @@ async fn derived(
             let store = Arc::new(
                 Store::open(&media.dir)
                     .await
-                    .wrap_err("opening the content store")?,
+                    .wrap_err("failed to open media store")?,
             );
             let pictures = Arc::new(Pictures {
                 pool: pool.clone(),
@@ -321,7 +319,7 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
     let mut platforms = Adapters::new();
     if let Some(qq) = &on.qq {
         let qq = Qq::connect(qq, pool.clone(), store.clone());
-        let qq = qq.await.wrap_err("checking the QQ credentials")?;
+        let qq = qq.await.wrap_err("failed to verify QQ credentials")?;
         platforms.insert(qq.platform(), Arc::new(qq));
     }
     if let Some(discord) = &on.discord {
@@ -333,7 +331,7 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
             models.default_model().to_string(),
             config.utc_offset,
         );
-        let discord = discord.await.wrap_err("checking the Discord token")?;
+        let discord = discord.await.wrap_err("failed to verify Discord token")?;
         platforms.insert(discord.platform(), Arc::new(discord));
     }
     let tools = Arc::new(service::Services {
@@ -432,7 +430,7 @@ impl Running {
         self.services.close(Duration::ZERO).await;
         self.pool.close().await;
         if self.failed.is_cancelled() {
-            bail!("a platform's connection stopped for good");
+            bail!("platform connection closed permanently");
         }
         Ok(())
     }

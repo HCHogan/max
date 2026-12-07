@@ -10,7 +10,7 @@
 # kept, and one that fails is dropped: REPORT gets why, as Markdown, and is
 # empty when everything that moved was kept. The nightly workflow
 # (.github/workflows/pins.yml) runs this, pushes, and keeps an issue of
-# what REPORT says. Why: docs/decisions/pins-move-nightly.md.
+# what REPORT says. Why: docs/design/operations.md#nightly-pin-updates.
 
 export LC_ALL=C
 days=${DAYS:-7}

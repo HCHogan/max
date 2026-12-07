@@ -388,10 +388,7 @@ impl Commands {
         };
         if !can_edit(interaction, place.owner) {
             return self
-                .tell(
-                    interaction,
-                    "Only the server's owner and admins can undo a /clear",
-                )
+                .tell(interaction, "Only server admins can undo /clear.")
                 .await;
         }
         // The button undoes its own /clear, while it is the last.
@@ -408,7 +405,7 @@ impl Commands {
         let answer = if !last {
             self.tell(
                 interaction,
-                "That /clear is undone or a later one replaced it",
+                "This /clear has already been undone or superseded.",
             )
             .await
         } else {
@@ -585,7 +582,7 @@ impl Commands {
         let Some((chat, owner)) = place else {
             self.tell(
                 interaction,
-                "Max reads only the server's text channels, not threads",
+                "Threads are not supported; use a server text channel.",
             )
             .await?;
             return Ok(None);
@@ -598,7 +595,7 @@ impl Commands {
         if matches!(chat, Chat::Channel { .. }) && !allow_unbound && endpoint.is_none() {
             self.tell(
                 interaction,
-                "This channel isn't bound to Max yet (use /bind with a code from a DM)",
+                "This channel is not bound. Run /bind in DM to get a code, then /bind <code> here.",
             )
             .await?;
             return Ok(None);
@@ -768,7 +765,7 @@ impl Commands {
         table: &UnboundedSender<Inbound>,
     ) -> Result<()> {
         let Some(answer) = interactive::ask_modal_submit(data) else {
-            return self.tell(interaction, "Nothing written.").await;
+            return self.tell(interaction, "Answer cannot be empty.").await;
         };
         let Some(card) = self.open_ask(interaction, place, message).await? else {
             return Ok(());
@@ -795,7 +792,7 @@ impl Commands {
             None => None,
         };
         match card {
-            None => self.tell(interaction, "No such question.").await?,
+            None => self.tell(interaction, "Question not found.").await?,
             Some(card) if card.answer.is_none() => return Ok(Some(card)),
             Some(_) => self.tell(interaction, "Already answered.").await?,
         }

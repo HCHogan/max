@@ -183,11 +183,11 @@ pub async fn listen(
     match ended {
         None => Ok(()),
         Some(Some(frame)) => Err(eyre!(
-            "Discord closed the gateway for good: {} {}",
+            "Discord gateway closed permanently: {} {}",
             frame.code,
             frame.reason
         )),
-        Some(None) => Err(eyre!("Discord closed the gateway for good")),
+        Some(None) => Err(eyre!("Discord gateway closed permanently")),
     }
 }
 

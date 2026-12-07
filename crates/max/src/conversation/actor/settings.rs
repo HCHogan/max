@@ -89,7 +89,7 @@ impl Conversation {
                     .iter()
                     .map(|configured| self.config_line(configured))
                     .collect();
-                return Ok(format!("this conversation's limits\n{}", lines.join("\n")));
+                return Ok(lines.join("\n"));
             }
             Config::One(name) => (name, None),
             Config::Set { name, value } => (name, Some(value)),
@@ -97,7 +97,7 @@ impl Conversation {
         let Ok(setting) = name.parse::<Setting>() else {
             let names: Vec<&str> = Setting::ALL.into_iter().map(Setting::as_str).collect();
             return Ok(format!(
-                "error: no such setting; there are {}",
+                "error: unknown setting \"{name}\"\navailable: {}",
                 names.join(", ")
             ));
         };
@@ -113,7 +113,7 @@ impl Conversation {
                 Ok(number) if range.contains(&number) => Some(number),
                 _ => {
                     return Ok(format!(
-                        "error: {name} takes a number from {} to {}, or default",
+                        "error: {name} must be {}..={} or \"default\"",
                         range.start(),
                         range.end()
                     ));
@@ -122,15 +122,14 @@ impl Conversation {
         };
         self.configure(&[(setting, value)], by).await?;
         let now = self.value(setting);
-        let set = match value {
-            Some(_) => format!("{name} set to {now}"),
-            None => format!("{name} back to the default, {now}"),
-        };
         let effect = match setting {
-            Setting::IdleWindowSecs => "takes effect now",
-            Setting::CallTimeSecs => "takes effect from Max's next program or command",
+            Setting::IdleWindowSecs => "applies immediately",
+            Setting::CallTimeSecs => "applies to next tool call",
         };
-        Ok(format!("{set}; {effect}"))
+        match value {
+            Some(_) => Ok(format!("{name}: {now} ({effect})")),
+            None => Ok(format!("{name}: {now} (default; {effect})")),
+        }
     }
 
     /// A limit and its value, and its default when someone set it.

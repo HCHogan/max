@@ -105,7 +105,7 @@ pub enum ModelFailed {
     Call(#[from] max_llm::Error),
     /// Its task was aborted or panicked before it said how the call
     /// went.
-    #[error("the model call ended without a result")]
+    #[error("model request aborted unexpectedly")]
     Lost,
 }
 

@@ -63,110 +63,110 @@ pub const EFFORTS: [&str; 6] = ["default", "low", "medium", "high", "xhigh", "ma
 pub const SPECS: &[Spec] = &[
     Spec {
         name: "status",
-        about: "How Max is here",
+        about: "Show bot status for this chat",
         args: &[],
     },
     Spec {
         name: "kill",
-        about: "End the running turn",
+        about: "Cancel the current turn and background jobs",
         args: &[],
     },
     Spec {
         name: "stop",
-        about: "Max records messages but doesn't reply, until /start",
+        about: "Pause replies until /start (messages are still logged)",
         args: &[],
     },
     Spec {
         name: "start",
-        about: "Max replies again",
+        about: "Resume replies",
         args: &[],
     },
     Spec {
         name: "model",
-        about: "Show the models, or switch",
+        about: "Show or switch the model",
         args: &[Arg {
             name: "model",
-            about: "provider/model, list or default",
+            about: "provider/model, \"list\", or \"default\"",
             kind: ArgKind::Suggested(Suggestions::Models),
         }],
     },
     Spec {
         name: "effort",
-        about: "Show the reasoning effort, or set it",
+        about: "Show or set reasoning effort",
         args: &[Arg {
             name: "level",
-            about: "as the provider spells it, or default",
+            about: "Reasoning effort level, or \"default\"",
             kind: ArgKind::Suggested(Suggestions::Efforts),
         }],
     },
     Spec {
         name: "proactive",
-        about: "Whether Max joins in unasked",
+        about: "Toggle unsolicited replies in group chats",
         args: &[Arg {
             name: "state",
-            about: "on: Max may join in unasked; off: only when @-ed or replied to",
+            about: "on, off, or default",
             kind: ArgKind::OneOf(&["on", "off", "default"]),
         }],
     },
     Spec {
         name: "persona",
-        about: "Show the persona, or set it",
+        about: "Show or set the persona",
         args: &[Arg {
             name: "persona",
-            about: "the new persona, or default",
+            about: "New persona text, or \"default\" to reset",
             kind: ArgKind::Text,
         }],
     },
     Spec {
         name: "clear",
-        about: "Take earlier messages out of Max's context",
+        about: "Clear earlier messages from context",
         args: &[],
     },
     Spec {
         name: "unclear",
-        about: "Take /clear back",
+        about: "Restore messages cleared by /clear",
         args: &[],
     },
     Spec {
         name: "config",
-        about: "The limits this chat sets for itself",
+        about: "Show or update chat limits",
         args: &[
             Arg {
                 name: "name",
-                about: "the setting",
+                about: "Setting name",
                 kind: ArgKind::Suggested(Suggestions::Settings),
             },
             Arg {
                 name: "value",
-                about: "what to set it to, or default",
+                about: "New value, or \"default\"",
                 kind: ArgKind::Text,
             },
         ],
     },
     Spec {
         name: "bind",
-        about: "Bind a group to Max, with a code Max gave in private",
+        about: "Bind this group using a code from DM, or issue a code in DM",
         args: &[Arg {
             name: "code",
-            about: "the code, or a legacy group in private",
+            about: "Bind code (in group) or legacy group ID (in DM)",
             kind: ArgKind::Text,
         }],
     },
     Spec {
         name: "link",
-        about: "Let Max here enter another chat's VM",
+        about: "Allow this chat to access another chat's VM",
         args: &[Arg {
             name: "code",
-            about: "the code the other chat's /link gave",
+            about: "Link code issued by another chat's /link",
             kind: ArgKind::Text,
         }],
     },
     Spec {
         name: "unlink",
-        about: "Undo a link",
+        about: "Remove a VM link",
         args: &[Arg {
             name: "chat",
-            about: "c#N",
+            about: "Conversation ID (e.g. c#1)",
             kind: ArgKind::Text,
         }],
     },

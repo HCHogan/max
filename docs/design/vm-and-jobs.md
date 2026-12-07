@@ -1,0 +1,101 @@
+# MicroVMs, Jobs, and Resident Services
+
+Each conversation gets an isolated NixOS microVM running on `cloud-hypervisor` with a persistent `/work` directory. VM lifecycles are delegated to host systemd (`maxx-vm@<id>.service`), and job/service lifecycles inside a VM are delegated to guest systemd — `max` keeps no in-memory state about running jobs or background agents.
+
+## Per-Chat MicroVMs
+
+### Host Setup and Unprivileged Isolation
+
+Only declarative boot-time host configuration requires root (via `nix/module.nix` on NixOS or `system-manager`). At runtime, `max` and every microVM run unprivileged as the `maxx` user (with supplementary group `kvm`):
+
+- **TAP slots**: `maxx-taps` pre-creates multi-queue TAP interfaces (default 32 slots, hard cap 64) owned by `maxx`. Each slot is an unbridged `/30` in `10.235.0.0/24` (host `.1`, guest `.2`). TAPs persist across unit stops so live VMs are not severed.
+- **Network isolation**: `nftables` enforces source IP matching per TAP, public IPv4 egress only (masqueraded), no IPv6, and blocks all VM-to-host and VM-to-VM traffic. Network parameters and hostname (`maxvm<id>`) pass via the kernel command line (`max.ip`, `max.gateway`, `max.dns`).
+- **Polkit & hardening**: A polkit rule allows `maxx` to start/stop only `maxx-vm@*` units. `cloud-hypervisor` runs under seccomp, Landlock, `NoNewPrivs`, and zero capabilities. Two unprivileged `virtiofsd` processes (read-only `/nix/store`, read-write `/work`) run inside user/mount/PID/network namespaces with UID squashing (`chown` is a no-op; `RestrictSUIDSGID` blocks setuid bits in `/work`).
+- **Tailnets**: VMs cannot reach the host's tailnet (blocked by `nftables`). Instead, `/dev/net/tun` is available in the guest so Max can install Tailscale and run `tailscaled` as a resident unit under `/work/.max/systemd` (multiple tailnets run as separate userspace-networking `tailscaled` units).
+
+### Boot, Attach, Resets, and Deploy Restarts
+
+```mermaid
+sequenceDiagram
+    participant Max as max daemon
+    participant Sys as Host systemd
+    participant VM as maxx-vm@id (cloud-hypervisor + virtiofsd)
+
+    Max->>Max: Allocate free slot (or evict idle non-kept VM)
+    Max->>Max: Write boot.env, boot.json, symlink notify.vsock_7777 -> ../max.sock
+    Max->>Sys: systemctl start maxx-vm@id
+    Sys->>VM: Launch 2x virtiofsd + cloud-hypervisor
+    Max->>VM: Poll SSH over hybrid vsock (CONNECT 22, up to 60s)
+    VM-->>Max: Guest HTTP calls via vsock:7777 -> max.sock (systemd socket)
+```
+
+- **VM directory (`<vm.dir>/<id>/`)**: Holds persistent `work/`, Nix store overlay disk `nix.img`, `notify.vsock_7777 -> ../max.sock`, `boot.env` (for the launcher), and `boot.json` (slot, image path, and whether Max's units were enabled). `max` roots each booted image under `/nix/var/nix/gcroots/per-user/maxx/` until stop.
+- **Minimum resources**: Requires ≥ 2 vCPUs (multi-queue TAP needs ≥ 2 queue pairs) and ≥ 512 MiB RAM. Typical host sizing: 8 vCPUs, 16 GiB RAM (~390 MiB guest kernel overhead), 64 GiB overlay disk.
+- **Host-to-guest SSH**: Single `russh` connection per VM over the hybrid vsock socket (`CONNECT 22\n`), one channel per command. Polls every 100ms up to **60s** (`BOOT`) on cold start (~4.5s typical) or **10s** (`ATTACH`) when reattaching. Keepalive probes after 30s idle and closes after 3 missed probes.
+- **Guest resets end the VM**: The kernel command line sets `reboot=t panic=-1`. Because each `virtiofsd` serves one connection and exits on reset, the launcher kills `cloud-hypervisor` whenever either `virtiofsd` exits — ending the unit within ~1s so `max` notices the failure and boots fresh on the next call.
+- **Failing-unit escape hatch**: Two boot failures or unexpected stops within **30 minutes** trigger the next boot with `max.units=off` and send an internal `Signal::Vm` notice to Max (`[12:00 VM #46]: ...`). If boot still fails with units off, the VM is dropped from the kept set.
+- **Deploys and image changes**: VMs outlive `max` restarts. On startup, `Service::attach` adopts active `maxx-vm@*` units whose `boot.json` image path matches the current guest image. Any deploy that changes the guest image stops mismatched VMs (and their running jobs) so they boot the new image on next use; host-only `max` deploys leave running VMs untouched.
+- **Idle eviction and cache trimming**: A 1-minute sweep stops VMs idle past `vm.idle_minutes` (default 120m) unless busy (`max-job-*.service` active) or kept (up to `vm.kept`, default 4, for chats with regular files in `/work/.max/systemd/`). Inside every VM, `max-trim.timer` runs every 10 minutes; after 600s with no active or recent jobs, it runs `sync`, `drop_caches=3`, and `compact_memory` so `virtiofsd` closes FDs and `cloud-hypervisor` reclaims RAM via `fallocate` / `MADV_DONTNEED`.
+- **Store FD limit**: The `/nix/store` `virtiofsd` keeps an `O_PATH` FD per visited store entry (`LimitNOFILE = 8,388,608`); prompts tell Max to use `nix build --no-link --print-out-paths` instead of scanning `/nix/store`.
+- **Operator access**: Host root can enter any running VM via `maxx-ssh <id>` (`systemd-ssh-proxy` over `vsock-mux`). Units also register with `systemd-machined` as `maxx-<id>` for `machinectl list/status/terminate`.
+
+## Direct Guest-to-Host HTTP Socket (`max.sock`)
+
+Guests reach `max` over plain HTTP via `http://127.0.0.1:7777` (socket-activated `max-host` socat → vsock `2:7777` → `notify.vsock_7777` → `<vm.dir>/max.sock`).
+
+- **Systemd socket activation**: `maxx.socket` owns `max.sock` (`StandardInput=socket`, `stopIfChanged = false`). During a `max` restart, new guest requests queue in the kernel backlog instead of failing (the guest client does not retry). On accept, `max` checks `POLLHUP` and drops connections whose caller already exited.
+- **Caller attribution**: On every accepted connection, `max` reads `SO_PEERCRED` PID and resolves the owning unit with `systemctl whoami` (`maxx-vm@7.service` → conversation 7). Non-VM callers get `400` on VM-scoped routes. Everything inside a VM shares one caller identity (no per-run tokens, since guest code runs as root).
+- **Routes**:
+  - `GET /tools`, `POST /tools/<name>` — host tool schemas and execution (limit **64** concurrent calls/VM).
+  - `GET /events` — NDJSON live chat event stream.
+  - `GET /llm`, `POST /llm/<endpoint>` — upstream LLM proxy for background agents.
+  - `/api/<name>/<path>` — host-keyed external API proxy.
+  - `/connect/<id>` — HTTP upgrade (`Upgrade: ssh`) for cross-chat VM links.
+- **Connection caps**: **256** concurrent connections per VM (16 shared for non-VM callers); `maxx.service` sets `LimitNOFILE=65536` and `MemoryMax=4G`.
+
+## Cross-Chat VM Links (`/link` and `/unlink`)
+
+A link `A → B` (`links(from_id, to_id, made_at)`) grants conversation A one-way root SSH/SCP/SFTP access into conversation B's `/work` via `ssh c<B>.max`.
+
+- **Issuing and redeeming** (group owner, DM peer, or bot owner — never group admins): `/link` in A issues a single-use 10-digit code (10m TTL); `/link <code>` in B creates `A → B` (self-redemption in A is rejected without consuming the code). `/unlink c#N` deletes edges in both directions from either side (existing SSH sessions stay open until closed).
+- **Wire path**: Guest `ssh_config` uses `ProxyCommand maxx connect %h` (`nix/connect.js`), which issues an HTTP `Upgrade: ssh` to `127.0.0.1:7777/connect/<id>`. `max` verifies `links::linked(A, B)`, boots B if stopped, opens B's vsock:22, replies `101`, and proxies bytes. Active link sessions keep B's VM awake; restarting `max` drops open sessions.
+- **Visibility**: Linked peers (`c#N <title>`, up to 40 chars) appear in `/status` (`→c#N` / `←c#N`) and in the volatile prompt block (`[能进的会话]` / `[能进来的会话]`).
+
+## Jobs, Background Agents, and Resident Programs
+
+All guest work runs as systemd units inside the VM (`nix/max-jobs.sh`, `nix/max-units.sh`, `nix/jobs.nix`).
+
+### Transient Calls and Background Commands (`max-jobs.slice`)
+
+- **Foreground calls (`maxx jobs run`)**: Used by `shell` (non-background) and `run_code`. Spawns `max-call-<16 hex>` with `--expand-environment=no`, host-supplied `RuntimeMaxSec` (120s default, 600s max), and `/run/max/jobs/<unit>/` for call state and `shown` media. Full output is saved under `/work/.max/out/` only when it exceeds `SHOWN_BYTES` (16 KiB). Closing the SSH channel stdin (on turn cancel or host crash) triggers the guest to stop the unit immediately.
+- **Background commands (`maxx jobs start`)**: Spawns `max-job-<16 hex>` with `6h` default timeout (up to `24h`, no concurrency cap) and returns the unit name and output path immediately. On exit, `ExecStopPost=` runs `maxx jobs ended` and triggers `max-notify@<unit>.service` (retrying on failure), which calls `maxx wake` with exit status, duration, output tail (≤ 4,000 chars), and output file path. Explicit stops (`systemctl stop` or `/kill`) suppress the wake notice.
+
+### Background Coding Agents (`fx`)
+
+Max launches coding agents as ordinary background commands (`cd <dir> && fx ask --session <name> <<'EOF' ... EOF`) — no dedicated tool or host state.
+
+- **Configuration**: Enabled when `[llm.job]` is configured (cannot use Anthropic `messages`). `GET /llm` exposes the default agent model and all `chat`/`responses` models; `POST /llm/<endpoint>` injects provider credentials and streams responses unchanged (usage is not counted in `/status`).
+- **Wrapper (`nix/fx.sh`, pinned to `fx 0.0.18`, gated by `scripts/check-fx`)**: Populates `settings.json` with `max` (Chat) and `max-responses` (Responses) connections, injects `nix/fx-system.md` as `FX_HOME/AGENTS.md`, and maps `--session NAME` to `/work/.max/fx/sessions/<NAME>` with `--resume last` (unnamed runs use `--no-save`).
+- **Behavior**: 4xx exits immediately; 5xx/disconnects retry with exponential backoff until the unit timeout. There is no live steering: stop the unit and resume the same `--session` in the same directory.
+
+### Resident Programs (`/work/.max/systemd/`)
+
+Max can install persistent `.service` and `.timer` units by writing regular files into `/work/.max/systemd/` and running `maxx units apply` (also run automatically at boot by `max-units.service` unless `max.units=off`).
+
+- Units are copied to `/run/systemd/system` under `max-units.slice` (`CPUWeight=20`, `IOWeight=20`, `MemoryMax=50%`), enabled/started with `--no-block` (waiting up to 5s), and reported as JSON (including last 10 log lines for failed units).
+- Guest systemd `DefaultEnvironment` sets `HOME=/work` and system `PATH`. Host SSH forces `SetEnv HOME=/var/empty` so a broken `/work/.bashrc` cannot break `shell` or `run_code`.
+
+### Program Tools, Event Stream, and `/stop` Rules
+
+- **Tools**: Programs and resident units can call all host tools plus `say`, `wake`, `rows`, and `events` (only `show`/`video` fail outside a turn call). `say` supports the full reply segmenter, `--quiet` (Discord silent flag), and `--level`/`--title` structured cards. Calls from units pass `x-max-unit` for attribution (`-# from <unit>` on Discord, `(from <unit>)` on QQ, `sent by maxx <tool> (<unit>)` in the ledger); turn calls omit it.
+- **Event stream (`GET /events`, `maxx events`)**: Subscribes to the actor's `broadcast(256)` channel with strict DB-to-stream handoff (no gaps or duplicates). `?after=<id>` backfills up to 1,000 rows before streaming NDJSON with a 30s heartbeat; `maxx events` auto-reconnects after 90s silence (1–30s backoff). `tools.rows` / `maxx rows` fetches paginated raw ledger rows (up to 1,000).
+- **Stop / shutdown refusals**: Under `/stop`, the actor refuses outbound actions (`say`, media sends, edits, recalls, mutes, `wake`) and drops VM notices while still permitting reads (`history`, `web_search`, `/api`, `maxx events`). `max-notify@` retries every minute so completed job reports land once `/start` runs.
+
+## Design Rationale
+
+- **No root broker daemon**: Pre-creating TAPs at boot and using polkit for `maxx-vm@*` eliminates ~1,000 lines of privileged broker code and keeps VMs unprivileged, at the cost of a fixed slot count per boot.
+- **Direct HTTP over systemd socket instead of MCP or per-VM proxies**: Both ends ship from the same build, and guest root makes per-run tokens unenforceable anyway. Socket activation (`maxx.socket`) queues requests across `max` restarts without maintaining versioned proxy processes per VM.
+- **Guest image change restarts VMs instead of live `switch-to-configuration`**: Most deploys touch only host Rust code and leave VMs running; restarting VMs on guest image changes guarantees host and guest contracts stay in lockstep without supporting mixed protocol versions.
+- **Idle cache dropping instead of dynamic memory ballooning**: Reclaiming guest page cache via `drop_caches` + `MADV_DONTNEED` avoids hypervisor balloon-sizing state machines while keeping idle VMs lean.
+- **`fx` in a background command instead of a custom agent manager**: Reusing systemd transient units gives `/kill`, timeout enforcement, output files, and completion wakes for free with zero host-side agent state.
+- **One-way SSH links without cross-chat ask tools**: Entering B's VM over vsock SSH gives full file/tool access with minimal host code (`vm/enter.rs`) and avoids cross-conversation pending-request tables.

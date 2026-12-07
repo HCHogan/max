@@ -155,16 +155,13 @@ async fn a_group_is_served_once_bound(pool: PgPool) {
     bare.nodes.remove(0);
     s.send(bare);
     s.send(owner_in_group(3, &format!("/bind {code}")));
-    let bound = (
-        "group:GROUP1".to_owned(),
-        command::answer("bound: the history starts here"),
-    );
+    let bound = ("group:GROUP1".to_owned(), command::answer("bound"));
     assert_eq!(s.said().await, bound);
     // Only an owner may run /bind: the account here is the owner's now.
     s.send(owner_in_group(4, &format!("/bind {code}")));
     assert_eq!(
         s.said().await.1,
-        command::answer("error: this group is bound already, and can't be bound again")
+        command::answer("error: group is already bound")
     );
     let mut conn = s.pool.acquire().await.unwrap();
     let member = platform::account(&mut conn, Platform::Qq, "OWNERMEMBER", "hank")

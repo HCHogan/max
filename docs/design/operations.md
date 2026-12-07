@@ -1,0 +1,107 @@
+# Operations, Configuration, and Commands
+
+This document covers how Max is configured, deployed, operated in chat, tested, and kept up to date.
+
+## Configuration
+
+Settings are strictly split into two non-overlapping layers:
+
+1. **Static TOML (`--config <path>`)**: Infrastructure, credentials, providers, models, and defaults (`crates/max/src/config.rs`). No `MAX_*` environment variables, no CLI overrides, and no hot reload.
+2. **Per-conversation DB state (`conversation_settings`)**: Runtime overrides set by chat commands or Max's `config` tool (`/model`, `/effort`, `/persona`, `/proactive`, `/config`).
+
+Every TOML struct uses `#[serde(deny_unknown_fields)]`. Optional subsystems (`vm`, `media`, `search`, `github`, `api`, `platforms.*`) are enabled only when their section is present. All secrets and private IDs (API keys, bot tokens, `owners_file`) are file paths read at startup; missing or empty files fail startup immediately.
+
+### Top-Level Sections
+
+| Section | Purpose |
+| --- | --- |
+| `utc_offset`, `owners_file`, `log` | Clock offset for model timestamps (default `+08:00`), `platform:id` owner list, and tracing log level. |
+| `database` | PostgreSQL connection URL (Unix socket in production). |
+| `llm` | Three-layer model configuration: `providers`, per-provider `models`, and role selections (`default`, `intent`, optional `caption`, optional `job`). |
+| `platforms.qq`, `platforms.discord` | Adapter-specific sections parsed by `max-qq` / `max-discord` in `max-cli`. |
+| `limits` | Default per-conversation tool call timeout (`call_time_secs`). |
+| `vm`, `media`, `search`, `github`, `api` | Optional microVM slots/resources, media store path, Exa web search, GitHub commit identity, and host-keyed API proxy definitions. |
+
+### Three-Layer LLM Configuration
+
+1. **Providers (`[llm.providers.<name>]`)**: Provider names cannot contain `/`. Configures `base_url`, `protocol` (`responses`, `chat`, `messages`), `api_key_file`, custom `headers`, `retries`, `stream_idle_timeout_secs` (per-chunk idle timeout, not total duration), `idle_window_secs` (default `300`), `cache_breakpoints` (Chat/NInfer), and `cache_ttl` (`5m` or `1h`, Anthropic Messages).
+2. **Models (`[llm.providers.<p>.models."<id>"]`)**: Declares `context_window`, optional `max_output`, `temperature`, `top_p`, `video` (enables `tools.video`), and optional `price` (`{ input, cached?, output }` in USD per million tokens; unpriced calls show a `≥` floor in `/status`).
+3. **Selections (`[llm]`)**: `default`, `intent`, optional `caption` (must support vision), and optional `job` (background `fx` agents; must use `chat` or `responses`). Referenced as `provider/model`.
+
+If a conversation's saved `/model` is later removed from config, turns automatically fall back to `llm.default` (and its `idle_window_secs`), logging a warning and showing `default (fallback from ...)` in `/status`.
+
+### Per-Conversation Limits
+
+Managed via `/config` or Max's `config` tool (`conversation_settings.overrides` JSON; last writer wins):
+
+| Setting | Valid Range | Default Source | When It Applies |
+| --- | --- | --- | --- |
+| `idle_window_secs` | `60..=7200` | Active model's provider `idle_window_secs` (default `300`) | Immediately (including active turn) |
+| `call_time_secs` | `10..=600` | `[limits].call_time_secs` (default `60`) | Next tool call |
+
+## Deployment (`nix/module.nix`)
+
+`nix/module.nix` exports both `nixosModules.<name>` and `systemManagerModules.<name>` (for Debian/Ubuntu hosts).
+
+- **Config generation and build-time check**: Freeform `settings` are rendered to TOML in the Nix store and validated at build time with `max check-config` (which checks structure and cross-field constraints without reading secret files). Config changes trigger a systemd restart; secret rotations restart via sops-nix `restartUnits`.
+- **Dedicated PostgreSQL 19 cluster**: Managed by `<name>-postgres.service` (`/var/lib/<name>-postgres`, initialized with builtin `C.UTF-8`), listening exclusively on Unix socket `/run/<name>-postgres` with peer auth (no TCP). `<name>` is a non-superuser DB owner; `<name>-postgres` is superuser; `<name>-psql` provides root CLI access. Major Postgres upgrades are performed manually via `pg_dump` and restore.
+- **Host portability (NixOS vs `system-manager`)**:
+  - On non-NixOS hosts (Ubuntu 24.04 / Debian 12 with KVM, `/dev/net/tun`, Landlock LSM, and polkitd ≥ 0.106), the module adds `<name>-nft` for the VM NAT table, `/etc/sysctl.d` for IPv4 forwarding, `/etc/polkit-1/rules.d` for unprivileged VM unit control, and `<name>-apparmor` for `virtiofsd` under Ubuntu's unprivileged user-namespace restrictions. The host firewall must allow VM forwarding.
+  - Because `system-manager` uses `ReloadOrRestartUnit`, VM units and `<name>-vm-check` set `restartIfChanged = false`, and Postgres omits `ExecReload` so binary upgrades restart cleanly.
+  - Non-NixOS deployment is verified by `nestedChecks.x86_64-linux.system-manager`.
+
+### `max vm-check`
+
+`max vm-check --config <path>` boots a dedicated check VM on the last configured slot (under `<vm.dir>/check` with `check-` unit prefix so it never collides with production VMs) and runs end-to-end checks across `shell`, `run_code`, Playwright/Chromium + extensions, `maxx` CLI, `maxx show`/`video`, `/work/.max/systemd` units, `Vm::about`, cancellation, background commands, and a mock-provider `fx` agent.
+
+## Chat Commands
+
+Commands are handled directly by the conversation actor (never by `max-core`), recorded in the ledger, and visible to any running turn. `max::command::SPECS` and `Command::rank` (`crates/max/src/command.rs`) are the single source of truth for parsing, tests, and Discord slash-command registration.
+
+- **Syntax**: `/` or full-width `／` followed by a known command name. In groups, commands must `@` Max (replies do not count); in DMs, no `@` is needed. Discord exposes all commands as global slash commands with interactive cards/modals; QQ uses an externally configured command panel (`/v2/panels`).
+- **Reply style**: Replies render in a fenced `text` code block (brief English, marked `sent by the system`), except `/status`, which uses native Markdown (`**key**: value` so QQ does not swallow spaces after bold). Changes that do not affect an active turn state `applies to next turn` or `applies after current turn ends (idle timeout: <dur>)`.
+
+### Permission Ranks and Command Reference
+
+Ranks are cumulative (higher ranks include all lower ones):
+
+| Minimum Rank | Commands |
+| --- | --- |
+| Anyone | `/status`; read-only `/model`, `/model list`, `/effort`, `/proactive`, `/persona`, `/config` |
+| Group owner & admins | `/kill`, `/stop`, `/start`, set `/persona`, `/clear`, `/unclear`, set `/config` |
+| Group owner (or DM peer) | `/link`, `/unlink` |
+| Bot owners (or DM peer) | set `/model`, `/effort`, `/proactive` |
+| Bot owners | `/bind` |
+
+Key command behaviors:
+
+- `/status`: Shows 4 Markdown blocks — (1) `maxx` version, active/next model and effort (or fallback), core state / `/stop` / `/clear` watermark / hourly wakes, proactive flag, VM links (`→c#N` / `←c#N`), and `/config` overrides; (2) 24h and 7d conversation LLM spend/tokens/cache rate (excluding background agents); (3) VM OS/arch, memory, host-counted `/work` disk usage, and systemd units (failed first with `✗`, then running, then other; max 12 lines; off VMs are not started; actor waits at most **2s** total); (4) `maxx`, `vm`, and `host` uptimes.
+- `/kill`: Quietly cancels the running turn and asynchronously stops transient `max-job-*.service` units in the VM (resident units continue running). Sends no reply.
+- `/stop` / `/start`: Pause and resume replies while still recording all messages in the ledger.
+- `/clear` / `/unclear`: Set or remove the context watermark (`cleared_upto`).
+- `/model`, `/effort`, `/proactive`, `/persona`, `/config`: Inspect or update per-conversation settings.
+- `/bind`: Issued in DM (optionally with a legacy group ID) and redeemed in an unbound group within 10 minutes.
+- `/link` / `/unlink`: Manage one-way cross-chat VM access (see [VM and Jobs](vm-and-jobs.md#cross-chat-vm-links-link-and-unlink)).
+
+## Testing and Dependency Pinning
+
+### Critical-Path Testing
+
+Tests run under `cargo-nextest` (with temporary `#[sqlx::test]` databases) and intentionally focus on high-cost, silent-failure paths rather than exhaustive coverage of trivial glue:
+
+- **Unit & integration tested**: `max-core` and `Intent` state machines; reply parser and segmenter; base/follow-up projection (insta snapshots); LLM lowering and recorded provider streams; ledger CRUD and migrations; actor turn lifecycles and cancellation; group binding and crash recovery; QQ/Discord inbound and outbound; codemode runner; VM caller attribution; `/work` symlink and API base-URL confinement; command parser and `Scope`.
+- **Verified elsewhere**: Chunker properties are formally proved in Lean 4 (`verify/`); guest jobs, `fx` wrapper, and full VM plumbing are covered by `scripts/check-fx`, NixOS `jobs` check, `max vm-check`, and the nested KVM test.
+
+### Nightly Pin Updates
+
+`.github/workflows/pins.yml` runs `scripts/update-pins.sh` (`nix run .#update-pins`) nightly at **13:17 UTC**, creating one commit per updated pin and pushing directly to `main` after `nix flake check --impure` passes:
+
+- **Auto-updated**: `Cargo.lock` (only crate releases published **≥ 7 days** ago to mitigate supply-chain attacks) and flake inputs `crane`, `rust-overlay`, `microvm`, `llm-agents`, `system-manager`, `nix-vm-test`, and `advisory-db`.
+- **Failure handling**: If the combined update fails `nix flake check`, pins are tested individually; failing pins are dropped and recorded on a single GitHub issue ("Pins that stayed"), which auto-closes on the next clean run.
+- **Manual pins**: `nixpkgs` revisions, `rust-toolchain.toml`, `Cargo.toml` version ranges, and urgent security fixes (`cargo update --package <name> --precise <version>`).
+
+## Design Rationale
+
+- **Dedicated Postgres cluster per deployment**: Isolates Max's schema, extensions (`pg_trgm`, `btree_gist`), and Postgres 19 lifecycle from other host services, and eliminates TCP/TLS auth boilerplate via local Unix-socket peer auth.
+- **Direct-to-`main` nightly pins with a 7-day crate cooldown**: Avoids Dependabot/Renovate PR churn while still gating every bump behind full CI (`deny`, `audit`, `machete`, `fx`, `jobs`, `nextest`) and protecting secrets/DB from day-zero malicious crate releases.
+- **Critical-path test budget**: Trimming brittle tests of command wording, config parsing, and glue code keeps the suite fast and readable while relying on formal verification (`verify/`) and NixOS VM tests for end-to-end invariants.
