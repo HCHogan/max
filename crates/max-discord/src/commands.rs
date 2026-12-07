@@ -69,7 +69,7 @@ pub struct Commands {
     pub application: Id<ApplicationMarker>,
     /// The models `/model` suggests, `provider/model`.
     pub models: Vec<String>,
-    /// The default model, shown on `/model`'s picker.
+    /// The default model, shown on `/model`'s card.
     pub default_model: String,
     pub pool: PgPool,
     /// Max's own identity on Discord, to check whether a channel is bound.
@@ -77,6 +77,9 @@ pub struct Commands {
     /// The questions this process answered last, newest last: what keeps
     /// a second answer out until the first is in the ledger.
     pub answering: Mutex<VecDeque<MessageId>>,
+    /// The commands' cards this process turned into a choice last, newest
+    /// last: what keeps a second pick from choosing again.
+    pub picking: Mutex<VecDeque<Id<MessageMarker>>>,
 }
 
 /// The commands, as Discord's JSON, from Max's list: in a server and in
@@ -235,8 +238,8 @@ impl Commands {
 
     /// The command shown in the channel, by the bot for whoever used it,
     /// and entered as their message saying it, an @ of Max in a server.
-    /// Bare configuration commands open an ephemeral picker or a modal; the
-    /// confirmed choice enters the ledger publicly like a typed command.
+    /// Bare configuration commands open a card in the channel or a modal;
+    /// the confirmed choice enters the ledger publicly like a typed command.
     async fn command(
         &self,
         interaction: &Interaction,
@@ -256,7 +259,7 @@ impl Commands {
                 // shows them.
                 "model" => {
                     let settings = self.settings(place.endpoint).await?;
-                    if let Some(response) = interactive::model_picker(
+                    if let Some(response) = interactive::model_card(
                         &self.models,
                         &self.default_model,
                         settings.model.as_deref(),
@@ -266,12 +269,12 @@ impl Commands {
                 }
                 "effort" => {
                     let settings = self.settings(place.endpoint).await?;
-                    let response = interactive::effort_picker(settings.effort.as_deref());
+                    let response = interactive::effort_card(settings.effort.as_deref());
                     return self.respond(interaction, &response).await;
                 }
                 "proactive" => {
                     let settings = self.settings(place.endpoint).await?;
-                    let response = interactive::proactive_picker(settings.proactive);
+                    let response = interactive::proactive_card(settings.proactive);
                     return self.respond(interaction, &response).await;
                 }
                 "unlink" => {
@@ -279,7 +282,7 @@ impl Commands {
                     if peers.is_empty() {
                         return self.tell(interaction, "No linked conversations.").await;
                     }
-                    let response = interactive::unlink_picker(&peers);
+                    let response = interactive::unlink_card(&peers);
                     return self.respond(interaction, &response).await;
                 }
                 // A persona longer than a modal holds is shown as the typed
@@ -294,9 +297,9 @@ impl Commands {
                         return self.respond(interaction, &response).await;
                     }
                 }
-                "config" if can_edit(interaction, place.owner) => {
+                "config" => {
                     let settings = self.settings(place.endpoint).await?;
-                    let response = interactive::config_modal(&settings.overrides);
+                    let response = interactive::config_card(&settings.overrides);
                     return self.respond(interaction, &response).await;
                 }
                 "clear" => {
@@ -320,8 +323,8 @@ impl Commands {
     }
 
     /// A button click or select menu pick: an answer to a question of
-    /// Max's, or a picker's choice, turned into the corresponding public
-    /// command row.
+    /// Max's, a card's choice, which the card becomes, as the command row
+    /// of whoever chose, or a /clear's Undo.
     async fn component(
         &self,
         interaction: &Interaction,
@@ -352,57 +355,69 @@ impl Commands {
                 format!("/unlink {chosen}")
             }
             interactive::UNCLEAR => {
-                let Some(shown) = &interaction.message else {
-                    return Ok(());
-                };
-                if !can_edit(interaction, place.owner) {
-                    return self
-                        .tell(
-                            interaction,
-                            "Only the server's owner and admins can undo a /clear",
-                        )
-                        .await;
-                }
-                // The button undoes its own /clear, while it is the last.
-                let last = match place.endpoint {
-                    Some(endpoint) => {
-                        let mut conn = self.pool.acquire().await?;
-                        let clear =
-                            ledger::by_native_id(&mut conn, endpoint.id, &shown.id.to_string())
-                                .await?;
-                        let settings = platform::settings(&mut conn, endpoint.conversation).await?;
-                        clear.is_some() && clear == settings.cleared_upto
-                    }
-                    None => false,
-                };
-                let taken_off = self
-                    .client
-                    .update_message(shown.channel_id, shown.id)
-                    .components(Some(&[]))
-                    .await;
-                if let Err(error) = taken_off {
-                    warn!(%error, "couldn't take a /clear's Undo button off");
-                }
-                if !last {
-                    return self
-                        .tell(
-                            interaction,
-                            "That /clear is undone or a later one replaced it",
-                        )
-                        .await;
-                }
-                "/unclear".to_owned()
+                return self.unclear(interaction, &place, table).await;
             }
             other => {
                 if let Some(level) = other.strip_prefix(interactive::EFFORT_PREFIX) {
                     format!("/effort {level}")
                 } else if let Some(state) = other.strip_prefix(interactive::PROACTIVE_PREFIX) {
                     format!("/proactive {state}")
+                } else if let Some(setting) = other.strip_prefix(interactive::CONFIG_PREFIX) {
+                    let Some(value) = data.values.first() else {
+                        return Ok(());
+                    };
+                    format!("/config {setting} {value}")
                 } else {
                     return Ok(());
                 }
             }
         };
+        self.picked(interaction, &command, &place, table).await
+    }
+
+    /// A /clear's Undo: takes the button off, and submits `/unclear` while
+    /// that /clear is the context's last.
+    async fn unclear(
+        &self,
+        interaction: &Interaction,
+        place: &ResolvedPlace,
+        table: &UnboundedSender<Inbound>,
+    ) -> Result<()> {
+        let Some(shown) = &interaction.message else {
+            return Ok(());
+        };
+        if !can_edit(interaction, place.owner) {
+            return self
+                .tell(
+                    interaction,
+                    "Only the server's owner and admins can undo a /clear",
+                )
+                .await;
+        }
+        // The button undoes its own /clear, while it is the last.
+        let last = match place.endpoint {
+            Some(endpoint) => {
+                let mut conn = self.pool.acquire().await?;
+                let clear =
+                    ledger::by_native_id(&mut conn, endpoint.id, &shown.id.to_string()).await?;
+                let settings = platform::settings(&mut conn, endpoint.conversation).await?;
+                clear.is_some() && clear == settings.cleared_upto
+            }
+            None => false,
+        };
+        let taken_off = self.controls(shown.channel_id, shown.id, Vec::new());
+        if let Err(error) = taken_off.await {
+            warn!(%error, "couldn't take a /clear's Undo button off");
+        }
+        if !last {
+            return self
+                .tell(
+                    interaction,
+                    "That /clear is undone or a later one replaced it",
+                )
+                .await;
+        }
+        let command = "/unclear".to_owned();
         self.submit(
             interaction,
             place.chat,
@@ -412,6 +427,60 @@ impl Commands {
             table,
         )
         .await
+    }
+
+    /// A choice on a command's card: the card becomes `command`, said by
+    /// whoever chose, within Discord's 3 seconds, and is that command's
+    /// row, which the actor takes as a typed command, checking their rank.
+    /// A card is chosen on once: a second pick that came first to Discord
+    /// is told so.
+    async fn picked(
+        &self,
+        interaction: &Interaction,
+        command: &str,
+        place: &ResolvedPlace,
+        table: &UnboundedSender<Inbound>,
+    ) -> Result<()> {
+        let Some(card) = &interaction.message else {
+            return Ok(());
+        };
+        if !self.take_card(card.id) {
+            return self.tell(interaction, "Already chosen.").await;
+        }
+        let response = interactive::chosen(command, &name_of(interaction));
+        if let Err(error) = self.respond(interaction, &response).await {
+            self.release_card(card.id);
+            return Err(error);
+        }
+        let Some(entered) = said_by(interaction, place.chat, place.owner, card, command) else {
+            return Ok(());
+        };
+        info!(command, "a command chosen on its card");
+        let _ = table.send(entered);
+        Ok(())
+    }
+
+    /// Replaces the controls of `message`, Max's, with `rows`, keeping what
+    /// else it shows: Discord takes a Components V2 layout whole, so the
+    /// message is read first.
+    async fn controls(
+        &self,
+        channel: Id<ChannelMarker>,
+        message: Id<MessageMarker>,
+        rows: Vec<Component>,
+    ) -> Result<()> {
+        let shown = self.client.message(channel, message).await?.model().await?;
+        let mut components: Vec<Component> = shown
+            .components
+            .into_iter()
+            .filter(|component| !matches!(component, Component::ActionRow(_)))
+            .collect();
+        components.extend(rows);
+        self.client
+            .update_message(channel, message)
+            .components(Some(&components))
+            .await?;
+        Ok(())
     }
 
     /// A control on a message a program sent, its id the program's: a use
@@ -448,8 +517,8 @@ impl Commands {
         answered
     }
 
-    /// A submitted `/persona` or `/config` modal, which enters the changed
-    /// command(s) publicly into the ledger, or a question's "Other…" modal.
+    /// A submitted `/persona` modal, which enters the changed command
+    /// publicly into the ledger, or a question's "Other…" modal.
     async fn modal(
         &self,
         interaction: &Interaction,
@@ -467,6 +536,11 @@ impl Commands {
         match data.custom_id.as_str() {
             interactive::PERSONA_MODAL => {
                 let command = interactive::persona_submit(data);
+                let current = self.settings(place.endpoint).await?.persona;
+                let current = format!("/persona {}", current.as_deref().unwrap_or("default"));
+                if command == current {
+                    return self.tell(interaction, "No change.").await;
+                }
                 self.submit(
                     interaction,
                     place.chat,
@@ -476,15 +550,6 @@ impl Commands {
                     table,
                 )
                 .await
-            }
-            interactive::CONFIG_MODAL => {
-                let current = self.settings(place.endpoint).await?;
-                let commands = interactive::config_submit(data, &current);
-                if commands.is_empty() {
-                    return self.tell(interaction, "No settings changed.").await;
-                }
-                self.submit(interaction, place.chat, place.owner, &commands, None, table)
-                    .await
             }
             _ => Ok(()),
         }
@@ -585,14 +650,27 @@ impl Commands {
         for (n, text) in commands.iter().enumerate() {
             let shown_text = clamp_message(text);
             let shown = if n == 0 {
-                let response = InteractionResponse {
-                    kind: InteractionResponseType::ChannelMessageWithSource,
-                    data: Some(InteractionResponseData {
+                // With controls, a Components V2 layout, its text first.
+                let data = match components.take() {
+                    Some(rows) => InteractionResponseData {
+                        allowed_mentions: Some(none.clone()),
+                        components: Some(
+                            std::iter::once(interactive::text(&shown_text))
+                                .chain(rows)
+                                .collect(),
+                        ),
+                        flags: Some(MessageFlags::IS_COMPONENTS_V2),
+                        ..InteractionResponseData::default()
+                    },
+                    None => InteractionResponseData {
                         content: Some(shown_text),
                         allowed_mentions: Some(none.clone()),
-                        components: components.take(),
                         ..InteractionResponseData::default()
-                    }),
+                    },
+                };
+                let response = InteractionResponse {
+                    kind: InteractionResponseType::ChannelMessageWithSource,
+                    data: Some(data),
                 };
                 let answered = self
                     .answers
@@ -835,33 +913,8 @@ impl Commands {
         else {
             return;
         };
-        // What the message shows besides the controls, its text and its
-        // file, stays: Discord takes a Components V2 layout whole.
-        let shown = async {
-            let message = self.client.message(channel, id).await?.model().await?;
-            Ok::<_, color_eyre::Report>(message.components)
-        };
-        let mut components: Vec<Component> = match shown.await {
-            Ok(components) => components
-                .into_iter()
-                .filter(|component| !matches!(component, Component::ActionRow(_)))
-                .collect(),
-            Err(error) => {
-                warn!(question = %card.message, %error, "couldn't read a question's message");
-                return;
-            }
-        };
-        components.extend(interactive::ask_components(
-            card.message,
-            &card.options,
-            Some(locked),
-        ));
-        if let Err(error) = self
-            .client
-            .update_message(channel, id)
-            .components(Some(&components))
-            .await
-        {
+        let rows = interactive::ask_components(card.message, &card.options, Some(locked));
+        if let Err(error) = self.controls(channel, id, rows).await {
             warn!(
                 question = %card.message,
                 discord_message = %card.native_id,
@@ -869,6 +922,26 @@ impl Commands {
                 "Discord didn't lock a question's controls"
             );
         }
+    }
+
+    /// Whether this process may turn `card` into a choice now: nobody has.
+    fn take_card(&self, card: Id<MessageMarker>) -> bool {
+        let mut picking = self.picking.lock().unwrap_or_else(PoisonError::into_inner);
+        if picking.contains(&card) {
+            return false;
+        }
+        if picking.len() == ANSWERING {
+            picking.pop_front();
+        }
+        picking.push_back(card);
+        true
+    }
+
+    fn release_card(&self, card: Id<MessageMarker>) {
+        self.picking
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|taken| *taken != card);
     }
 
     /// Whether this process may answer question `message` now: nobody else
@@ -917,7 +990,7 @@ struct ResolvedPlace {
 
 /// Whether whoever used `interaction` may change a chat on Discord: in a
 /// DM, or as the server's owner or a member with Administrator. They get
-/// bare `/persona`'s and `/config`'s modals, and may undo a `/clear`; the
+/// bare `/persona`'s modal, and may undo a `/clear`; the
 /// actor still holds them to Max's own ranks.
 fn can_edit(interaction: &Interaction, owner: Option<Id<UserMarker>>) -> bool {
     let Some(owner) = owner else {

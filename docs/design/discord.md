@@ -290,7 +290,7 @@ commands, in `commands.rs`: Discord shows them as one types `/`, with
 their options and suggestions, and they need no @. What is declared,
 suggested and submitted is made from Max's own list,
 `max::command::SPECS`, and its ranks; what the adapter writes of a
-command by its name is Discord's own controls for it, the pickers and
+command by its name is Discord's own controls for it, the cards and
 modals below.
 
 - **Declared** as Max starts, `PUT /applications/{app}/commands`, which
@@ -321,26 +321,40 @@ modals below.
   answer, so `/kill`, which has none, and a channel nobody bound, whose
   messages are dropped, leave no interaction hanging. The gateway's copy
   of the message is Max's own and is dropped.
-- **Interactive pickers and modals**: bare configuration commands open
-  interactive Discord controls as input UI, and every confirmed action
-  still enters the ledger publicly as the corresponding command row (so
-  Max sees every change and the actor enforces all ranks as usual):
-  - `/model` and `/unlink` (without arguments) reply ephemerally with a
-    select menu of available models (with `default`) or linked
-    conversations; models one menu can't hold (25 options, 100
-    characters an option) are shown as the typed `/model` shows them;
-  - `/effort` and `/proactive` (without arguments) reply ephemerally with
-    buttons highlighting the current setting;
-  - `/persona` and `/config` (without arguments, for admins or in a DM)
-    open a modal pre-filled with the current persona (multiline) or limit
-    overrides. A persona longer than a modal holds (4,000 characters) is
-    shown as the typed `/persona` shows it, to be set by typing. Each
-    `/config` setting changed is a command of its own: the first is the
-    interaction's answer, the rest follow-ups, each a message and a row;
-  - `/clear` attaches an `Undo (/unclear)` button to its public command
-    message. For the server's owner and admins, a click takes the button
-    off and submits `/unclear` while that `/clear` is the context's last;
-    after a later `/clear` or an `/unclear` it only says so.
+- **Cards and modals**: bare configuration commands open Discord's
+  controls as input UI, and every confirmed choice still enters the ledger
+  publicly as the corresponding command row (so Max sees every change and
+  the actor enforces all ranks as usual):
+  - `/model`, `/unlink`, `/effort`, `/proactive` and `/config` (without
+    arguments) are answered with a card in the channel, a Components V2
+    message: the current setting over a select menu of the models (with
+    `default`), the linked conversations, or a setting's values, or over
+    buttons, the current one highlighted. `/config`'s card has a menu a
+    setting, of `default` and a few values in its range (and the value in
+    force); any other is typed. Models one menu can't hold (25 options,
+    100 characters an option) are shown as the typed `/model` shows them.
+    A card is anyone's to choose on, and is chosen on once: the choice
+    changes the card in place, within Discord's 3 seconds
+    (`UPDATE_MESSAGE`), to the command it chose and `-# chosen by <name>`
+    (Discord's header over it names whoever opened it), and the card is
+    then that command's row: its id the row's, its sender whoever chose,
+    their role from the interaction's permissions. So the actor checks
+    their rank as it does a typed command's, and Max's answer quotes the
+    card. A card nobody chooses on stays as it is, and isn't a row. Between
+    a choice and its answer, the adapter remembers the last 64 cards
+    chosen on, so a second pick is told so, alone;
+  - `/persona` (without arguments, for admins or in a DM) opens a modal
+    pre-filled with the current persona. A persona longer than a modal
+    holds (4,000 characters) is shown as the typed `/persona` shows it, to
+    be set by typing. What is submitted unchanged is told so, alone, and
+    leaves no row;
+  - `/clear` goes with an `Undo (/unclear)` button under it, a Components
+    V2 message. For the server's owner and admins, a click takes the
+    button off and submits `/unclear` while that `/clear` is the context's
+    last; after a later `/clear` or an `/unclear` it only says so.
+  Taking controls off a message, a question's or a /clear's, reads the
+  message and sends back what else it shows, since Discord takes a V2
+  layout whole.
 - In a thread, which Max doesn't read, or an unbound server channel (for
   any command other than `/bind`), the command is answered only to whoever
   used it (ephemeral), saying so.

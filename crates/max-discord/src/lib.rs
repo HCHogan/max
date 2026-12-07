@@ -120,6 +120,7 @@ impl Discord {
             pool: pool.clone(),
             me: me_identity,
             answering: std::sync::Mutex::default(),
+            picking: std::sync::Mutex::default(),
         });
         if let Err(error) = commands.declare().await {
             warn!(%error, "Discord didn't take the slash commands");
