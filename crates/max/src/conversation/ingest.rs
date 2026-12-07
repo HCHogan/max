@@ -747,6 +747,57 @@ pub async fn react(
     Ok(Some(message))
 }
 
+/// Max changes a message of its own on this timeline to `draft`, `by`
+/// whom: an edit row, whose `raw` keeps, for a message sent as
+/// components, its new components. What an edit can't change, the files
+/// and the options it offers, `draft` doesn't have. None if `target` is
+/// no message of Max's account here.
+///
+/// # Errors
+///
+/// If a query fails.
+pub async fn edited(
+    conn: &mut PgConnection,
+    place: &Place,
+    target: MessageId,
+    draft: Draft,
+    by: By,
+    now: DateTime<Utc>,
+    offset: FixedOffset,
+) -> sqlx::Result<Option<Message>> {
+    let mut tx = conn.begin().await?;
+    let row = ledger::row(&mut tx, place.conversation, target).await?;
+    let editable = row.is_some_and(|row| {
+        matches!(row.message.content, Content::Message { .. })
+            && row.message.sender.identity == place.me.identity
+            && self::by(&row.message).sends()
+    });
+    if !editable {
+        warn!(conversation = %place.conversation, %target, "dropped an edit of no message of Max's here");
+        return Ok(None);
+    }
+    let mut people = BTreeMap::new();
+    let mut nodes = Vec::with_capacity(draft.nodes.len());
+    for node in draft.nodes {
+        match node {
+            DraftNode::Text { text } => nodes.push(Node::Text { text }),
+            DraftNode::Mention { principal } => {
+                nodes.push(mentioned(&mut tx, place, principal, &mut people).await?);
+            }
+            _ => {}
+        }
+    }
+    let content = Content::Edit { target, nodes };
+    let rendered = Render {
+        people: &people,
+        offset,
+    }
+    .content(&content);
+    let message = mine(&mut tx, place, content, &rendered, raw(by), None, now).await?;
+    tx.commit().await?;
+    Ok(Some(message))
+}
+
 /// Max takes back a message of this timeline: an unsend row. None if
 /// `target` is no message here.
 ///

@@ -71,6 +71,18 @@ back, what Max took back itself among them, takes no second. The message's
 own row is left as it was. Either starts nothing, as a reaction doesn't,
 and one on a message the timeline doesn't have is dropped.
 
+Max edits a message of its own account with `edit_message` (see
+[Group management](platforms.md#group-management)), where the platform
+lets it: an edit row of Max's, whose nodes are the new words and whose
+`raw` names the tool and the unit, as a program's say does, and, for a
+message sent as components, keeps the new components for the sender. It
+reads `[12:00 maxx #50 sent by maxx edit-message]: [edit#45] 改了`, and a
+running core is fed it. The edited message keeps its form: the level,
+title and unit it was said with, its files, and its options. An edit
+changes words, so its text is one message of text and mentions; the
+sender changes each message the row went out as in place, deletes those
+the new words don't need, and fails one that needs more.
+
 ### Controls
 
 Someone using a control on one of Max's account's messages, where the

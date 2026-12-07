@@ -59,6 +59,14 @@ anything is asked of the platform.
   platform still lets it be recalled, and whose. A recall is an unsend row of
   Max's, which the sender carries out in ledger order, so recalling what Max
   just said waits behind its sending.
+- **`edit_message({ id, text | components })`**: Max's rules are that it is
+  a message of Max's account in this chat, that went out and wasn't
+  recalled, and asks no question; the new words are one message of text
+  and mentions, or components for one sent with `send_components` (see
+  [Edits and deletions](ledger.md#edits-and-deletions)). The adapter says
+  whether its platform lets it be edited (`Adapter::editable`): QQ's bot
+  API edits nothing. An edit is an edit row of Max's, which the sender
+  carries out in ledger order.
 - **`mute_member({ member, seconds })`**: Max's rules are no muting in a
   private chat, nor of Max, nor of someone who hasn't spoken in the group:
   the platform's id for them is the account they last spoke with there.

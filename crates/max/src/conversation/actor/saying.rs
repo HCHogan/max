@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use color_eyre::eyre::Result;
 use max_core::ids::{MessageId, TurnId};
 use max_core::message::{Draft, DraftNode, Message};
-use max_core::render::Mark;
+use max_core::render::{Mark, Via};
 use tracing::warn;
 
 use super::{Conversation, Does, Outgoing};
@@ -60,6 +60,22 @@ impl Conversation {
             }
             Act::Unsend(target) => {
                 self.unsend(target, receipt).await?;
+            }
+            Act::Edit {
+                target,
+                draft,
+                components,
+                unit,
+            } => {
+                let by = By::Program {
+                    via: Some(Via::EditMessage),
+                    quiet: false,
+                    unit,
+                    level: None,
+                    title: None,
+                    components,
+                };
+                self.edit(target, draft, by, receipt).await?;
             }
         }
         Ok(())
@@ -151,6 +167,26 @@ impl Conversation {
         // The chat sees the message go.
         self.feed(&[(&message, Mark::None)]).await?;
         Ok(Some((message.id, message.at)))
+    }
+
+    /// Changes `target`, a message of Max's account, to `draft`, `by` a
+    /// program, and shows a running core the change, as the chat sees it.
+    async fn edit(
+        &mut self,
+        target: MessageId,
+        draft: Draft,
+        by: By,
+        receipt: Option<Receipt>,
+    ) -> Result<()> {
+        let fed = project::by_mark(&by);
+        let mut conn = self.shared.services.pool.acquire().await?;
+        let (now, offset) = (Utc::now(), self.shared.services.offset);
+        let edited = ingest::edited(&mut conn, &self.place, target, draft, by, now, offset).await?;
+        drop(conn);
+        if let Some(message) = self.hand_over(edited, receipt, Refused::NoSuchMessage) {
+            self.feed(&[(&message, fed)]).await?;
+        }
+        Ok(())
     }
 
     /// A row of Max's that was committed, for the sender: the row; if

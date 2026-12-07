@@ -19,6 +19,7 @@ use tracing::warn;
 
 use super::chat_file::File;
 use super::config::Config;
+use super::edit_message::EditMessage;
 use super::find_stickers::FindStickers;
 use super::help::Help;
 use super::history::History;
@@ -103,6 +104,7 @@ pub static TOOLS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         spec::<Help>(),
         spec::<Say>(),
         spec::<SendComponents>(),
+        spec::<EditMessage>(),
         spec::<Wake>(),
         spec::<Rows>(),
     ]

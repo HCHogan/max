@@ -566,7 +566,8 @@ One function answers what an event may do (`Conversation::refuses`):
   has ended, so this wasn't done`.
 - After `/stop`, what would have Max say or do something is refused with `Max
   is stopped here (/stop), so this wasn't done`: `say`, `send_image`,
-  `send_file`, `send_voice`, `send_components` and `recall_message` as
+  `send_file`, `send_voice`, `send_components`, `edit_message` and
+  `recall_message` as
   their posts reach the actor;
   `mute_member`, which asks the actor first (`Request::Act`); starting a
   background command, an agent among them; and `wake`. VM notices are dropped.

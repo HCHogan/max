@@ -172,6 +172,9 @@ impl Shared {
             Content::React { .. } => Err(Unsent::Refused(
                 "QQ's bot API can't react to a message".to_owned(),
             )),
+            Content::Edit { .. } => Err(Unsent::Refused(
+                "QQ's bot API can't edit a message".to_owned(),
+            )),
             _ => self.message(chat, place.as_ref(), message).await?.map(Some),
         };
         let delivered = match &result {

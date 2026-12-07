@@ -214,6 +214,8 @@ like group ids it stays out of the repository.
   adapter's notes tell the model so.
 - **Reactions**: QQ's bot API has none, so a react row of Max's fails
   with that as its reason; the model is told of reactions only on Discord.
+- **Edits**: QQ's bot API edits nothing: `edit_message` is refused before
+  a row is made, and an edit row that reaches the sender fails.
 - **Rejected or unknown**: a message counts as rejected, and is sent again
   as plain text, only when QQ answers with an error or no connection was
   made. If the request went out and then timed out, or the answer can't be

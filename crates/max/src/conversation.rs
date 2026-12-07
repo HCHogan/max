@@ -295,6 +295,14 @@ pub enum Act {
     },
     /// Take back an earlier message of the timeline.
     Unsend(MessageId),
+    /// Change an earlier message of Max's account to `draft`, or, one
+    /// sent as components, to `components`.
+    Edit {
+        target: MessageId,
+        draft: Draft,
+        components: Option<Vec<serde_json::Value>>,
+        unit: Option<String>,
+    },
 }
 
 /// A limit as the conversation has it: what is in force, and what it
@@ -409,6 +417,30 @@ impl Poster {
     /// its, or the platform didn't take it back.
     pub async fn unsend(&self, target: MessageId) -> Result<MessageId, Refused> {
         self.act(Act::Unsend(target))?.sent().await
+    }
+
+    /// Changes `target`, a message of Max's account, to `draft`, or to
+    /// `components` for one sent as components, and waits until the
+    /// platform has: the edit's row.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`]: the conversation is gone or stopped, the row isn't one
+    /// of Max's here, or the platform didn't change it.
+    pub async fn edit(
+        &self,
+        target: MessageId,
+        draft: Draft,
+        components: Option<Vec<serde_json::Value>>,
+    ) -> Result<MessageId, Refused> {
+        self.act(Act::Edit {
+            target,
+            draft,
+            components,
+            unit: self.unit.clone(),
+        })?
+        .sent()
+        .await
     }
 
     /// Sets the conversation's limits, None back to the default: what

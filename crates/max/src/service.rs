@@ -3,6 +3,7 @@
 
 mod chat_file;
 mod config;
+mod edit_message;
 mod find_stickers;
 mod forward;
 mod help;

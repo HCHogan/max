@@ -104,26 +104,7 @@ async fn send(
         ));
     };
     validate(&components)?;
-
-    let mut nodes = Vec::new();
-    let summary = extract_summary(&components);
-    if !summary.is_empty() {
-        let mut mentioned: Vec<PrincipalId> = segment::mentions(&summary)
-            .iter()
-            .map(|mention| mention.principal)
-            .collect();
-        mentioned.sort_unstable();
-        mentioned.dedup();
-        let known: HashSet<PrincipalId> = if mentioned.is_empty() {
-            HashSet::new()
-        } else {
-            let mut conn = context.services.pool.acquire().await?;
-            let rows = platform::roster(&mut conn, context.place.endpoint, &mentioned).await?;
-            drop(conn);
-            rows.into_iter().map(|known| known.principal).collect()
-        };
-        push_summary_nodes(&summary, &known, &mut nodes);
-    }
+    let mut nodes = summary(context, &components).await?;
 
     let files = files.unwrap_or_default();
     if files.len() > MAX_FILES as usize {
@@ -212,11 +193,41 @@ async fn send(
     Ok(Sent { message: id.get() })
 }
 
+/// What `components` say, as a row's nodes: their text, with the
+/// `[mention#N]`s of people the chat knows as mentions, so that search and
+/// later turns read them.
+pub(super) async fn summary(
+    context: &Context,
+    components: &[Value],
+) -> Result<Vec<DraftNode>, Failure> {
+    let mut nodes = Vec::new();
+    let summary = extract_summary(components);
+    if summary.is_empty() {
+        return Ok(nodes);
+    }
+    let mut mentioned: Vec<PrincipalId> = segment::mentions(&summary)
+        .iter()
+        .map(|mention| mention.principal)
+        .collect();
+    mentioned.sort_unstable();
+    mentioned.dedup();
+    let known: HashSet<PrincipalId> = if mentioned.is_empty() {
+        HashSet::new()
+    } else {
+        let mut conn = context.services.pool.acquire().await?;
+        let rows = platform::roster(&mut conn, context.place.endpoint, &mentioned).await?;
+        drop(conn);
+        rows.into_iter().map(|known| known.principal).collect()
+    };
+    push_summary_nodes(&summary, &known, &mut nodes);
+    Ok(nodes)
+}
+
 /// Rejects malformed top-level values, pathological nesting, what goes
 /// only in a modal (text inputs, labels), and `custom_id`s Discord
 /// wouldn't take or the adapter keeps for Max's own controls. Structural
 /// Discord validation is left to Discord itself.
-fn validate(components: &[Value]) -> Result<(), Failure> {
+pub(super) fn validate(components: &[Value]) -> Result<(), Failure> {
     if components.is_empty() || components.len() > MAX_COMPONENTS as usize {
         return Err(Failure::new(
             "bad_components",

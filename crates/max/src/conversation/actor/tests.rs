@@ -330,6 +330,62 @@ async fn what_a_tool_takes_back_reaches_the_running_core(pool: PgPool) {
     assert_eq!(h.script.calls(), 2);
 }
 
+/// A program's edit of what Max said is a row of Max's for the sender,
+/// which a running core is shown with the next trigger; one of someone
+/// else's message is refused, and leaves no row.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn what_a_program_edits_reaches_the_running_core(pool: PgPool) {
+    let mut h = Harness::unprompted(pool, 300).await;
+    h.script.push(Answer::says("嗯"));
+    h.script.push(Answer::says("看到了"));
+    h.send(at_max(0, " 第一句"));
+    let (said, _) = h.said().await;
+    let edit = |target| Act::Edit {
+        target,
+        draft: Draft {
+            reply_to: None,
+            nodes: vec![DraftNode::Text {
+                text: "改了".into(),
+            }],
+        },
+        components: None,
+        unit: Some("app.service".into()),
+    };
+    let (edited, _) = post(edit(said.id));
+    h.mailbox.send(Event::Post(edited)).unwrap();
+    let sent = tokio::time::timeout(PATIENCE, h.outbound.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        sent.message.content,
+        Content::Edit {
+            target: said.id,
+            nodes: vec![Node::Text {
+                text: "改了".into()
+            }],
+        }
+    );
+    let (refused, told) = post(edit(MessageId::new(1)));
+    h.mailbox.send(Event::Post(refused)).unwrap();
+    assert!(matches!(
+        tokio::time::timeout(PATIENCE, told).await.unwrap().unwrap(),
+        Err(Refused::NoSuchMessage)
+    ));
+    h.send(at_max(2, " 第二句"));
+    assert_eq!(h.said().await.1, "看到了");
+    let tail = h.request_tail(1);
+    let line = format!(
+        " #{} sent by maxx edit-message (app.service)]: [edit#{}] 改了\n",
+        sent.message.id, said.id
+    );
+    assert!(tail.contains(&line), "{tail}");
+    let edits = "select count(*) from messages where event = 'edit'";
+    assert_eq!(h.count(edits).await, 1);
+    h.stop().await;
+    assert_eq!(h.script.calls(), 2);
+}
+
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn what_a_program_says_reaches_the_running_core(pool: PgPool) {
     let mut h = Harness::unprompted(pool, 300).await;

@@ -164,6 +164,10 @@ impl Adapter for Qq {
         Ok(())
     }
 
+    fn editable(&self, _: &Message) -> Result<(), String> {
+        Err("QQ's bot API can't edit a message; recall it and say it again".to_owned())
+    }
+
     fn mute<'a>(
         &'a self,
         place: &'a Place,

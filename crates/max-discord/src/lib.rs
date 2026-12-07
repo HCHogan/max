@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, Utc};
 use color_eyre::eyre::{Result, WrapErr};
-use max_core::message::{Message, Platform};
+use max_core::message::{Content, MediaKind, Message, Node, Platform};
 use max_db::PgPool;
 use max_db::platform::{self, Speaker};
 use serde::Deserialize;
@@ -231,6 +231,24 @@ impl Adapter for Discord {
     /// Discord lets any message be deleted, at any age; whether Max may
     /// delete someone else's, Discord says when asked.
     fn recallable(&self, _: &Place, _: &Message, _: DateTime<Utc>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Any of Max's own, at any age, but for a voice message, which has
+    /// no text, and audio, which may have gone out as one.
+    fn editable(&self, message: &Message) -> Result<(), String> {
+        let Content::Message { nodes, .. } = &message.content else {
+            return Err("it isn't a message".to_owned());
+        };
+        let audio = nodes
+            .iter()
+            .any(|node| matches!(node, Node::Media { meta, .. } if meta.kind == MediaKind::Audio));
+        if audio {
+            return Err(
+                "a message with a voice message or audio can't be edited; recall it and say it again"
+                    .to_owned(),
+            );
+        }
         Ok(())
     }
 

@@ -85,6 +85,16 @@ pub trait Adapter: Send + Sync + 'static {
         sent: DateTime<Utc>,
     ) -> Result<(), String>;
 
+    /// Whether the platform lets `message`, one of Max's account's that
+    /// went out, be edited; why not if it doesn't. Max's own rules are
+    /// checked already: it is Max's, of this chat, not recalled, and offers
+    /// no options.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be edited, in the platform's terms.
+    fn editable(&self, message: &Message) -> Result<(), String>;
+
     /// Mutes `member` of the group `place` until `until`, or lifts their
     /// mute; muting someone muted moves the end. It isn't Max, and has
     /// spoken in the group.

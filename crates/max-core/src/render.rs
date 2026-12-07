@@ -179,15 +179,17 @@ pub enum Via {
     SendFile,
     SendVoice,
     SendComponents,
+    EditMessage,
 }
 
 impl Via {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Say,
         Self::SendImage,
         Self::SendFile,
         Self::SendVoice,
         Self::SendComponents,
+        Self::EditMessage,
     ];
 
     /// The tool's name, as a row records it.
@@ -199,6 +201,7 @@ impl Via {
             Self::SendFile => "send_file",
             Self::SendVoice => "send_voice",
             Self::SendComponents => "send_components",
+            Self::EditMessage => "edit_message",
         }
     }
 
@@ -216,6 +219,7 @@ impl Via {
             Self::SendFile => " sent by maxx send-file",
             Self::SendVoice => " sent by maxx send-voice",
             Self::SendComponents => " sent by maxx send-components",
+            Self::EditMessage => " sent by maxx edit-message",
         }
     }
 }
