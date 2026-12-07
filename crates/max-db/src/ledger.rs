@@ -69,12 +69,13 @@ max_core::names!(Delivery, "delivery status", {
     Unknown => "unknown",
 });
 
-// `SAID_BY`, `TOOL`, `UNIT`, `TITLE` and `ASK` are all that's read back
-// of a row's `raw`: the rest is the platform's payload, kept for the
-// record. A row read back has what its line shows: who said it, with the
-// tool, the unit and the title, and the options it offers. `QUIET`,
-// `LEVEL` and `COMPONENTS` are for the sender, which has the row as it
-// was committed. The keys are max-core's, which renders the rows.
+// `SAID_BY`, `TOOL`, `UNIT`, `LEVEL`, `TITLE` and `ASK` are all that's read
+// back of a row's `raw`: the rest is the platform's payload, kept for the
+// record. A row read back has what its line shows and what an edit needs to
+// keep its form: who said it, with the tool, the unit, the level and the
+// title, and the options it offers. `QUIET` and `COMPONENTS` are for the
+// sender, which has the row as it was committed. The keys are max-core's,
+// which renders the rows.
 pub use max_core::render::{ASK, COMPONENTS, LEVEL, QUIET, SAID_BY, TITLE, TOOL, UNIT};
 
 /// The columns a `Content` spreads over.
@@ -258,6 +259,7 @@ struct Raw {
     said_by: Option<String>,
     tool: Option<String>,
     unit: Option<String>,
+    level: Option<String>,
     title: Option<String>,
     ask: Option<serde_json::Value>,
     turn_id: Option<i64>,
@@ -279,6 +281,9 @@ impl Raw {
                 }
                 if let Some(unit) = self.unit {
                     raw[UNIT] = unit.into();
+                }
+                if let Some(level) = self.level {
+                    raw[LEVEL] = level.into();
                 }
                 if let Some(title) = self.title {
                     raw[TITLE] = title.into();
@@ -330,7 +335,7 @@ pub async fn rows(
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,
                m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
                m.raw ->> 'tool' as tool,
-               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
+               m.raw ->> 'unit' as unit, m.raw ->> 'level' as level, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
                m.turn_id,
                d.status as "delivery?"
         from messages m
@@ -366,7 +371,7 @@ pub async fn recent(
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,
                m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
                m.raw ->> 'tool' as tool,
-               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
+               m.raw ->> 'unit' as unit, m.raw ->> 'level' as level, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
                m.turn_id,
                d.status as "delivery?"
         from messages m
@@ -502,7 +507,7 @@ pub async fn picked(
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,
                m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
                m.raw ->> 'tool' as tool,
-               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
+               m.raw ->> 'unit' as unit, m.raw ->> 'level' as level, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
                m.turn_id,
                d.status as "delivery?"
         from messages m

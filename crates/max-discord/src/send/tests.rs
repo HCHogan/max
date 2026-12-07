@@ -423,6 +423,81 @@ async fn an_edit_changes_the_parts_in_place(pool: PgPool) {
     assert_eq!(s.delivery(&too_long).await.0, Delivery::Failed);
 }
 
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn editing_a_level_notice_keeps_its_container_and_accent_color(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let mut conn = s.pool.acquire().await.unwrap();
+    let notice = ingest::said(
+        &mut conn,
+        &s.place,
+        said("进行中"),
+        None,
+        ingest::By::Program {
+            via: Some(Via::Say),
+            quiet: false,
+            unit: Some("backup.service".into()),
+            level: Some(ingest::Level::Ok),
+            title: None,
+            components: None,
+        },
+        Utc::now(),
+        offset(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drop(conn);
+    s.send_all(vec![s.outgoing(notice.clone())]).await;
+
+    let mut conn = s.pool.acquire().await.unwrap();
+    let edited = ingest::edited(
+        &mut conn,
+        &s.place,
+        notice.id,
+        said("已完成"),
+        ingest::By::Program {
+            via: Some(Via::EditMessage),
+            quiet: false,
+            unit: Some("backup.service".into()),
+            level: None,
+            title: None,
+            components: None,
+        },
+        Utc::now(),
+        offset(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drop(conn);
+    s.send_all(vec![s.outgoing(edited.clone())]).await;
+
+    let updated = s.api.updated.lock().unwrap().clone();
+    assert_eq!(
+        updated,
+        [(
+            Id::new(9_001),
+            Update {
+                content: None,
+                components: Some(vec![json!({
+                    "type": 17,
+                    "accent_color": 0x22_C5_5E,
+                    "components": [
+                        { "type": 10, "content": "已完成" },
+                        { "type": 10, "content": "-# from backup.service" }
+                    ]
+                })]),
+                allowed_mentions: AllowedMentions {
+                    parse: Vec::new(),
+                    users: Vec::new(),
+                    replied_user: false,
+                },
+            }
+        )]
+    );
+    assert_eq!(s.delivery(&edited).await, (Delivery::Sent, None));
+}
+
 /// Discord's answer lost: the message goes once more with its nonce, which
 /// Discord answers with the first if it took it. Lost again, it may be in
 /// the channel, and nobody says it failed.
