@@ -143,7 +143,8 @@ roles after.
   id `<message id>@<edit time in µs>`: an update that changes nothing
   but the preview of an edited link has the edit's id, and is dropped as
   a message said twice is. Its nodes are the message as it reads now.
-  Max's own edits aren't entered; Max doesn't edit.
+  Max's own edits, which the gateway sends back, aren't entered: Max's
+  edit row is its record of them.
 - **Deletions** (`MESSAGE_DELETE`, and `MESSAGE_DELETE_BULK` for each of
   its messages) are an `Inbound` whose event names the message. Discord
   doesn't say who deleted it, so the row is shown as its author's, one
@@ -208,6 +209,18 @@ roles after.
   message as it came in, or as the first of the messages Max's row went
   out as. Only a Unicode emoji; Discord refuses anything else, and the
   refusal is the delivery's failure.
+- **Edits**: Max's edit row (see
+  [Edits and deletions](ledger.md#edits-and-deletions)) changes what its
+  row went out as with `PATCH /channels/{channel}/messages/{id}`, at any
+  age, in the row's form: text as the row would go out now (its unit's
+  `-# from` line, a card's embeds), part by part, with the parts the new
+  words don't need deleted and dropped from `delivery_parts`, and none
+  added: words that need more messages than the row went out as fail. A
+  row sent as components gets its new components, prepared as
+  `send_components` prepares them. Files aren't sent again: Discord keeps
+  a message's attachments when an edit doesn't name them, so a component's
+  `attachment://` still finds them. A row with a voice message or audio
+  isn't editable (`Adapter::editable`); an edit pings nobody.
 - **Deletion**: `DELETE /channels/{channel}/messages/{id}`, at any age.
   Someone else's message needs the Manage Messages permission in the
   channel; a private chat's, only Max's own.

@@ -48,6 +48,7 @@ struct Recorder {
     created: Mutex<Vec<Create>>,
     deleted: Mutex<Vec<Id<MessageMarker>>>,
     reacted: Mutex<Vec<(Id<MessageMarker>, String)>>,
+    updated: Mutex<Vec<(Id<MessageMarker>, Update)>>,
 }
 
 impl Api for Recorder {
@@ -78,6 +79,16 @@ impl Api for Recorder {
             .lock()
             .unwrap()
             .push((message, emoji.to_owned()));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn update<'a>(
+        &'a self,
+        _: Id<ChannelMarker>,
+        message: Id<MessageMarker>,
+        update: &'a Update,
+    ) -> Answer<'a, ()> {
+        self.updated.lock().unwrap().push((message, update.clone()));
         Box::pin(async { Ok(()) })
     }
 }
@@ -326,6 +337,92 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
         [Id::new(9_001), Id::new(9_002)]
     );
     assert_eq!(s.delivery(&unsend).await, (Delivery::Sent, None));
+}
+
+/// A program's edit of a row that went out in parts changes the first in
+/// place, in the row's form (its unit's line stays the row's), and deletes
+/// the parts the new words don't need; words that need more parts than
+/// went out are refused, and nothing is changed.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn an_edit_changes_the_parts_in_place(pool: PgPool) {
+    let s = Setup::new(pool).await;
+    let program = |via, unit: &str| ingest::By::Program {
+        via: Some(via),
+        quiet: false,
+        unit: Some(unit.into()),
+        level: None,
+        title: None,
+        components: None,
+    };
+    let long = "字".repeat(1500);
+    let mut conn = s.pool.acquire().await.unwrap();
+    let message = ingest::said(
+        &mut conn,
+        &s.place,
+        said(&format!("{long}\n{long}")),
+        None,
+        program(Via::Say, "nightly.service"),
+        Utc::now(),
+        offset(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drop(conn);
+    s.send_all(vec![s.outgoing(message.clone())]).await;
+    let edit = |text: String| {
+        let s = &s;
+        let id = message.id;
+        async move {
+            let mut conn = s.pool.acquire().await.unwrap();
+            let by = program(Via::EditMessage, "app.service");
+            ingest::edited(
+                &mut conn,
+                &s.place,
+                id,
+                said(&text),
+                by,
+                Utc::now(),
+                offset(),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        }
+    };
+    let short = edit("短了".into()).await;
+    let too_long = edit(format!("{long}\n{long}\n{long}")).await;
+    s.send_all(vec![
+        s.outgoing(short.clone()),
+        s.outgoing(too_long.clone()),
+    ])
+    .await;
+
+    assert_eq!(s.created().len(), 2);
+    let updated = s.api.updated.lock().unwrap().clone();
+    assert_eq!(
+        updated,
+        [(
+            Id::new(9_001),
+            Update {
+                content: Some("-# from nightly.service\n短了".into()),
+                embeds: Some(Vec::new()),
+                components: None,
+                allowed_mentions: AllowedMentions {
+                    parse: Vec::new(),
+                    users: Vec::new(),
+                    replied_user: false,
+                },
+            }
+        )]
+    );
+    assert_eq!(*s.api.deleted.lock().unwrap(), [Id::new(9_002)]);
+    let mut conn = s.pool.acquire().await.unwrap();
+    let parts = ledger::delivery_parts(&mut conn, message.id, s.place.endpoint);
+    assert!(parts.await.unwrap().is_empty());
+    drop(conn);
+    assert_eq!(s.delivery(&short).await, (Delivery::Sent, None));
+    assert_eq!(s.delivery(&too_long).await.0, Delivery::Failed);
 }
 
 /// Discord's answer lost: the message goes once more with its nonce, which

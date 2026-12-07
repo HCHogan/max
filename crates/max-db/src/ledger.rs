@@ -801,6 +801,30 @@ pub async fn record_delivery_parts(
     Ok(())
 }
 
+/// Forgets the parts of `message` from the `kept`-th on, which an edit
+/// deleted: the first is part 0, on `deliveries`.
+///
+/// # Errors
+///
+/// If the query fails.
+pub async fn drop_delivery_parts(
+    conn: &mut PgConnection,
+    message: MessageId,
+    endpoint: EndpointId,
+    kept: usize,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "delete from delivery_parts
+         where message_id = $1 and endpoint_id = $2 and ordinal >= $3",
+        message.get(),
+        endpoint.get(),
+        i32::try_from(kept).unwrap_or(i32::MAX)
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// The extra platform ids of a row that went out in more than one message,
 /// in order.
 pub async fn delivery_parts(

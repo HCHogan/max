@@ -134,7 +134,8 @@ impl Discord {
             - 禁言（mute_member）：Discord 叫“超时”，要你有“禁言成员”权限、身份组比对方高才能禁，服务器所有者和管理员禁不了；一次最多 {} 天。\n  \
             - 语音（send_voice）：Ogg Opus 的才发成语音条（ffmpeg -c:a libopus 转），别的格式发成能播放的音频文件。收到的语音消息没有转写，需要内容时用 file 把 audio# 拿到 /work 里自己处理。\n  \
             - 选项（[ask: …]）：显示成按钮，五个以上是下拉菜单，另有一个 Other… 让人自己写。有人选了，频道里出一条“某某 chose: …”，记录里是那个人引用你那条说的话；第一个回复那条的人答了，按钮就锁上。\n  \
-            - 富文本卡片（Components V2）：日常聊天照常打字；需要多区块卡片、真分割线、按钮、选单、缩略图或多图画廊时，在 run_code 里调 tools.send_components({{ components, files?, reply_to?, quiet? }})，或在 shell / 常驻脚本里用 maxx send-components。发前先查 maxx help components 看组件 type 和格式；带 custom_id 的按钮和选单要有常驻脚本回应，只是让人选个答案由你来答的，用 [ask: …]。",
+            - 富文本卡片（Components V2）：日常聊天照常打字；需要多区块卡片、真分割线、按钮、选单、缩略图或多图画廊时，在 run_code 里调 tools.send_components({{ components, files?, reply_to?, quiet? }})，或在 shell / 常驻脚本里用 maxx send-components。发前先查 maxx help components 看组件 type 和格式；带 custom_id 的按钮和选单要有常驻脚本回应，只是让人选个答案由你来答的，用 [ask: …]。\n  \
+            - 改自己发过的消息：tools.edit_message({{ id, text }})，或 maxx edit-message；用 send_components 发的那条给 components。只改文字，图片和文件不变，提问不能改。",
             groups::LONGEST.num_days(),
         );
         Ok(Self {

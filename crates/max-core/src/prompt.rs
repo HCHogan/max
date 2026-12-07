@@ -144,7 +144,7 @@ pub const BROWSER_MANUAL: &str = "浏览器的其他用法：
 pub const COMPONENTS_MANUAL: &str = r####"Discord Components V2（仅 Discord 会话可用）：
   - 调用方式：run_code 里 await tools.send_components({ components, files?, reply_to?, quiet? })，shell 或常驻脚本里 maxx send-components '{...}'（长 JSON 可用 stdin）。返回 { message } 为发出的 #编号；Discord 拒收时会直接返回原生报错。
   - 硬限制：整条消息最多 40 个组件（含嵌套），所有 TextDisplay 正文总计最多 4000 字；文本输入框（type 4）和 Label（type 18）只能放在弹窗里，这里不能用。
-  - 可点的控件（普通按钮、选单）：custom_id 由你起，同一条消息里不重复，1–100 字，不能以 max: 开头（那是 Max 自己的）。有人点了，聊天记录里多一行 [use#消息编号: custom_id]，选单带上选中的值：[use#45: toppings = cheese, ham]；这一行不会叫醒你，Discord 那边也不会有任何变化。所以要有个常驻脚本用 maxx events 跟着聊天，看到 use 行（--full 时 row.content.type 是 "use"，有 control 和 values）自己回应，比如 maxx say；想让你自己来回应，就在脚本里 maxx wake。只是让人选一个答案、由你来回答的，用 [ask: 选项A | 选项B] 就行。
+  - 可点的控件（普通按钮、选单）：custom_id 由你起，同一条消息里不重复，1–100 字，不能以 max: 开头（那是 Max 自己的）。有人点了，聊天记录里多一行 [use#消息编号: custom_id]，选单带上选中的值：[use#45: toppings = cheese, ham]；这一行不会叫醒你，Discord 那边也不会有任何变化。所以要有个常驻脚本用 maxx events 跟着聊天，看到 use 行（--full 时 row.content.type 是 "use"，有 control 和 values）自己回应：用 maxx edit-message '{"id": 消息编号, "components": [...]}' 原地改这条消息（计数、投票结果、棋盘），或者 maxx say；想让你自己来回应，就在脚本里 maxx wake。只是让人选一个答案、由你来回答的，用 [ask: 选项A | 选项B] 就行。
   - 提及与附件：TextDisplay.content 里写 [mention#编号] 会转成真实 @ 提醒（不会误触发 @everyone）；files 传 /work 下的本地路径（最多 10 个，文件名不可重复，只能是英文字母、数字和 . _ -），组件里用 "attachment://<文件名>" 引用。
 
 常用组件 type：

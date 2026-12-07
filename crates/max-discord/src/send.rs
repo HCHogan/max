@@ -7,7 +7,8 @@
 //! attaches. Each message has a nonce Discord enforces, so one whose answer
 //! was lost is sent once more: Discord gives back the first if it took it.
 //! Twilight's client keeps to Discord's rate limits. An unsend deletes
-//! what its row went out or came in as, and a reaction is put on it.
+//! what its row went out or came in as, a reaction is put on it, and an
+//! edit changes what a row of Max's went out as in place.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -20,6 +21,7 @@ use max_core::ids::{EndpointId, MessageId, PrincipalId};
 use max_core::message::{
     Content, Emote, MediaKind, MediaRef, MentionTarget, Message as Row, Node, Platform, Sha256,
 };
+use max_core::render::Via;
 use max_core::segment::mentions;
 use max_db::PgPool;
 use max_db::ledger::{self, Sent as Delivered};
@@ -63,6 +65,13 @@ pub trait Api: Send + Sync + 'static {
         channel: Id<ChannelMarker>,
         message: Id<MessageMarker>,
         emoji: &'a str,
+    ) -> Answer<'a, ()>;
+    /// Changes `message`, one of Max's, in place.
+    fn update<'a>(
+        &'a self,
+        channel: Id<ChannelMarker>,
+        message: Id<MessageMarker>,
+        update: &'a Update,
     ) -> Answer<'a, ()>;
 }
 
@@ -133,6 +142,19 @@ pub struct Create {
     pub attachments: Vec<Attachment>,
     #[serde(skip)]
     pub files: Vec<Vec<u8>>,
+}
+
+/// A change to a message of Max's, as Discord's `payload_json` has it:
+/// what is None stays as it is, its files among them.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Update {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embeds: Option<Vec<Embed>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub components: Option<Components>,
+    pub allowed_mentions: AllowedMentions,
 }
 
 /// A Discord embed for a program's structured notice (`maxx say --level` /
@@ -241,6 +263,22 @@ impl Api for twilight_http::Client {
         Box::pin(async move {
             let emoji = RequestReactionType::Unicode { name: emoji };
             self.create_reaction(channel, message, &emoji)
+                .await
+                .map_err(|e| error(&e))?;
+            Ok(())
+        })
+    }
+
+    fn update<'a>(
+        &'a self,
+        channel: Id<ChannelMarker>,
+        message: Id<MessageMarker>,
+        update: &'a Update,
+    ) -> Answer<'a, ()> {
+        Box::pin(async move {
+            let payload = serde_json::to_vec(update).map_err(|e| Error::Unsent(e.to_string()))?;
+            self.update_message(channel, message)
+                .payload_json(&payload)
                 .await
                 .map_err(|e| error(&e))?;
             Ok(())
@@ -386,6 +424,12 @@ impl Shared {
                 Ok(()) => Outcome::Done,
                 Err(error) => Outcome::Failed(error),
             },
+            Content::Edit { target, ref nodes } => {
+                match self.edit(chat, place, message, target, nodes).await? {
+                    Ok(()) => Outcome::Done,
+                    Err(error) => Outcome::Failed(error),
+                }
+            }
             _ => self.message(chat, place, message).await?,
         };
         let now = Utc::now();
@@ -465,64 +509,7 @@ impl Shared {
             .as_ref()
             .filter(|(attached, _)| attached.audio)
             .and_then(|(_, bytes)| voice::voice(bytes));
-        let text = markdown::discord(lowered.text.trim());
-        let mut bodies: Vec<Piece> = match &by {
-            // A program's notice (`maxx say --level` / `--title`): embeds
-            // coloured for its level, the unit in the last one's footer.
-            // Discord pings no one an embed mentions, so the first message
-            // mentions them itself.
-            By::Program {
-                unit, level, title, ..
-            } if (level.is_some() || title.is_some()) && (!text.is_empty() || title.is_some()) => {
-                let descriptions = if text.is_empty() {
-                    vec![String::new()]
-                } else {
-                    markdown::parts_within(&text, markdown::EMBED_LIMIT)
-                };
-                let last = descriptions.len() - 1;
-                let mut ping = Some(mention_line(lowered.everyone, &lowered.users));
-                descriptions
-                    .into_iter()
-                    .enumerate()
-                    .map(|(n, description)| Piece {
-                        content: ping.take().unwrap_or_default(),
-                        embeds: vec![Embed {
-                            title: title.clone().filter(|_| n == 0),
-                            description: (!description.is_empty()).then_some(description),
-                            color: level.map(level_color),
-                            footer: unit.clone().filter(|_| n == last).map(|unit| EmbedFooter {
-                                text: format!("from {unit}"),
-                            }),
-                        }],
-                        ..Piece::default()
-                    })
-                    .collect()
-            }
-            by => {
-                // Which unit of the VM's said it: a line in small grey type,
-                // but not alone after a voice message.
-                let text = match by {
-                    By::Program {
-                        unit: Some(unit), ..
-                    } if !(voice.is_some() && text.is_empty()) => {
-                        format!("-# from {unit}\n{text}").trim_end().to_owned()
-                    }
-                    _ => text,
-                };
-                let parts = if text.is_empty() {
-                    Vec::new()
-                } else {
-                    markdown::parts(&text)
-                };
-                parts
-                    .into_iter()
-                    .map(|content| Piece {
-                        content,
-                        ..Piece::default()
-                    })
-                    .collect()
-            }
-        };
+        let mut bodies = bodies(&by, &lowered, voice.is_some());
         let mut messages = Vec::new();
         // The file goes with the first message; a voice message has no text,
         // so what the row says follows it.
@@ -674,14 +661,8 @@ impl Shared {
             files.push(bytes);
         }
         let users = self
-            .resolve_component_mentions(place.endpoint, &mut components)
+            .prepared(place.endpoint, &mut components, unit.as_deref())
             .await?;
-        if let Some(unit) = unit {
-            components.insert(
-                0,
-                serde_json::json!({ "type": 10, "content": format!("-# from {unit}") }),
-            );
-        }
         let create = Create {
             content: String::new(),
             embeds: Vec::new(),
@@ -711,6 +692,141 @@ impl Shared {
                 Ok(Outcome::Failed(Unsent::from(error)))
             }
         }
+    }
+
+    /// A program's components as Discord takes them: its mentions
+    /// Discord's, and the unit that said it in small grey type above
+    /// them; whom they mention.
+    async fn prepared(
+        &self,
+        endpoint: EndpointId,
+        components: &mut Vec<Value>,
+        unit: Option<&str>,
+    ) -> sqlx::Result<Vec<String>> {
+        let users = self
+            .resolve_component_mentions(endpoint, components)
+            .await?;
+        if let Some(unit) = unit {
+            components.insert(
+                0,
+                serde_json::json!({ "type": 10, "content": format!("-# from {unit}") }),
+            );
+        }
+        Ok(users)
+    }
+
+    /// Changes `target`, a row of Max's, in place to what the edit row
+    /// `edit` says, `nodes` or, for a row sent as components, the
+    /// components in its `raw`: each message it went out as becomes the
+    /// part the new words take there, and those they don't need are
+    /// deleted. Its files stay. Words that need more messages than it went
+    /// out as aren't made to fit.
+    async fn edit(
+        &self,
+        chat: Chat,
+        place: &Place,
+        edit: &Row,
+        target: MessageId,
+        nodes: &[Node],
+    ) -> sqlx::Result<Result<(), Unsent>> {
+        let refused = |why: &str| Ok(Err(Unsent::Refused(why.to_owned())));
+        let mut conn = self.pool.acquire().await?;
+        let row = ledger::row(&mut conn, place.conversation, target).await?;
+        let first = ledger::native(&mut conn, target, place.endpoint).await?;
+        let rest = ledger::delivery_parts(&mut conn, target, place.endpoint).await?;
+        drop(conn);
+        let (Some(row), Some(first)) = (row, first.and_then(|(id, _)| id.parse().ok())) else {
+            return refused("Discord has no such message");
+        };
+        let parts: Vec<Id<MessageMarker>> = std::iter::once(first)
+            .chain(rest.iter().filter_map(|id| id.parse().ok()))
+            .collect();
+        let by = ingest::by(&row.message);
+        let updates = match &by {
+            By::Program {
+                via: Some(Via::SendComponents),
+                unit,
+                ..
+            } => {
+                let components = edit.raw.get(ledger::COMPONENTS).and_then(Value::as_array);
+                let Some(mut components) = components.cloned() else {
+                    return refused("it was sent as components, and the edit has none");
+                };
+                let users = self
+                    .prepared(place.endpoint, &mut components, unit.as_deref())
+                    .await?;
+                vec![Update {
+                    content: None,
+                    embeds: None,
+                    components: Some(Components::V2(components)),
+                    allowed_mentions: AllowedMentions {
+                        parse: Vec::new(),
+                        users,
+                        replied_user: false,
+                    },
+                }]
+            }
+            by => {
+                let content = Content::Message {
+                    reply_to: None,
+                    nodes: nodes.to_vec(),
+                };
+                let lowered = self.lower(place, &content).await?;
+                let allowed_mentions = AllowedMentions {
+                    parse: if lowered.everyone {
+                        vec!["everyone"]
+                    } else {
+                        Vec::new()
+                    },
+                    users: lowered.users.clone(),
+                    replied_user: false,
+                };
+                bodies(by, &lowered, false)
+                    .into_iter()
+                    .map(|piece| Update {
+                        content: Some(piece.content),
+                        embeds: Some(piece.embeds),
+                        components: None,
+                        allowed_mentions: allowed_mentions.clone(),
+                    })
+                    .collect()
+            }
+        };
+        if updates.is_empty() {
+            return refused("nothing to say");
+        }
+        if updates.len() > parts.len() {
+            return Ok(Err(Unsent::Refused(format!(
+                "it went out as {} Discord message(s), and the new words need {}: recall it and say it again",
+                parts.len(),
+                updates.len()
+            ))));
+        }
+        for (part, update) in parts.iter().zip(&updates) {
+            if let Err(error) = self.api.update(chat.channel(), *part, update).await {
+                warn!(%target, %error, "Discord didn't change a message");
+                return Ok(Err(Unsent::from(error)));
+            }
+        }
+        // What the row is now: the parts it keeps, the rest forgotten as
+        // each goes.
+        for (ordinal, part) in parts.iter().enumerate().skip(updates.len()).rev() {
+            match self.api.delete(chat.channel(), *part).await {
+                Ok(())
+                | Err(Error::Refused {
+                    code: UNKNOWN_MESSAGE,
+                    ..
+                }) => {
+                    let mut conn = self.pool.acquire().await?;
+                    ledger::drop_delivery_parts(&mut conn, target, place.endpoint, ordinal).await?;
+                }
+                Err(error) => {
+                    warn!(%target, %error, "Discord didn't delete a part an edit left over");
+                    return Ok(Err(not_deleted(error)));
+                }
+            }
+        }
+        Ok(Ok(()))
     }
 
     /// Replaces closed `[mention#N]` markers inside `TextDisplay` (`type: 10`)
@@ -982,6 +1098,70 @@ struct Lowered {
     everyone: bool,
     /// The picture, voice message or file it sends, if any: one a message.
     attached: Option<Attached>,
+}
+
+/// What a row of Max's says, `by` whom, lowered for Discord, as the
+/// messages it goes out as, before its file and its controls: after a
+/// voice message, when `voice`.
+fn bodies(by: &By, lowered: &Lowered, voice: bool) -> Vec<Piece> {
+    let text = markdown::discord(lowered.text.trim());
+    match by {
+        // A program's notice (`maxx say --level` / `--title`): embeds
+        // coloured for its level, the unit in the last one's footer.
+        // Discord pings no one an embed mentions, so the first message
+        // mentions them itself.
+        By::Program {
+            unit, level, title, ..
+        } if (level.is_some() || title.is_some()) && (!text.is_empty() || title.is_some()) => {
+            let descriptions = if text.is_empty() {
+                vec![String::new()]
+            } else {
+                markdown::parts_within(&text, markdown::EMBED_LIMIT)
+            };
+            let last = descriptions.len() - 1;
+            let mut ping = Some(mention_line(lowered.everyone, &lowered.users));
+            descriptions
+                .into_iter()
+                .enumerate()
+                .map(|(n, description)| Piece {
+                    content: ping.take().unwrap_or_default(),
+                    embeds: vec![Embed {
+                        title: title.clone().filter(|_| n == 0),
+                        description: (!description.is_empty()).then_some(description),
+                        color: level.map(level_color),
+                        footer: unit.clone().filter(|_| n == last).map(|unit| EmbedFooter {
+                            text: format!("from {unit}"),
+                        }),
+                    }],
+                    ..Piece::default()
+                })
+                .collect()
+        }
+        by => {
+            // Which unit of the VM's said it: a line in small grey type,
+            // but not alone after a voice message.
+            let text = match by {
+                By::Program {
+                    unit: Some(unit), ..
+                } if !(voice && text.is_empty()) => {
+                    format!("-# from {unit}\n{text}").trim_end().to_owned()
+                }
+                _ => text,
+            };
+            let parts = if text.is_empty() {
+                Vec::new()
+            } else {
+                markdown::parts(&text)
+            };
+            parts
+                .into_iter()
+                .map(|content| Piece {
+                    content,
+                    ..Piece::default()
+                })
+                .collect()
+        }
+    }
 }
 
 /// Fixed accent colours for structured notice levels on Discord.
