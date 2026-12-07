@@ -1,7 +1,7 @@
-//! What was said while Max had no gateway session: read over REST when a
-//! new session starts, for each chat someone has spoken in, from the latest
-//! row that isn't Max's own on.
-//! See "Connection" in docs/design/discord.md.
+//! REST backfill for Discord messages missed while no gateway session was active.
+//!
+//! Runs when a new (non-resumed) gateway session starts, fetching messages per
+//! known chat after its latest non-bot row. See `docs/design/platforms.md`.
 
 use std::collections::HashMap;
 
@@ -22,21 +22,19 @@ use crate::guilds::Guilds;
 use crate::inbound::{inbound, unsaid};
 use max::inbound::Inbound;
 
-/// Discord's epoch, 2015-01-01, in Unix milliseconds: a snowflake's top
-/// bits are milliseconds since it.
+/// Discord snowflake epoch (2015-01-01T00:00:00Z in Unix milliseconds).
 const EPOCH_MS: i64 = 1_420_070_400_000;
-/// Margin subtracted from that row's timestamp so a host clock ahead
-/// of Discord's doesn't skip messages; already-entered rows are dropped by
-/// the actor by their id.
+/// Clock-skew margin subtracted from the latest row timestamp so host/Discord
+/// clock drift does not skip messages; duplicates are ignored by message ID.
 const SKEW_MARGIN: TimeDelta = TimeDelta::seconds(60);
-/// Messages a request returns at most.
+/// Maximum number of messages returned per Discord REST page.
 const PAGE: u16 = 100;
-/// Requests a chat is read in at most: what is past them is left.
+/// Maximum number of REST pages fetched per chat (older gaps beyond this cap are skipped).
 const PAGES: usize = 10;
 
-/// Enters what each chat was sent after the latest row of someone else's
-/// in it, oldest first. A message already entered is dropped by the actor,
-/// by its id.
+/// Fetches messages sent in each known Discord chat after its latest non-bot
+/// row and forwards them oldest-first. Duplicates are deduplicated downstream
+/// by native message ID.
 pub(crate) async fn backfill(
     client: &twilight_http::Client,
     pool: &PgPool,
@@ -73,7 +71,7 @@ pub(crate) async fn backfill(
     }
 }
 
-/// How many messages it read after `at`.
+/// Backfills a single chat after `at`, returning the number of messages forwarded.
 async fn chat_backfill(
     client: &twilight_http::Client,
     chat: Chat,
@@ -111,8 +109,8 @@ async fn chat_backfill(
                 continue;
             }
             if let Some(guild) = guild {
-                // A message read over REST names neither its server nor its
-                // author's nickname and roles, as the gateway's does.
+                // REST message responses omit `guild_id` and `member` (nickname/roles),
+                // unlike gateway `MESSAGE_CREATE` events.
                 message.guild_id = Some(guild);
                 if message.webhook_id.is_none() {
                     message.member = member(client, guild, &message, &mut members).await;
@@ -140,8 +138,8 @@ async fn chat_backfill(
     Ok(read)
 }
 
-/// The message's author as a member of `guild`, asked once a backfill; none
-/// when they have left it.
+/// Fetches and caches guild member info for a message author (returns `None`
+/// if the user has left the guild or the lookup fails).
 async fn member(
     client: &twilight_http::Client,
     guild: Id<GuildMarker>,
@@ -181,7 +179,7 @@ async fn member(
     found
 }
 
-/// The smallest message id Discord could have given `SKEW_MARGIN` before `at`.
+/// Computes the lowest Discord snowflake ID possible at `at - SKEW_MARGIN`.
 fn snowflake(at: DateTime<Utc>) -> Option<Id<MessageMarker>> {
     if at.timestamp_millis() < EPOCH_MS {
         return None;

@@ -1,16 +1,16 @@
-//! Keywords, as `history` and `find_stickers` take them: words between
-//! spaces, each found as written, whatever its case, as a substring of
-//! lowercased text, with no word segmentation. See "Recall".
+//! Shared keyword parsing and SQL `LIKE` escaping for `history` and
+//! `find_stickers` (case-insensitive substring matching without word
+//! segmentation). See `docs/design/storage-and-context.md`.
 
 use super::Failure;
 
-/// The most keywords in a query.
+/// Maximum number of space-separated keywords in a query.
 pub(super) const MOST_TERMS: usize = 8;
-/// The most characters of a keyword, or of a name looked for.
+/// Maximum character length of a single keyword or sender filter.
 pub(super) const TERM_CHARS: usize = 50;
 
-/// `query`'s keywords, lowercased as the database does, each once; for
-/// `tool`, which a mistake names.
+/// Splits `query` on whitespace into deduplicated, case-folded keywords,
+/// validating count and length limits for `tool`.
 pub(super) fn terms(tool: &str, query: &str) -> Result<Vec<String>, Failure> {
     let mut terms: Vec<String> = Vec::new();
     for word in query.split_whitespace() {
@@ -40,15 +40,15 @@ pub(super) fn terms(tool: &str, query: &str) -> Result<Vec<String>, Failure> {
     Ok(terms)
 }
 
-/// `text` lowercased a character at a time, as Postgres's `lower` does, so
-/// positions stay put.
+/// Lowercases `text` one character at a time (matching PostgreSQL `lower()`)
+/// so character indices remain aligned with the original string.
 pub(super) fn fold(text: &str) -> Vec<char> {
     text.chars()
         .map(|c| c.to_lowercase().next().unwrap_or(c))
         .collect()
 }
 
-/// A LIKE pattern that finds `term` anywhere.
+/// Escapes `term` into a substring SQL `LIKE` pattern (`%...%`).
 pub(super) fn pattern(term: &str) -> String {
     let mut out = String::from("%");
     for c in term.chars() {

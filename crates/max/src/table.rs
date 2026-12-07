@@ -1,15 +1,13 @@
-//! The conversation table: finds the actor for each message's chat,
-//! starting it the first time, and keeps groups nobody bound out. See
-//! "Runtime structure" in docs/architecture.md, and step 1 of "Processing
-//! flow" in docs/design/actor.md.
+//! Conversation router and actor table.
 //!
-//! A private chat gets a conversation the first time someone writes. A
-//! group needs `/bind`: until then its messages are dropped, all but the
-//! `@Max /bind <码>` that binds it.
+//! Routes inbound platform messages and VM signals to the corresponding
+//! conversation actor, spawning actors lazily on first traffic. See
+//! `docs/architecture.md` and `docs/design/runtime.md`.
 //!
-//! What the VM service has for a conversation, such as a `maxx wake` from
-//! a program in its VM, goes to its actor too, started if it isn't
-//! running.
+//! Direct chats are auto-provisioned on first message. Unbound group chats are
+//! ignored except for `@Max /bind <code>`, which binds the group to a
+//! conversation. VM-originated signals (e.g., `maxx wake`) also route through
+//! the table and spawn the target conversation actor if not already running.
 
 use std::collections::HashMap;
 use std::pin::pin;
@@ -35,27 +33,27 @@ use crate::inbound::Inbound;
 use crate::scope::Scope;
 use crate::service;
 
-/// Max's account on a platform.
+/// Bot account identity on a platform.
 #[derive(Clone, Debug)]
 pub struct Me {
     pub account: Account,
     pub name: String,
 }
 
-/// The conversation table: see the module.
+/// Registry of active conversation actors and their mailboxes.
 #[derive(Debug)]
 pub struct Table {
     shared: Arc<Shared>,
     me: HashMap<Platform, Me>,
-    /// Mailboxes by platform and chat.
+    /// Actor mailboxes keyed by `(platform, chat_native_id)`.
     actors: HashMap<(Platform, String), UnboundedSender<Event>>,
-    /// The platform and chat of each conversation an actor was started for.
+    /// Reverse index from conversation ID to `(platform, chat_native_id)`.
     chats: HashMap<ConversationId, (Platform, String)>,
     scope: Scope,
 }
 
 impl Table {
-    /// A table with no actors yet. `me` is Max's account on each platform.
+    /// Creates an empty conversation table with the bot's per-platform accounts.
     #[must_use]
     pub fn new(shared: Arc<Shared>, me: HashMap<Platform, Me>) -> Self {
         Self {
@@ -67,8 +65,8 @@ impl Table {
         }
     }
 
-    /// Until every adapter has stopped sending, then until each actor has
-    /// ended its core, or `grace` runs out.
+    /// Runs the routing loop until all inbound senders drop, then signals every
+    /// actor to stop and waits up to `grace` for their cores to terminate.
     pub async fn run(
         mut self,
         mut inbound: UnboundedReceiver<Inbound>,
@@ -94,10 +92,9 @@ impl Table {
         for actor in self.actors.values() {
             let _ = actor.send(Event::Stop);
         }
-        // Nothing new starts from here. max took no more from the VMs
-        // once it began to stop (`Vms::stop_listening`): what they ask
-        // waits at the socket for the next max. A call taken in the moment
-        // before is told Max stopped.
+        // Reject any in-flight VM signals during shutdown; new VM requests are
+        // already blocked by `Vms::stop_listening` and wait on the socket for
+        // the next process.
         let mut stopped = pin!(self.scope.close(grace));
         loop {
             tokio::select! {
@@ -117,8 +114,8 @@ impl Table {
         if let Some(actor) = self.actors.get(&key) {
             match actor.send(Event::Inbound(inbound)) {
                 Ok(()) => return Ok(()),
-                // It stopped on an error, and logged why: it starts again,
-                // with this message.
+                // Actor exited on an earlier error; remove the dead entry and
+                // restart it with this message.
                 Err(SendError(event)) => {
                     let Event::Inbound(back) = event else {
                         unreachable!("an inbound was sent");
@@ -138,8 +135,7 @@ impl Table {
         let found = platform::find_endpoint(&mut conn, platform, chat, me.account.identity).await?;
         let (endpoint, event) = match (found, inbound.chat.kind) {
             (Some(endpoint), _) => (endpoint, Event::Inbound(inbound)),
-            // Something done to a message of a chat with no timeline is
-            // about nothing Max has.
+            // Ignore message-mutation events for chats without an existing timeline.
             (None, _) if inbound.event.is_some() => return Ok(()),
             (None, ConversationKind::Direct) => {
                 let endpoint = platform::endpoint(
@@ -167,8 +163,8 @@ impl Table {
         Ok(())
     }
 
-    /// The conversation's actor, started for `endpoint` on the platform and
-    /// chat of `key`.
+    /// Spawns a conversation actor for `endpoint` under `key` and returns its
+    /// mailbox sender.
     async fn start(
         &mut self,
         key: (Platform, String),
@@ -200,7 +196,7 @@ impl Table {
         Ok(mailbox)
     }
 
-    /// To the conversation's actor, started if it isn't running.
+    /// Routes a VM signal to the target conversation's actor, spawning it if needed.
     async fn signal(&mut self, signal: Signal) -> Result<()> {
         let (conversation, event) = match signal {
             Signal::Call {
@@ -231,8 +227,7 @@ impl Table {
             let _ = actor.send(event);
             return Ok(());
         }
-        // A call that reaches no actor hears why, as it would from the
-        // conversation's actor.
+        // Ensure tool calls that cannot reach an actor still receive a structured error.
         match self.started(conversation).await {
             Ok(Some(mailbox)) => {
                 let _ = mailbox.send(event);
@@ -250,8 +245,8 @@ impl Table {
         }
     }
 
-    /// Starts `conversation`'s actor for what came for it: its mailbox,
-    /// or None if Max is in no chat of the conversation.
+    /// Looks up a configured platform endpoint for `conversation` and starts
+    /// its actor, returning `None` if Max does not serve any chat for it.
     async fn started(
         &mut self,
         conversation: ConversationId,
@@ -277,9 +272,9 @@ impl Table {
         Ok(Some(self.start(key, endpoint, me).await?))
     }
 
-    /// `/bind <码>` in a group nobody bound: attaches the group to the
-    /// conversation the code was issued for, and makes the sender's account
-    /// here the owner's who asked for the code. None for anything else.
+    /// Handles `/bind <code>` in an unbound group: attaches the group to the
+    /// code's target conversation and merges the sender's group account into
+    /// the requesting owner's principal. Returns `None` for all other messages.
     async fn bind(
         &self,
         conn: &mut PgConnection,
@@ -296,7 +291,7 @@ impl Table {
         };
         let mut tx = conn.begin().await?;
         if let Some(old) = pending.conversation {
-            // Two codes issued for one old group: the first one used wins.
+            // Guard against multiple bind codes issued for the same legacy group.
             if let Some(bound) = platform::endpoint_on(&mut tx, old, inbound.platform).await? {
                 info!(chat, bound, "dropped a /bind for history already bound");
                 return Ok(None);
@@ -326,28 +321,28 @@ impl Table {
     }
 }
 
-/// `event` reaches no actor: the call in it fails with `why`. The rest
-/// waits for nothing.
+/// Fails a `Call` event that could not be delivered to an actor; other events
+/// have no reply channel.
 fn uncalled(event: Event, why: &str) {
     if let Event::Call { reply, .. } = event {
         let _ = reply.send(Err(service::Failure::new("internal", why)));
     }
 }
 
-/// What came for a conversation as Max stops: a call is told Max stopped,
-/// and the rest is dropped, as it is once max is gone.
+/// Rejects a `Call` signal received during shutdown with a closed error and
+/// drops other signals.
 fn unbegun(signal: Signal) {
     if let Signal::Call { reply, .. } = signal {
         let _ = reply.send(Err(service::Failure::closed()));
     }
 }
 
-/// Before any actor starts: the turns the last process left without an
-/// outcome, which were running when it crashed, are lost.
+/// Marks unfinished turns left behind by a previous crashed process as
+/// [`Outcome::Lost`]. Must run before any conversation actors start.
 ///
 /// # Errors
 ///
-/// If a query fails.
+/// Returns an error if a database query fails.
 pub async fn close_unfinished(pool: &PgPool) -> Result<()> {
     let mut conn = pool.acquire().await?;
     let now = Utc::now();

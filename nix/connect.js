@@ -1,8 +1,7 @@
-// maxx connect c9.max: ssh's ProxyCommand into another conversation's VM
-// (guest.nix's Host *.max). It asks max at /connect/9 for an upgrade and
-// then carries ssh's bytes both ways, which max joins to that VM's sshd;
-// what max says when it refuses goes to stderr. See "Entering another
-// conversation's VM" in docs/design/vm.md.
+// `maxx connect c9.max`: SSH ProxyCommand for cross-chat VM links
+// (`Host *.max` in guest.nix). Upgrades `GET /connect/<id>` to a raw SSH
+// byte stream proxied by max to the target VM's vsock:22. See
+// docs/design/vm-and-jobs.md.
 "use strict";
 
 const http = require("node:http");

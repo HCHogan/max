@@ -1,6 +1,7 @@
-//! The model call task: one per `Step::CallModel`, in the core's `io`
-//! scope. It streams the response through the segmenter, sends each
-//! message it cuts as `Said`, and ends with exactly one `ModelDone`.
+//! Model call task spawned per `Step::CallModel` in the core's `io` scope.
+//!
+//! Streams deltas through the segmenter, emitting `Event::Said` for each
+//! complete segment, and always finishes with a single `Event::ModelDone`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,12 +18,12 @@ use crate::causes;
 use crate::llm::Chosen;
 use crate::media::pictures::Pictures;
 
-/// The longest wait before a retry.
+/// Maximum delay between retry attempts.
 const MAX_BACKOFF: Duration = Duration::from_secs(8);
 
-/// Calls the model with `request`, again while it fails with nothing
-/// said, and reports to `mailbox`: each message as `Said`, then
-/// `ModelDone`.
+/// Executes `request` against `chosen`, retrying retryable errors while no
+/// output has been emitted yet, and sends `Event::Said` / `Event::ModelDone`
+/// to `mailbox`.
 pub async fn call(
     chosen: Chosen,
     pictures: Option<Arc<Pictures>>,
@@ -43,7 +44,7 @@ pub async fn call(
         let mut said = false;
         match once(&chosen, &request, &pictures, task, &mailbox, &mut said).await {
             Ok(out) => break Ok(out),
-            // Once something is said a retry would say it again.
+            // Never retry after emitting output, or already-sent segments would duplicate.
             Err(error) if !said && error.is_retryable() && attempt < chosen.retries => {
                 let wait = backoff(attempt);
                 let error = causes::chain(&error);
@@ -85,7 +86,7 @@ async fn once(
     Ok((out, timing))
 }
 
-/// 1s, 2s, 4s, then 8s.
+/// Exponential backoff: 1s, 2s, 4s, capped at 8s.
 fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(1 << attempt.min(3)).min(MAX_BACKOFF)
 }

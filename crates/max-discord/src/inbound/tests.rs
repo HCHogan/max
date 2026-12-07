@@ -1,4 +1,4 @@
-//! Messages as the gateway sends them, with made-up ids and names.
+//! Unit tests for Discord inbound event parsing using synthetic gateway payloads.
 
 use chrono::TimeZone;
 use serde_json::{Value, json};
@@ -25,8 +25,8 @@ fn offset() -> FixedOffset {
     FixedOffset::east_opt(8 * 3600).unwrap()
 }
 
-/// A server with #general and a thread in it, and roles for its admins
-/// and for Max.
+/// Builds a test [`Guilds`] cache with `#general`, a thread, an admin role,
+/// and Max's managed bot role.
 fn guilds() -> Guilds {
     let role = |id: u64, name: &str, permissions: u64, bot: Option<u64>| -> TwilightRole {
         let mut role = json!({
@@ -61,8 +61,7 @@ fn user(id: u64, name: &str) -> Value {
     json!({ "id": id.to_string(), "username": name, "discriminator": "0", "avatar": null })
 }
 
-/// 小明 says `content` in #general; `more` adds to or replaces the
-/// message's fields.
+/// Builds a synthetic `#general` message from 小明, merging overrides from `more`.
 fn message(id: u64, content: &str, more: Value) -> Message {
     let mut message = json!({
         "id": id.to_string(),
@@ -103,7 +102,7 @@ fn a_message_in_a_channel_is_its_groups() {
     assert_eq!(inbound.chat.kind, ConversationKind::Group);
     assert_eq!(inbound.native_id, "5000");
     assert_eq!(inbound.sender.native_user_id, XIAOMING.to_string());
-    // A server's nickname over the account's name.
+    // Guild nickname takes precedence over account username.
     assert_eq!(inbound.sender.name, "小明");
     assert_eq!(inbound.sender.role, Some(Role::Member));
     assert_eq!(
@@ -309,10 +308,9 @@ fn max_s_own_a_thread_s_and_notices_are_not_entered() {
     );
 }
 
-/// Discord sends a message again when its link's preview arrives, which
-/// isn't an edit; an edit is the message as it reads now, by an id of its
-/// own from its edit time, so the preview of an edited link is the edit
-/// already entered.
+/// Verifies that non-edit `MESSAGE_UPDATE` events (e.g., link embed unfurls)
+/// are skipped via `Skipped::NotEdited`, while real edits derive a stable ID
+/// from `edited_timestamp`.
 #[test]
 fn an_edit_is_told_from_a_preview_by_its_edit_time() {
     let guilds = guilds();
@@ -404,7 +402,7 @@ fn timestamps_code_blocks_and_forwarded_mentions() {
 #[test]
 fn code_ends_where_discord_ends_it() {
     let mentions = json!([{ "id": MAX.to_string(), "username": "max", "discriminator": "0", "avatar": null, "public_flags": 0 }]);
-    // A code block on one line ends there; one left open isn't code.
+    // Single-line fenced blocks close on the same line; unclosed fences are literal text.
     for content in [
         format!("```ls```\n<@{MAX}> 看看"),
         format!("```\n<@{MAX}> 看看"),
@@ -412,7 +410,7 @@ fn code_ends_where_discord_ends_it() {
         let inbound = entered(&message(5_015, &content, json!({ "mentions": mentions })));
         assert!(inbound.mentions_me(), "{content}");
     }
-    // A backslash takes what follows out of the markup, a backtick too.
+    // Backslash escapes suppress markup tags and backticks alike.
     let escaped = entered(&message(5_016, &format!("\\<@{MAX}> 这样写"), json!({})));
     assert!(!escaped.mentions_me());
     assert_eq!(escaped.nodes, [said(&format!("\\<@{MAX}> 这样写"))]);

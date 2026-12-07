@@ -1,6 +1,5 @@
-//! What a request shows the model: where its prefix is marked for the
-//! cache, and where its pictures go. Messages shows both; the wire of each
-//! protocol is avouch's, and tested there.
+//! Tests for request lowering: prompt-cache breakpoint placement and inline
+//! media interleaving (wire protocol codecs are tested in `avouch`).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -13,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-/// The body as the provider reads it.
+/// Serializes `request` to the JSON body sent to the provider.
 fn sent(request: &Request, options: &Options, pictures: &Pictures) -> Value {
     let lowered = Lowered::new(request, options, pictures);
     let codec = codec(request.model.protocol);
@@ -79,7 +78,7 @@ fn a_request() {
             },
             5,
         ),
-        // The tail in three pieces, then the volatile block.
+        // Three tail segments followed by the volatile block.
         Item::new(ItemKind::user("[1] 甲：早"), 5),
         Item::new(ItemKind::user("[2] 乙：hi"), 5),
         Item::new(ItemKind::user("[3] 丙：在吗"), 5),
@@ -98,8 +97,8 @@ fn a_request() {
             None,
         ),
         result("c1", true),
-        // Another model's: its reasoning goes, its call is rebuilt, and
-        // arguments that aren't an object become one.
+        // Cross-model items: foreign opaque reasoning is dropped, tool calls
+        // are reconstructed, and invalid JSON arguments fall back to `{}`.
         from(
             &other,
             ItemKind::Reasoning { text: None },
@@ -160,8 +159,8 @@ fn a_request() {
     assert!(body.get("temperature").is_none());
 }
 
-/// The first call of a turn marks the volatile block as the request's
-/// end.
+/// Verifies that the first call of a turn places the short-TTL breakpoint on
+/// the volatile block at the end of the request.
 #[test]
 fn a_first_call_and_one_piece() {
     let request = request(vec![

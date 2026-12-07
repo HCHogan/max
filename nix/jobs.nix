@@ -1,9 +1,7 @@
-# What Max runs in a group's VM, as units of the guest's systemd: the
-# slice they are in, the command that starts them and hears them end
-# (maxx, whose `jobs` are max-jobs.sh), and the unit that tells Max of a
-# background command's end. A module of its own, so that its test boots
-# it without a VM's shares and command line. See "Background commands"
-# in docs/design/jobs.md.
+# Guest systemd slices and notification units for transient calls and
+# background jobs (`maxx jobs` / `max-jobs.sh`). Split into its own module so
+# the NixOS `jobs` check can test it without a microVM. See
+# docs/design/vm-and-jobs.md.
 {
   config,
   pkgs,

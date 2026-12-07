@@ -1,7 +1,9 @@
-//! The intent classifier task: one at a time per conversation, in the
-//! actor's `side` scope. It reads the context from the ledger, asks the
-//! small model, records the call, and answers with one `Verdict`, None if
-//! anything failed. The prompt and the parse are max-core's.
+//! Intent classifier background task (at most one active per conversation in
+//! the actor's `side` scope).
+//!
+//! Reads recent ledger context, invokes the configured classifier model, records
+//! token usage, and sends back a single `Event::Verdict` (`None` on failure).
+//! Prompt construction and response parsing live in `max-core`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,39 +29,38 @@ use super::{Event, Place, ingest};
 use crate::causes;
 use crate::llm::Chosen;
 
-/// Enough for the one line of JSON, and for a model that reasons a
-/// little first: deepseek-v4.1-flash at low effort thinks up to ~280
-/// tokens, and stopped at 300 one call in eight (2026-11-04).
+/// Output token budget for the one-line JSON verdict plus brief reasoning
+/// tokens (`deepseek-v4.1-flash` at low effort uses up to ~280 reasoning tokens
+/// and frequently truncated at 300).
 const MAX_OUTPUT: u32 = 1000;
-/// The longest a verdict may take; the batch waits for it.
+/// Timeout for a single classifier model request.
 const CALL: Duration = Duration::from_secs(60);
 
-/// Rows of context the classifier reads before the ones it judges.
+/// Number of preceding ledger rows included as context before the judged batch.
 pub const CONTEXT_LINES: i64 = 15;
 
-/// One classification: what its task needs.
+/// Input parameters for a single intent-classification task.
 #[derive(Debug)]
 pub struct Job {
     pub pool: PgPool,
     pub place: Arc<Place>,
-    /// The classifier's model.
+    /// Classifier model configuration.
     pub chosen: Chosen,
-    /// Which batch it is: the verdict says so.
+    /// Batch identifier echoed back in `Event::Verdict`.
     pub id: BatchId,
-    /// The rows to judge.
+    /// Message IDs to evaluate.
     pub batch: Vec<MessageId>,
-    /// How many rows before them it is shown.
+    /// Number of preceding context rows to include.
     pub context_lines: i64,
-    /// Local time, for the lines' clocks.
+    /// Local timezone offset used for rendering message timestamps.
     pub offset: FixedOffset,
 }
 
-/// Judges `job`'s batch and sends the verdict, as that batch's, to
-/// `mailbox`; None if it couldn't.
+/// Evaluates `job.batch` and sends `Event::Verdict` to `mailbox` (`None` on error).
 pub async fn classify(job: Job, mailbox: UnboundedSender<Event>) {
     let batch = job.id;
     let answer = move |verdict| Event::Verdict { batch, verdict };
-    // None if the task never got there.
+    // Send `None` on drop if the task panics or is cancelled before replying.
     let report = Report::new(mailbox, move || answer(None));
     match run(&job).await {
         Ok(verdict) => report.send(answer(verdict)),
@@ -87,7 +88,7 @@ async fn run(job: &Job) -> Result<Option<Verdict>> {
         ledger::recent(&mut conn, place.conversation, *first, job.context_lines)
             .await?
             .into_iter()
-            // What woke Max wasn't said in the chat the classifier reads.
+            // Exclude internal rows (wakes, VM notices, failures) not visible in chat.
             .filter(|row| ingest::by(&row.message).sends())
             .map(|row| (row.message, Mark::None))
             .collect();
@@ -106,7 +107,7 @@ async fn run(job: &Job) -> Result<Option<Verdict>> {
             .join("\n")
     };
     let (context, new) = (lines(&context), lines(&new));
-    // Whom each @ is to, by name.
+    // Resolve mentioned principal IDs to display names for the classifier prompt.
     let mentioned: Vec<PrincipalId> = project::mentioned(&format!("{context}\n{new}"))
         .into_iter()
         .collect();

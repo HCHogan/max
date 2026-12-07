@@ -1,8 +1,6 @@
-// maxx: Max's tools on the command line, for shell commands and programs
-// in any language in a group's VM. Its options come from the tools'
-// schemas, the host's as its service lists them and the guest's own from
-// local.json: nothing here is about one tool. See "maxx" in
-// docs/design/tools.md.
+// `maxx` CLI for shell commands and scripts inside a conversation's VM.
+// Generates flags dynamically from host tool schemas (`GET /tools`) and
+// guest-local definitions (`local.json`). See docs/design/tools.md.
 //
 //   maxx                                   the tools
 //   maxx history --help                    one tool's arguments

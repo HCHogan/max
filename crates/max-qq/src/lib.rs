@@ -1,5 +1,7 @@
-//! QQ's adapter, through the official bot: its gateway in, its REST API
-//! out. See docs/design/qq.md.
+//! QQ platform adapter using the official bot API (WebSocket gateway for
+//! inbound events, REST API for outbound delivery).
+//!
+//! See `docs/design/platforms.md`.
 
 pub mod groups;
 pub mod inbound;
@@ -29,10 +31,10 @@ use max::service::Failure;
 const GROUP: &str = "group:";
 const C2C: &str = "c2c:";
 
-/// How long QQ lets any message be recalled.
+/// Maximum message age allowed by QQ for message recall.
 const RECALL: TimeDelta = TimeDelta::minutes(2);
 
-/// `[platforms.qq]`.
+/// Configuration for the `[platforms.qq]` section.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -40,12 +42,11 @@ pub struct Config {
     pub app_secret_file: PathBuf,
 }
 
-/// QQ's adapter.
+/// Platform adapter for QQ.
 pub struct Qq {
     client: Arc<qqbot::Client>,
     pool: PgPool,
-    /// Where the pictures, voice messages and files Max sends are, if
-    /// anywhere.
+    /// Content store backing outbound media uploads, if configured.
     store: Option<Arc<Store>>,
     me: Bot,
     notes: String,
@@ -60,12 +61,13 @@ impl std::fmt::Debug for Qq {
 }
 
 impl Qq {
-    /// The bot `config` names, which QQ is asked who it is.
+    /// Loads credentials from `config`, constructs the QQ API client, and
+    /// verifies the bot identity against QQ.
     ///
     /// # Errors
     ///
-    /// If the secrets can't be read, QQ doesn't take them, or QQ can't be
-    /// reached.
+    /// Returns an error if the secret files cannot be read, the credentials
+    /// are rejected, or QQ is unreachable.
     pub async fn connect(config: &Config, pool: PgPool, store: Option<Arc<Store>>) -> Result<Self> {
         let credentials = qqbot::Credentials {
             app_id: max::config::secret(&config.app_id_file)?,
@@ -177,15 +179,14 @@ impl Adapter for Qq {
         Box::pin(groups::mute(&self.client, place, member, until))
     }
 
-    /// A group of the QQ before this one, by its number.
+    /// Maps a legacy QQ group number to a `QqLegacy` platform endpoint ID.
     fn old_chat(&self, old: &str) -> Option<(Platform, String)> {
         Some((Platform::QqLegacy, native_id(Chat::Group(old))))
     }
 }
 
-/// A chat as its endpoint's native id has it: `group:<group_openid>` or
-/// `c2c:<user_openid>`. A group of the QQ before this one is named the
-/// same way, by its number.
+/// Encodes a QQ chat as an endpoint native ID (`group:<group_openid>` or
+/// `c2c:<user_openid>`). Legacy QQ groups use the same `group:<number>` format.
 #[must_use]
 pub fn native_id(chat: Chat<'_>) -> String {
     match chat {
@@ -194,7 +195,7 @@ pub fn native_id(chat: Chat<'_>) -> String {
     }
 }
 
-/// The chat a native id names, if it is one of QQ's.
+/// Parses a QQ endpoint native ID into a [`Chat`].
 pub fn chat(native_id: &str) -> Option<Chat<'_>> {
     match native_id.strip_prefix(GROUP) {
         Some(group) => Some(Chat::Group(group)),
@@ -202,7 +203,7 @@ pub fn chat(native_id: &str) -> Option<Chat<'_>> {
     }
 }
 
-/// The group a native id names, if it names one.
+/// Extracts the group openid from a QQ endpoint native ID, if it refers to a group.
 #[must_use]
 pub fn group(native_id: &str) -> Option<&str> {
     match chat(native_id)? {

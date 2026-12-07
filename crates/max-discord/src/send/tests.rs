@@ -20,7 +20,7 @@ fn offset() -> FixedOffset {
     FixedOffset::east_opt(8 * 3600).unwrap()
 }
 
-/// A Discord channel with Max in it.
+/// Creates a test Discord guild channel endpoint with Max registered as the bot.
 async fn channel(conn: &mut PgConnection) -> Place {
     let me = platform::account(conn, Platform::Discord, "2001", "Max")
         .await
@@ -40,8 +40,8 @@ async fn channel(conn: &mut PgConnection) -> Place {
     }
 }
 
-/// Records what it is asked to create or delete, and answers creating
-/// from a script: Ok gives the next id, Err that error.
+/// Mock [`Api`] that records creates, deletes, reactions, and edits, and
+/// replays scripted create responses (`Ok(())` assigns sequential IDs).
 #[derive(Default)]
 struct Recorder {
     answers: Mutex<VecDeque<Result<(), Error>>>,
@@ -110,7 +110,7 @@ impl Setup {
         }
     }
 
-    /// 小明 says something.
+    /// Ingests an inbound message from test user 小明.
     async fn hear(&self) -> Row {
         let mut conn = self.pool.acquire().await.unwrap();
         let inbound = Inbound {
@@ -165,7 +165,7 @@ impl Setup {
         self.outgoing(message)
     }
 
-    /// Runs a sender of its own over `outgoing`.
+    /// Runs a fresh outbound sender instance over `outgoing` until drained.
     async fn send_all(&self, outgoing: Vec<Outgoing>) {
         let (tx, rx) = mpsc::unbounded_channel();
         for outgoing in outgoing {
@@ -203,9 +203,8 @@ fn said(text: &str) -> Draft {
     }
 }
 
-/// A long reply that mentions someone goes out in parts, the first
-/// Max's reaction goes on the message as Discord has it, and so does one
-/// to Max's own, which went out in parts, on the first of them.
+/// Verifies that reactions target the native Discord message ID (including
+/// the first part of a split bot message).
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_reaction_goes_on_the_message_as_discord_has_it(pool: PgPool) {
     let s = Setup::new(pool).await;
@@ -254,8 +253,9 @@ async fn a_reaction_goes_on_the_message_as_discord_has_it(pool: PgPool) {
     }
 }
 
-/// quoting and recorded, each pinging only whom it mentions; deleting it
-/// deletes every part.
+/// Verifies that a long reply with mentions splits across multiple Discord
+/// messages (replying on the first part only, deduplicating `allowed_mentions`),
+/// maps overflow parts back to the row, and deletes all parts on unsend.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
     let s = Setup::new(pool).await;
@@ -284,8 +284,8 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
     let outgoing = s.say(draft).await;
     let message = outgoing.message.clone();
     s.send_all(vec![outgoing]).await;
-    // Extra parts resolve back to the row (for reactions and replies), and a
-    // fresh sender (as after a restart) deletes every part from the ledger.
+    // Overflow parts resolve back to the same ledger row, and a fresh sender
+    // (simulating a restart) deletes every persisted part.
     let mut conn = s.pool.acquire().await.unwrap();
     assert_eq!(
         ledger::by_native_id(&mut conn, s.place.endpoint, "9002")
@@ -338,10 +338,9 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
     assert_eq!(s.delivery(&unsend).await, (Delivery::Sent, None));
 }
 
-/// A program's edit of a row that went out in parts changes the first in
-/// place, in the row's form (its unit's line stays the row's), and deletes
-/// the parts the new words don't need; words that need more parts than
-/// went out are refused, and nothing is changed.
+/// Verifies in-place editing of a multi-part program message: preserves the
+/// original unit attribution, deletes surplus trailing parts, and rejects edits
+/// that require more parts than originally delivered.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn an_edit_changes_the_parts_in_place(pool: PgPool) {
     let s = Setup::new(pool).await;
@@ -498,9 +497,8 @@ async fn editing_a_level_notice_keeps_its_container_and_accent_color(pool: PgPoo
     assert_eq!(s.delivery(&edited).await, (Delivery::Sent, None));
 }
 
-/// Discord's answer lost: the message goes once more with its nonce, which
-/// Discord answers with the first if it took it. Lost again, it may be in
-/// the channel, and nobody says it failed.
+/// Verifies nonce-based retry on [`Error::Lost`]: retries once with the same
+/// nonce, and records `Delivery::Unknown` if the retry also loses its response.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_lost_answer_is_asked_again_by_nonce(pool: PgPool) {
     let s = Setup::new(pool).await;
@@ -564,9 +562,8 @@ async fn a_row_that_went_out_in_part_is_said(pool: PgPool) {
     assert_eq!(told.await.unwrap().unwrap(), message.id);
 }
 
-/// A program's notice goes as a Components V2 container with its level's
-/// colour, its title heading it and its unit under it, mentioning whom it
-/// mentions where Discord pings them.
+/// Verifies that a structured program notice renders as a Components V2
+/// container with level accent color, title, unit footer, and resolved mentions.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn structured_program_notice_goes_out_as_a_card(pool: PgPool) {
     let s = Setup::new(pool).await;
@@ -672,7 +669,7 @@ async fn a_question_s_options_go_out_as_its_controls(pool: PgPool) {
     );
     assert_eq!(created[0].flags, Some(IS_COMPONENTS_V2));
 
-    // Max's own reply to it doesn't answer it; someone else's does.
+    // Bot replies do not answer the question; external user replies do.
     let mut conn = s.pool.acquire().await.unwrap();
     let card = ledger::ask_card(&mut conn, s.place.endpoint, asked)
         .await
@@ -721,8 +718,8 @@ async fn a_question_s_options_go_out_as_its_controls(pool: PgPool) {
         .unwrap();
     assert_eq!(card.answer.as_deref(), Some("5001"));
 
-    // After a blank line, the options are a row of their own, as the
-    // segmenter cuts it, and go out as the controls alone.
+    // When `[ask: …]` follows a blank line, the segmenter emits it as its own
+    // row, which renders as standalone controls without text.
     let mut segmenter = Segmenter::new(Default::default());
     let mut segments = segmenter.push("旧备份怎么处理？\n\n[ask: 保留 7 天 | 全部归档]");
     segments.extend(segmenter.finish());

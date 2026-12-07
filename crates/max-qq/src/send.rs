@@ -1,14 +1,16 @@
-//! QQ's sender: the only writer of `deliveries` for QQ. What a
-//! conversation says goes out in the order it was committed, one chat at a
-//! time and chats side by side; see "Outbound" in docs/design/qq.md.
+//! Outbound QQ delivery worker and sole writer to `deliveries` for QQ.
 //!
-//! Every message goes out proactively, never as a passive reply: a group
-//! Max is in allows that (机器人主动发言). It keeps within QQ's rates: it
-//! waits, it isn't dropped. It goes as Markdown, and once more as plain
-//! text if that fails. A picture or file is uploaded to the chat first,
-//! unless it was lately, a WebP picture as PNG, which QQ takes instead; a picture goes with plain text under it, if any,
-//! and a file alone. An unsend recalls what its row went out or came in
-//! as.
+//! Dispatches committed rows strictly in order per chat while running distinct
+//! chats concurrently. See `docs/design/platforms.md`.
+//!
+//! All messages are sent as proactive messages (requiring proactive-send
+//! permission in QQ groups) and paced to stay within QQ's global and per-chat
+//! rate limits. Text messages are sent as Markdown and fall back to plain text
+//! on API refusal (never on ambiguous transport errors). Media is uploaded per
+//! chat and cached until near TTL expiry; WebP images are transcoded to PNG
+//! because QQ rejects WebP. Images may include a plain-text caption; voice
+//! messages and files are sent without text. Unsend rows recall the target
+//! message via QQ's recall API.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -41,14 +43,14 @@ use max::media::prepare;
 use max::media::store::Store;
 use max::scope::Scope;
 
-/// QQ's answer, some time later.
+/// Boxed future returned by [`Api`] methods.
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, api::Error>> + Send + 'a>>;
 
-/// Sends messages, uploads pictures and files, and recalls messages. QQ's
-/// client in service; a recorder in tests.
+/// Transport abstraction for sending, uploading media, and recalling QQ
+/// messages (implemented by `qqbot::Client` in production and a mock in tests).
 pub trait Api: Send + Sync + 'static {
     fn send<'a>(&'a self, chat: Chat<'a>, message: &'a Message) -> Answer<'a, Sent>;
-    /// Uploads a picture, a voice message or a file for a chat.
+    /// Uploads an image, voice message, or file for a specific chat.
     fn upload<'a>(&'a self, chat: Chat<'a>, media: Media<'a>) -> Answer<'a, Uploaded>;
     fn recall<'a>(&'a self, chat: Chat<'a>, message_id: &'a str) -> Answer<'a, ()>;
 }
@@ -68,53 +70,51 @@ impl Api for qqbot::Client {
 }
 
 const MINUTE: Duration = Duration::from_secs(60);
-/// Proactive messages a minute, for the whole bot and for one chat.
+/// Proactive message rate limits per minute: global bot limit and per-chat limit.
 const BOT_RATE: usize = 60;
 const CHAT_RATE: usize = 20;
-/// How long before QQ forgets an upload it is uploaded again.
+/// Safety margin subtracted from QQ's upload TTL before re-uploading.
 const EARLY: Duration = Duration::from_secs(3600);
 
 struct Shared {
     api: Arc<dyn Api>,
     pool: PgPool,
-    /// Where the pictures, voice messages and files Max sends are, if
-    /// anywhere.
+    /// Content store backing outbound media uploads, if configured.
     store: Option<Arc<Store>>,
-    /// When proactive messages went out, for each thing QQ's rates count.
+    /// Sliding-window timestamps of sent proactive messages per rate-limit bucket.
     sent: Mutex<HashMap<Rated, VecDeque<Instant>>>,
     uploads: Mutex<Uploads>,
 }
 
-/// What a rate of QQ's counts the proactive messages of.
+/// Rate-limit bucket for QQ proactive messages.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Rated {
-    /// The whole bot.
+    /// Global bot-wide bucket.
     Bot,
-    /// One chat, by its native id.
+    /// Per-chat bucket keyed by endpoint native ID.
     Chat(String),
 }
 
-/// Pictures, voice messages and files uploaded. Lost when Max stops.
+/// In-memory cache of uploaded QQ media handles (cleared on process restart).
 type Uploads = HashMap<Upload, Kept>;
 
-/// What was uploaded where: QQ keeps an upload for the chat it was made
-/// to.
+/// Cache key for a QQ media upload (QQ scopes uploaded media to a single chat).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Upload {
-    /// The chat's native id.
+    /// Endpoint native ID of the destination chat.
     chat: String,
     attached: Attached,
 }
 
-/// An upload as QQ keeps it.
+/// Cached QQ upload metadata.
 struct Kept {
     file_info: String,
-    /// Until when it is used, if not for good.
+    /// Expiration time before which `file_info` can be reused (`None` if non-expiring).
     until: Option<Instant>,
 }
 
-/// Until every conversation's sender handle is gone, then until what was
-/// queued is sent or `drain` runs out.
+/// Runs the QQ outbound dispatcher until `outbound` closes, then waits up to
+/// `drain` for per-chat workers to finish queued deliveries.
 pub async fn run(
     api: Arc<dyn Api>,
     pool: PgPool,
@@ -163,7 +163,7 @@ impl Shared {
             warn!(endpoint = place.native_id, "not a QQ chat");
             return Ok(());
         };
-        // None for what has no id of its own.
+        // `Ok(None)` indicates an action with no new message ID (e.g., recall).
         let result: Result<Option<Sent>, Unsent> = match message.content {
             Content::Unsend { target } => self
                 .recall(chat, place.endpoint, message.id, target)
@@ -201,14 +201,14 @@ impl Shared {
         Ok(())
     }
 
-    /// A row Max says, as one QQ message.
+    /// Renders and sends a single ledger row as a QQ message.
     async fn message(
         &self,
         chat: Chat<'_>,
         place: &Place,
         message: &Row,
     ) -> sqlx::Result<Result<Sent, Unsent>> {
-        // No connection is held while waiting for QQ.
+        // Release the DB connection before performing QQ network I/O.
         let mut conn = self.pool.acquire().await?;
         let Lowered {
             mut text,
@@ -216,9 +216,9 @@ impl Shared {
             attached,
         } = lower(&mut conn, place.kind, &message.content).await?;
         drop(conn);
-        // QQ has no small type or embeds: the unit is a line of its own and
-        // a notice's title is bold. Its level's icon goes before the title,
-        // or else in the unit's line, or else before the text.
+        // QQ has no subtext or card embeds: format unit attribution on its own line
+        // and bold the notice title. Place the level icon before the title, else the
+        // unit line, else the body.
         if let By::Program {
             unit, level, title, ..
         } = ingest::by(message)
@@ -251,7 +251,7 @@ impl Shared {
             lines.retain(|line| !line.is_empty());
             text = lines.join("\n");
         }
-        // A question's options, numbered, so a reply can answer with one.
+        // Render `[ask: …]` options as a numbered list so users can reply by number.
         if let Some(options) = max_core::render::ask_options(&message.raw) {
             let list: Vec<String> = (1..)
                 .zip(&options)
@@ -264,8 +264,7 @@ impl Shared {
         }
         Ok(match attached {
             Some(attached) => {
-                // Under a picture alone: a voice message and a file have
-                // no text.
+                // Only image messages support a caption; voice messages and files cannot carry text.
                 let caption = Some(text.trim().to_owned())
                     .filter(|text| !text.is_empty() && attached.kind.is_picture());
                 self.attached(chat, &place.native_id, message.id, attached, caption, quote)
@@ -279,7 +278,7 @@ impl Shared {
         })
     }
 
-    /// Recalls `target` as it went out or came in at `endpoint`.
+    /// Recalls `target` at `endpoint` using its recorded native QQ message ID.
     async fn recall(
         &self,
         chat: Chat<'_>,
@@ -299,8 +298,9 @@ impl Shared {
         }))
     }
 
-    /// Markdown, or plain text if QQ refuses that. When QQ's answer is lost,
-    /// the message may have gone out: it isn't sent again.
+    /// Sends `text` as Markdown, falling back to plain text on explicit API
+    /// refusal. Does not retry when the transport error is ambiguous and the
+    /// message may already have been delivered.
     async fn text(
         &self,
         chat: Chat<'_>,
@@ -321,7 +321,7 @@ impl Shared {
                 Err(error) => error,
             };
             warn!(message = %id, %error, "QQ didn't take a message");
-            // The text goes again, as plain text, unless it may be out.
+            // Fall back to plain text only if QQ definitively rejected Markdown.
             body = match (qq.body, Unsent::from(&error)) {
                 (Body::Markdown(text), Unsent::Refused(_)) => Body::Text(text),
                 (_, unsent) => return Err(unsent),
@@ -354,7 +354,7 @@ impl Shared {
         };
         self.api.send(chat, &qq).await.map_err(|error| {
             warn!(message = %id, %error, "QQ didn't take what a message attaches");
-            // In case QQ forgot it early: the next one uploads it again.
+            // Evict the cached upload in case QQ expired `file_info` early.
             self.uploads
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -363,8 +363,8 @@ impl Shared {
         })
     }
 
-    /// The `file_info` of the picture, voice message or file `key` names,
-    /// uploaded unless it was lately.
+    /// Returns a cached `file_info` for `key`, or uploads the media to QQ and
+    /// caches the result until near its TTL.
     async fn upload(&self, chat: Chat<'_>, key: &Upload) -> Result<String, String> {
         let now = Instant::now();
         {
@@ -381,7 +381,7 @@ impl Shared {
             return Err("no content store".to_owned());
         };
         let Attached { sha256, kind } = &key.attached;
-        // Read as it is uploaded: a file can be hundreds of MiB.
+        // Stream directly from disk when possible since files may be hundreds of MiB.
         let path = store.path(sha256);
         let png;
         let content = match kind {
@@ -415,7 +415,8 @@ impl Shared {
         Ok(uploaded.file_info)
     }
 
-    /// Waits until a proactive message to `chat` is within QQ's rates.
+    /// Waits until sending a proactive message to `chat` fits within both
+    /// QQ's global and per-chat per-minute rate limits.
     async fn proactive(&self, chat: &str) {
         loop {
             let now = Instant::now();
@@ -456,18 +457,18 @@ impl Shared {
     }
 }
 
-/// Why a row didn't go out, or may not have.
+/// Reason a QQ delivery did not complete cleanly.
 #[derive(Debug)]
 enum Unsent {
-    /// QQ said no, or it never reached QQ.
+    /// QQ explicitly rejected the request or it failed before transmission.
     Refused(String),
-    /// QQ's answer was lost or garbled: it may have gone out.
+    /// Transport/decode failure after transmission; delivery status is uncertain.
     Unknown(String),
 }
 
 impl Unsent {
-    /// Unknown when the request may have reached QQ and its answer didn't
-    /// come back whole.
+    /// Classifies an API error as [`Unsent::Unknown`] if the request may have
+    /// reached QQ, or [`Unsent::Refused`] otherwise.
     fn from(error: &api::Error) -> Self {
         let text = error.to_string();
         if error.may_have_arrived() {
@@ -484,7 +485,7 @@ impl Unsent {
         }
     }
 
-    /// As whoever waits on it is told.
+    /// Converts the failure into a [`Refused`] error for delivery receipt waiters.
     fn told(self) -> Refused {
         Refused::Unsent(match self {
             Self::Refused(text) => text,
@@ -495,7 +496,7 @@ impl Unsent {
     }
 }
 
-/// Why QQ didn't recall a message, for whoever asked.
+/// Formats a user-facing explanation for a failed QQ recall request.
 fn refusal(error: &api::Error) -> String {
     match (error.refusal(), error) {
         (Some(Refusal::NoPermission), _) => {
@@ -537,14 +538,14 @@ fn starts_with_block_markdown(text: &str) -> bool {
         || trimmed.starts_with('|')
 }
 
-/// A row of Max's for QQ.
+/// Outbound message lowered into QQ wire primitives.
 #[derive(Default)]
 struct Lowered {
-    /// As Markdown.
+    /// Rendered QQ Markdown text.
     text: String,
-    /// The id to quote, if it quotes a row QQ knows.
+    /// QQ `msg_idx` to quote, if replying to a message known to QQ.
     quote: Option<String>,
-    /// The picture, voice message or file it sends, if any: one a message.
+    /// Single media attachment for this message, if any.
     attached: Option<Attached>,
 }
 
@@ -554,14 +555,14 @@ struct Attached {
     kind: Kind,
 }
 
-/// What an attachment goes out as.
+/// QQ upload media category.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Kind {
     Picture,
-    /// A picture QQ doesn't take as it is.
+    /// WebP image requiring PNG transcoding before upload.
     WebP,
     Voice,
-    /// Under this name.
+    /// Generic file uploaded with this filename.
     File(String),
 }
 
@@ -571,7 +572,7 @@ impl Kind {
     }
 }
 
-/// A WebP picture in the store, as PNG.
+/// Reads a WebP image from `path` and transcodes it to PNG bytes.
 async fn as_png(path: &Path) -> Result<Vec<u8>, String> {
     let webp = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
     let png = spawn_blocking(move || prepare::png(&webp)).await;

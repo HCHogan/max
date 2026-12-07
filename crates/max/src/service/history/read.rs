@@ -1,8 +1,7 @@
-//! `history` without a query: rows in order, as the tail shows them, a
-//! page at a time. Around a row, or the row alone in full: the context
-//! shows an over-long row's start only (see "Follow-up input"). Or a stretch of
-//! the timeline, a sender's rows in it if asked, from its start on or back
-//! from its end, and where to go on.
+//! Chronological read paths for `history` (without `query`): reading around a
+//! single message (or one full message without truncation; see
+//! `docs/design/storage-and-context.md`), reading a filtered timeline range,
+//! and reading a full tool-call record, paginated by token budget.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,11 +19,11 @@ use crate::conversation::project::{own_mark, people, roster_lines, shown_line};
 use crate::service::{Context, Failure};
 use crate::tokens;
 
-/// Rows read on each side of the one asked for, unless asked otherwise.
+/// Default number of context rows on each side of `around`.
 pub(super) const AROUND: u8 = 10;
-/// The most rows read before, and after, the one asked for.
+/// Maximum number of context rows allowed on each side of `around`.
 pub(super) const MOST_AROUND: u8 = 50;
-/// Rows of a stretch read at once, unless asked otherwise, and the most.
+/// Default and maximum row counts returned per timeline range read.
 pub(super) const DEFAULT: usize = 50;
 pub(super) const MOST: usize = 100;
 
@@ -44,21 +43,21 @@ pub(crate) struct Page {
     pub next: Option<Map<String, Value>>,
 }
 
-/// What was read: its pages, and the people in it.
+/// Paginated text output and speaker/mention roster lines from a read query.
 pub(super) struct Read {
     pub pages: Vec<String>,
     pub people: Vec<String>,
 }
 
-/// Where a stretch goes on: after its last row, or before its first.
+/// Cursor direction for continuing a timeline range read.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Next {
     After(MessageId),
     Before(MessageId),
 }
 
-/// The row and those around it; or when neither side is asked for, the
-/// row alone in full.
+/// Reads message `id` with `(before, after)` surrounding context, or message
+/// `id` alone in full when `(before, after) == (0, 0)`.
 pub(super) async fn around(
     context: &Context,
     id: i64,
@@ -74,8 +73,9 @@ pub(super) async fn around(
     paged(read, page)
 }
 
-/// Up to `limit` rows of the stretch: its first, or with `newest` its
-/// last, in order either way; and where to go on, if there are more.
+/// Reads up to `limit` chronological rows matching `filters` (from the start,
+/// or from the end when `newest` is `true`) and returns a continuation cursor
+/// if more rows remain.
 pub(super) async fn stretch(
     context: &Context,
     filters: &Filters,
@@ -112,7 +112,7 @@ pub(super) async fn stretch(
     Ok((lines(&mut conn, context, &ids).await?, next))
 }
 
-/// The page asked for, the first by default, and how many there are.
+/// Selects 1-based `page` (default 1) from `read`.
 pub(super) fn paged(read: Read, page: Option<usize>) -> Result<Page, Failure> {
     let Read { mut pages, people } = read;
     let page = page.unwrap_or(1);
@@ -132,8 +132,8 @@ pub(super) fn paged(read: Read, page: Option<usize>) -> Result<Page, Failure> {
     })
 }
 
-/// The `n`-th call of turn t#`turn` whole: its tool, when its turn
-/// started, what it was given and what it returned, cut evenly into pages.
+/// Reads the full tool call `t#<turn>.<n>` (tool name, timestamp, arguments,
+/// and output), split evenly into token-bounded pages.
 pub(super) async fn call(
     context: &Context,
     (turn, n): (i32, i32),
@@ -164,7 +164,7 @@ fn not_found(id: i64) -> Failure {
     Failure::new("not_found", format!("there is no message #{id} here"))
 }
 
-/// One row's whole line, cut evenly into pages.
+/// Renders a single message in full, split evenly into token-bounded pages.
 async fn row(context: &Context, id: i64) -> Result<Read, Failure> {
     let mut conn = context.services.pool.acquire().await?;
     let Some(row) = ledger::row(&mut conn, context.place.conversation, MessageId::new(id)).await?
@@ -183,7 +183,7 @@ async fn row(context: &Context, id: i64) -> Result<Read, Failure> {
     })
 }
 
-/// The row and those around it, as the tail shows them.
+/// Renders message `id` and up to `(before, after)` surrounding rows.
 async fn rows(context: &Context, id: i64, before: u8, after: u8) -> Result<Read, Failure> {
     let mut conn = context.services.pool.acquire().await?;
     let ids = ledger::around(
@@ -200,8 +200,8 @@ async fn rows(context: &Context, id: i64, before: u8, after: u8) -> Result<Read,
     Ok(lines(&mut conn, context, &ids).await?)
 }
 
-/// The rows, as the tail shows them: a line each, over-long ones cut
-/// short, a date line first. Pages end between lines.
+/// Renders `ids` with date headers and per-line truncation, packing whole
+/// lines into token-bounded pages.
 async fn lines(
     conn: &mut PgConnection,
     context: &Context,
@@ -227,7 +227,7 @@ async fn lines(
     })
 }
 
-/// The roster's lines for `people`, but for Max.
+/// Builds roster lines for speakers and mentions in `people`, excluding Max.
 async fn roster(
     conn: &mut PgConnection,
     context: &Context,
@@ -238,7 +238,7 @@ async fn roster(
     roster_lines(conn, &context.place, &people, project::roster_line).await
 }
 
-/// `text` in pages of at most `most` tokens, cut evenly by characters.
+/// Splits `text` into roughly equal character chunks, each within `most` tokens.
 fn pages(text: &str, most: u32) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
@@ -256,8 +256,8 @@ fn pages(text: &str, most: u32) -> Vec<String> {
     }
 }
 
-/// `text` in pages of whole lines, at most `most` tokens each unless a
-/// line alone is more.
+/// Packs whole lines of `text` into pages of at most `most` tokens (unless a
+/// single line exceeds `most`).
 fn packed(text: &str, most: u32) -> Vec<String> {
     let mut pages = Vec::new();
     let mut page = String::new();

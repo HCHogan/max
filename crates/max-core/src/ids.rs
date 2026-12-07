@@ -1,5 +1,6 @@
-//! Typed ids, so that a message id can't be passed where a principal is
-//! expected. Database ids are `i64`, matching Postgres `bigint`.
+//! Strongly typed database and protocol identifiers.
+//!
+//! Database identifiers wrap `i64` to match PostgreSQL `bigint` columns.
 
 use std::fmt;
 
@@ -13,13 +14,13 @@ macro_rules! ids {
         pub struct $name($inner);
 
         impl $name {
-            /// The id a row has in the database.
+            /// Wraps a raw database identifier.
             #[must_use]
             pub const fn new(id: $inner) -> Self {
                 Self(id)
             }
 
-            /// As the database has it.
+            /// Returns the raw database identifier.
             #[must_use]
             pub const fn get(self) -> $inner {
                 self.0
@@ -35,34 +36,34 @@ macro_rules! ids {
 }
 
 ids! {
-    /// A row in the ledger. Within a conversation, id order is the order the
-    /// conversation actor committed them: the timeline.
+    /// A message row in the ledger. Within a conversation, IDs increase in
+    /// the order the conversation actor committed them.
     MessageId(i64);
-    /// A conversation: one timeline, whichever chats it is in.
+    /// A conversation timeline shared across any number of chat endpoints.
     ConversationId(i64);
-    /// Where a conversation lives on one platform.
+    /// A platform-specific chat endpoint belonging to a conversation.
     EndpointId(i64);
-    /// A person. The model addresses people, never platform accounts.
+    /// A person. The model addresses principals rather than platform accounts.
     PrincipalId(i64);
-    /// A platform account. The ledger stores these; rendering maps them to
-    /// principals.
+    /// A platform-specific user account. Stored in the ledger and mapped to a
+    /// principal during rendering.
     IdentityId(i64);
-    /// A turn: one run of the core, from its trigger to its outcome.
+    /// A single turn of the core state machine, from trigger to completion.
     TurnId(i64);
 }
 
-/// The id a provider gave a tool call; opaque to us.
+/// Opaque provider-assigned identifier for a tool call.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CallId(String);
 
 impl CallId {
-    /// Of the id as the provider gave it.
+    /// Creates a `CallId` from a provider-assigned string.
     pub fn new(id: impl Into<String>) -> Self {
         Self(id.into())
     }
 
-    /// As the provider gave it.
+    /// Returns the underlying string identifier.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

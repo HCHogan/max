@@ -1,8 +1,8 @@
-//! `history` with a query: where in this conversation's history its terms
-//! are, among its rows (with their pictures' and stickers' captions), or
-//! with `tools: true` among its turns' tool calls, under the read's
-//! filters; each result says how `history` reads it. With `tools: true`
-//! and no query, the latest calls are the results. See "Recall".
+//! Keyword search and tool-call listing for `history`.
+//!
+//! Searches ledger messages (including image and sticker captions) or past
+//! turn tool calls under the active range/sender filters, returning ranked
+//! snippets with read-back handles. See `docs/design/storage-and-context.md`.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -23,13 +23,12 @@ use crate::service::{Context, Failure};
 
 pub(super) const DEFAULT: usize = 10;
 pub(super) const MOST: usize = 30;
-/// Characters of a result's text, around its first hit when longer.
+/// Maximum snippet length in characters, centered near the first matched term.
 const SNIPPET: usize = 160;
-/// Of those, how many come before the hit.
+/// Characters of leading context kept before the first matched term.
 const LEAD: usize = 40;
 
-/// Searches at once, from every conversation: one with a short term reads
-/// the whole conversation.
+/// Global concurrency cap on full-conversation keyword scans.
 static SLOTS: Semaphore = Semaphore::const_new(4);
 
 /// A result, as the program gets it, and what it is ranked by.
@@ -66,7 +65,8 @@ pub(super) enum Read {
     Call { call: String },
 }
 
-/// The best `limit` results for `query`, ten by default.
+/// Searches conversation messages for `query` under `filters`, returning up to
+/// `limit` (default [`DEFAULT`], max [`MOST`]) deduplicated ranked hits.
 pub(super) async fn found(
     context: &Context,
     query: &str,
@@ -79,23 +79,22 @@ pub(super) async fn found(
 
     let _slot = SLOTS.acquire().await;
     let mut conn = context.services.pool.acquire().await?;
-    // All of the conversation: /clear hides rows from the context,
-    // not from a search.
+    // Search full history regardless of `/clear` cutoffs.
     let query = Query {
         conversation: context.place.conversation,
         patterns: &patterns,
         from: filters.from,
         until: filters.until,
         sender: filters.sender.as_deref(),
-        // Room for the copies of one message that count as one.
+        // Over-fetch 3x to leave headroom for content deduplication.
         limit: i64::try_from(limit * 3).unwrap_or(i64::MAX),
     };
     let hits = row_hits(&mut conn, context, &query, &terms).await?;
     Ok(choose(hits, limit))
 }
 
-/// The best `limit` of the conversation's tool calls for `query`, ten by
-/// default.
+/// Searches past turn tool calls for `query` under `filters`, returning up to
+/// `limit` (default [`DEFAULT`], max [`MOST`]) ranked hits.
 pub(super) async fn calls(
     context: &Context,
     query: &str,
@@ -127,8 +126,8 @@ pub(super) async fn calls(
     Ok(choose(hits, limit))
 }
 
-/// The conversation's latest `limit` tool calls, ten by default, the
-/// newest first: each with the start of what it was given.
+/// Returns the latest `limit` (default [`DEFAULT`], max [`MOST`]) tool calls
+/// matching `filters`, newest first.
 pub(super) async fn latest_calls(
     context: &Context,
     filters: &Filters,
@@ -150,8 +149,8 @@ pub(super) async fn latest_calls(
         .collect())
 }
 
-/// A tool call as a result: what it was given, `→` and what it returned,
-/// around the first of `words` in them, or from the start without any.
+/// Converts a tool-call record into a [`Hit`] with a snippet centered on
+/// `words` (or from the start if empty).
 fn call_hit(context: &Context, call: tool_calls::Call, words: &[&str], score: f32) -> Hit {
     let handle = format!("t#{}.{}", call.turn, call.n);
     let body = format!("{}\n→ {}", call.arguments, call.output);
@@ -170,8 +169,8 @@ fn call_hit(context: &Context, call: tool_calls::Call, words: &[&str], score: f3
     }
 }
 
-/// The rows the terms are in, as their lines show them, captions and
-/// all.
+/// Queries matching ledger rows and renders them (including captions) into
+/// [`Hit`] entries.
 async fn row_hits(
     conn: &mut PgConnection,
     context: &Context,
@@ -214,7 +213,7 @@ async fn row_hits(
     Ok(hits)
 }
 
-/// The pattern for a sender's name that has `who` in it.
+/// Validates `who` and converts it into a case-folded SQL `LIKE` pattern.
 pub(super) fn sender(who: &str) -> Result<String, Failure> {
     let who: String = fold(who.trim()).into_iter().collect();
     if who.is_empty() || who.chars().count() > TERM_CHARS {
@@ -233,7 +232,7 @@ fn chosen<'t>(terms: &'t [String], indexes: &[usize]) -> Vec<&'t str> {
         .collect()
 }
 
-/// Where `word` (folded) first is in `text` (folded), in characters.
+/// Finds the character offset of case-folded `word` within case-folded `text`.
 fn find(text: &[char], word: &str) -> Option<usize> {
     let word: Vec<char> = word.chars().collect();
     if word.is_empty() || word.len() > text.len() {
@@ -243,8 +242,8 @@ fn find(text: &[char], word: &str) -> Option<usize> {
         .position(|window| window == word.as_slice())
 }
 
-/// `text`, or when it is long, [`SNIPPET`] characters of it around the
-/// first of `words` in it, with … where it is cut.
+/// Extracts up to [`SNIPPET`] characters of `text` around the earliest match
+/// in `words`, adding `…` where truncated.
 fn snippet(text: &str, words: &[&str]) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= SNIPPET {
@@ -269,14 +268,13 @@ fn snippet(text: &str, words: &[&str]) -> String {
     out
 }
 
-/// Best first: the larger share of the terms, then the newer.
+/// Orders hits by higher term coverage `score` first, then newer timestamp.
 fn rank(a: &Hit, b: &Hit) -> Ordering {
     b.score.total_cmp(&a.score).then(b.at.cmp(&a.at))
 }
 
-/// The best `limit` hits, one for each key. There are a few dozen at
-/// most, so the ones kept are looked through rather than keyed by copies
-/// of their text.
+/// Sorts `hits` by [`rank`] and returns up to `limit` hits with distinct keys
+/// (linear scan is sufficient for a few dozen items).
 fn choose(mut hits: Vec<Hit>, limit: usize) -> Vec<Hit> {
     hits.sort_by(rank);
     let mut chosen: Vec<Hit> = Vec::with_capacity(limit.min(hits.len()));

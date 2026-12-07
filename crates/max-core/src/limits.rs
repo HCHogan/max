@@ -1,112 +1,106 @@
-//! The limits on what Max and its programs can do, in one place: those the
-//! model is told of, and those more than one place enforces. The prompt
-//! and the tools' descriptions are written from these, so changing one
-//! changes what the model reads too.
+//! Shared operational limits exposed to the model or enforced across multiple
+//! components.
 //!
-//! What stays with its own code: a tool's argument ranges (with its
-//! schema), a platform's own limits (its adapter's), the tuning of an
-//! algorithm, and timeouts, retries and grace periods that only keep the
-//! plumbing honest.
+//! System prompts and tool descriptions interpolate these constants directly so
+//! documentation and enforcement stay in sync. Local limits stay with their
+//! owning modules: tool argument ranges (with their schemas), platform-specific
+//! caps (in adapters), algorithm tuning parameters, and internal transport
+//! timeouts/retries.
 //!
-//! Some a conversation may set for itself: see [`Setting`].
+//! Some limits can be overridden per conversation; see [`Setting`].
 
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// The window the hourly limits and counts are over.
+/// Duration of the sliding window used for hourly rate limits and counters.
 pub const HOUR: Duration = Duration::from_secs(3600);
 
-// Commands (shell) and programs (run_code).
+// Shell commands and codemode programs (`run_code`).
 
-/// A command's or a program's wall clock, unless the call asks for
-/// another: the guest ends its unit then.
+/// Default wall-clock timeout for a foreground command or program before the
+/// guest terminates its systemd unit.
 pub const RUN_TIME: Duration = Duration::from_secs(120);
-/// The most wall clock a command or a program may ask for.
+/// Maximum wall-clock timeout a foreground command or program may request.
 pub const RUN_TIME_MAX: Duration = Duration::from_secs(600);
-/// A background command's wall clock, unless the call asks for another.
+/// Default wall-clock timeout for a background command.
 pub const BACKGROUND_TIME: Duration = Duration::from_secs(6 * 60 * 60);
-/// The most wall clock a background command may ask for. A background
-/// agent, fx in such a command, costs model calls for as long as it runs,
-/// and has the same.
+/// Maximum wall-clock timeout for a background command (including background
+/// `fx` agents, which consume model calls while active).
 pub const BACKGROUND_TIME_MAX: Duration = Duration::from_secs(24 * 60 * 60);
-/// Output past this many bytes is cut to its head and tail, each half of
-/// it; the whole goes to a file in /work.
+/// Maximum bytes of command output shown inline; longer output is truncated to
+/// equal head and tail halves, with the full output saved to `/work`.
 pub const SHOWN_BYTES: usize = 16 * 1024;
-/// A call of one of Max's tools, from a program or a command: its wall
-/// clock, by default ([`Setting::CallTimeSecs`]).
+/// Default wall-clock timeout for a single Max tool call invoked from a guest
+/// program or command (overridable via [`Setting::CallTimeSecs`]).
 pub const CALL_TIME: Duration = Duration::from_secs(60);
-/// How many calls of Max's tools a VM makes at once, whatever in it makes
-/// them; more wait their turn.
+/// Maximum concurrent Max tool calls allowed per VM; excess calls queue.
 pub const CALLS_AT_ONCE: usize = 64;
-/// How many connections a VM holds at max's socket at once; one more is
-/// closed as it comes. A call holds its connection while it runs or waits
-/// its turn, and beside the calls a VM holds one for each stream of the
-/// chat's rows, each model call of an agent's, each call of a keyed API
-/// and each ssh into another conversation's VM. Four times
-/// [`CALLS_AT_ONCE`] is room for the calls that run, as many that wait,
-/// and twice that for the rest. What it stops is a guest that opens them
-/// without end, until max has no descriptor left for any conversation.
+/// Maximum concurrent connections a VM may hold to `max`'s socket; excess
+/// connections are closed immediately.
+///
+/// Active and queued tool calls each hold a connection, alongside event
+/// streams, background agent LLM calls, keyed API calls, and cross-VM SSH
+/// tunnels. `4 * CALLS_AT_ONCE` reserves headroom for running calls, queued
+/// calls, and twice as many non-tool connections, preventing a runaway guest
+/// from exhausting host file descriptors.
 pub const CONNECTIONS_AT_ONCE: usize = 4 * CALLS_AT_ONCE;
 
-// What a program shows the model.
+// Media limits for program outputs.
 
-/// The most pictures one program shows.
+/// Maximum number of images returned from a single program run.
 pub const PICTURES_PER_RUN: usize = 4;
-/// The most seconds of video one program shows, and so the most a model
-/// call is sent: the newest videos' (older ones are named instead).
+/// Maximum total video duration (in seconds) returned from a single program run
+/// and included in a model request; older videos beyond the cap are referenced
+/// by name only.
 pub const VIDEO_SECONDS: u32 = 600;
-/// The largest picture shown, or sent to the chat.
+/// Maximum size of an image shown to the model or sent to chat.
 pub const PICTURE_BYTES: u64 = 10 << 20;
-/// The largest video shown: video.js made two minutes of a noisy one
-/// 3.8 MB, and an ordinary one 1.2 MB.
+/// Maximum size of a video shown to the model (2 minutes of typical footage is
+/// ~1.2–3.8 MB via `video.js`).
 pub const VIDEO_BYTES: u64 = 32 << 20;
 
-/// The largest file kept from the chat; past it, only what QQ said of a
-/// file is kept. A download has a minute, and the store keeps what it
-/// gets for good.
+/// Maximum incoming chat file size retained in the content store; larger files
+/// keep only platform metadata. Downloads time out after one minute, and stored
+/// blobs are kept permanently.
 pub const KEPT_FILE_BYTES: u64 = 64 << 20;
-/// The largest file sent to the chat: 200 MiB to start with, on
-/// 2026-11-08; QQ is said to take more. It is read from disk a piece at a
-/// time. 32 MiB took 14 seconds to upload from tank on 2026-10-29, so one
-/// this big takes a minute or two, and what Max says after it waits.
+/// Maximum outgoing file size sent to chat (200 MiB). Files are streamed from
+/// disk in chunks; large uploads can take 1–2 minutes and delay subsequent
+/// messages in the same turn.
 pub const SENT_FILE_BYTES: u64 = 200 << 20;
-/// The largest voice message sent to the chat. QQ's documentation has one
-/// past 20 MB go as a file instead.
+/// Maximum outgoing voice message size (QQ sends audio above 20 MB as a file).
 pub const SENT_VOICE_BYTES: u64 = 16 << 20;
 
 // Memory.
 
-/// The most tokens of the memory file a core is shown.
+/// Maximum tokens from the memory file injected into the core's context.
 pub const MEMORY_TOKENS: u32 = 3_000;
-/// Far past what is shown: a memory file this big isn't read at all.
+/// Hard byte cap for reading the memory file; files above this size are skipped.
 pub const MEMORY_FILE_BYTES: u64 = 256 << 10;
 
-/// The rows `maxx events --after` sends from before it was asked.
+/// Maximum historical rows returned by `maxx events --after` during catch-up.
 pub const EVENTS_CAUGHT_UP: i64 = 1000;
 
-/// The characters the guest's `webread` prints at once, as its `--max`
-/// defaults to.
+/// Default character limit (`--max`) for the guest `webread` utility.
 pub const WEBREAD_CHARS: usize = 12_000;
 
-/// The most times an hour the classifier may wake Max; it is a guard
-/// against the small model going wrong, set above what a lively chat
-/// reaches: about 15 an hour, most of them while Max is already talking.
-/// Direct triggers don't count.
+/// Maximum classifier-triggered wakes per hour per conversation. Guards against
+/// runaway wakeups from the small classifier model; direct triggers (mentions,
+/// replies, DMs) do not count toward this cap.
 pub const JUDGED_WAKES_PER_HOUR: usize = 20;
 
-/// A limit a conversation may set for itself, with `/config` or Max's
-/// `config` tool, by the name the configuration file, the command and the
-/// tool all call it. The value in force is the conversation's, else the
-/// configuration file's (`[limits]`, and each provider's
-/// `idle_window_secs`), else the default here; the last to set it wins.
-/// See "Settings a conversation sets" in docs/design/config.md.
+/// Per-conversation configurable limit, shared across the config file,
+/// `/config`, and the `config` tool.
+///
+/// Precedence is: conversation override, then config file (`[limits]` or
+/// provider `idle_window_secs`), then built-in default. See
+/// `docs/design/operations.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
-    /// How long a core waits idle before it ends.
+    /// Idle duration before a core shuts down.
     IdleWindowSecs,
-    /// [`CALL_TIME`].
+    /// Default tool call timeout; see [`CALL_TIME`].
     CallTimeSecs,
 }
 
@@ -116,8 +110,7 @@ crate::names!(Setting, "setting", {
 });
 
 impl Setting {
-    /// What a conversation, or the configuration file's `[limits]`, may
-    /// set it to.
+    /// Allowed inclusive value range for conversation overrides and `[limits]`.
     #[must_use]
     pub const fn range(self) -> RangeInclusive<u64> {
         match self {
@@ -127,21 +120,21 @@ impl Setting {
     }
 }
 
-/// What a conversation has set of the [`Setting`]s, each within its
-/// range; None is the default.
+/// Per-conversation overrides for [`Setting`] values, each within its valid
+/// range; `None` falls back to the configured or built-in default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Overrides {
-    /// [`Setting::IdleWindowSecs`], if it is set.
+    /// Override for [`Setting::IdleWindowSecs`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle_window_secs: Option<u64>,
-    /// [`Setting::CallTimeSecs`], if it is set.
+    /// Override for [`Setting::CallTimeSecs`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call_time_secs: Option<u64>,
 }
 
 impl Overrides {
-    /// What `setting` is set to, if it is.
+    /// Returns the override for `setting`, if configured.
     #[must_use]
     pub fn get(&self, setting: Setting) -> Option<u64> {
         match setting {
@@ -150,7 +143,7 @@ impl Overrides {
         }
     }
 
-    /// Sets `setting` to `value`, or back to the default with None.
+    /// Sets the override for `setting`, or clears it with `None`.
     pub fn set(&mut self, setting: Setting, value: Option<u64>) {
         let slot = match setting {
             Setting::IdleWindowSecs => &mut self.idle_window_secs,

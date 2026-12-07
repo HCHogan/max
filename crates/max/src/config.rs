@@ -1,8 +1,9 @@
-//! The configuration file, the one place settings come from. Parsing is
-//! strict: an unknown key is an error, defaults are written here and
-//! nowhere else, and an optional feature is an optional section. Secrets,
-//! and identifiers that shouldn't be public, are paths to files, read when
-//! Max starts.
+//! Configuration file schema and validation.
+//!
+//! All settings are loaded from a single TOML file with strict parsing
+//! (`deny_unknown_fields`); defaults live here, optional features are optional
+//! sections, and secrets or private identifiers are stored in separate files
+//! read at startup. See `docs/design/operations.md`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -19,50 +20,50 @@ use max_core::message::Platform;
 use serde::Deserialize;
 use tracing::level_filters::LevelFilter;
 
-/// The configuration file, as it is written.
+/// Top-level TOML configuration.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// The time zone for the clock the model reads, such as `+08:00`.
+    /// Time zone offset for timestamps shown to the model (e.g., `+08:00`).
     #[serde(default = "china", deserialize_with = "offset")]
     pub utc_offset: FixedOffset,
-    /// `platform:native id` per line, such as `qq:<user_openid>`.
+    /// Path to a file listing bot owners, one `platform:native_id` per line
+    /// (e.g., `qq:<user_openid>`).
     pub owners_file: Option<PathBuf>,
     #[serde(default)]
     pub log: Log,
     pub database: Database,
-    /// The models, and who uses which.
+    /// LLM providers, models, and role selections.
     pub llm: Llm,
-    /// The chat platforms Max is on, by name: each section is its
-    /// adapter's to read, which max-cli hands it.
+    /// Per-platform configuration tables keyed by platform name, parsed by each
+    /// adapter in `max-cli`.
     #[serde(default)]
     pub platforms: BTreeMap<String, toml::Table>,
-    /// Without it, the tools tell the model there is no VM.
+    /// MicroVM configuration; when `None`, tools report that VMs are disabled.
     pub vm: Option<Vm>,
-    /// Without it, media aren't downloaded and the model sees only what
-    /// the platform said about them.
+    /// Media storage configuration; when `None`, media are not downloaded and
+    /// the model sees only platform metadata.
     pub media: Option<Media>,
-    /// Without it, `web_search` tells the program there is none.
+    /// Web search configuration; when `None`, `web_search` reports search is unavailable.
     pub search: Option<Search>,
-    /// Max's GitHub account, which the guests' commits are by. Without
-    /// it, they have no author set.
+    /// GitHub account used as git commit author in guest VMs; when `None`, no
+    /// author is configured.
     pub github: Option<GitHub>,
-    /// The HTTP APIs the VMs call through the host, which adds their keys,
-    /// by the name in `/api/<name>/…`.
+    /// Host-proxied HTTP APIs accessible to VMs under `/api/<name>/...`, keyed
+    /// by API name.
     #[serde(default)]
     pub api: BTreeMap<String, Api>,
-    /// The defaults of the limits a conversation may set for itself.
+    /// Default values for per-conversation configurable limits.
     #[serde(default)]
     pub limits: Limits,
 }
 
-/// The defaults of the limits a conversation may set for itself, for the
-/// conversations that haven't: see [`Setting`]. The idle window is each
-/// provider's `idle_window_secs`.
+/// Default values for per-conversation configurable limits (see [`Setting`]).
+/// The idle window default comes from each provider's `idle_window_secs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Limits {
-    /// [`Setting::CallTimeSecs`], unless a conversation set its own.
+    /// Default for [`Setting::CallTimeSecs`] when not overridden per conversation.
     pub call_time_secs: u64,
 }
 
@@ -75,7 +76,9 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// The default of `setting`; None for the idle window, the model's.
+    /// Returns the global default for `setting`, or `None` for
+    /// [`Setting::IdleWindowSecs`] (which is determined by the active model's
+    /// provider).
     #[must_use]
     pub fn default_of(&self, setting: Setting) -> Option<u64> {
         match setting {
@@ -101,16 +104,15 @@ impl Limits {
     }
 }
 
-/// Web search, through Exa; see "Web search".
+/// Exa web search configuration. See `docs/design/tools.md`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Search {
-    /// Whether to search without a key first, while Exa's endpoint for
-    /// that answers; true unless set.
+    /// Whether to try Exa's keyless MCP endpoint first (defaults to `true`).
     #[serde(default = "yes")]
     pub free: bool,
-    /// The file Exa's keys are in, one a line, tried in that order after
-    /// the search without one; blank lines and `#` comments apart.
+    /// Path to a file of Exa API keys (one per line, ignoring blank lines and
+    /// `#` comments), tried in order after the keyless endpoint.
     pub api_key_file: Option<PathBuf>,
 }
 
@@ -119,12 +121,12 @@ fn yes() -> bool {
 }
 
 impl Search {
-    /// The keys, read from their file, in its order; none without a
-    /// file.
+    /// Reads API keys from `api_key_file` in file order, or returns an empty
+    /// vector if no file is configured.
     ///
     /// # Errors
     ///
-    /// If the file can't be read, or has no key in it.
+    /// Returns an error if the file cannot be read or contains no keys.
     pub fn api_keys(&self) -> Result<Vec<String>> {
         let Some(file) = &self.api_key_file else {
             return Ok(Vec::new());
@@ -143,18 +145,18 @@ impl Search {
     }
 }
 
-/// Max's GitHub account, which the guests' commits are by; its token
-/// is an API's, `[api.github]`. See "GitHub".
+/// GitHub commit author identity for guest VMs (the API token is configured
+/// separately under `[api.github]`). See `docs/design/vm-and-jobs.md`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GitHub {
     pub login: String,
-    /// The account's number, for its commits' noreply address.
+    /// GitHub numeric user ID used to construct the noreply commit email.
     pub user_id: u64,
 }
 
 impl GitHub {
-    /// Who the guests' commits are by: the account, at its noreply address.
+    /// Constructs the git commit [`Author`] using GitHub's noreply email format.
     fn author(&self) -> Author {
         Author {
             name: self.login.clone(),
@@ -163,7 +165,7 @@ impl GitHub {
     }
 
     fn check(&self) -> Result<()> {
-        // It goes on the guests' command line, which splits at spaces.
+        // Passed on the guest kernel command line, which splits on whitespace.
         ensure!(
             !self.login.is_empty()
                 && self
@@ -177,36 +179,35 @@ impl GitHub {
     }
 }
 
-/// An HTTP API the VMs call through the host: their calls go on to
-/// `base_url` with its secret, which stays on the host; see "Host-keyed
-/// APIs".
+/// Host-proxied HTTP API callable from VMs at `/api/<name>/...`. The host
+/// injects the secret before forwarding to `base_url`. See `docs/design/tools.md`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Api {
-    /// What follows `/api/<name>` in a VM's call follows this.
+    /// Upstream base URL; the path suffix after `/api/<name>` is appended to it.
     pub base_url: BaseUrl,
     pub secret_file: PathBuf,
-    /// Headers every call carries, `{secret}` in them standing for the
-    /// secret, such as `Authorization = "Bearer {secret}"`.
+    /// Headers added to every proxied request; `{secret}` is replaced with the
+    /// secret value (e.g., `Authorization = "Bearer {secret}"`).
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    /// Query parameters likewise, for APIs that take their key in the URL.
+    /// Query parameters added to every proxied request, also supporting `{secret}`.
     #[serde(default)]
     pub query: BTreeMap<String, String>,
-    /// The calls it allows, such as `POST /emails`; without it, any.
+    /// Allowlist of permitted requests (e.g., `POST /emails`); `None` allows all.
     pub allow: Option<Vec<Rule>>,
-    /// Calls an hour, every chat's VM's together.
+    /// Global hourly rate limit shared across all conversation VMs.
     pub per_hour: Option<u32>,
-    /// What the model reads about it: what it is for, where its docs are.
+    /// Human-readable description shown to the model (purpose and documentation URL).
     pub about: String,
 }
 
 impl Api {
-    /// The secret, read from its file.
+    /// Reads the API secret from `secret_file`.
     ///
     /// # Errors
     ///
-    /// If the secret's file can't be read.
+    /// Returns an error if the secret file cannot be read or is empty.
     pub fn secret(&self) -> Result<String> {
         secret(&self.secret_file)
     }
@@ -240,9 +241,9 @@ impl Api {
     }
 }
 
-/// A call an API allows: a method, or `*` for any, and a path below its
-/// base URL, where a `*` segment stands for any one segment and a last
-/// `**` for anything below.
+/// Allowlist rule for a proxied API: an HTTP method (or `*` for any) and a
+/// path pattern under `base_url` supporting `*` (single segment) and trailing
+/// `**` (any remaining depth).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Rule {
@@ -251,7 +252,7 @@ pub struct Rule {
     segments: Vec<String>,
 }
 
-/// Text that isn't a [`Rule`].
+/// Error returned when a string is not a valid [`Rule`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("invalid allow rule {0:?} (expected e.g. `POST /emails`)")]
 pub struct NotARule(String);
@@ -292,7 +293,8 @@ impl TryFrom<String> for Rule {
 }
 
 impl Rule {
-    /// Whether it allows `method` on `path`, which begins with `/`.
+    /// Returns `true` if this rule permits `method` on `path` (which must start
+    /// with `/`).
     #[must_use]
     pub fn allows(&self, method: &str, path: &str) -> bool {
         if self.method.as_deref().is_some_and(|own| own != method) {
@@ -321,23 +323,23 @@ impl std::fmt::Display for Rule {
     }
 }
 
-/// Who a guest's commits are by.
+/// Git commit author identity for guest VMs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Author {
     pub name: String,
     pub email: String,
 }
 
-/// Where downloaded media go; see "Media".
+/// Media storage configuration. See `docs/design/platforms.md`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Media {
-    /// The content store is `objects/` in here.
+    /// Root media directory; the content-addressed store lives under `objects/`.
     pub dir: PathBuf,
 }
 
-/// A URL the file gives, kept as it is written there, which is how a
-/// request is made of it and how the model is told of it.
+/// Validated URL preserving the original string from configuration for request
+/// construction and prompt display.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct BaseUrl {
@@ -345,8 +347,7 @@ pub struct BaseUrl {
     url: reqwest::Url,
 }
 
-/// Text that isn't a URL, and why: serde says the whole of it as the
-/// file's error.
+/// Error returned when a configuration URL fails to parse.
 #[derive(Debug, thiserror::Error)]
 #[error("invalid URL {text:?}: {why}")]
 pub struct NotAUrl {
@@ -355,13 +356,13 @@ pub struct NotAUrl {
 }
 
 impl BaseUrl {
-    /// As the file has it.
+    /// Returns the raw URL string as written in the configuration file.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.text
     }
 
-    /// As it parses.
+    /// Returns the parsed [`reqwest::Url`].
     #[must_use]
     pub fn url(&self) -> &reqwest::Url {
         &self.url
@@ -385,11 +386,11 @@ impl fmt::Display for BaseUrl {
     }
 }
 
-/// One of Max's owners, by an account of theirs.
+/// Bot owner account parsed from `owners_file`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Owner {
     pub platform: Platform,
-    /// The platform's id for the account.
+    /// Platform-specific user account ID.
     pub native_id: String,
 }
 
@@ -406,16 +407,16 @@ fn offset<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<FixedOffs
     })
 }
 
-/// `[log]`.
+/// `[log]` section.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Log {
-    /// The least that is logged.
+    /// Minimum log verbosity level.
     #[serde(default)]
     pub level: Level,
 }
 
-/// A log level, as tracing has them.
+/// Tracing log level filter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
@@ -439,57 +440,56 @@ impl From<Level> for LevelFilter {
     }
 }
 
-/// `[database]`.
+/// `[database]` section.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Database {
-    /// For example `postgresql:///max?host=/run/max-postgres&user=max`, over
-    /// the socket. `postgresql://max@/max` isn't a URL: a user needs a host.
+    /// PostgreSQL connection URL (e.g.,
+    /// `postgresql:///max?host=/run/max-postgres&user=max` for Unix sockets;
+    /// note `postgresql://max@/max` is invalid because a user requires a host).
     pub url: String,
 }
 
-/// Models in three layers: how to reach a provider, what each of its
-/// models is, and who uses which. See "LLM: providers, models and selection".
+/// LLM configuration: providers, their models, and per-role selections.
+/// See `docs/design/operations.md`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Llm {
-    /// What turns use, unless a conversation chose another with `/model`.
+    /// Default model for conversation turns unless overridden via `/model`.
     pub default: Selection,
-    /// The small model that judges chatter.
+    /// Lightweight model used for intent classification.
     pub intent: Selection,
-    /// The model that says in words what a picture or sticker shows. It
-    /// has to see pictures. Without it, nothing is captioned.
+    /// Vision-capable model used to caption images and stickers; `None`
+    /// disables captioning.
     pub caption: Option<Selection>,
-    /// The model background agents run on, unless Max runs one on another
-    /// of the configured models: fx, in the group's VM, which reaches them
-    /// through max's service to the VM. Without it, there are no
-    /// background agents, and nothing in a VM calls a model.
+    /// Default model for VM background agents (`fx`, proxied through the host
+    /// service). When `None`, background agents and VM model proxying are
+    /// disabled.
     pub job: Option<Selection>,
-    /// The providers, by the name a `provider/model` begins with.
+    /// Configured providers keyed by the `provider` prefix in `provider/model`.
     pub providers: BTreeMap<String, Provider>,
 }
 
-/// A model and how hard it should think.
+/// Model reference paired with an optional reasoning effort level.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
     pub model: ModelRef,
-    /// The reasoning effort, as its provider spells it.
+    /// Provider-specific reasoning effort string.
     pub effort: Option<String>,
 }
 
-/// A model as the configuration and `/model` name it: `provider/model`,
-/// split at the first `/`.
+/// Qualified `provider/model` reference, split on the first `/`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct ModelRef {
-    /// The provider's name in the configuration.
+    /// Provider key in `[llm.providers]`.
     pub provider: String,
-    /// The id sent to the API, which may have a `/` of its own.
+    /// Model ID sent to the provider API (may itself contain `/`).
     pub model: String,
 }
 
-/// Text that names no model.
+/// Error returned when a string does not have the `provider/model` format.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("invalid model {0:?} (expected provider/model)")]
 pub struct NotAModel(String);
@@ -522,39 +522,36 @@ impl fmt::Display for ModelRef {
     }
 }
 
-/// A provider: how to reach it, and its models.
+/// LLM provider connection settings and model catalog.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
-    /// Its API, up to and including `/v1`.
+    /// Provider API base URL up to and including `/v1`.
     pub base_url: BaseUrl,
     pub protocol: ProtocolName,
-    /// The file its API key is in, if it takes one.
+    /// Path to the provider API key file, if authentication is required.
     pub api_key_file: Option<PathBuf>,
-    /// Headers every request to it carries.
+    /// Static headers attached to every request.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    /// Attempts after the first, for errors worth retrying, and only while
-    /// nothing has been said.
+    /// Number of retries after the initial attempt for retryable errors before
+    /// any output has been emitted.
     #[serde(default = "retries")]
     pub retries: u32,
-    /// The response's headers and every piece after them must arrive
-    /// within this; a call as a whole has no limit.
+    /// Per-chunk and time-to-first-byte timeout in seconds (no total call timeout).
     #[serde(default = "stream_idle_timeout")]
     pub stream_idle_timeout_secs: u64,
-    /// A core ends after this long idle: about as long as the provider
-    /// keeps a prefix cached.
+    /// Core idle timeout in seconds, aligned with the provider's prompt cache TTL.
     #[serde(default = "idle_window")]
     pub idle_window_secs: u64,
-    /// Mark the stable blocks for servers that cache only where told to
-    /// (NInfer). Chat only.
+    /// Insert explicit prompt cache breakpoints for Chat-protocol servers that
+    /// require them (e.g., NInfer).
     #[serde(default)]
     pub cache_breakpoints: bool,
-    /// How long what stays the same from turn to turn is kept cached:
-    /// `5m` or `1h`. Messages only, which marks it always.
+    /// Prompt cache TTL (`5m` or `1h`) for the Anthropic Messages protocol.
     #[serde(default)]
     pub cache_ttl: CacheTtl,
-    /// Its models, by the id sent to the API.
+    /// Configured models keyed by API model ID.
     pub models: BTreeMap<String, Model>,
 }
 
@@ -566,22 +563,22 @@ fn stream_idle_timeout() -> u64 {
     120
 }
 
-/// A provider's `idle_window_secs`, unless it says.
+/// Default `idle_window_secs` for a provider when omitted.
 pub const IDLE_WINDOW_SECS: u64 = 300;
 
 fn idle_window() -> u64 {
     IDLE_WINDOW_SECS
 }
 
-/// A protocol's name in the file.
+/// Wire protocol name in configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProtocolName {
-    /// OpenAI's Responses.
+    /// OpenAI Responses API.
     Responses,
-    /// Chat Completions.
+    /// OpenAI Chat Completions API.
     Chat,
-    /// Anthropic's Messages.
+    /// Anthropic Messages API.
     Messages,
 }
 
@@ -595,7 +592,7 @@ impl From<ProtocolName> for Protocol {
     }
 }
 
-/// A cache lifetime's name in the file.
+/// Prompt cache TTL setting in configuration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 pub enum CacheTtl {
     #[default]
@@ -614,88 +611,83 @@ impl From<CacheTtl> for max_llm::CacheTtl {
     }
 }
 
-/// The table's name is the model id sent to the API.
+/// Per-model capabilities and pricing; table key is the API model ID.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
-    /// Its context window, in tokens.
+    /// Context window size in tokens.
     pub context_window: u32,
-    /// Its output limit, in tokens, if it has one.
+    /// Maximum output tokens per response, if bounded.
     pub max_output: Option<u32>,
-    /// The sampling temperature, if not the provider's own.
+    /// Sampling temperature override, if set.
     pub temperature: Option<f64>,
-    /// The nucleus sampling cut-off, if not the provider's own.
+    /// Nucleus sampling (`top_p`) override, if set.
     pub top_p: Option<f64>,
-    /// Whether it watches videos (Gemini's): tools.video works only on such
-    /// a model, through Chat.
+    /// Whether the model supports video input (e.g., Gemini over Chat; required
+    /// for `tools.video`).
     #[serde(default)]
     pub video: bool,
-    /// What its maker charges, for the cost `/status` shows. Without it,
-    /// that cost leaves the model's calls out, and says so.
+    /// Token pricing used to estimate costs in `/status`; omitted models are
+    /// flagged as unpriced.
     pub price: Option<Price>,
 }
 
-/// A model's list price, in US dollars per million tokens.
+/// Model list price in USD per million tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Price {
     pub input: f64,
-    /// Input read from the provider's cache; the input's price, unless
-    /// said.
+    /// Cached input price; defaults to `input` if omitted.
     pub cached: Option<f64>,
-    /// Reasoning included.
+    /// Output token price (including reasoning tokens).
     pub output: f64,
 }
 
-/// The groups' VMs; see "VM processes". The NixOS module fills this in: the
-/// unit it made for a VM, the programs max runs itself, and the taps.
+/// MicroVM configuration populated by the NixOS module (systemd unit template,
+/// helper binaries, and TAP slots). See `docs/design/vm-and-jobs.md`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Vm {
-    /// The guest's kernel, initrd and command line, as the flake's `guest`
-    /// writes them.
+    /// Path to the guest image directory (kernel, initrd, and kernel cmdline)
+    /// built by the flake's `guest` package.
     pub guest: PathBuf,
-    /// mkfs.ext4, for a new VM's store disk.
+    /// Path to `mkfs.ext4` for initializing a new VM's store disk.
     pub mkfs: PathBuf,
-    /// systemctl, which starts and stops the VMs' units for max.
+    /// Path to `systemctl` used to start and stop VM units.
     pub systemctl: PathBuf,
-    /// A VM's unit without its instance, such as `maxx-vm@`: a template of
-    /// the host's systemd, whose instance names the VM's directory under
-    /// the module's. The VMs are units of their own, so that they outlive
-    /// max.
+    /// Systemd template unit prefix (e.g., `maxx-vm@`) whose instance names the
+    /// VM directory. Running VMs as independent units lets them outlive `max`.
     pub unit: String,
-    /// Where max links the image each running VM booted, so that the
-    /// host's garbage collector leaves it: a deploy replaces the image,
-    /// and the VMs run on. None roots nothing.
+    /// Directory where `max` symlinks booted guest images as GC roots so Nix GC
+    /// does not collect images still in use by running VMs; `None` disables GC
+    /// rooting.
     #[serde(default)]
     pub roots: Option<PathBuf>,
-    /// Each conversation's VM keeps its files in a directory here.
+    /// Base directory containing per-conversation VM state directories.
     pub dir: PathBuf,
-    /// One per VM that can run at a time.
+    /// Pre-allocated network TAP slots; its length caps concurrent VMs.
     pub slots: Vec<Slot>,
-    /// The resolvers a guest uses.
+    /// DNS resolver IP addresses configured inside guest VMs.
     pub dns: Vec<IpAddr>,
     #[serde(default = "cpus")]
     pub cpus: u32,
     #[serde(default = "memory")]
     pub memory_mib: u32,
-    /// The disk that holds what the guest adds to the store.
+    /// Size in GiB of the ext4 disk backing guest Nix store additions.
     #[serde(default = "disk")]
     pub disk_gib: u32,
-    /// A VM stops after this long without a command, unless it is kept on.
+    /// Idle timeout in minutes before stopping a VM without resident units.
     #[serde(default = "vm_idle")]
     pub idle_minutes: u64,
-    /// At most this many groups' VMs are kept on for the units Max keeps
-    /// in them; see "Resident programs".
+    /// Maximum number of group VMs kept running continuously for resident
+    /// background units. See `docs/design/vm-and-jobs.md`.
     #[serde(default = "kept")]
     pub kept: usize,
-    /// Who the guests' commits are by: Max's GitHub account, from
-    /// `[github]`.
+    /// Git commit author populated from `[github]`.
     #[serde(skip)]
     pub author: Option<Author>,
-    /// What comes before a conversation's number in its VM's instance:
-    /// nothing for max, and `check-` for vm-check, whose VMs are in a
-    /// directory of their own under `dir`.
+    /// Prefix prepended to conversation IDs in VM instance names (empty for
+    /// `max`, `"check-"` for `vm-check`).
     #[serde(skip)]
     pub instances: String,
 }
@@ -720,27 +712,27 @@ fn kept() -> usize {
     4
 }
 
-/// A tap made for max, and the guest's address behind it.
+/// Pre-configured host TAP interface and guest IP assignment for one VM slot.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slot {
     pub tap: String,
-    /// The guest's.
+    /// Guest IP address and prefix length.
     pub address: Cidr,
-    /// The host's end of the tap.
+    /// Host-side gateway IP address on the TAP interface.
     pub gateway: IpAddr,
 }
 
-/// An address with its prefix's length, such as `10.235.0.2/30`.
+/// IP address with prefix length (e.g., `10.235.0.2/30`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Cidr {
     pub address: IpAddr,
-    /// How many of its bits are the network's.
+    /// Network prefix length in bits.
     pub prefix: u8,
 }
 
-/// Text that isn't an address with its prefix.
+/// Error returned when a string is not a valid CIDR notation.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("invalid CIDR {0:?} (expected e.g. 10.235.0.2/30)")]
 pub struct NotACidr(String);
@@ -775,12 +767,13 @@ impl fmt::Display for Cidr {
 }
 
 impl Config {
-    /// Reads and checks the file, without reading the secrets it names.
+    /// Loads and validates a TOML configuration file without reading referenced
+    /// secret files.
     ///
     /// # Errors
     ///
-    /// If the file can't be read, isn't the configuration's TOML, or says
-    /// something the checks refuse.
+    /// Returns an error if the file cannot be read, contains invalid TOML, or
+    /// fails validation.
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .wrap_err_with(|| format!("failed to read config {}", path.display()))?;
@@ -816,13 +809,13 @@ impl Config {
         Ok(config)
     }
 
-    /// The owners' accounts, as the owners file lists them. `on` are the
-    /// platforms Max is on.
+    /// Loads bot owner accounts from `owners_file`, validating that each
+    /// references a platform in `on`.
     ///
     /// # Errors
     ///
-    /// If the owners file can't be read, or a line of it isn't `platform:id`
-    /// on a platform Max is on.
+    /// Returns an error if `owners_file` cannot be read, has a malformed entry,
+    /// or references an unconfigured platform.
     pub fn owners(&self, on: &[Platform]) -> Result<Vec<Owner>> {
         let Some(path) = &self.owners_file else {
             return Ok(Vec::new());
@@ -853,7 +846,8 @@ impl Config {
 }
 
 impl Llm {
-    /// Every selection names a model that is configured.
+    /// Validates that every role selection references a configured model and
+    /// supported protocol.
     fn check(&self) -> Result<()> {
         for name in self.providers.keys() {
             ensure!(
@@ -883,12 +877,11 @@ impl Llm {
         Ok(())
     }
 
-    /// The provider and the model `reference` names, as they are
-    /// configured.
+    /// Looks up the configured [`Provider`] and [`Model`] for `reference`.
     ///
     /// # Errors
     ///
-    /// If `reference` names no configured provider, or no model of its.
+    /// Returns an error if the provider or model is not configured.
     pub fn model(&self, reference: &ModelRef) -> Result<(&Provider, &Model)> {
         let ModelRef { provider, model } = reference;
         let configured = self
@@ -913,8 +906,8 @@ impl Vm {
             taps.len() == self.slots.len(),
             "duplicate tap interface in vm.slots"
         );
-        // The taps are multi-queue, which cloud-hypervisor opens as such
-        // only with two queue pairs or more, and it allows a pair per vCPU.
+        // Multi-queue TAP devices require at least 2 queue pairs in
+        // cloud-hypervisor, which allocates one queue pair per vCPU.
         ensure!(self.cpus >= 2, "vm.cpus must be at least 2");
         ensure!(self.memory_mib >= 512, "vm.memory_mib must be at least 512");
         Ok(())
@@ -922,21 +915,21 @@ impl Vm {
 }
 
 impl Provider {
-    /// The key, read from its file.
+    /// Reads the provider's API key from `api_key_file`, if configured.
     ///
     /// # Errors
     ///
-    /// If the key's file can't be read.
+    /// Returns an error if the key file cannot be read or is empty.
     pub fn api_key(&self) -> Result<Option<String>> {
         self.api_key_file.as_deref().map(secret).transpose()
     }
 }
 
-/// A secret's file, which holds the value and maybe a final newline.
+/// Reads a secret from `path`, stripping trailing `\r`/`\n` line endings.
 ///
 /// # Errors
 ///
-/// If the file can't be read, or is empty.
+/// Returns an error if the file cannot be read or is empty.
 pub fn secret(path: &Path) -> Result<String> {
     let text = fs::read_to_string(path)
         .wrap_err_with(|| format!("failed to read secret {}", path.display()))?;
@@ -945,7 +938,7 @@ pub fn secret(path: &Path) -> Result<String> {
     Ok(value.to_owned())
 }
 
-/// A list file's lines, trimmed, without blank ones and `#` comments.
+/// Reads non-empty, non-comment (`#`) trimmed lines from `path`.
 fn lines(path: &Path) -> Result<Vec<String>> {
     let text = fs::read_to_string(path)
         .wrap_err_with(|| format!("failed to read list {}", path.display()))?;

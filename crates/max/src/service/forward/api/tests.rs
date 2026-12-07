@@ -56,15 +56,15 @@ fn a_call_stays_below_the_base() {
     ] {
         assert_eq!(url(away, None), None, "{away}");
     }
-    // Normalized, it is still below.
+    // Normalized path remains under the base URL.
     assert_eq!(
         url("/domains/../emails", None).map(|(_, below)| below),
         Some("/emails".into())
     );
 }
 
-/// A redirect that repeats the URL it was asked at would hand the key in
-/// its query to the program.
+/// Verifies that response headers containing the raw or query-encoded secret
+/// (e.g. a redirect `Location` echoing query params) are detected and stripped.
 #[test]
 fn an_answer_s_header_with_the_key_isn_t_passed_on() {
     let mut api = mail("https://mail.example/v1/");

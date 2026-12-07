@@ -1,4 +1,5 @@
-//! Conversations, endpoints, people and their accounts, and settings.
+//! Queries for conversations, endpoints, principals/identities, gateway
+//! sessions, and per-conversation settings.
 
 use std::collections::BTreeMap;
 
@@ -11,25 +12,25 @@ use sqlx::{Connection, PgConnection};
 
 use crate::{named, unknown};
 
-/// A sender's role as its column has it; none in a private chat.
+/// Parses an optional sender role column (`None` in private chats).
 pub(crate) fn role(name: Option<String>) -> sqlx::Result<Option<Role>> {
     name.as_deref().map(named).transpose()
 }
 
-/// A platform account and the person behind it, after merges.
+/// A platform identity paired with its resolved (post-merge) principal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Account {
-    /// The account.
+    /// Platform-specific identity row.
     pub identity: IdentityId,
-    /// The person behind it.
+    /// Resolved principal ID after following `merged_into`.
     pub principal: PrincipalId,
 }
 
-/// The account, created with a person of its own the first time it shows
-/// up. Known accounts are found without a lock, so ingesting in different
-/// conversations doesn't wait; a new one is created under an advisory lock
-/// on the account, held to the end of the caller's transaction, so two
-/// conversations seeing the same newcomer create one person.
+/// Looks up or creates a platform account and its backing principal.
+///
+/// Existing accounts are read lock-free so concurrent ingestion across
+/// conversations does not contend. New accounts serialize on a per-account
+/// transaction-scoped advisory lock to prevent duplicate principals.
 pub async fn account(
     conn: &mut PgConnection,
     platform: Platform,
@@ -95,7 +96,7 @@ async fn find_account(
     }))
 }
 
-/// The person behind each account, after merges, for rendering.
+/// Resolves each identity in `identities` to its post-merge [`PrincipalId`].
 pub async fn principals(
     conn: &mut PgConnection,
     identities: &[IdentityId],
@@ -117,11 +118,11 @@ pub async fn principals(
         .collect())
 }
 
-/// What kind of chat a conversation is.
+/// Chat topology of a conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConversationKind {
     Group,
-    /// A private chat.
+    /// Direct/private one-on-one chat.
     Direct,
 }
 
@@ -130,15 +131,15 @@ max_core::names!(ConversationKind, "conversation kind", {
     Direct => "direct",
 });
 
-/// A chat a conversation is in.
+/// Platform endpoint bound to a conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Endpoint {
     pub id: EndpointId,
     pub conversation: ConversationId,
 }
 
-/// The endpoint for a platform's group or chat as served by `me`, created
-/// with a conversation of its own the first time.
+/// Looks up or creates the endpoint for `(platform, native_id, me)`, creating a
+/// new conversation on first sight under a per-endpoint advisory lock.
 pub async fn endpoint(
     conn: &mut PgConnection,
     platform: Platform,
@@ -197,8 +198,7 @@ pub async fn endpoint(
     })
 }
 
-/// The endpoint for a platform's group or chat as served by `me`, if
-/// there is one; unlike [`endpoint`], creates nothing.
+/// Looks up the endpoint for `(platform, native_id, me)` without creating one.
 pub async fn find_endpoint(
     conn: &mut PgConnection,
     platform: Platform,
@@ -220,8 +220,8 @@ pub async fn find_endpoint(
     }))
 }
 
-/// The conversation an endpoint of this platform belongs to, whoever
-/// serves it: how `/bind` finds a group's history from before.
+/// Finds the conversation associated with `(platform, native_id)` regardless of
+/// `self_identity_id` (used by `/bind` to locate imported history).
 pub async fn conversation_of(
     conn: &mut PgConnection,
     platform: Platform,
@@ -237,9 +237,9 @@ pub async fn conversation_of(
     Ok(id.map(ConversationId::new))
 }
 
-/// The conversation's endpoint on a platform, by its native id, if it has
-/// one. A conversation has one endpoint an adapter serves, or two actors
-/// would write its timeline.
+/// Returns the platform `native_id` of `conversation`'s endpoint on `platform`,
+/// if any. Each conversation has at most one active endpoint per adapter to
+/// prevent concurrent timeline writers.
 pub async fn endpoint_on(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -254,8 +254,8 @@ pub async fn endpoint_on(
     .await
 }
 
-/// A new endpoint for an existing conversation, or for a new one when
-/// `conversation` is None.
+/// Attaches a new endpoint to `conversation`, or creates a new conversation if
+/// `conversation` is `None`.
 pub async fn attach(
     conn: &mut PgConnection,
     conversation: Option<ConversationId>,
@@ -293,7 +293,7 @@ pub async fn attach(
     })
 }
 
-/// Whether `conversation` is a group or a private chat.
+/// Returns whether `conversation` is a group or direct chat.
 pub async fn conversation_kind(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -307,8 +307,7 @@ pub async fn conversation_kind(
     named(&kind)
 }
 
-/// What a conversation is called from now on, where another one names
-/// it: a group's name, as its platform has it.
+/// Updates `conversation`'s stored display title (for example, the group name).
 pub async fn set_title(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -324,8 +323,8 @@ pub async fn set_title(
     Ok(())
 }
 
-/// Records that `merged` is the same person as `into`: readers follow
-/// `merged_into` once, so `into` must not be merged itself.
+/// Merges principal `merged` into `into`. Queries follow only one hop of
+/// `merged_into`, so `into` must not itself be merged.
 pub async fn merge(
     conn: &mut PgConnection,
     merged: PrincipalId,
@@ -344,7 +343,7 @@ pub async fn merge(
     Ok(())
 }
 
-/// An account's id on its platform: whom a mention of it reaches.
+/// Returns the platform-native user ID for `identity`.
 pub async fn native_user_id(
     conn: &mut PgConnection,
     identity: IdentityId,
@@ -357,22 +356,22 @@ pub async fn native_user_id(
     .await
 }
 
-/// The account a person spoke from most recently in an endpoint: whom to
-/// mention there, or mute. The name and role are as of that message.
+/// Most recent account, name, and role a principal used when speaking in an
+/// endpoint (used to resolve mentions and moderation targets).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Speaker {
-    /// The account.
+    /// Platform identity used in the latest message.
     pub identity: IdentityId,
-    /// The platform's id for it.
+    /// Platform-native user ID for `identity`.
     pub native_user_id: String,
-    /// What they were called then.
+    /// Display name at that message.
     pub name: String,
-    /// Their role then; None in a private chat.
+    /// Group role at that message, or `None` in direct chats.
     pub role: Option<Role>,
 }
 
-/// The account `principal` last spoke from in `endpoint`, if they have
-/// spoken there.
+/// Returns the most recent [`Speaker`] record for `principal` in `endpoint`,
+/// if they have spoken there.
 pub async fn speaker(
     conn: &mut PgConnection,
     endpoint: EndpointId,
@@ -407,17 +406,18 @@ pub async fn speaker(
     .transpose()
 }
 
-/// A roster line's facts: the name and role from the person's latest
-/// message in the endpoint, or the name they were first seen with.
+/// Roster entry for a principal: latest sender name and role in an endpoint,
+/// falling back to the principal's initial `display_name`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Known {
     pub principal: PrincipalId,
     pub name: String,
-    /// Their role; None in a private chat, or for someone who hasn't spoken.
+    /// Latest group role, or `None` in direct chats or before speaking.
     pub role: Option<Role>,
 }
 
-/// What a roster line says of each of `people` in `endpoint`.
+/// Fetches [`Known`] roster entries for `people` in `endpoint`, ordered by
+/// principal ID.
 pub async fn roster(
     conn: &mut PgConnection,
     endpoint: EndpointId,
@@ -460,17 +460,17 @@ pub async fn roster(
         .collect()
 }
 
-/// A platform connection's session, saved as Max last stopped, to resume.
+/// Persisted platform gateway session state for resuming across restarts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GatewaySession {
     pub session_id: String,
-    /// The last sequence number it saw.
+    /// Last received gateway sequence number.
     pub seq: u64,
-    /// Where it is resumed, where the platform says.
+    /// Gateway resume URL provided by the platform, if any.
     pub resume_url: Option<String>,
 }
 
-/// A platform connection's session, saved as Max last stopped.
+/// Reads the saved [`GatewaySession`] for `platform` without removing it.
 pub async fn gateway_session(
     conn: &mut PgConnection,
     platform: Platform,
@@ -492,11 +492,11 @@ pub async fn gateway_session(
     .transpose()
 }
 
-/// A platform connection's saved session, which is the caller's alone
-/// from then on: nothing is left to resume a second time. For a platform
-/// whose connection reads back what a new session missed, so that a
-/// start after a crash, which saved nothing, doesn't resume from where an
-/// earlier stop was and have what it entered since delivered again.
+/// Atomically loads and deletes the saved [`GatewaySession`] for `platform`.
+///
+/// Consuming the session on startup ensures a crash recovery (which did not
+/// save a clean shutdown cursor) cannot accidentally resume from an older
+/// session and replay already-ingested events.
 pub async fn take_gateway_session(
     conn: &mut PgConnection,
     platform: Platform,
@@ -519,8 +519,7 @@ pub async fn take_gateway_session(
     .transpose()
 }
 
-/// Saves where a platform's gateway session has come to, for the next
-/// start to resume from.
+/// Upserts the gateway resume cursor for `platform`.
 pub async fn save_gateway_session(
     conn: &mut PgConnection,
     platform: Platform,
@@ -548,12 +547,10 @@ pub async fn save_gateway_session(
     Ok(())
 }
 
-/// Each of a platform's chats that someone other than Max has said
-/// something in, by its native id, with when the latest such row was sent:
-/// where a connection that lost its session reads on from. What Max said
-/// since doesn't count: it says nothing of what the platform sent, and a
-/// program's row from while the connection was down would hide what was
-/// said before it.
+/// Returns `(native_id, latest_sent_at)` for every endpoint on `platform` with
+/// at least one non-Max message, used to backfill missed messages after a fresh
+/// gateway session. Excludes Max's own rows so outbound program messages sent
+/// during downtime do not advance the backfill cursor past missed user messages.
 pub async fn latest_rows(
     conn: &mut PgConnection,
     platform: Platform,
@@ -575,22 +572,22 @@ pub async fn latest_rows(
         .collect())
 }
 
-/// What the conversation's commands set.
+/// Persisted per-conversation settings configured via slash commands or tools.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// The model, if `/model` chose one.
+    /// Model override from `/model`.
     pub model: Option<String>,
-    /// The effort, if `/effort` set one.
+    /// Reasoning effort override from `/effort`.
     pub effort: Option<String>,
-    /// The persona, if `/persona` set one.
+    /// Custom persona text from `/persona`.
     pub persona: Option<String>,
-    /// Whether Max may join in unasked.
+    /// Whether proactive classifier wakes are enabled.
     pub proactive: bool,
-    /// `/clear`: the last row out of the context.
+    /// Last ledger row excluded from context by `/clear`.
     pub cleared_upto: Option<MessageId>,
-    /// `/stop`: messages are recorded, but nothing starts a turn.
+    /// When `true` (`/stop`), messages are still recorded but no turns start.
     pub stopped: bool,
-    /// The limits set with `/config`, or by Max with its `config` tool.
+    /// Per-conversation limit overrides from `/config` or the `config` tool.
     pub overrides: Overrides,
 }
 
@@ -608,8 +605,7 @@ impl Default for Settings {
     }
 }
 
-/// What `conversation`'s commands have set; the defaults where none
-/// has.
+/// Loads [`Settings`] for `conversation`, returning defaults if no row exists.
 pub async fn settings(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -628,12 +624,12 @@ pub async fn settings(
         proactive: row.proactive,
         cleared_upto: row.cleared_upto.map(MessageId::new),
         stopped: row.stopped,
-        // Only Max writes it; what it can't read, it doesn't hold on to.
+        // Fall back to defaults if stored JSON contains an obsolete/unparseable schema.
         overrides: serde_json::from_value(row.overrides).unwrap_or_default(),
     }))
 }
 
-/// The row the conversation's raw tail starts after, if it was ever cut.
+/// Returns the saved tail watermark (`tail_after`) for `conversation`, if set.
 pub async fn tail_after(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -647,7 +643,7 @@ pub async fn tail_after(
     Ok(after.flatten().map(MessageId::new))
 }
 
-/// Moves the mark the conversation's tail starts after.
+/// Updates the tail watermark (`tail_after`) for `conversation`.
 pub async fn set_tail_after(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -663,7 +659,7 @@ pub async fn set_tail_after(
     Ok(())
 }
 
-/// Saves what `conversation`'s commands set.
+/// Upserts [`Settings`] for `conversation`.
 pub async fn save_settings(
     conn: &mut PgConnection,
     conversation: ConversationId,

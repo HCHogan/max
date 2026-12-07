@@ -1,30 +1,16 @@
 # verify
 
-Proofs about max-core's chunker, `crates/max-core/src/segment/chunk.rs`,
-in Lean, on the chunker itself as Aeneas translates it.
+Lean 4 proofs over `max-core`'s streaming chunker (`crates/max-core/src/segment/chunk.rs`), translated via Charon and Aeneas.
 
-- `MaxCore/` is the translation. `./extract` writes it; run it after
-  changing `chunk.rs` and commit what it writes. It needs Nix and builds
-  Charon and Aeneas at the revision `lakefile.toml` pins.
-- `MaxVerify/` proves things of `MaxCore`:
-  - `Stream.lean`: a text streamed in pieces gives the chunks it gives
-    all at once.
-  - `Appends.lean`: the chunker only appends to `out`, so that holds for
-    the way `segment.rs` drives it too.
-  - `Fences.lean`: every chunk but the last closes its fences.
-  - `Utf8.lean`: chunks of UTF-8 are UTF-8, however the text is streamed.
-  - `Returns.lean`: the chunker returns, neither panicking nor looping, for
-    any text shorter than about half of `usize::MAX` bytes.
-  - `Keeps.lean`: nothing of a text is dropped but `<think>` spans,
-    whitespace, `[split]`s and breaks, however it is streamed.
+- `MaxCore/`: Auto-generated Lean translation. Run `./extract` after editing `chunk.rs` and commit the updated output (requires Nix; builds Charon and Aeneas at the revisions pinned in `lakefile.toml`).
+- `MaxVerify/`: Hand-written property proofs over `MaxCore`:
+  - `Stream.lean`: Streaming input chunk-by-chunk produces the same output as processing the whole string at once.
+  - `Appends.lean`: Output buffer grows append-only.
+  - `Fences.lean`: Every emitted chunk except the final one closes all open code fences.
+  - `Utf8.lean`: Valid UTF-8 input always produces valid UTF-8 chunks regardless of chunk boundaries.
+  - `Returns.lean`: Termination and panic-freedom for inputs up to ~`usize::MAX / 2` bytes.
+  - `Keeps.lean`: Preserves all input content except `<think>` spans, whitespace, `[split]` markers, and thematic breaks.
 
-The theorems are properties, not a second chunker to compare with, so
-nothing here is kept in step with the Rust by hand but the proofs: a change
-to `chunk.rs` that breaks one needs it fixed, or the property is gone.
+CI (`.github/workflows/verify.yml`) checks that `MaxCore/` matches `./extract` and that `lake build` succeeds whenever `chunk.rs` or `verify/` changes.
 
-CI checks both, in `.github/workflows/verify.yml`: that `MaxCore/` is what
-`./extract` writes, and that `lake build` passes. It runs only when
-`chunk.rs` or `verify/` changes.
-
-`lake build` builds it all. The first build fetches Mathlib, about 7 GB;
-`lake exe cache get` downloads it built.
+Run `lake exe cache get` before the first `lake build` to download prebuilt Mathlib artifacts (~7 GB).

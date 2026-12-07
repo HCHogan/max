@@ -1,19 +1,18 @@
-//! `/bind` codes. An owner asks for one in a private chat, for an old
-//! conversation or a new one, and says it in a group of the same platform
-//! to bind the group to it.
+//! One-time `/bind` codes issued in a DM (for an existing or new conversation)
+//! and redeemed in a group on the same platform.
 
 use max_core::ids::{ConversationId, PrincipalId};
 
 use crate::code::Codes;
 
-/// What a code binds a group to.
+/// Target conversation and owner associated with a pending `/bind` code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pending {
-    /// None for a new conversation.
+    /// Target conversation, or `None` to create a new conversation.
     pub conversation: Option<ConversationId>,
-    /// Who asked: their account in the group is merged into them.
+    /// Owner who requested the code; their group account is merged into this principal.
     pub owner: PrincipalId,
 }
 
-/// The codes of `/bind` that are out.
+/// Active `/bind` codes.
 pub type Binds = Codes<Pending>;

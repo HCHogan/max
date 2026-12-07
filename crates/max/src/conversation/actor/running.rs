@@ -1,5 +1,5 @@
-//! The running core: how the actor starts one, has it take its next step,
-//! feeds it the model's output, and ends it.
+//! Core run lifecycle: starting a run, advancing its state machine, recording
+//! model output, and closing the run on completion or failure.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -29,8 +29,8 @@ use crate::vm::{self, Vms};
 use crate::{llm, service, tokens};
 
 impl Conversation {
-    /// Max's memory file, read from the host's side of /work as the guest
-    /// left it, and shown as `project::memory` says; empty without one.
+    /// Reads the conversation's memory file from `/work` on the host and projects
+    /// it via `max_core::project::memory`, returning an empty string if absent.
     pub(super) async fn memory(&self) -> String {
         let Some(dir) = &self.shared.vm_dir else {
             return String::new();
@@ -97,8 +97,8 @@ impl Conversation {
             now,
             offset: self.shared.services.offset,
         };
-        // What wakes Max is a row, or comes to a conversation that has
-        // rows: a core's base is projected from them.
+        // Every wake targets a conversation with at least one ledger row, from
+        // which the core's base context is projected.
         let from = self
             .head
             .ok_or_else(|| eyre!("a core can't start in a conversation without a row"))?;
@@ -131,7 +131,7 @@ impl Conversation {
         Ok(())
     }
 
-    /// After every event: what the core does next, if nothing is in flight.
+    /// Advances the active core state machine when no I/O task is in flight.
     pub(super) async fn advance(&mut self) -> Result<()> {
         loop {
             let Some(active) = self.core.as_mut() else {
@@ -140,15 +140,14 @@ impl Conversation {
             if active.run.is_busy() {
                 return Ok(());
             }
-            // Stopping, a core may finish what it is doing within the grace;
-            // one with nothing to do ends now.
+            // During shutdown, let active work finish within the grace period;
+            // exit immediately once idle.
             if self.stopping.is_some() && active.run.is_idle() {
                 self.end(End::Idle).await?;
                 continue;
             }
-            // Over its limits, the core gives up, and near them with
-            // nothing to do, it ends; the next trigger starts a new one from
-            // the ledger.
+            // Fail if the hard context limit is reached, or end cleanly when idle
+            // near the limit so the next wake starts a fresh core from the ledger.
             if active.run.at_limit() || (active.run.is_idle() && active.run.near_limit()) {
                 let how = if active.run.is_idle() {
                     End::Idle
@@ -221,7 +220,7 @@ impl Conversation {
         let Some(mut active) = self.core.take() else {
             return Ok(());
         };
-        // Aborts the model call in flight: started now, not waited for.
+        // Abort any in-flight I/O tasks immediately without waiting for them.
         drop(active.io);
         if let Some(text) = active.voice.cut_off() {
             let tokens = tokens::count(&text);
@@ -265,11 +264,11 @@ impl Conversation {
         self.report_unanswered(&active.run, &why).await
     }
 
-    /// Tells of a run that failed, `why` its error line, once: under the
-    /// latest direct trigger it didn't get to, for the chat to see; with
-    /// none, as a row only Max is shown, naming the wakes it left, so
-    /// that a later turn knows. That row wakes nobody: a provider that
-    /// is down would fail the turn it started too.
+    /// Reports a failed run with error line `why`.
+    ///
+    /// If an unhandled direct trigger exists, replies to the latest one visibly
+    /// in the chat. Otherwise, commits an internal failure row listing the
+    /// remaining wake IDs for future turns without triggering a new wake.
     pub(super) async fn report_unanswered(&mut self, run: &Run, why: &str) -> Result<()> {
         let unhandled = run.unhandled();
         let trigger = unhandled

@@ -1,4 +1,4 @@
-//! Fixtures for the database tests: a QQ group with Max and 小明 in it.
+//! Test fixtures providing a sample QQ group with Max and `小明`.
 
 use std::collections::BTreeMap;
 
@@ -31,7 +31,7 @@ pub(crate) async fn group(conn: &mut PgConnection, native_id: &str) -> sqlx::Res
     })
 }
 
-/// Minutes into the test's day.
+/// Returns a deterministic UTC timestamp `minute` minutes past the test epoch.
 pub(crate) fn at(minute: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(1_800_000_000 + minute * 60, 0).unwrap_or_default()
 }
@@ -51,8 +51,8 @@ pub(crate) fn said(text: &str) -> Content {
     }
 }
 
-/// Commits a row at `minute`, with its text rendered for search. Someone
-/// else's comes with the platform id `n<minute>`; Max's has none.
+/// Inserts a message at `minute` with rendered search text. Non-Max senders
+/// receive platform ID `n<minute>`; Max's rows leave `native_id` unset.
 pub(crate) async fn commit(
     conn: &mut PgConnection,
     group: &Group,

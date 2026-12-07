@@ -1,7 +1,7 @@
-//! The limits a conversation sets for itself: with `/config`, or by Max
-//! with its `config` tool, the last to set one winning over the other and
-//! over the configuration file. See "Settings a conversation sets" in
-//! docs/design/config.md.
+//! Per-conversation limit overrides managed via `/config` or the `config` tool.
+//!
+//! Last write wins over both previous overrides and config-file defaults.
+//! See `docs/design/operations.md`.
 
 use std::fmt::Write;
 use std::time::Duration;
@@ -15,8 +15,8 @@ use crate::command::{Choice, Config};
 use crate::conversation::Configured;
 
 impl Conversation {
-    /// How long `active` waits idle before it ends: this conversation's window,
-    /// or its model's. A change applies to a running core at once.
+    /// Returns the idle timeout for `active` (per-conversation override, falling
+    /// back to the active model's default). Changes take effect immediately.
     pub(super) fn idle_window(&self, active: &Active) -> Duration {
         self.settings
             .overrides
@@ -24,8 +24,7 @@ impl Conversation {
             .map_or(active.chosen.idle_window, Duration::from_secs)
     }
 
-    /// The wall clock of a Max tool's call, for the programs and commands
-    /// started now and the resident programs' calls.
+    /// Returns the per-call wall-clock timeout applied to tool invocations.
     pub(super) fn call_time(&self) -> Duration {
         Duration::from_secs(self.value(Setting::CallTimeSecs))
     }
@@ -37,8 +36,8 @@ impl Conversation {
             .unwrap_or_else(|| self.default_of(setting))
     }
 
-    /// What `setting` is had nobody set it: the configuration file's, and
-    /// the idle window the running core's model's, or the next one's.
+    /// Returns the un-overridden default value for `setting` (config-file default,
+    /// or the active/configured model's idle window).
     fn default_of(&self, setting: Setting) -> u64 {
         self.shared.limits.default_of(setting).unwrap_or_else(|| {
             let window = match &self.core {
@@ -52,7 +51,7 @@ impl Conversation {
         })
     }
 
-    /// Every limit as it is now.
+    /// Returns all settings with their effective values and defaults.
     pub(super) fn configured(&self) -> Vec<Configured> {
         Setting::ALL
             .into_iter()
@@ -64,9 +63,8 @@ impl Conversation {
             .collect()
     }
 
-    /// Sets each of `changes`, None back to the default, as `by` asked;
-    /// saved, so it outlasts a restart. The values are within their
-    /// ranges: the command and the tool check them.
+    /// Applies and persists limit `changes` (`None` resets to default), logging
+    /// `by` as the caller. Callers are responsible for range validation.
     pub(super) async fn configure(
         &mut self,
         changes: &[(Setting, Option<u64>)],
@@ -79,8 +77,7 @@ impl Conversation {
         self.save_settings().await
     }
 
-    /// `/config`: every limit; `/config <name>`: one; `/config <name>
-    /// <value>` or `default` sets it, as `by` asked.
+    /// Handles `/config`, `/config <name>`, and `/config <name> <value|default>`.
     pub(super) async fn config(&mut self, config: Config, by: &str) -> Result<String> {
         let (name, value) = match config {
             Config::All => {
@@ -132,7 +129,7 @@ impl Conversation {
         }
     }
 
-    /// A limit and its value, and its default when someone set it.
+    /// Formats a single setting line, appending its default if overridden.
     fn config_line(&self, configured: &Configured) -> String {
         let Configured {
             setting,
@@ -146,7 +143,8 @@ impl Conversation {
         line
     }
 
-    /// The limits someone set, for `/status`.
+    /// Formats active per-conversation overrides for `/status`, or `None` if
+    /// all settings use their defaults.
     pub(super) fn config_status(&self) -> Option<String> {
         let set: Vec<String> = Setting::ALL
             .into_iter()

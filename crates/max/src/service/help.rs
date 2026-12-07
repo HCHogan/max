@@ -1,6 +1,5 @@
-//! `help`: a manual for what takes more than one tool and is seldom done,
-//! which the system prompt only names. See "Manuals" in
-//! docs/design/tools.md.
+//! `help` tool: returns on-demand topic manuals omitted from the base system
+//! prompt. See `docs/design/tools.md`.
 
 use max_core::prompt::{AGENT_MANUAL, BROWSER_MANUAL, COMPONENTS_MANUAL, units_manual};
 use schemars::JsonSchema;

@@ -1,8 +1,9 @@
-//! Calls from the group's VM: Max's tools, run beside the core. Every
-//! call comes this way, a turn's program's and a unit's of Max's own
-//! alike, and each leaves a line in the log: a turn's run holds only the
-//! programs, and what agents and units call is written nowhere else. See
-//! "The guest's calls" in docs/design/tools.md.
+//! Guest VM tool calls executed alongside the core run loop.
+//!
+//! Both turn-spawned programs and resident guest units invoke tools through this
+//! path. Each call is logged on completion because turn records capture only the
+//! program itself, not individual calls made by background agents or units. See
+//! `docs/design/tools.md`.
 
 use std::sync::Arc;
 
@@ -16,9 +17,11 @@ use crate::conversation::Poster;
 use crate::{service, vm};
 
 impl Conversation {
-    /// A call of `tool` from the VM; the result goes to `reply`. The call
-    /// ends at the conversation's call time, or once nobody waits for it:
-    /// the caller closed its connection, as when its unit is stopped.
+    /// Dispatches a tool call from the VM and sends the result to `reply`.
+    ///
+    /// Execution is bounded by the conversation's `call_time` limit and is
+    /// cancelled early if the caller drops `reply` (for example, when its guest
+    /// unit is stopped).
     pub(super) fn program_call(
         &mut self,
         tool: String,
@@ -26,7 +29,7 @@ impl Conversation {
         unit: Option<String>,
         mut reply: oneshot::Sender<Result<Value, service::Failure>>,
     ) {
-        // What it would say or do in the chat is refused as it comes.
+        // Side-effecting actions within the tool are checked separately when posted.
         if let Some(refused) = self.refuses(Does::RUNS) {
             let _ = reply.send(Err(service::Failure::new("refused", refused.to_string())));
             return;
@@ -51,7 +54,7 @@ impl Conversation {
                 outcome = service::call(&tool, &context, args) => Some(outcome),
                 () = reply.closed() => None,
             };
-            // Not the arguments or the result: they are the program's.
+            // Omit arguments and results from logs; they belong to the guest program.
             info!(
                 %conversation,
                 tool,

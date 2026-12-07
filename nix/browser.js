@@ -1,9 +1,6 @@
-// The browser in run_code's SDK: the VM's Chromium (guest.nix), which
-// programs drive with Playwright over CDP; see "The browser" in
-// docs/design/tools.md. The first program that wants it starts it. Its
-// tabs outlive the program, and its profile the VM: the next program finds
-// them as this one left them. A program of Max's own requires this file
-// as /run/max/browser.js.
+// Playwright-over-CDP browser helper for `run_code` and standalone scripts
+// (`/run/max/browser.js`). Connects to the VM's lazy-started `max-browser.service`
+// Chromium instance with persistent tabs and profile. See docs/design/tools.md.
 "use strict";
 
 const { execFile } = require("node:child_process");

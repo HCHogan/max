@@ -1,9 +1,10 @@
-//! The HTTP APIs the VMs call through the host: a program in the VM sends
-//! `/api/<name>/…` with no key, and it goes on to the API's base URL with
-//! the key the host keeps, which never enters the VM. Only the calls the
-//! configuration allows go, at most so many an hour from all the chats
-//! together, counted in max's memory; the answer comes back as it is, a
-//! redirect too. See "Host-keyed APIs" in docs/design/tools.md.
+//! Host-authenticated HTTP API proxy (`/api/{name}/...`) for VMs.
+//!
+//! Guest requests arrive without credentials; Max validates method/path allow
+//! rules and in-memory global hourly rate limits, injects host-held secrets
+//! into headers or query parameters, and streams responses back (without
+//! following redirects, so secrets cannot leak to third-party origins). See
+//! `docs/design/tools.md`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -28,13 +29,11 @@ use crate::config::{self, Rule};
 use crate::service::Calling;
 use max_core::limits::HOUR;
 
-/// The response's headers and every piece after them must arrive within
-/// this; a call as a whole has no limit.
+/// Idle timeout for response headers and between body chunks (no total timeout).
 const IDLE: Duration = Duration::from_secs(60);
 
-/// A program's headers that don't go on: its connection's, `Expect`
-/// among them, which the host's own server answers (curl sends one with a
-/// large body); and its own key.
+/// Hop-by-hop, `Expect` (handled by our HTTP server), `Accept-Encoding`, and
+/// caller credential headers stripped before forwarding upstream.
 const DROPPED: [HeaderName; 11] = [
     header::HOST,
     header::AUTHORIZATION,
@@ -48,7 +47,7 @@ const DROPPED: [HeaderName; 11] = [
     header::EXPECT,
     header::ACCEPT_ENCODING,
 ];
-/// The answer's headers that don't come back: the connection's.
+/// Hop-by-hop response headers stripped before returning to the VM.
 const UNANSWERED: [HeaderName; 4] = [
     header::CONNECTION,
     header::TRAILER,
@@ -56,15 +55,15 @@ const UNANSWERED: [HeaderName; 4] = [
     header::CONTENT_LENGTH,
 ];
 
-/// The configured APIs, with their secrets, and what the system prompt
-/// says of them.
+/// Loaded host-keyed API configurations and their pre-formatted system prompt
+/// summary.
 #[derive(Default)]
 pub struct Apis {
     table: BTreeMap<String, Api>,
     prompt: String,
 }
 
-/// By name: an API's headers and query carry its secret.
+/// Formats `Apis` by API names only so secrets are never printed.
 impl fmt::Debug for Apis {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_set().entries(self.table.keys()).finish()
@@ -73,23 +72,23 @@ impl fmt::Debug for Apis {
 
 struct Api {
     base: Url,
-    /// As the file has it, and as a URL's query would: what an answer's
-    /// header must not hold.
+    /// Raw and query-encoded forms of the secret, redacted if echoed in response headers.
     secret: [String; 2],
     headers: HeaderMap,
     query: Vec<(String, String)>,
     allow: Option<Vec<Rule>>,
     per_hour: Option<u32>,
-    /// When the VMs' calls went, in the last hour.
+    /// Timestamps of requests sent in the current rolling 1-hour window.
     sent: Mutex<VecDeque<Instant>>,
 }
 
 impl Apis {
-    /// The APIs `configured`, their secrets read.
+    /// Loads all configured APIs and reads their secret files.
     ///
     /// # Errors
     ///
-    /// If a secret's file can't be read, or a header doesn't take its secret.
+    /// Returns an error if a secret file cannot be read or produces an invalid
+    /// HTTP header value.
     pub fn load(configured: &BTreeMap<String, config::Api>) -> Result<Self> {
         let mut table = BTreeMap::new();
         for (name, api) in configured {
@@ -102,14 +101,14 @@ impl Apis {
         })
     }
 
-    /// The APIs' lines in the system prompt; empty without any.
+    /// Pre-formatted API summary for the system prompt (empty if none configured).
     #[must_use]
     pub fn prompt(&self) -> &str {
         &self.prompt
     }
 }
 
-/// The APIs' lines in the system prompt.
+/// Formats configured APIs into bullet lines for the system prompt.
 fn prompt(configured: &BTreeMap<String, config::Api>) -> String {
     let mut lines = Vec::new();
     for (name, api) in configured {
@@ -141,7 +140,7 @@ impl Api {
             .iter()
             .map(|(name, value)| (name.clone(), value.replace("{secret}", &secret)))
             .collect();
-        // As `url` writes it into a query below.
+        // Capture the exact form-urlencoded representation `url` emits for query params.
         let mut asked = api.base_url.url().clone();
         asked.query_pairs_mut().clear().append_pair("", &secret);
         let in_query = asked.query().unwrap_or_default()[1..].to_owned();
@@ -156,9 +155,10 @@ impl Api {
         })
     }
 
-    /// Where a call to `path` with `query` goes, and the path below the
-    /// base it is checked by; None if it would leave the base, or names
-    /// a segment in a way the API may read otherwise.
+    /// Resolves `path` and `query` under `self.base`, returning `(upstream_url,
+    /// normalized_subpath)` with configured query secrets appended. Returns
+    /// `None` if `path` contains encoded path separators/dots (`%2f`, `%5c`,
+    /// `%2e`) or escapes `self.base`'s origin or path prefix.
     fn url(&self, path: &str, query: Option<&str>) -> Option<(Url, String)> {
         let lower = path.to_ascii_lowercase();
         if ["%2f", "%5c", "%2e"]
@@ -199,8 +199,8 @@ impl Api {
         Some((url, below))
     }
 
-    /// Whether an answer's header holds the key: a redirect's `Location`
-    /// that repeats the URL it was asked at, when the key is in the query.
+    /// Returns whether a response header leaks the raw or URL-encoded secret
+    /// (for example, a redirect `Location` echoing query credentials).
     fn tells(&self, value: &HeaderValue) -> bool {
         let value = value.as_bytes();
         self.secret.iter().any(|secret| {
@@ -217,8 +217,8 @@ impl Api {
             .is_none_or(|allow| allow.iter().any(|rule| rule.allows(method.as_str(), below)))
     }
 
-    /// Counts one more call at `now`, if the hour has room for it. The
-    /// count is max's, every chat's together, and starts over with max.
+    /// Consumes one slot in the global in-memory rolling hourly quota at `now`;
+    /// returns `false` if the limit is exhausted. Resets on process restart.
     fn take(&self, now: Instant) -> bool {
         let Some(per_hour) = self.per_hour else {
             return true;
@@ -244,15 +244,14 @@ struct Forward {
     client: reqwest::Client,
 }
 
-/// `/api/…` for the VMs.
+/// Builds the `/api/{*rest}` proxy router for VMs.
 ///
 /// # Panics
 ///
-/// If the HTTP client can't be made, which these settings don't bring
-/// about.
+/// Panics if constructing the `reqwest::Client` fails.
 pub fn router(apis: Arc<Apis>) -> Router {
-    // A redirect goes back to the program: followed here, it would take
-    // the key's headers to wherever the API pointed.
+    // Do not follow redirects on the host, or injected auth headers could be
+    // sent to an untrusted redirect target.
     let client = reqwest::Client::builder()
         .connect_timeout(CONNECT)
         .redirect(Policy::none())
@@ -318,7 +317,7 @@ async fn call(
     }
     let answer = match timeout(IDLE, sending.send()).await {
         Ok(Ok(answer)) => answer,
-        // Without the URL, which may carry the key.
+        // Strip the URL before formatting so query secrets are never logged or returned.
         Ok(Err(error)) => {
             let error = crate::causes::chain(&error.without_url());
             info!(%conversation, api = name, %method, path = %below, error, "an API call failed");

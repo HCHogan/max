@@ -1,4 +1,4 @@
-//! What each model call cost.
+//! LLM token usage and latency accounting (`llm_usage` table).
 
 use std::time::Duration;
 
@@ -7,14 +7,14 @@ use max_core::ids::{ConversationId, TurnId};
 use max_core::item::{Timing, Usage};
 use sqlx::PgConnection;
 
-/// What a model call was for.
+/// Subsystem that initiated an LLM call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
-    /// A turn's.
+    /// Main conversation turn.
     Turn,
-    /// The classifier's.
+    /// Proactive intent classifier.
     Intent,
-    /// A caption's.
+    /// Image/sticker captioning worker.
     Caption,
 }
 
@@ -24,24 +24,24 @@ max_core::names!(Purpose, "purpose", {
     Caption => "caption",
 });
 
-/// A model call to record.
+/// Metrics for a single completed LLM call.
 #[derive(Clone, Debug)]
 pub struct Call<'a> {
-    /// The conversation it was for, if for one.
+    /// Associated conversation, if any.
     pub conversation: Option<ConversationId>,
-    /// The turn it was part of, if of one.
+    /// Associated turn, if any.
     pub turn: Option<TurnId>,
     pub purpose: Purpose,
     pub provider: &'a str,
-    /// The model, as the provider names it.
+    /// Provider model identifier.
     pub model: &'a str,
-    /// The effort asked for, if any.
+    /// Requested reasoning effort level, if any.
     pub effort: Option<&'a str>,
-    /// What the provider says it used.
+    /// Provider-reported token usage.
     pub usage: Usage,
-    /// When max measured it.
+    /// Client-measured request latency metrics, if recorded.
     pub timing: Option<Timing>,
-    /// When it ended.
+    /// Completion timestamp.
     pub at: DateTime<Utc>,
 }
 
@@ -80,20 +80,21 @@ fn ms(duration: Duration) -> i32 {
     i32::try_from(duration.as_millis()).unwrap_or(i32::MAX)
 }
 
-/// The tokens of a conversation's calls on one model, summed.
+/// Aggregated token usage for a single `(provider, model)` pair.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Used {
     pub provider: String,
     pub model: String,
-    /// The input's tokens.
+    /// Total input tokens.
     pub input: i64,
-    /// Of the input, how much hit the cache.
+    /// Subset of `input` served from prompt cache.
     pub cached: i64,
-    /// The output's tokens.
+    /// Total output tokens.
     pub output: i64,
 }
 
-/// What `conversation`'s model calls since `since` used, a model a row.
+/// Aggregates token usage for `conversation` since `since`, grouped by
+/// `(provider, model)`.
 pub async fn used(
     conn: &mut PgConnection,
     conversation: ConversationId,

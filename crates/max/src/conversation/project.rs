@@ -1,7 +1,8 @@
-//! Projecting a new core's base context from the ledger, and rendering
-//! what comes in later for a running core. max-core lays the blocks out;
-//! this reads the rows they are made of, and moves the tail's mark on
-//! when the tail is cut.
+//! Context projection from the ledger for new and running cores.
+//!
+//! `max-core` handles block layout; this module loads ledger rows, resolves
+//! speakers and quotes, advances the tail cursor when trimming, and projects
+//! incremental follow-up rows.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -23,31 +24,33 @@ use super::Place;
 use super::ingest::{self, By};
 use crate::tokens;
 
-/// What a projection reads besides the ledger.
+/// Inputs needed to project a base context alongside ledger rows.
 #[derive(Clone, Debug)]
 pub struct Projection<'a> {
     pub place: &'a Place,
     pub system: String,
-    /// The model's context window, in tokens.
+    /// Model context window size in tokens.
     pub window: u32,
-    /// `/clear`'s mark: nothing before it is shown.
+    /// `/clear` watermark: rows at or before this ID are excluded from the tail.
     pub cleared_upto: Option<MessageId>,
-    /// Max's memory file, as the core is shown it.
+    /// Pre-projected contents of Max's memory file.
     pub memory: String,
-    /// The time, for the clock line.
+    /// Current timestamp rendered in the volatile clock header.
     pub now: DateTime<Utc>,
     pub offset: FixedOffset,
 }
 
 impl Projection<'_> {
-    /// The base context as of `from`, the wakes that start the core
-    /// rendered in it as its first inputs. When the tail has grown past
-    /// its high watermark, it is cut and its mark saved. The system
-    /// prompt and the memory go into the context as they are.
+    /// Projects the base [`Context`] up to `from` and returns it alongside the
+    /// initial wake [`Input`]s.
+    ///
+    /// Trims the tail and persists the updated `tail_after` cursor if the tail
+    /// exceeds its high watermark. The system prompt and memory text are
+    /// inserted verbatim.
     ///
     /// # Errors
     ///
-    /// If a query fails.
+    /// Returns an error if any database query fails.
     pub async fn base(
         self,
         conn: &mut PgConnection,
@@ -70,8 +73,8 @@ impl Projection<'_> {
             .into_iter()
             .partition(|row| trigger_ids.contains(&row.message.id));
 
-        // The tail is cut first: what it drops is not shown, its people
-        // are not in the roster, and a row that quotes it quotes it.
+        // Trim the tail before computing roster and quotes so dropped rows are
+        // excluded from the roster and pulled into `[quoted]` if referenced.
         let tail_people = people(conn, tail.iter().map(|row| &row.message), self.place).await?;
         let render = Render {
             people: &tail_people,
@@ -116,8 +119,8 @@ impl Projection<'_> {
             offset: self.offset,
         };
 
-        // The tail's lines as they were rendered to cut it: a line names
-        // only the people of its row, who are in both maps.
+        // Reuse tail lines rendered during trimming: each line only references
+        // identities from its own row, which are present in both maps.
         let lines: Vec<(&Message, String)> = tail
             .iter()
             .zip(tail_lines)
@@ -128,8 +131,7 @@ impl Projection<'_> {
 
         let mut first_lines = Vec::new();
         for row in &triggers {
-            // A row that woke Max is marked as what it is; a person's,
-            // by how it is addressed to Max.
+            // Preserve internal wake marks; for user messages, compute direct-address mark.
             let mark = match own_mark(row) {
                 Mark::None => self.trigger_mark(conn, &row.message).await?,
                 own => own,
@@ -174,9 +176,8 @@ impl Projection<'_> {
         };
         let blocks = pieces.into_iter().chain([volatile.render(self.offset)]);
         let mut context = project::context(self.system, blocks, roster, tokens::count);
-        // The pictures of the first inputs and of the rows they quote, in
-        // the volatile block, each after its row: one the tail shows is
-        // there only by its caption, so it comes at the end.
+        // Attach images from trigger rows and any rows they quote to the
+        // volatile block (earlier tail images were rendered as captions only).
         if let Some(volatile) = context.items.last_mut() {
             let wanted: BTreeSet<MessageId> = triggers
                 .iter()
@@ -188,15 +189,15 @@ impl Projection<'_> {
                 .chain(&quoted)
                 .chain(quoted_in_tail)
                 .map(|row| &row.message);
-            // Not shared yet, so this doesn't copy it.
+            // Newly created `Arc` has refcount 1, so `make_mut` mutates in place.
             project::attach(Arc::make_mut(volatile), messages);
         }
         let first = wakes.into_iter().map(Input::Wake).collect();
         Ok((context, first))
     }
 
-    /// How a trigger row is marked: an @ of Max or a reply to Max. Rows in
-    /// a private chat aren't marked; everything there is for Max.
+    /// Computes the render [`Mark`] for a trigger row (unmarked in direct chats,
+    /// where every message is addressed to Max).
     async fn trigger_mark(&self, conn: &mut PgConnection, message: &Message) -> sqlx::Result<Mark> {
         if self.place.kind == ConversationKind::Direct {
             return Ok(Mark::None);
@@ -205,7 +206,7 @@ impl Projection<'_> {
     }
 }
 
-/// The row `message` quotes, if any.
+/// Returns the message ID quoted by `message`, if any.
 #[must_use]
 pub fn quotes(message: &Message) -> Option<MessageId> {
     match message.content {
@@ -214,11 +215,12 @@ pub fn quotes(message: &Message) -> Option<MessageId> {
     }
 }
 
-/// An @ of Max or a reply to one of Max's rows.
+/// Returns [`Mark::MentionsYou`] or [`Mark::RepliesToYou`] if `message` directly
+/// mentions or replies to Max, or [`Mark::None`] otherwise.
 ///
 /// # Errors
 ///
-/// If a query fails.
+/// Returns an error if looking up the replied-to message in the database fails.
 pub async fn direct_mark(
     conn: &mut PgConnection,
     place: &Place,
@@ -242,13 +244,15 @@ pub async fn direct_mark(
     Ok(Mark::None)
 }
 
-/// Rows a running core hasn't seen, as one input: their lines, after a
-/// roster line for each person it hasn't seen yet. `after` is when the
-/// last row it saw was sent.
+/// Projects newly arrived rows into a single [`Input::Messages`] item for a
+/// running core, prepending roster lines for principals not yet in `seen`.
+///
+/// `after` is the timestamp of the previous row seen by the core, used to insert
+/// date separators.
 ///
 /// # Errors
 ///
-/// If a query fails.
+/// Returns an error if querying principals or roster entries from the database fails.
 pub async fn follow_up(
     conn: &mut PgConnection,
     place: &Place,
@@ -289,8 +293,8 @@ pub async fn follow_up(
     })
 }
 
-/// What became of Max's row, if it didn't reach the platform; else who
-/// said it, if not Max.
+/// Returns the prompt [`Mark`] for a ledger row: delivery failure status if
+/// delivery failed or is uncertain, otherwise its [`By`] attribution mark.
 #[must_use]
 pub fn own_mark(row: &Row) -> Mark {
     match row.delivery {
@@ -300,7 +304,7 @@ pub fn own_mark(row: &Row) -> Mark {
     }
 }
 
-/// How a row of Max's account is marked for who said it.
+/// Maps a row's [`By`] attribution to its prompt render [`Mark`].
 #[must_use]
 pub fn by_mark(by: &By) -> Mark {
     match *by {
@@ -322,7 +326,8 @@ pub(crate) fn shown_line<P: max_core::render::People>(
     counted_line(render, message, mark, single).0
 }
 
-/// [`shown_line`], and its tokens.
+/// Renders a message line (falling back to an excerpt if it exceeds `single`
+/// tokens) and returns `(text, token_count)`.
 fn counted_line<P: max_core::render::People>(
     render: &Render<'_, P>,
     message: &Message,
@@ -340,21 +345,20 @@ fn counted_line<P: max_core::render::People>(
     }
 }
 
-/// The tail as messages of their own, split where the tails of earlier
-/// turns ended, so that a turn's first call starts with the first call of
-/// the turn before, all of it but the volatile block. Gemini keeps that
-/// much of a call for later calls, as whole messages; a tail that grows
-/// inside one message isn't reused once a few minutes have passed, and a
-/// new turn comes at least an idle window after the last call. See
-/// "Rules for a stable prefix" in docs/design/context.md.
+/// Splits the tail into separate message blocks at previous turn boundaries so
+/// new turns share a stable prompt-cache prefix with earlier turns (excluding
+/// the volatile block).
+///
+/// Whole-message prefix caching (such as Gemini's) cannot reuse a single growing
+/// message block across turns separated by an idle window. See
+/// `docs/design/storage-and-context.md`.
 fn pieces<P: max_core::render::People>(
     render: &Render<'_, P>,
     lines: &[(&Message, String)],
     ends: &[TailEnd],
 ) -> Vec<String> {
-    // A turn's tail held the rows up to its snapshot but those it woke
-    // for, which its volatile block showed: the rows before the first of
-    // them, when they were the newest, as they mostly are.
+    // Each prior turn's tail stopped at its snapshot (`from`) excluding its
+    // trigger rows (`woken`), which were rendered in the volatile block.
     let cuts: BTreeSet<usize> = ends
         .iter()
         .map(|end| {
@@ -377,8 +381,8 @@ fn pieces<P: max_core::render::People>(
     pieces
 }
 
-/// The person behind every account the messages show: senders and the
-/// people they mention.
+/// Resolves every sender and mentioned identity across `messages` (plus Max) to
+/// its [`PrincipalId`].
 pub(crate) async fn people<'m>(
     conn: &mut PgConnection,
     messages: impl Iterator<Item = &'m Message>,
@@ -405,8 +409,7 @@ pub(crate) async fn people<'m>(
     platform::principals(conn, &identities).await
 }
 
-/// A line for each of `people`, written by `line(principal, name, role,
-/// is_max)`.
+/// Renders roster entries for `people` using `line(principal, name, role, is_max)`.
 pub(crate) async fn roster_lines(
     conn: &mut PgConnection,
     place: &Place,

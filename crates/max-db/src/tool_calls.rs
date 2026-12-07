@@ -1,8 +1,9 @@
-//! A turn's tool calls as text, which `history` searches with `tools:
-//! true` and reads by `t#N.n`: what each was given and what it returned,
-//! as the model saw it. Written with the turn's outcome, from its run, by
-//! the database's `tool_calls_of` (see [`crate::turns::finish`]). See
-//! "Recall".
+//! Indexed plain-text view of per-turn tool calls backing `history` (`tools: true`)
+//! and `t#N.n` lookups.
+//!
+//! Populated atomically alongside `turn_outcomes` by the PostgreSQL function
+//! `tool_calls_of` (see [`crate::turns::finish`]). See
+//! `docs/design/storage-and-context.md`.
 
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, MessageId};
@@ -10,32 +11,34 @@ use sqlx::{Connection, PgConnection};
 
 use crate::recall::{Found, Query};
 
-/// A tool call of a turn.
+/// A single tool invocation extracted from a completed turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
-    /// Its turn, as t#N.
+    /// Per-conversation turn ordinal (`t#N`).
     pub turn: i32,
-    /// Its place among the turn's calls, from 1.
+    /// 1-based call index within the turn.
     pub n: i32,
     pub name: String,
-    /// What it was given: a line `key: value` for each argument.
+    /// Formatted arguments (`key: value` per line, or raw text if non-JSON).
     pub arguments: String,
-    /// The text it returned.
+    /// Plain-text tool output.
     pub output: String,
-    /// When its turn started.
+    /// Turn start timestamp.
     pub started: DateTime<Utc>,
 }
 
-/// Calls of the conversation's turns with any of the terms in their
-/// arguments or output, those with the most terms first, then the newest.
-/// A turn is in `from` and `until` by where its context ends. The calls
-/// are Max's: `sender` doesn't apply.
+/// Searches tool calls whose arguments or output match any pattern in
+/// `query.patterns`, ordered by matched term count descending, then newest
+/// turn/call first.
+///
+/// Filters turns by `from_id` within `[query.from, query.until)`. `query.sender`
+/// is ignored because all tool calls are authored by Max.
 pub async fn matching(
     conn: &mut PgConnection,
     query: &Query<'_>,
 ) -> sqlx::Result<Vec<Found<Call>>> {
     let mut tx = conn.begin().await?;
-    // As in recall::messages: planned with the terms in hand.
+    // Match `recall::messages`: force custom planning per pattern set.
     sqlx::query!("set local plan_cache_mode = force_custom_plan")
         .execute(&mut *tx)
         .await?;
@@ -87,9 +90,8 @@ pub async fn matching(
         .collect())
 }
 
-/// The conversation's latest calls, the newest first, `limit` at most. A
-/// turn is in `from` and `until` by where its context ends, as for
-/// [`matching`].
+/// Returns up to `limit` most recent tool calls in `conversation` (newest
+/// first) for turns with `from_id` in `[from, until)`.
 pub async fn latest(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -125,7 +127,7 @@ pub async fn latest(
         .collect())
 }
 
-/// The `n`-th call of the conversation's turn t#`turn`.
+/// Fetches the `n`-th tool call (1-based) of turn `t#<turn>` in `conversation`.
 pub async fn call(
     conn: &mut PgConnection,
     conversation: ConversationId,

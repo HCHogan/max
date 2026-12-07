@@ -1,6 +1,6 @@
-//! `config`: the limits Max sets for its conversation, as `/config` does
-//! for its people; the last to set one wins. The actor applies and saves
-//! them. See "Settings a conversation sets" in docs/design/config.md.
+//! `config` tool: reads or updates per-conversation runtime limits (shared
+//! with `/config`, last write wins). Changes are applied and persisted by the
+//! conversation actor. See `docs/design/operations.md`.
 
 use max_core::limits::Setting;
 use schemars::JsonSchema;

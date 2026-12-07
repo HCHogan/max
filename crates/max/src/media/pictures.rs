@@ -1,7 +1,8 @@
-//! The pictures a model call is sent: the versions made for the model,
-//! read from the content store. An item names a row's medium, and this
-//! finds it; a tool result names the file itself, and names videos too.
-//! See "Media" and "Multimodal results".
+//! Media loader for outgoing LLM requests.
+//!
+//! Resolves model-ready images referenced by message items and blob-referenced
+//! images and videos from tool results, reading bytes from the content store.
+//! See `docs/design/platforms.md` and `docs/design/tools.md`.
 
 use std::collections::HashSet;
 use std::io;
@@ -22,26 +23,25 @@ use tracing::warn;
 use super::store::Store;
 use max_core::limits::VIDEO_SECONDS;
 
-/// How long after a row came in its pictures are waited for, while they
-/// download. One not there by then is left out.
+/// Maximum time after message receipt to wait for in-flight image downloads
+/// before sending the model request without them.
 const WAIT: Duration = Duration::from_secs(10);
-/// Between looks while waiting.
+/// Polling interval while waiting for pending image downloads.
 const POLL: Duration = Duration::from_millis(250);
 
-/// Reads the pictures a model call is sent.
+/// Loads images and videos from the content store for LLM requests.
 #[derive(Debug)]
 pub struct Pictures {
-    /// The database, which says which file a row's picture is.
+    /// Database pool used to map message media ordinals to content hashes.
     pub pool: PgPool,
-    /// The content store, which has the files.
+    /// Content-addressed blob store.
     pub store: Arc<Store>,
 }
 
 impl Pictures {
-    /// The pictures `request` names, its rows' and its tool results',
-    /// and its tool results' videos. Those that are gone, or can't be
-    /// read, are left out with a warning; the model still has their
-    /// handles.
+    /// Loads all images and videos referenced by `request` (from both message
+    /// items and tool results). Missing or unreadable blobs are logged and
+    /// omitted while preserving their handles in the prompt.
     pub async fn read(&self, request: &Request) -> max_llm::Pictures {
         let mut pictures = max_llm::Pictures::default();
         for sha256 in shown(request) {
@@ -91,8 +91,8 @@ impl Pictures {
         pictures
     }
 
-    /// The model's version of each wanted picture there is, after those
-    /// of rows newer than [`WAIT`] have downloaded or run out of time.
+    /// Resolves model-ready `sha256` hashes for `wanted` images, polling up to
+    /// [`WAIT`] past each row's receipt timestamp for in-flight downloads.
     async fn find(&self, wanted: &HashSet<Image>) -> sqlx::Result<Vec<(Image, Sha256)>> {
         let messages: Vec<MessageId> = wanted
             .iter()
@@ -133,7 +133,7 @@ impl Pictures {
     }
 }
 
-/// The parts of `request`'s tool results, newest first.
+/// Iterates over tool result parts in `request`, newest first.
 fn parts(request: &Request) -> impl Iterator<Item = &Part> {
     request.items.iter().rev().flat_map(|item| {
         let parts = match &item.kind {
@@ -144,10 +144,10 @@ fn parts(request: &Request) -> impl Iterator<Item = &Part> {
     })
 }
 
-/// The pictures tool results in `request` show, each once: all of them.
-/// Leaving out older ones changed a result the provider had cached with
-/// each new picture past the limit, and everything after it; the next
-/// turn has none of them anyway.
+/// Collects all unique image blob hashes from tool results in `request`.
+/// Keeps every image rather than evicting older ones so the cached prompt
+/// prefix remains stable within a turn (tool results are not carried into
+/// subsequent turns anyway).
 fn shown(request: &Request) -> Vec<&Sha256> {
     let mut shown = Vec::new();
     for part in parts(request) {
@@ -162,8 +162,8 @@ fn shown(request: &Request) -> Vec<&Sha256> {
     shown
 }
 
-/// The videos tool results in `request` show, newest first, each once,
-/// as long as they come to at most [`VIDEO_SECONDS`].
+/// Collects unique video blob hashes from tool results in `request` (newest
+/// first) up to a total duration budget of [`VIDEO_SECONDS`].
 fn videos(request: &Request) -> Vec<&Sha256> {
     let mut videos = Vec::new();
     let mut left = VIDEO_SECONDS;

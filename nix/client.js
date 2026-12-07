@@ -1,11 +1,8 @@
-// The client of max's service that run_code's runner and the maxx command
-// share (tools.js): the host's tools, over HTTP. A call is one POST to
-// /tools/<name> with its arguments as a JSON object, and its outcome is
-// what comes back: {ok: true, value} or {ok: false, error: {code,
-// message}}; GET /tools lists them, with their schemas. A call is the
-// VM's, and names the unit that made it only for what it says in the
-// chat to be shown with (x-max-unit). See "The guest's calls" in
-// docs/design/tools.md.
+// HTTP client for host tools shared by `runner.js` and `maxx` (`tools.js`).
+// Calls `POST /tools/<name>` with JSON arguments and returns `{ok: true, value}`
+// or `{ok: false, error: {code, message}}`; `GET /tools` lists schemas.
+// Attaches `x-max-unit` for display attribution on resident unit calls.
+// See docs/design/tools.md.
 "use strict";
 
 const { readFileSync } = require("node:fs");
@@ -110,11 +107,9 @@ function connect({ url = MAX } = {}) {
   return { request, list };
 }
 
-// The group's rows after the one numbered `after`, or from now, as the
-// host's /events sends them, an object each, with the row as data too
-// if `full`; `told` hears why a stream broke and when it opens again. A
-// stream that ends or goes quiet is opened again after the last row, so
-// this never ends. See "Following the chat" in docs/design/jobs.md.
+// Streams timeline rows from `/events` starting after `after` (or live if
+// omitted), optionally including raw row data when `full` is true. Reconnects
+// automatically on disconnect or 90s idle timeout. See docs/design/vm-and-jobs.md.
 async function* events({ url = new URL("/events", MAX).href, after, full = false, told = () => {} } = {}) {
   let last = after;
   let wait = RETRY;

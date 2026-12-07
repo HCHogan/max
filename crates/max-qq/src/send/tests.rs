@@ -13,7 +13,7 @@ fn offset() -> FixedOffset {
     FixedOffset::east_opt(8 * 3600).unwrap()
 }
 
-/// A QQ group with Max in it.
+/// Creates a test QQ group endpoint with Max registered as the bot account.
 async fn group(conn: &mut PgConnection) -> Place {
     let me = platform::account(conn, Platform::Qq, "BOT", "maxx")
         .await
@@ -34,7 +34,7 @@ async fn group(conn: &mut PgConnection) -> Place {
     }
 }
 
-/// 小明 says something in the group.
+/// Builds an inbound group message from test user 小明.
 fn from_xiaoming(n: u32, nodes: Vec<InNode>) -> Inbound {
     Inbound {
         platform: Platform::Qq,
@@ -61,14 +61,14 @@ fn text(text: &str) -> InNode {
     InNode::Node(Node::Text { text: text.into() })
 }
 
-/// Records what it is asked to send or recall, and answers both from one
-/// script: Ok gives a message an id and a ref_idx, `Err(LOST)` an answer
-/// that didn't come back whole. Uploads always work.
+/// Mock [`Api`] that records outbound sends, uploads, and recalls and replays
+/// scripted responses (`Ok(())` assigns sequential IDs; `Err(LOST)` simulates
+/// a truncated/undecodable response). Uploads always succeed.
 #[derive(Default)]
 struct Recorder {
     answers: Mutex<VecDeque<Result<(), i64>>>,
     sent: Mutex<Vec<(String, Message)>>,
-    /// What each went up as, a file with its name, and the bytes.
+    /// Recorded uploads as `(kind_label, file_bytes)`.
     uploaded: Mutex<Vec<(String, Vec<u8>)>>,
     recalled: Mutex<Vec<(String, String)>>,
 }
@@ -99,7 +99,7 @@ impl Api for Recorder {
             Media::Voice(content) => ("voice".to_owned(), content),
             Media::File { name, content } => (format!("file {name}"), content),
         };
-        // The sender hands over where the bytes are, not the bytes.
+        // Assert the sender streams media from disk rather than buffering it in memory.
         let api::Content::Path(path) = content else {
             panic!("uploaded from memory");
         };
@@ -165,7 +165,7 @@ impl Setup {
         }
     }
 
-    /// 小明 says something now.
+    /// Ingests an inbound message from 小明 into the ledger.
     async fn hear(&self, n: u32) -> Row {
         let mut conn = self.pool.acquire().await.unwrap();
         let inbound = from_xiaoming(n, vec![text("在吗")]);
@@ -275,8 +275,8 @@ async fn markdown_with_a_mention_and_a_quote(pool: PgPool) {
     );
 }
 
-/// QQ's answer lost: the message may be in the group, so it isn't sent
-/// again as plain text, and nobody says it failed.
+/// Verifies that an ambiguous transport/decode failure records `Delivery::Unknown`
+/// without falling back to plain text or marking the delivery failed.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_lost_answer_is_neither_resent_nor_failed(pool: PgPool) {
     let s = Setup::new(pool).await;

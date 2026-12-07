@@ -1,5 +1,5 @@
-"""webread: a page's text, for programs and commands in a group's VM. See
-"Web search" in docs/design/tools.md.
+"""webread: fetch and extract main text from web pages or PDFs inside the VM.
+See docs/design/tools.md.
 
     webread <url> [--offset N] [--max N] [--json]
 

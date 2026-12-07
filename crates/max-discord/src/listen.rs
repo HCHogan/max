@@ -1,9 +1,10 @@
-//! Discord's gateway as Max's intake. Messages go to the conversation
-//! table, and what changes in a server to [`Guilds`]. When Max stops, the
-//! session is saved to resume after the restart, so Discord replays what
-//! was said in between; a session Discord no longer resumes is replaced,
-//! and what was said without one is read back over REST. See "Connection"
-//! in docs/design/discord.md.
+//! Discord WebSocket gateway intake loop.
+//!
+//! Dispatches inbound messages, reactions, edits, and deletions to the
+//! conversation table, keeps [`Guilds`] updated, and spawns interaction
+//! handlers. Persists the gateway session on clean shutdown so the next start
+//! can resume; when a fresh session starts instead, missed messages are
+//! backfilled over REST. See `docs/design/platforms.md`.
 
 use std::sync::Arc;
 
@@ -38,9 +39,8 @@ impl Drop for BackfillDone {
     }
 }
 
-/// What Max is sent: servers, their channels and roles, and messages in
-/// them and in private chats, with what they say, their edits and
-/// deletions, and the reactions to them.
+/// Gateway intents required by Max: guild structure, guild/DM messages and
+/// reactions, and privileged message content.
 pub const INTENTS: Intents = Intents::GUILDS
     .union(Intents::GUILD_MESSAGES)
     .union(Intents::GUILD_MESSAGE_REACTIONS)
@@ -48,13 +48,14 @@ pub const INTENTS: Intents = Intents::GUILDS
     .union(Intents::DIRECT_MESSAGE_REACTIONS)
     .union(Intents::MESSAGE_CONTENT);
 
-/// Until `stop`, or until Discord closes the gateway for good.
+/// Runs the Discord gateway loop until `stop` is cancelled or Discord closes
+/// the gateway permanently.
 ///
 /// # Errors
 ///
-/// When Discord closes the gateway for good, as for a token it no longer
-/// takes or an intent the bot isn't allowed, or the session can't be read
-/// or saved.
+/// Returns an error if Discord terminates the gateway permanently (e.g.,
+/// revoked token or disallowed intent) or if loading/saving the gateway
+/// session in Postgres fails.
 pub async fn listen(
     token: String,
     me: Id<UserMarker>,
@@ -65,9 +66,9 @@ pub async fn listen(
     stop: CancellationToken,
 ) -> Result<()> {
     let mut conn = commands.pool.acquire().await?;
-    // Taken, not read: a start after a crash, which saved none, finds none
-    // and reads back, where resuming from the last stop's place would have
-    // the reactions entered since delivered, and entered, again.
+    // Consume (rather than peek) the saved session: if this process crashes
+    // without saving a newer session, the next start falls back to REST backfill
+    // instead of resuming from a stale sequence and re-ingesting reactions.
     let saved = platform::take_gateway_session(&mut conn, Platform::Discord).await?;
     drop(conn);
     let mut config = ConfigBuilder::new(token, INTENTS);
@@ -82,11 +83,11 @@ pub async fn listen(
         }
     }
     let mut shard = Shard::with_config(ShardId::ONE, config.build());
-    // The interactions being answered: Discord waits 3 seconds for each.
+    // In-flight interaction handlers (Discord requires an initial response within 3s).
     let mut answering = Scope::new();
-    // REST backfill runs outside the gateway loop so heartbeats, slash
-    // commands and shutdown aren't blocked; gateway message events that
-    // arrive meanwhile wait in `buffered` so backfilled rows enter first.
+    // Run REST backfill off the gateway loop so heartbeats, slash commands,
+    // and shutdown stay responsive; buffer live events until backfill completes
+    // so backfilled rows are ingested first.
     let mut backfilling: Option<(u64, Scope)> = None;
     let mut backfill_gen: u64 = 0;
     let (backfill_done_tx, mut backfill_done_rx) = mpsc::unbounded_channel::<u64>();
@@ -102,16 +103,14 @@ pub async fn listen(
                 Some(Ok(Event::InteractionCreate(created))) => {
                     let (commands, guilds) = (Arc::clone(commands), Arc::clone(guilds));
                     let table = table.clone();
-                    // On the heap: an interaction's answer is a large
-                    // future for a task to hold.
+                    // Box the interaction future to keep the spawned task's stack frame small.
                     answering.spawn(move |_| async move {
                         Box::pin(commands.interaction(created.0, &guilds, &table)).await;
                     });
                 }
                 Some(Ok(Event::Ready(ready))) => {
-                    // A new session: what was said without one isn't
-                    // replayed, so it is read back in the background while
-                    // live message events buffer until it finishes.
+                    // Fresh session (not resumed): backfill missed messages over REST
+                    // in the background while buffering live gateway events.
                     info!(session = ready.session_id, "a new Discord gateway session");
                     backfill_gen += 1;
                     let generation = backfill_gen;
@@ -128,7 +127,7 @@ pub async fn listen(
                     backfilling = Some((generation, scope));
                 }
                 Some(Ok(event)) => handle(&event, me, offset, guilds, &mut |inbound| {
-                    // A reply to a question of Max's may answer it.
+                    // If this reply quotes an open `[ask]` card, lock its controls.
                     if inbound.quote.as_ref().is_some_and(|quote| quote.quote_id.is_some()) {
                         let commands = Arc::clone(commands);
                         let reply = inbound.clone();
@@ -156,18 +155,18 @@ pub async fn listen(
             () = stop.cancelled() => break None,
         }
     };
-    // A read-back cut short leaves part of what was said unread, and what
-    // waited for it would put the chats' latest rows past it. Neither is
-    // entered and the session isn't saved: the next start begins a new one,
-    // which reads it all back. Reactions, edits and deletions that waited
-    // are lost, as any said without a session are.
+    // If shutdown interrupted an in-progress backfill, discard buffered events
+    // and skip saving the session so the next start starts a fresh session and
+    // backfills cleanly (otherwise buffered rows would advance the cursor past
+    // unread history). Buffered reactions, edits, and deletions are dropped,
+    // matching any missed while offline.
     if backfilling.take().is_some() {
         info!(
             waiting = buffered.len(),
             "stopped while reading back; the next start reads back again"
         );
     } else if let Some(session) = shard.session() {
-        // Without a close frame, the session stays one to resume.
+        // Persist session state without sending a close frame so Discord keeps it resumable.
         let saved = GatewaySession {
             session_id: session.id().to_owned(),
             seq: session.sequence(),

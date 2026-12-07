@@ -1,6 +1,5 @@
-//! `send_voice`: an audio file a program made in /work, sent to its chat
-//! as a voice message. See "Sending voice messages" in
-//! docs/design/media.md.
+//! `send_voice` tool: sends an audio file from `/work` to the conversation as
+//! a voice message. See `docs/design/platforms.md`.
 
 use chrono::Utc;
 use max_core::limits::SENT_VOICE_BYTES;

@@ -24,9 +24,9 @@
       url = "github:microvm-nix/microvm.nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # fx, the background agents, in the guest. nix/fx.sh relies on fx's
-    # settings, sessions and command line: the `fx` check says whether a
-    # pin's fx keeps them (see "Background agents" in docs/design/jobs.md).
+    # Background coding agent (`fx`) installed in the guest image. `nix/fx.sh`
+    # depends on fx's config, session, and CLI conventions; the `fx` check
+    # verifies compatibility on pin bumps (see docs/design/vm-and-jobs.md).
     llm-agents.url = "github:numtide/llm-agents.nix";
     # Another distribution's host: system-manager applies the module there,
     # and nix-vm-test boots Ubuntu for its test. system-manager's branch is

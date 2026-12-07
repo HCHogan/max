@@ -1,51 +1,48 @@
-//! What a platform connection hands on: a message normalised into nodes,
-//! with the platform's own ids still in it. Connections don't touch the
-//! database; the conversation actor resolves accounts, quotes and mentions
-//! when it commits the row.
+//! Normalized inbound messages delivered by platform adapters. Adapters do
+//! not access the database; the conversation actor resolves accounts, quotes,
+//! and mentions when committing the ledger row.
 
 use chrono::{DateTime, Utc};
 use max_core::message::{Node, Platform, Role};
 
 use max_db::platform::ConversationKind;
 
-/// A message someone sent, as its platform's adapter read it.
+/// Inbound message or message event normalized by a platform adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inbound {
     pub platform: Platform,
     pub chat: Chat,
-    /// The platform's id for the message.
+    /// Platform-specific message ID.
     pub native_id: String,
-    /// The id it is quoted by, where that differs: QQ's msg_idx.
+    /// Platform quote reference ID when distinct from `native_id` (e.g., QQ's `msg_idx`).
     pub quote_id: Option<String>,
     pub sender: Person,
-    /// When the platform says it was sent.
+    /// Platform-reported send timestamp.
     pub at: DateTime<Utc>,
     pub quote: Option<Quote>,
-    /// What it says, in order.
+    /// Ordered message content nodes.
     pub nodes: Vec<InNode>,
-    /// The platform's payload, kept as it came.
+    /// Original unparsed platform payload.
     pub raw: serde_json::Value,
-    /// What it does to an earlier message, when it isn't a message of its
-    /// own; its nodes are what it does it with.
+    /// Mutation event targeting an earlier message, if this is not a standalone
+    /// message; `nodes` carries the event payload.
     pub event: Option<InEvent>,
 }
 
-/// Something done to an earlier message: a row of its own, which starts
-/// nothing.
+/// Event modifying an earlier message. Stored as its own ledger row and does
+/// not trigger a turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InEvent {
-    /// A reaction to the message whose platform id is `target`, its nodes
-    /// the emoji; or, `removed`, its taking back.
+    /// Reaction added to (or, when `removed` is true, removed from) `target`;
+    /// `nodes` carries the emoji.
     React { target: String, removed: bool },
-    /// What the message whose platform id is `target` says now, its nodes
-    /// the new content. The `Inbound`'s own id, which a platform that
-    /// says it twice gives it again, is the edit's.
+    /// Content edit to `target`; `nodes` holds the updated content.
+    /// `Inbound::native_id` identifies the edit for deduplication.
     Edit { target: String },
-    /// The message whose platform id is `target` deleted, by whom the
-    /// platform doesn't say.
+    /// Deletion or recall of `target` (the actor is not reported by the platform).
     Unsend { target: String },
-    /// A control on the message whose platform id is `target` used: its
-    /// id, as Max's account named it, and the values picked with it.
+    /// Interaction with a control on `target`, carrying the control ID and
+    /// selected values.
     Use {
         target: String,
         control: String,
@@ -53,63 +50,60 @@ pub enum InEvent {
     },
 }
 
-/// A group or a private chat, by the adapter's endpoint id, such as
-/// `group:<group_openid>`.
+/// Group or direct chat identified by adapter endpoint ID (e.g.,
+/// `group:<group_openid>`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chat {
-    /// The adapter's id for the chat.
+    /// Adapter-assigned chat identifier.
     pub native_id: String,
-    /// A group or a private chat.
+    /// Group or direct chat.
     pub kind: ConversationKind,
 }
 
-/// Someone in a chat, as their platform has them.
+/// Message sender as reported by the platform.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Person {
-    /// The platform's id for their account.
+    /// Platform-specific user account ID.
     pub native_user_id: String,
     pub name: String,
-    /// None in private chats.
+    /// Group role, or `None` in direct chats.
     pub role: Option<Role>,
 }
 
-/// The message this one quotes.
+/// Reference to a quoted message.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Quote {
-    /// The id the quoted message is quoted by, or its platform id where
-    /// the platform quotes by that; where the platform gives either.
+    /// Quoted message's `quote_id` or `native_id`, if provided by the platform.
     pub quote_id: Option<String>,
-    /// Its text as the platform showed it, without mentions or faces, to
-    /// find it by when the id is unknown.
+    /// Plain text preview of the quoted message (without mentions or emojis),
+    /// used for fallback matching when the ID is unknown.
     pub text: Option<String>,
-    /// The names of its pictures and files as the platform showed them, to
-    /// find it by with `text`.
+    /// Attachment filenames from the quoted message, used alongside `text` for
+    /// fallback matching.
     pub files: Vec<String>,
 }
 
-/// A piece of an inbound message: a node, or a mention not yet tied to
-/// an account.
+/// Inbound content piece: a core [`Node`] or an unresolved platform mention.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InNode {
-    /// What needs no looking up.
+    /// Content node requiring no account resolution.
     Node(Node),
-    /// Someone, by their platform id.
+    /// Mention of another user by platform ID.
     Mention {
-        /// The platform's id for whom.
+        /// Platform user ID.
         user: String,
-        /// The name the @ showed.
+        /// Display name shown in the mention.
         display: String,
     },
-    /// Max.
+    /// Mention of Max.
     MentionMe {
-        /// The name the @ showed.
+        /// Display name shown in the mention.
         display: String,
     },
 }
 
 impl Inbound {
-    /// What the sender wrote, without the @ of Max: what a command is read
-    /// from.
+    /// Extracts sender text with `@Max` mentions stripped, used for command parsing.
     #[must_use]
     pub fn plain_text(&self) -> String {
         let mut text = String::new();

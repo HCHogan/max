@@ -1,8 +1,8 @@
-//! QQ's messages as `Inbound`: see "Inbound" in docs/design/qq.md. qqbot
-//! reads QQ's markup; here its mentions, faces and attachments become
-//! nodes, with where to download each attachment, a merged forward
-//! becomes Max's form of it (`forward`), and the quoted message is found
-//! by its `msg_idx`, or by what QQ shows of it.
+//! Conversion of QQ gateway dispatches into [`Inbound`] messages.
+//!
+//! Parses QQ markup (mentions, faces, attachments, cards, and merged-forward
+//! transcripts in `forward`) into [`InNode`]s and extracts reply references
+//! from `msg_idx` and quoted message previews. See `docs/design/platforms.md`.
 
 use chrono::{DateTime, Utc};
 use max_core::message::{
@@ -17,7 +17,8 @@ use serde_json::Value;
 use super::native_id;
 use max::inbound::{Chat, InNode, Inbound, Person, Quote};
 
-/// A message someone sent Max, or None for every other event.
+/// Converts a QQ gateway dispatch into an [`Inbound`] message, returning
+/// `None` for non-message events or dispatches missing required identifiers.
 pub fn inbound(dispatch: &mut Dispatch, now: DateTime<Utc>) -> Option<Inbound> {
     let (chat, message) = match &dispatch.event {
         Event::Group { message, .. } => (
@@ -71,8 +72,7 @@ pub fn inbound(dispatch: &mut Dispatch, now: DateTime<Utc>) -> Option<Inbound> {
         quote_id: message.msg_idx().map(str::to_owned),
         sender: Person {
             native_user_id,
-            // A private message's author has no name at all; an empty one
-            // is no name either.
+            // Private messages omit `username`; treat missing or blank names as unknown.
             name: author
                 .username
                 .clone()
@@ -83,16 +83,15 @@ pub fn inbound(dispatch: &mut Dispatch, now: DateTime<Utc>) -> Option<Inbound> {
         at,
         quote,
         nodes,
-        // The payload goes with the message, taken: nothing else reads it.
+        // Move the raw JSON payload into `Inbound`; no further readers need it.
         raw: dispatch.data.take(),
         event: None,
     })
 }
 
-/// What QQ shows of a quoted message: its text, without mentions or
-/// faces, and its files' names. A quoted message that quotes another or
-/// holds a forward comes as a dump, of which only its own count, not what
-/// it quotes in turn.
+/// Extracts plain text (stripping mentions and faces) and attachment filenames
+/// from a quoted message element. For nested quotes or forwards delivered as a
+/// dump, only the top-level quoted message is included.
 fn shown(quoted: &Element) -> Quote {
     let mut files: Vec<String> = quoted
         .attachments
@@ -114,7 +113,7 @@ fn shown(quoted: &Element) -> Quote {
     }
 }
 
-/// Content's text alone, without mentions or faces.
+/// Extracts only plain text segments from QQ content, stripping mentions and faces.
 fn plain(content: &str) -> String {
     content::parse(content)
         .into_iter()
@@ -125,8 +124,8 @@ fn plain(content: &str) -> String {
         .collect()
 }
 
-/// Content as nodes. A mention's name comes from `message`'s `mentions`;
-/// without one, as in a forward, it is 某人.
+/// Parses QQ content markup into [`InNode`]s, resolving mention display names
+/// from `message.mentions` when available (falling back to `"某人"`).
 fn content_nodes(content: &str, message: Option<&Message>) -> Vec<InNode> {
     content::parse(content)
         .into_iter()
@@ -182,12 +181,9 @@ fn attachment(attachment: &Attachment) -> InNode {
     })
 }
 
-/// A card (`message_type = 3`): `ark_data` says which kind it is
-/// (`ark_type`) and has its `fields`, which the message's `content` repeats
-/// as `key: value` lines, links and all. It is entered as a card of its
-/// title (or the contact's name), what it says (or the place's address),
-/// where it is from and its link, with its preview picture after it; one
-/// with none of those is its `content`.
+/// Parses a QQ card payload (`message_type = 3`) from `ark_data.fields` into
+/// a [`Card`] node plus an optional preview image node. Returns `None` if no
+/// title or subtitle fields are present so the caller falls back to `content`.
 fn card(data: &Value, attachments: &[Attachment]) -> Option<Vec<InNode>> {
     let ark = data.get("ark_data")?;
     let fields = ark.get("fields")?;

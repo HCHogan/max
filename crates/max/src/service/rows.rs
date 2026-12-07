@@ -1,13 +1,8 @@
-//! `rows`: the conversation's timeline as data, for the programs Max
-//! keeps in the group's VM. The system prompt doesn't declare it, as it
-//! doesn't `say` and `wake`: a turn reads the timeline in its context,
-//! and looks further back with `history`, which gives the rows as the
-//! text a model reads. This gives each row as max's core has it
-//! (`max_core::message::Message`), its content in nodes, with what the
-//! ledger knows of it besides, so that a program can make of the
-//! timeline what max's own projection makes of it. `maxx events --full`
-//! carries the same for the rows as they come (vm/events.rs). See "Rows
-//! as data" in docs/design/jobs.md.
+//! `rows` tool: returns raw structured conversation ledger rows
+//! (`max_core::message::Message` plus ledger metadata) for resident VM
+//! programs. Omitted from the turn system prompt (which uses `history` for
+//! rendered text). Shares serialization with `maxx events --full`
+//! (`vm/events.rs`). See `docs/design/vm-and-jobs.md`.
 
 use std::collections::BTreeMap;
 
@@ -22,7 +17,7 @@ use super::tool::Tool;
 use super::{Context, Failure};
 use crate::conversation::project;
 
-/// How many rows a call reads: when it doesn't say, and at most.
+/// Default and maximum number of rows returned per call.
 const DEFAULT: usize = 100;
 const MOST: usize = 1000;
 
@@ -76,7 +71,7 @@ impl Tool for Rows {
         let from = args.after.map(|id| MessageId::new(id.saturating_add(1)));
         let until = args.before.map(MessageId::new);
         let mut conn = context.services.pool.acquire().await?;
-        // On from a row, or the newest there are.
+        // Read forward from `after`, or fetch the latest rows when `after` is omitted.
         let newest = args.after.is_none();
         let ids =
             ledger::stretch(&mut conn, conversation, (from, until), None, newest, limit).await?;
@@ -119,10 +114,9 @@ struct Sender {
     role: Option<String>,
 }
 
-/// A row as a program reads it: the message as max's core writes it, and
-/// what the ledger knows of the row besides. A guest's programs read
-/// this, so a field that goes or changes its meaning breaks the programs
-/// the groups keep; one more doesn't.
+/// Serializes a ledger [`Row`] to its wire JSON representation (`Message`
+/// fields plus `command` and `delivery`). Additive changes only: resident
+/// guest programs depend on existing field names and semantics.
 pub(crate) fn data(row: &Row) -> Value {
     let mut data = serde_json::to_value(&row.message).expect("a message is JSON");
     data["command"] = json!(row.command);
@@ -134,9 +128,8 @@ pub(crate) fn data(row: &Row) -> Value {
     data
 }
 
-/// The person behind each account `message` shows, its sender's and
-/// those it mentions, of those `people` knows: an identity's number, as
-/// the row has it, to the person's.
+/// Maps stringified identity IDs (sender and mentioned identities in
+/// `message`) to their resolved principal IDs (`[mention#N]`).
 pub(crate) fn known(
     message: &Message,
     people: &BTreeMap<IdentityId, PrincipalId>,

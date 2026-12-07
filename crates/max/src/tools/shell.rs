@@ -1,7 +1,6 @@
-//! `shell`: a command the turn waits for, to its end or its limit; and
-//! with `background`, one it doesn't wait for, whose end the guest tells
-//! Max of (`maxx jobs start`, `max-notify@`). See "Background commands" in
-//! docs/design/jobs.md.
+//! `shell` tool execution: foreground commands that run to completion or
+//! timeout, and `background: true` jobs (`maxx jobs start`, `max-notify@`)
+//! that notify Max upon exit. See `docs/design/vm-and-jobs.md`.
 
 use std::time::Duration;
 
@@ -11,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use super::{Call, Ran, Told, jobs, shown, start_of, wait, with};
 use crate::vm::Vm;
 
-/// What the model is told of the command: it failed if it didn't finish.
+/// Runs a foreground shell `command` in `vm` with `limit` and formats the
+/// result for the model. Marks timeouts and abnormal kills as errors.
 pub(super) async fn shell(
     vm: &Vm,
     command: &str,
@@ -45,28 +45,28 @@ pub(super) async fn shell(
     })
 }
 
-/// What `maxx jobs start` is asked for: a background command's unit.
+/// JSON request payload for `maxx jobs start`.
 #[derive(Serialize)]
 struct Start<'a> {
-    /// In seconds.
+    /// Time limit in seconds.
     limit: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     workdir: Option<&'a str>,
     command: &'a str,
 }
 
-/// What it says of the unit it started.
+/// JSON response from `maxx jobs start`.
 #[derive(Deserialize)]
 struct Started {
-    /// The unit's name, the guest's to give: `max-job-…`.
+    /// Guest-assigned systemd unit name (`max-job-…`).
     unit: String,
-    /// The file its output is written to as it runs, in the guest.
+    /// Guest log file path receiving the job's combined output.
     out: String,
 }
 
-/// Starts `command` in the background, for at most `limit`: what the
-/// model is told of it. It is no call, and has nobody to show a picture
-/// to.
+/// Launches `command` as a background systemd unit with `limit` and returns
+/// the status summary shown to the model. Background jobs cannot attach
+/// multimodal results.
 pub(super) async fn start(
     vm: &Vm,
     command: &str,
@@ -90,7 +90,7 @@ pub(super) async fn start(
     ))
 }
 
-/// How long, as the model is told it.
+/// Formats a background job timeout duration in human-readable units.
 fn span(limit: Duration) -> String {
     let seconds = limit.as_secs();
     match seconds {
@@ -100,7 +100,7 @@ fn span(limit: Duration) -> String {
     }
 }
 
-/// What a call at its limit is told.
+/// Formats the timeout message for a foreground tool call.
 pub(super) fn out_of_time(limit: Duration) -> String {
     format!("not done in {} seconds; it was stopped", limit.as_secs())
 }

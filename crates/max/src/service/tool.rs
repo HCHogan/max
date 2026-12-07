@@ -1,10 +1,10 @@
-//! A Max tool, declared once, in Rust: its arguments and its result are
-//! types, their bounds schemars attributes, and next to them how it is
-//! used and how it runs. The JSON Schemas max's service lists, the
-//! checks on a call's arguments and the TypeScript the system prompt
-//! declares it with all come from there. See "Tool contract" in
-//! docs/design/tools.md. The guest has tools of its own, which need no
-//! host: those are declared once too, in nix/local.json ([`LOCAL`]).
+//! Single-source-of-truth contract for Max's host tools.
+//!
+//! Each tool defines Rust argument and output types with `schemars` bounds,
+//! generating JSON Schemas for `GET /tools`, runtime bounds validation, and
+//! TypeScript declarations for the system prompt. See `docs/design/tools.md`.
+//! Guest-local tools that do not call the host are declared in
+//! `nix/local.json` ([`LOCAL`]).
 
 use std::future::Future;
 use std::sync::LazyLock;
@@ -34,61 +34,57 @@ use super::send_voice::SendVoice;
 use super::web_search::WebSearch;
 use super::{Context, Failure, arguments, internal};
 
-/// A Max tool: what a program calls as `tools.<name>(args)`.
+/// Contract implemented by every host tool callable as `tools.<name>(args)`.
 pub trait Tool: 'static {
-    /// What a program calls it by.
+    /// Wire and JS method name.
     const NAME: &'static str;
-    /// One line for the list of tools, which is what `maxx` shows of it,
-    /// with its arguments' descriptions.
+    /// One-line summary displayed by `GET /tools` and `maxx`.
     const DESCRIPTION: &'static str;
-    /// Whether the system prompt declares it. Those it doesn't, `say` and
-    /// `wake`, are for the programs Max keeps in the group's VM: a turn
-    /// says things in its own output, and is awake. Anything in the VM
-    /// may call either all the same. See "Resident programs" in
-    /// docs/design/jobs.md.
+    /// Whether this tool is declared in the turn system prompt. Tools with
+    /// `TURN = false` (such as `say` and `wake`) are intended for resident VM
+    /// programs rather than active turns, though any VM caller can still
+    /// invoke them. See `docs/design/vm-and-jobs.md`.
     const TURN: bool = true;
 
-    /// Its arguments, whose schema is made of this type.
+    /// Deserialized argument type and JSON Schema source.
     type Args: DeserializeOwned + JsonSchema;
-    /// Its result, whose schema is made of this type.
+    /// Serialized output type and JSON Schema source.
     type Output: Serialize + JsonSchema;
 
-    /// How it is used: the comment over its declaration in the system
-    /// prompt, lines after the first indented by two spaces.
+    /// Multi-line usage guide embedded in the system prompt JSDoc comment
+    /// (continuation lines indented by two spaces).
     fn guide() -> String;
 
-    /// Does it, for a call from the conversation of `context`.
+    /// Executes the tool for `context`'s conversation.
     fn run(
         context: &Context,
         args: Self::Args,
     ) -> impl Future<Output = Result<Self::Output, Failure>> + Send;
 }
 
-/// A tool with its types gone: what max's service lists and calls, and
-/// what the system prompt declares.
+/// Type-erased tool specification used for HTTP listing, dispatch, and system
+/// prompt generation.
 #[derive(Debug)]
 pub struct Spec {
-    /// What a program calls it by.
+    /// Wire and JS method name.
     pub name: &'static str,
-    /// One line for the list of tools.
+    /// One-line summary for `GET /tools`.
     pub description: &'static str,
-    /// How it is used, as its declaration says it: `maxx <name> --help`
-    /// shows it, which is all an agent is told of a tool.
+    /// Detailed usage guide shown in the system prompt and `maxx <name> --help`.
     pub guide: String,
-    /// Whether the system prompt declares it.
+    /// Whether this tool is included in the turn system prompt.
     pub turn: bool,
-    /// JSON Schemas.
+    /// Input arguments JSON Schema.
     pub input: Map<String, Value>,
-    /// Its result's JSON Schema.
+    /// Output result JSON Schema.
     pub output: Map<String, Value>,
-    /// TypeScript, for the system prompt.
+    /// Generated TypeScript declaration for the system prompt.
     pub declaration: String,
     run: for<'a> fn(&'a Context, Value) -> BoxFuture<'a, Result<Value, Failure>>,
 }
 
-/// Every Max tool, the system prompt's in the order it declares them. The
-/// prompt is the same for every request, so that it stays cached: the
-/// list is fixed.
+/// Fixed registry of all host tools in system-prompt declaration order (kept
+/// stable to preserve prompt cache hits).
 pub static TOOLS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     vec![
         spec::<History>(),
@@ -110,16 +106,13 @@ pub static TOOLS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     ]
 });
 
-/// One of the guest's own tools, as nix/local.json has it: what `maxx`
-/// and a program call in the VM without the host, which the guest's
-/// systemd or its runner does. Here for the system prompt alone, which
-/// declares them with the host's.
+/// Guest-local tool specification loaded from `nix/local.json` solely for
+/// generating turn system-prompt declarations alongside host tools.
 #[derive(Debug, Deserialize)]
 pub struct Local {
-    /// What a program calls it by.
+    /// Wire and JS method name.
     pub name: String,
-    /// Whether the system prompt declares it, as [`Tool::TURN`] says of
-    /// one of the host's.
+    /// Whether this tool is declared in the turn system prompt (analogous to [`Tool::TURN`]).
     pub turn: bool,
     guide: String,
     #[serde(rename = "inputSchema")]
@@ -129,8 +122,8 @@ pub struct Local {
 }
 
 impl Local {
-    /// As [`Spec::declaration`]; one that takes nothing is called with
-    /// nothing.
+    /// Renders a TypeScript declaration matching [`Spec::declaration`],
+    /// omitting `args` when the input schema has no properties.
     fn declaration(&self) -> String {
         let properties = self.input.get("properties").and_then(Value::as_object);
         let takes = match properties {
@@ -148,14 +141,14 @@ impl Local {
     }
 }
 
-/// The guest's own tools, in the order the system prompt declares them.
+/// Guest-local tools loaded from `nix/local.json` in prompt declaration order.
 pub static LOCAL: LazyLock<Vec<Local>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../../nix/local.json"))
         .expect("nix/local.json is the guest's own tools")
 });
 
-/// The declarations of a turn's tools, for the system prompt: the host's,
-/// and then the guest's own.
+/// Combined TypeScript tool declarations for the turn system prompt (host tools
+/// followed by guest-local tools).
 pub static DECLARATIONS: LazyLock<String> = LazyLock::new(|| {
     let host = TOOLS
         .iter()
@@ -173,12 +166,12 @@ pub fn find(name: &str) -> Option<&'static Spec> {
 }
 
 impl Spec {
-    /// Runs it, once its arguments keep to its schema's bounds.
+    /// Validates `args` against the input schema bounds and executes the tool.
     ///
     /// # Errors
     ///
-    /// `bad_arguments` when the arguments aren't the tool's, or are out of
-    /// its schema's bounds; else the tool's own [`Failure`].
+    /// Returns `bad_arguments` if `args` fail schema bounds or deserialization,
+    /// or the tool's own [`Failure`].
     pub async fn call(&self, context: &Context, args: Value) -> Result<Value, Failure> {
         bounded(&self.input, &args, "")
             .map_err(|wrong| Failure::new("bad_arguments", format!("{}: {wrong}", self.name)))?;
@@ -218,9 +211,9 @@ fn run<T: Tool>(context: &Context, args: Value) -> BoxFuture<'_, Result<Value, F
     })
 }
 
-/// `T`'s JSON Schema, as read for the arguments or written for a result:
-/// inline, its root an object, as a tool's arguments and result are, and only its fields'
-/// descriptions, of the arguments'.
+/// Generates an inlined JSON Schema for `T` (deserialize mode for arguments,
+/// serialize mode for outputs), ensuring an `"object"` root type and retaining
+/// descriptions only on input fields.
 fn schema<T: JsonSchema>(arguments: bool) -> Map<String, Value> {
     let settings = SchemaSettings::draft2020_12().with(|settings| {
         settings.inline_subschemas = true;
@@ -236,15 +229,15 @@ fn schema<T: JsonSchema>(arguments: bool) -> Map<String, Value> {
         unreachable!("a tool's types are objects");
     };
     tidy(&mut schema, false, arguments);
-    // One of several objects.
+    // Untagged enum roots emit `anyOf` without a top-level `"type"`.
     if !schema.contains_key("type") {
         schema.shift_insert(0, "type".into(), "object".into());
     }
     schema
 }
 
-/// Without titles, formats (the integers' widths, which serde checks), and
-/// the descriptions of what isn't a field: the types' own documentation.
+/// Strips `title`, `format` (integer width hints enforced by `serde`), and
+/// non-field/output `description` entries recursively.
 fn tidy(schema: &mut Map<String, Value>, field: bool, described: bool) {
     schema.shift_remove("title");
     schema.shift_remove("format");
@@ -267,13 +260,13 @@ fn tidy(schema: &mut Map<String, Value>, field: bool, described: bool) {
     }
 }
 
-/// The TypeScript type of a schema, as far as Max's tools go: objects,
-/// arrays, unions, strings, numbers, booleans and null.
+/// Renders a JSON Schema subset (objects, arrays, `anyOf` unions, primitives)
+/// as a TypeScript type expression.
 fn typescript(schema: &Map<String, Value>) -> String {
     members(schema).join(" | ")
 }
 
-/// The types a schema is one of.
+/// Collects the TypeScript union member types represented by `schema`.
 fn members(schema: &Map<String, Value>) -> Vec<String> {
     if let Some(Value::Array(variants)) = schema.get("anyOf") {
         return variants
@@ -315,14 +308,14 @@ fn object(schema: &Map<String, Value>) -> String {
     let fields: Vec<String> = properties
         .iter()
         .map(|(name, property)| {
-            // A schema that is `true` takes any JSON.
+            // Boolean `true` subschema accepts arbitrary JSON (`unknown`).
             let types = property
                 .as_object()
                 .map_or_else(|| vec!["unknown".to_owned()], members);
             if required.is_some_and(|required| required.iter().any(|field| field == name)) {
                 format!("{name}: {}", types.join(" | "))
             } else {
-                // Left out, or null: the same to a program.
+                // Omit redundant `| null` on optional (`?:`) properties.
                 let types: Vec<String> = types.into_iter().filter(|name| name != "null").collect();
                 format!("{name}?: {}", types.join(" | "))
             }
@@ -331,9 +324,8 @@ fn object(schema: &Map<String, Value>) -> String {
     format!("{{ {} }}", fields.join("; "))
 }
 
-/// Whether `value` keeps to the lengths and ranges `schema` bounds it
-/// with, or what at `path` doesn't. serde checks the rest as it reads the
-/// arguments.
+/// Validates string length and numeric range constraints in `schema` against
+/// `value`; structural and type validation is handled by `serde`.
 fn bounded(schema: &Map<String, Value>, value: &Value, path: &str) -> Result<(), String> {
     if let Some(Value::Array(variants)) = schema.get("anyOf") {
         let mut variants = variants.iter().filter_map(Value::as_object);
@@ -345,7 +337,7 @@ fn bounded(schema: &Map<String, Value>, value: &Value, path: &str) -> Result<(),
     let bound = |key: &str| schema.get(key).filter(|bound| bound.is_number());
     match value {
         Value::String(text) => {
-            // In characters, as JSON Schema counts.
+            // JSON Schema counts Unicode scalar values (characters).
             let length = text.chars().count() as u64;
             let (least, most) = (bound("minLength"), bound("maxLength"));
             if let Some(least) = least.and_then(Value::as_u64)
@@ -406,7 +398,7 @@ fn bounded(schema: &Map<String, Value>, value: &Value, path: &str) -> Result<(),
     Ok(())
 }
 
-/// Whether a value is of one of the schema's types.
+/// Returns whether `value`'s JSON type matches `schema`.
 fn admits(schema: &Map<String, Value>, value: &Value) -> bool {
     if let Some(Value::Array(variants)) = schema.get("anyOf") {
         return variants

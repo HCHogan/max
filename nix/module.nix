@@ -1,15 +1,10 @@
-# The module, as a function of the service's name and of the host it is
-# for. Everything it makes is named after the name: the options under
-# services.<name>, the user, the Postgres cluster with its database and
-# role, the directories, the slice, the target and the service. So the
-# Rust version runs on tank as "maxx" beside the Haskell "max", and takes
-# its place later by changing the one name.
+# Host module parameterized by service `name` and target `host` ("nixos" or
+# "system-manager"). All generated options (`services.<name>`), users, Postgres
+# cluster paths, slices, targets, and services derive from `name`.
 #
-# `host` is "nixos", for a NixOS system, or "system-manager", for another
-# distribution's, applied by system-manager. They differ in what the
-# host's configuration has besides systemd's units and users: NixOS's
-# firewall and polkit options, which system-manager hasn't. See "Hosts"
-# in docs/design/config.md.
+# "nixos" configures native firewall and polkit options; "system-manager" adds
+# standalone nftables, sysctl, polkit, and AppArmor units for Debian/Ubuntu
+# hosts. See docs/design/operations.md.
 {
   name,
   packages,
@@ -35,8 +30,8 @@ let
   toml = pkgs.formats.toml { };
   max = lib.getExe' cfg.package "max";
 
-  # max's own Postgres: a cluster for its database alone, reached on its
-  # socket only. See "Its database" in docs/design/config.md.
+  # Dedicated PostgreSQL cluster reachable only over a local Unix socket.
+  # See docs/design/operations.md.
   pg = cfg.postgresql.package;
   dbUser = "${name}-postgres";
   dbDir = "/var/lib/${name}-postgres";
@@ -500,9 +495,8 @@ in
       inherit (toml) type;
       default = { };
       description = ''
-        max's configuration, written to a TOML file. Secrets go in as paths
-        to files, such as `platforms.qq.app_secret_file`. See
-        docs/design/config.md.
+        Configuration written to a TOML file. Secrets are passed as file paths
+        (e.g., `platforms.qq.app_secret_file`). See docs/design/operations.md.
       '';
     };
 
@@ -512,9 +506,8 @@ in
         default = packages.${pkgs.stdenv.hostPlatform.system}.postgresql;
         defaultText = lib.literalMD "this flake's `postgresql`";
         description = ''
-          The Postgres of max's own cluster. Another major version doesn't
-          start on this one's data, which is moved by hand: see "Its
-          database" in docs/design/config.md.'';
+          PostgreSQL package for the dedicated cluster. Major version upgrades
+          require a manual dump and restore; see docs/design/operations.md.'';
       };
 
       settings = lib.mkOption {
@@ -763,12 +756,9 @@ in
       };
     };
 
-    # A group's VM, which max starts and stops through systemd and which
-    # outlives max: a restart of max, as at every deploy, leaves the VMs
-    # and what runs in them, and max attaches to them when it is back. A
-    # deploy that changes this unit doesn't restart them either; a VM gets
-    # the new one when it next boots. See "A VM outlives max" in
-    # docs/design/vm.md.
+    # Per-conversation microVM unit managed by max via systemd. VMs outlive max
+    # restarts and are not restarted when this unit file changes; changes apply
+    # on the next VM boot. See docs/design/vm-and-jobs.md.
     systemd.services.${vmUnit} = lib.mkIf vm {
       description = "A group's VM (${name}, %I)";
       partOf = [ "${name}.target" ];

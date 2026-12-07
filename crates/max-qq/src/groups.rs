@@ -1,9 +1,10 @@
-//! Muting, as one of a group's admins: what QQ would refuse anyway is
-//! refused here, with the reason, and the rest is asked of QQ straight
-//! away, not through the sender. A mute leaves no row on the timeline, so
-//! there is nothing to keep in order with what Max says, and doing one
-//! twice does no harm. Whether Max is an admin isn't asked: QQ's refusal
-//! comes back in words.
+//! QQ group member muting.
+//!
+//! Pre-validates constraints that QQ always rejects (private chats, muting
+//! owners/admins, durations beyond 30 days), then calls the REST API directly
+//! rather than going through the outbound sender. Mutes do not produce timeline
+//! rows and are idempotent, so ordering with chat messages is unnecessary.
+//! Bot admin permissions are enforced by QQ and surfaced from its API error.
 
 use chrono::{DateTime, FixedOffset, SecondsFormat, TimeDelta, Utc};
 use max_core::message::Role;
@@ -14,7 +15,7 @@ use super::group;
 use max::conversation::Place;
 use max::service::Failure;
 
-/// QQ's longest mute.
+/// Maximum mute duration permitted by QQ.
 pub(super) const LONGEST: TimeDelta = TimeDelta::days(30);
 
 pub(super) async fn mute(
@@ -41,7 +42,7 @@ pub(super) async fn mute(
             return refused(format!("QQ mutes for at most {} days", LONGEST.num_days()));
         }
         Some(until) => {
-            // QQ adds a mute, or moves the end of one that runs.
+            // QQ distinguishes creating a new mute (`Add`) from extending an active one (`Update`).
             let muted = client.muted(group).await.map_err(|e| not_muted(&e))?;
             let running = muted.iter().any(|muted| muted.member_openid == openid);
             Mute {
@@ -56,12 +57,12 @@ pub(super) async fn mute(
     client.mute(group, &mute).await.map_err(|e| not_muted(&e))
 }
 
-/// The time zone QQ shows and was tried with.
+/// Fixed UTC+08:00 offset expected by QQ's mute expiration timestamps.
 fn qq_time() -> FixedOffset {
     FixedOffset::east_opt(8 * 3600).expect("+08:00 is in range")
 }
 
-/// What QQ's refusal, or its silence, tells Max.
+/// Converts a QQ API error into a user-facing mute [`Failure`].
 fn not_muted(error: &api::Error) -> Failure {
     let why = match (error.refusal(), error) {
         (Some(Refusal::NotAnAdmin), _) => {

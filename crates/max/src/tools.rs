@@ -1,15 +1,14 @@
-//! What the model's tool calls do; see docs/design/tools.md. Both run in
-//! the group's VM, each as a unit of the guest's own that `maxx jobs`
-//! starts and sees end (nix/max-jobs.sh): `shell` a command, `run_code` a
-//! program in the guest's runner. A call waits for its unit to end, or for
-//! the unit's limit to end it; `shell` with `background` starts one and
-//! doesn't wait, and the guest tells Max when it ends. A unit is one or the
-//! other from its start. See "Background commands" in docs/design/jobs.md.
+//! Model tool execution (`shell` and `run_code`); see `docs/design/tools.md`
+//! and `docs/design/vm-and-jobs.md`.
 //!
-//! Both call Max's tools through max's service, as anything in the VM
-//! does: the runner's SDK, and `maxx` from a command. And both can show
-//! the model pictures and videos after their result, which the call's
-//! line lists and the host reads from /work; see [`show`].
+//! Both tools execute inside the conversation's VM as transient systemd units
+//! managed by `maxx jobs` (`nix/max-jobs.sh`). Foreground calls block until
+//! the unit exits or hits its time limit; `shell` with `background: true`
+//! launches an independent background unit that notifies Max on completion.
+//!
+//! Guest programs and commands call back into Max's MCP service via the SDK or
+//! `maxx`, and may attach images or videos for the model via `/work` paths
+//! returned in the call result (see `show`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,41 +36,37 @@ use self::run_code::run_code;
 use self::shell::shell;
 use self::show::Left;
 
-/// What a tool call is for: the conversation whose VM it runs in, and
-/// what showing its model a picture or a video takes.
+/// Execution context for a tool call, identifying the target conversation VM
+/// and multimodal output capabilities.
 #[derive(Debug)]
 pub struct Context {
-    /// The conversation whose VM the tool runs in.
+    /// Conversation whose VM executes the tool call.
     pub conversation: ConversationId,
-    /// Keeps what is shown; None where there is no content store.
+    /// Content store for saving displayed media; `None` if unavailable.
     pub store: Option<Arc<Store>>,
-    /// Whether the turn's model watches videos.
+    /// Whether the active model supports video inputs.
     pub video: bool,
 }
 
-/// What the model is told of a call that ran: whether it failed, and what
-/// it left to show.
+/// Formatted tool output and any media items queued for display to the model.
 struct Told {
     text: String,
     error: bool,
     left: Vec<Left>,
 }
 
-/// How long past a call's limit max waits for the guest to say how the
-/// unit ended: the guest ends it at the limit and kills what is left of
-/// it 15 seconds on (nix/max-jobs.sh), and one that says nothing by then
-/// has stopped answering.
+/// Extra grace time past the guest's call timeout to wait for `maxx jobs run`
+/// to report the final status. The guest sends SIGTERM at the limit and
+/// SIGKILL 15 s later (`nix/max-jobs.sh`); silence past this margin means the
+/// guest is unresponsive.
 const GUEST_MARGIN: Duration = Duration::from_secs(30);
-/// How much of what `maxx` said is in an error, when it wasn't a call's
-/// line.
+/// Maximum characters of raw `maxx` output included in protocol error messages.
 const SAID_SHOWN: usize = 300;
-/// The most of what `maxx jobs run` writes that is kept: a call's line has
-/// what is shown of two outputs, each character of which may be written
-/// as six.
+/// Maximum bytes buffered from `maxx jobs run` stdout/stderr. Sized for two
+/// truncated output streams plus worst-case JSON escaping (6x per char).
 const LINE_KEPT: usize = 16 * SHOWN_BYTES;
 
-/// Runs `tool` in the VM of `context`'s conversation, and logs how it
-/// went: what a task took in steps, and how many failed.
+/// Executes `tool` in `context.conversation`'s VM and logs call metrics.
 pub async fn run(tool: Tool, vms: Option<&Vms>, context: &Context) -> ToolOutput {
     let conversation = context.conversation;
     let (name, browser) = match &tool {
@@ -95,14 +90,14 @@ pub async fn run(tool: Tool, vms: Option<&Vms>, context: &Context) -> ToolOutput
     output
 }
 
-/// Whether a program drives the VM's browser, as far as its code says.
+/// Heuristic check for whether a `run_code` snippet invokes browser helpers.
 fn browses(code: &str) -> bool {
     ["max.browser(", "max.page(", "max.snapshot("]
         .iter()
         .any(|call| code.contains(call))
 }
 
-/// Runs `tool`: what the model is shown.
+/// Executes `tool` and constructs the [`ToolOutput`] returned to the model.
 async fn call(tool: Tool, vms: Option<&Vms>, context: &Context) -> ToolOutput {
     let text = |text: String, error| {
         let tokens = tokens::count(&text);
@@ -147,8 +142,8 @@ async fn call(tool: Tool, vms: Option<&Vms>, context: &Context) -> ToolOutput {
         Ok(told) => told,
         Err(error) => return text(format!("{name} failed: {error:#}"), true),
     };
-    // What it left for the model to see, read now that it is over; and
-    // what of that can't be shown, said here, the program being gone.
+    // Load any media items the call queued for the model and append refusal
+    // messages for items that could not be shown.
     let shown = show::shown(context, vm.work(), &told.left).await;
     for refused in &shown.refused {
         told.text.push('\n');
@@ -165,44 +160,41 @@ async fn call(tool: Tool, vms: Option<&Vms>, context: &Context) -> ToolOutput {
     output
 }
 
-/// A call, as `maxx jobs run` is asked for it.
+/// Parameters for a foreground `maxx jobs run` invocation.
 struct Call<'a> {
-    /// What it is, in the guest's systemd; the guest's to say without
-    /// one, by the command's first line.
+    /// Optional systemd unit description; defaults to the first command line.
     title: Option<&'a str>,
-    /// Its directory, a path of the guest's, which the guest resolves:
-    /// one that isn't absolute is under /work, and /work it is without
-    /// one. The VM, not the directory, is the boundary.
+    /// Guest working directory; relative paths resolve under `/work` (default
+    /// `/work`). Isolation is enforced at the VM boundary, not the directory.
     workdir: Option<&'a str>,
-    /// The guest ends it then.
+    /// Execution time limit enforced by the guest unit.
     limit: Duration,
-    /// Its stderr apart from its stdout.
+    /// Whether to capture stderr separately from stdout.
     split: bool,
 }
 
-/// How a call's unit ended, as `maxx jobs run` says in its one line: what
-/// systemd says of the unit, and what the unit wrote.
+/// JSON summary line printed by `maxx jobs run` when a call unit finishes.
 #[derive(Debug, Deserialize)]
 struct Ended {
-    /// systemd's result for the unit: `success`, `exit-code`, `timeout`,
-    /// `signal`, `oom-kill`...
+    /// Systemd unit result (e.g. `success`, `exit-code`, `timeout`, `signal`,
+    /// `oom-kill`).
     result: String,
-    /// How its main process ended: `exited` or `killed`.
+    /// Process termination kind (`exited` or `killed`).
     code: String,
-    /// What its main process ended with: an exit status, or a signal's
-    /// name.
+    /// Exit code number or signal name.
     status: String,
     out: Option<Piece>,
     err: Option<Piece>,
-    /// What it left for the model to see, in order.
+    /// Media files queued by the call for display to the model, in order.
     #[serde(default)]
     shown: Vec<Left>,
-    /// Why there was no unit, if there wasn't.
+    /// Error message if the guest failed to start the unit.
     failed: Option<String>,
 }
 
-/// An output: all of it in `head` while it fits in what is shown; past
-/// that its head and its tail, the whole in `file`, in the guest.
+/// Captured stdout or stderr stream. Fits entirely in `head` when within
+/// `SHOWN_BYTES`; otherwise holds head/tail excerpts and the full guest `file`
+/// path.
 #[derive(Debug, Deserialize)]
 struct Piece {
     bytes: usize,
@@ -211,13 +203,13 @@ struct Piece {
     file: Option<String>,
 }
 
-/// How a call ended, for what the model is told.
+/// Normalized termination outcome formatted for the model.
 #[derive(Debug, PartialEq, Eq)]
 enum Ran {
     Exited(u32),
-    /// The guest ended it at its limit.
+    /// Stopped by the guest upon reaching the time limit.
     OutOfTime,
-    /// Something else did, as this says.
+    /// Terminated abnormally (e.g. signal or OOM kill).
     Killed(String),
 }
 
@@ -239,7 +231,7 @@ impl Piece {
         let Some(file) = &self.file else {
             return self.head.clone();
         };
-        // The guest cut it by bytes, perhaps inside a character.
+        // Strip replacement characters left when the guest sliced UTF-8 by byte offset.
         format!(
             "{}\n… ({} bytes left out here; the whole output is in {file}) …\n{}",
             self.head.trim_end_matches('\u{fffd}'),
@@ -249,41 +241,39 @@ impl Piece {
     }
 }
 
-/// What an output shows, if there is one.
+/// Formats an optional captured stream, returning an empty string if absent.
 fn shown(piece: Option<&Piece>) -> String {
     piece.map(Piece::shown).unwrap_or_default()
 }
 
-/// What `maxx jobs run` is asked for: a call's unit (nix/max-jobs.sh).
+/// JSON request payload passed to `maxx jobs run` (`nix/max-jobs.sh`).
 #[derive(Serialize)]
 struct Asked<'a> {
-    /// In seconds.
+    /// Time limit in seconds.
     limit: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     workdir: Option<&'a str>,
-    /// How many bytes of an output the line carries.
+    /// Maximum inline output bytes to include per stream.
     shown: usize,
     split: bool,
-    /// How many bytes of the channel's input are the command's.
+    /// Number of stdin bytes to forward to the command.
     #[serde(skip_serializing_if = "Option::is_none")]
     input: Option<usize>,
     command: &'a str,
 }
 
-/// `maxx jobs` with `verb` and `arguments` as JSON: the line that asks the
-/// guest to run something as a unit of its own, `run` a call and `start`
-/// a background command.
+/// Formats a `maxx jobs <verb> '<json>'` guest command line (`run` for
+/// foreground calls, `start` for background jobs).
 fn jobs(verb: &str, arguments: &impl Serialize) -> String {
     let arguments = serde_json::to_string(arguments).expect("a job's arguments are JSON");
     format!("maxx jobs {verb} {}", quote(&arguments))
 }
 
-/// Runs `command` in the guest as a call's unit, with `input` if it reads
-/// any, and waits for it to end: how it did. Dropped while it waits, as
-/// when the turn is killed, the call's channel closes and the guest
-/// stops the unit; it does the same when max's connection goes.
+/// Executes `command` as a foreground unit in `vm`, optionally feeding `input`
+/// on stdin, and waits for its [`Ended`] summary. Dropping the future closes
+/// the SSH channel and stops the guest unit.
 async fn wait(vm: &Vm, call: Call<'_>, command: &str, input: Option<&[u8]>) -> Result<Ended> {
     let asked = Asked {
         limit: call.limit.as_secs(),
@@ -311,8 +301,8 @@ async fn wait(vm: &Vm, call: Call<'_>, command: &str, input: Option<&[u8]>) -> R
                 end_of(&said.err)
             )
         }
-        // The connection went, as when the guest's sshd restarts under
-        // it: the guest stops a call whose caller is gone.
+        // SSH connection dropped (e.g. guest `sshd` restarted); the guest stops
+        // foreground call units when their caller disconnects.
         Waited::Exited(None) => bail!(
             "the connection to the VM closed before the command ended, which stopped it: it may \
              have done part of its work"
@@ -324,8 +314,7 @@ async fn wait(vm: &Vm, call: Call<'_>, command: &str, input: Option<&[u8]>) -> R
     }
 }
 
-/// The start of what `maxx` said, for an error: a line that isn't a
-/// call's may be as long as what is kept of it.
+/// Returns the leading [`SAID_SHOWN`] characters of `said` for error messages.
 fn start_of(said: &[u8]) -> String {
     let said = String::from_utf8_lossy(said);
     match said.char_indices().nth(SAID_SHOWN) {
@@ -334,7 +323,7 @@ fn start_of(said: &[u8]) -> String {
     }
 }
 
-/// The end of what `maxx` wrote to stderr, where it says why it failed.
+/// Returns the trailing [`SAID_SHOWN`] characters of trimmed stderr for error messages.
 fn end_of(said: &[u8]) -> String {
     let said = String::from_utf8_lossy(said);
     let said = said.trim();
@@ -345,7 +334,7 @@ fn end_of(said: &[u8]) -> String {
     }
 }
 
-/// What `maxx` wrote: its line, and why it failed if it did.
+/// Bounded stdout/stderr accumulator for `maxx jobs run`.
 #[derive(Default)]
 struct Said {
     out: Vec<u8>,

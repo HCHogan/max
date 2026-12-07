@@ -1,11 +1,11 @@
-//! `history`: the conversation's history beyond the context, by content,
-//! sender and time. With a query it searches (see `search`); without, it
-//! reads rows in order (see `read`): around a row, or a stretch of the
-//! timeline, a sender's rows in it if asked. A stretch runs from or to a
-//! day, a moment or a row, worked out as row ids once, so that a search
-//! and a read keep to the same rows. With `tools: true` it looks through
-//! the tool calls of the conversation's turns instead, those a query
-//! matches or the latest, and `call` reads one whole. See "Recall".
+//! `history` tool for searching and reading conversation history beyond the
+//! active context window.
+//!
+//! Supports keyword search (`search`), chronological range/context reads
+//! (`read`), and tool-call log inspection (`tools: true`, `call`). Date,
+//! timestamp, and `#id` bounds are resolved to ledger message IDs up front so
+//! search and read operate on the same range. See
+//! `docs/design/storage-and-context.md`.
 
 mod read;
 mod search;
@@ -80,17 +80,18 @@ pub(super) enum Found {
     Read(Page),
 }
 
-/// What a search or a read of a stretch keeps to.
+/// Resolved sender and message-ID range filters shared by search and read.
 struct Filters {
-    /// A LIKE pattern for the sender's name, lowercased.
+    /// Lowercased SQL `LIKE` pattern for the sender's display name.
     sender: Option<String>,
-    /// Rows from `from` and before `until`, by id.
+    /// Inclusive lower message-ID bound.
     from: Option<MessageId>,
+    /// Exclusive upper message-ID bound.
     until: Option<MessageId>,
 }
 
-/// A `from` or a `to`: a row, a moment, or a whole local day, from its
-/// midnight to the next.
+/// Parsed `from`/`to` bound: an explicit message ID, a local timestamp, or a
+/// full local calendar day `[start, next_midnight)`.
 #[derive(Debug, PartialEq, Eq)]
 enum Bound {
     Row(MessageId),
@@ -129,7 +130,7 @@ async fn history(context: &Context, args: Args) -> Result<Found, Failure> {
     let wrong = |message: &str| Err(Failure::new("bad_arguments", message));
     let filtered = args.who.is_some() || args.from.is_some() || args.to.is_some();
     if let Some(call) = &args.call {
-        // `tools: true` beside it says nothing more.
+        // Allow redundant `tools: true` alongside `call`.
         let others =
             filtered || args.query.is_some() || args.limit.is_some() || args.tools == Some(false);
         if others || args.around.is_some() || args.before.is_some() || args.after.is_some() {
@@ -181,8 +182,9 @@ async fn history(context: &Context, args: Args) -> Result<Found, Failure> {
     }
 }
 
-/// The filters, with `from` and `to` as rows: a day or a moment starts at
-/// its first row; a `to` ends before the first row after it.
+/// Resolves `who`, `from`, and `to` arguments into message-ID [`Filters`].
+/// `from` maps to the first message at or after the bound; `to` maps to the
+/// first message strictly after the bound (exclusive).
 async fn filters(context: &Context, args: &Args) -> Result<Filters, Failure> {
     let offset = context.services.offset;
     let from = args.from.as_deref().map(|text| bound(text, offset));
@@ -192,7 +194,7 @@ async fn filters(context: &Context, args: &Args) -> Result<Filters, Failure> {
     let mut conn = context.services.pool.acquire().await?;
     let conversation = context.place.conversation;
     let from = match from {
-        // Nothing then or after: a stretch with nothing in it.
+        // No messages exist at or after `from`; use `i64::MAX` to yield an empty range.
         Some(bound) => Some(
             first(&mut conn, conversation, bound, false)
                 .await?
@@ -211,7 +213,7 @@ async fn filters(context: &Context, args: &Args) -> Result<Filters, Failure> {
     })
 }
 
-/// `t#12.3`, turn t#12's third call; `12.3` too.
+/// Parses a tool-call reference (`t#12.3` or `12.3`) into `(turn, index)`.
 fn call_ref(text: &str) -> Result<(i32, i32), Failure> {
     let wrong = || {
         Failure::new(
@@ -228,7 +230,7 @@ fn call_ref(text: &str) -> Result<(i32, i32), Failure> {
     ))
 }
 
-/// `#123`, `YYYY-MM-DD HH:MM` or `YYYY-MM-DD`, local.
+/// Parses `#<id>`, `YYYY-MM-DD HH:MM`, or `YYYY-MM-DD` (in `offset`) into a [`Bound`].
 fn bound(text: &str, offset: FixedOffset) -> Result<Bound, Failure> {
     let text = text.trim();
     let wrong = || {
@@ -263,8 +265,8 @@ fn bound(text: &str, offset: FixedOffset) -> Result<Bound, Failure> {
     ))
 }
 
-/// The first row at the bound; with `end`, past it, so a day's end is the
-/// next midnight. None when there is no such row.
+/// Returns the first message ID at or after `bound` (using next midnight for
+/// `Bound::Day` when `end` is `true`), or `None` if no matching row exists.
 async fn first(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -285,8 +287,8 @@ async fn first(
     ledger::first_since(conn, conversation, at).await
 }
 
-/// The arguments that read on: the same, from after the last row read, or
-/// to before the first.
+/// Builds continuation arguments advancing past the last read row (`After`) or
+/// stepping back before the first read row (`Before`).
 fn next_args(args: &Args, next: &Next) -> Map<String, Value> {
     let mut more = Map::new();
     if let Some(who) = &args.who {

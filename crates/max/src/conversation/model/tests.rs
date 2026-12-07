@@ -16,8 +16,8 @@ fn request(chosen: &Chosen) -> Request {
     }
 }
 
-/// Runs a call to its end and gives back what it sent: each `Said` as its
-/// text, then the result.
+/// Runs a model call to completion and returns emitted `Said` texts along with
+/// the final `ModelDone` outcome.
 async fn run(script: &Arc<Script>) -> (Vec<String>, Result<(), String>) {
     let chosen = models(script).turn(None, None).unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();

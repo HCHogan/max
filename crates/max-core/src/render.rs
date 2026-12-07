@@ -1,15 +1,13 @@
-//! How timeline rows look to the model: one line each,
-//! `[HH:MM 名字 #id]: 内容`, with a date line when the day changes and a gap
-//! line after a long silence. The tail, `[新消息]` blocks, intent and
-//! `history` all render rows with this, so a row reads the same
-//! everywhere.
+//! Renders ledger rows into the single-line timeline format shown to the model:
+//! `[HH:MM <name> #<id>]: <content>`, with date headers on day boundaries and
+//! gap markers after extended silence.
 //!
-//! Placeholders follow the one grammar the segmenter parses: `[word#id]`,
-//! optionally `: description`. A medium's id is its handle, the message's
-//! id and which medium of it, from 0: `[image#103.0: 一只猫]`. Forms
-//! without an id (`[face: 吃瓜]`) are for reading only, as is a medium's in
-//! the text stored for search; the segmenter drops them when the model
-//! echoes one.
+//! Used consistently across the context tail, `[新消息]` blocks, intent
+//! classification, and `history` tool output. Placeholders follow the uniform
+//! grammar `[word#id]` (with optional `: description`). Media handles combine
+//! the message ID and zero-based media ordinal (for example,
+//! `[image#103.0: 一只猫]`). ID-less forms (`[face: 吃瓜]`) are display-only and
+//! stripped by the segmenter if echoed by the model.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -19,30 +17,30 @@ use chrono::{DateTime, Datelike, FixedOffset, TimeDelta, Utc, Weekday};
 use crate::ids::{IdentityId, MessageId, PrincipalId};
 use crate::message::{Card, Content, MediaKind, MediaMeta, MentionTarget, Message, Node};
 
-/// A silence at least this long gets a gap line.
+/// Minimum elapsed silence before inserting a gap marker line.
 const GAP: TimeDelta = TimeDelta::hours(1);
 
-/// Characters of an over-long row the model sees before reaching for
-/// `history`.
+/// Maximum character count kept when rendering an oversized row as an excerpt.
 pub const EXCERPT_CHARS: usize = 2000;
 
-/// How a line names a person, up to their number: `[mention#12]`.
+/// Prefix for principal mention placeholders (`[mention#12]`).
 const MENTION: &str = "[mention#";
 
-/// A person named in a rendered line, or in text that copies one.
+/// Span and principal ID of a `[mention#<id>` marker found in text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mention {
-    /// Where the marker starts.
+    /// Byte offset where `[mention#` begins.
     pub start: usize,
-    /// Where its number ends: at the `]`, when the marker is whole.
+    /// Byte offset immediately after the principal digits (at `]` if closed).
     pub end: usize,
-    /// Whom it names.
+    /// Referenced principal.
     pub principal: PrincipalId,
 }
 
-/// The markers in `text`, in order, closed or not: `[mention#` and a
-/// number. The segmenter reads what the model writes by a grammar of its
-/// own, in `segment::chunk`, which `verify/` proves things of.
+/// Scans `text` for `[mention#<digits>` markers in order, whether closed or not.
+///
+/// Outbound model text is parsed separately by `segment::chunk` (formally
+/// verified under `verify/`).
 pub fn mentions(text: &str) -> impl Iterator<Item = Mention> + '_ {
     text.match_indices(MENTION)
         .filter_map(move |(start, marker)| {
@@ -59,10 +57,9 @@ pub fn mentions(text: &str) -> impl Iterator<Item = Mention> + '_ {
         })
 }
 
-/// Who is behind an account. The ledger stores accounts; the model sees
-/// people.
+/// Resolves platform identities to principals for rendering.
 pub trait People {
-    /// The person behind `identity`, if they are known.
+    /// Returns the principal owning `identity`, if known.
     fn principal(&self, identity: IdentityId) -> Option<PrincipalId>;
 }
 
@@ -72,67 +69,58 @@ impl People for BTreeMap<IdentityId, PrincipalId> {
     }
 }
 
-/// Something about a row the model should notice.
+/// Annotation attached to a rendered timeline row for the model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mark {
     #[default]
     None,
-    /// A trigger addressed to Max.
+    /// Direct `@` mention of Max.
     MentionsYou,
-    /// A reply to something Max said.
+    /// Direct reply to a message from Max.
     RepliesToYou,
-    /// Max said it, but the platform refused it.
+    /// Outbound message rejected by the platform.
     NotSent,
-    /// Max said it and crashed before hearing back from the platform.
+    /// Outbound message interrupted by a crash before platform confirmation.
     MaybeNotSent,
-    /// A tool called from the group's VM said it: a program Max keeps
-    /// there, or a turn's own, which the host doesn't tell apart. Which
-    /// tool, for a row that recorded it.
+    /// Message sent via a VM tool (either a background unit or a turn tool);
+    /// records the specific tool when present in `raw`.
     Program(Option<Via>),
-    /// maxx said it on Max's account: a command's answer, or a notice
-    /// that a trigger went unanswered.
+    /// Message sent by the host under Max's account (command reply or error notice).
     Host,
-    /// Something in the group's VM woke Max with it, `maxx wake`: Max
-    /// alone is shown it, and the chat never was.
+    /// Internal wake injected via `maxx wake`; visible only to Max.
     Wake,
-    /// The VM service told Max of the group's VM, as a wake does.
+    /// Internal VM lifecycle notice; visible only to Max.
     Vm,
-    /// maxx told Max alone that a turn failed, with nobody's message to
-    /// answer: the chat never saw it.
+    /// Internal failure notice for an unaddressed turn; visible only to Max.
     Failed,
 }
 
-/// The key in a row's `raw` that says who said a row of Max's account that
-/// Max didn't. Max's own rows have none.
+/// `raw` JSON key recording who authored a message under Max's account when not
+/// written directly by the model.
 pub const SAID_BY: &str = "said_by";
-/// What [`SAID_BY`] says of a row a program said.
+/// [`SAID_BY`] value indicating a message originated from a VM program or tool.
 pub const PROGRAM: &str = "program";
-/// The key in a program's row's `raw` that says which tool said it.
+/// `raw` JSON key recording which VM tool produced a program-sent row.
 pub const TOOL: &str = "tool";
-/// The key in a program's row's `raw`, true when the chat isn't to be
-/// notified of it, where the platform can do that.
+/// `raw` JSON key suppressing platform notifications when supported (`true`).
 pub const QUIET: &str = "quiet";
-/// The key in a program's row's `raw` that names the unit of the VM's
-/// whose call said it, as the guest named it; none for a turn's own call.
+/// `raw` JSON key recording the originating guest systemd unit name, if any.
 pub const UNIT: &str = "unit";
-/// The key in a program's row's `raw` for a structured notice's status level
-/// (`info`, `ok`, `warn`, `error`).
+/// `raw` JSON key for a structured notice status level (`info`, `ok`, `warn`, `error`).
 pub const LEVEL: &str = "level";
-/// The key in a program's row's `raw` for a structured notice's title.
+/// `raw` JSON key for a structured notice title.
 pub const TITLE: &str = "title";
-/// The key in the `raw` of a row of Max's for the options its question
-/// offers (`[ask: A | B]`), which the platform shows as choices.
+/// `raw` JSON key storing `[ask: A | B]` choice options for platform UI rendering.
 pub const ASK: &str = "ask";
-/// The key in a program's row's `raw` for raw Discord Components V2 JSON.
+/// `raw` JSON key storing raw Discord Components V2 JSON.
 pub const COMPONENTS: &str = "components_v2";
-/// The most options a question offers; more are dropped.
+/// Maximum number of options accepted in an `[ask: ...]` directive.
 const OPTIONS: usize = 10;
-/// The longest an option is, in characters: Discord's limit on a button's
-/// label.
+/// Maximum character length per option (matches Discord's button label limit).
 const OPTION_CHARS: usize = 80;
 
-/// A question's options as written, each on one line, trimmed and cut to
-/// what a platform shows; None unless two or more are left.
+/// Normalizes choice options (single-line, trimmed, capped at 80 chars and 10
+/// items); returns `None` if fewer than two non-empty options remain.
 #[must_use]
 pub fn options<'a>(written: impl IntoIterator<Item = &'a str>) -> Option<Vec<String>> {
     let options: Vec<String> = written
@@ -145,7 +133,7 @@ pub fn options<'a>(written: impl IntoIterator<Item = &'a str>) -> Option<Vec<Str
     (options.len() >= 2).then_some(options)
 }
 
-/// The options a row of Max's offers, which its `raw` keeps.
+/// Extracts normalized `[ask: ...]` options from a message's `raw` JSON payload.
 #[must_use]
 pub fn ask_options(raw: &serde_json::Value) -> Option<Vec<String>> {
     options(
@@ -156,8 +144,7 @@ pub fn ask_options(raw: &serde_json::Value) -> Option<Vec<String>> {
     )
 }
 
-/// A row's content with the options it offers after it, as Max writes
-/// them, as the row shows.
+/// Appends `[ask: ...]` options to rendered message content when present.
 #[must_use]
 pub fn asking(content: String, options: Option<&[String]>) -> String {
     let Some(options) = options else {
@@ -171,7 +158,7 @@ pub fn asking(content: String, options: Option<&[String]>) -> String {
     }
 }
 
-/// Which of Max's tools said a row from the group's VM.
+/// VM tool that produced a program-authored ledger row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Via {
     Say,
@@ -192,7 +179,7 @@ impl Via {
         Self::EditMessage,
     ];
 
-    /// The tool's name, as a row records it.
+    /// Canonical tool name stored in the row's `raw` payload.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -205,13 +192,13 @@ impl Via {
         }
     }
 
-    /// The tool a row recorded by name.
+    /// Parses a [`Via`] variant from its stored tool name.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|via| via.name() == name)
     }
 
-    /// What its row's line says of it: the command a program runs.
+    /// Header annotation suffix matching the corresponding `maxx` CLI subcommand.
     fn note(self) -> &'static str {
         match self {
             Self::Say => " sent by maxx say",
@@ -224,20 +211,20 @@ impl Via {
     }
 }
 
-/// Renders rows as the model reads them.
+/// Formats ledger messages into the model-facing timeline representation.
 #[derive(Debug)]
 pub struct Render<'a, P> {
-    /// Who is behind each account.
+    /// Identity-to-principal resolver.
     pub people: &'a P,
-    /// Local time, for HH:MM and dates.
+    /// Local timezone offset used for `HH:MM` and date separators.
     pub offset: FixedOffset,
 }
 
 impl<P: People> Render<'_, P> {
-    /// Rows' lines, already rendered, in order. `after` is when the row
-    /// before them was sent, if one was already shown, so a date line
-    /// appears only when the day changes; a gap line follows a long
-    /// silence.
+    /// Joins pre-rendered message lines with date and silence-gap separators.
+    ///
+    /// `after` is the timestamp of the last previously rendered row (if any),
+    /// suppressing redundant date headers when the day has not changed.
     #[must_use]
     pub fn joined(&self, lines: &[(&Message, String)], mut after: Option<DateTime<Utc>>) -> String {
         let mut out = String::new();
@@ -253,8 +240,8 @@ impl<P: People> Render<'_, P> {
         out
     }
 
-    /// The line before a row sent `at`: a date line when the day changes
-    /// since `after`, a gap line after a long silence, otherwise none.
+    /// Returns a date header on day change or a gap marker after at least an
+    /// hour of silence between `after` and `at`, or `None` if neither applies.
     #[must_use]
     pub fn separator(&self, after: Option<DateTime<Utc>>, at: DateTime<Utc>) -> Option<String> {
         let local = at.with_timezone(&self.offset);
@@ -270,14 +257,14 @@ impl<P: People> Render<'_, P> {
         }
     }
 
-    /// A row's line: its header, its content, and what its mark adds.
+    /// Renders a complete timeline line (header, body, and mark suffix).
     #[must_use]
     pub fn line(&self, message: &Message, mark: Mark) -> String {
         let content = self.body(message);
         self.header(message, mark) + &content + suffix(mark)
     }
 
-    /// The line cut to [`EXCERPT_CHARS`], pointing at the full text.
+    /// Renders a row truncated to [`EXCERPT_CHARS`] with a pointer to `history`.
     #[must_use]
     pub fn excerpt(&self, message: &Message, mark: Mark) -> String {
         let content: String = self.body(message).chars().take(EXCERPT_CHARS).collect();
@@ -291,8 +278,8 @@ impl<P: People> Render<'_, P> {
 
     fn header(&self, message: &Message, mark: Mark) -> String {
         let time = message.at.with_timezone(&self.offset).format("%H:%M");
-        // What woke Max is nobody's words in the chat: its row has a
-        // tag where a name would be.
+        // Internal notices are not chat messages, so replace the sender name
+        // with a fixed source tag.
         let name = match mark {
             Mark::Wake => "max-wake".to_owned(),
             Mark::Vm => "VM".to_owned(),
@@ -303,7 +290,7 @@ impl<P: People> Render<'_, P> {
             Mark::MentionsYou => " @你",
             Mark::RepliesToYou => " 回复你",
             Mark::Program(Some(via)) => via.note(),
-            // The ledger's older rows don't name the tool.
+            // Older ledger rows did not record the specific tool name.
             Mark::Program(None) => " sent from the VM",
             Mark::Host => " sent by the system",
             _ => "",
@@ -317,14 +304,14 @@ impl<P: People> Render<'_, P> {
         format!("[{time} {name} #{}{note}{unit}]: ", message.id)
     }
 
-    /// A row's content on one line, for search: line breaks become ` ⏎ `,
-    /// and media have no handles, since the row has no id yet.
+    /// Renders message content onto a single line for full-text search indexing
+    /// (newlines become ` ⏎ `, and media omit handles since no row ID exists yet).
     #[must_use]
     pub fn content(&self, content: &Content) -> String {
         self.content_of(None, content)
     }
 
-    /// A stored row's content, as its line shows it after the header.
+    /// Renders the body of a stored message (including notice title and `[ask: ...]`).
     #[must_use]
     pub fn body(&self, message: &Message) -> String {
         asking(
@@ -402,7 +389,7 @@ impl<P: People> Render<'_, P> {
                 target: MentionTarget::All,
                 display,
             } => format!("@{display}"),
-            // Max can't send faces, so the model gets no id to copy.
+            // Max cannot emit native emotes, so omit the ID.
             Node::Emote(emote) => labelled("face", emote.name.as_deref()),
             Node::Media { meta, .. } => medium(None, meta),
             Node::Card(card) => card_line(card),
@@ -415,8 +402,7 @@ impl<P: People> Render<'_, P> {
     }
 }
 
-/// A reaction as it is written in a row: an emoji as itself, a
-/// platform's own face by its name, `:name:`.
+/// Renders reaction nodes as a literal emoji or a `:name:` platform emote.
 fn reaction(nodes: &[Node]) -> Option<String> {
     let shown: String = nodes
         .iter()
@@ -437,15 +423,15 @@ fn suffix(mark: Mark) -> &'static str {
     }
 }
 
-/// A medium, with its handle when the row has an id.
+/// Formats a media placeholder, including its `#<msg>.<ord>` handle if available.
 fn medium(handle: Option<(MessageId, u16)>, meta: &MediaMeta) -> String {
     let word = meta.kind.as_str();
     let word = match handle {
         Some((id, ordinal)) => format!("{word}#{id}.{ordinal}"),
         None => word.to_owned(),
     };
-    // A picture's or a recording's file name is a hash QQ made up; a
-    // file's is what it is.
+    // Image/audio filenames from QQ are opaque hashes; only generic files carry
+    // meaningful display names.
     let label = match meta.kind {
         MediaKind::File => meta.description.as_deref().or(meta.name.as_deref()),
         _ => meta.description.as_deref(),
@@ -460,7 +446,7 @@ fn labelled(word: &str, label: Option<&str>) -> String {
     }
 }
 
-/// A program's notice's title, which its row's `raw` keeps.
+/// Extracts the structured notice title from a program-authored row's `raw`.
 fn title_of(message: &Message) -> Option<&str> {
     let raw = &message.raw;
     if raw.get(SAID_BY)?.as_str()? != PROGRAM {
@@ -469,14 +455,14 @@ fn title_of(message: &Message) -> Option<&str> {
     raw.get(TITLE)?.as_str()
 }
 
-/// The options a row of Max's offers, which its `raw` keeps: someone
-/// else's `raw` is their platform's payload.
+/// Extracts `[ask: ...]` options from a Max-authored or system/program row's
+/// `raw` (ignoring third-party platform payloads).
 fn options_of(message: &Message) -> Option<Vec<String>> {
     let mine = message.turn.is_some() || message.raw.get(SAID_BY).is_some();
     mine.then(|| ask_options(&message.raw)).flatten()
 }
 
-/// A row's content with a notice's title before it, as the row shows.
+/// Prepends an optional notice title to rendered message content.
 #[must_use]
 pub fn titled(title: Option<&str>, content: String) -> String {
     match title {
@@ -503,7 +489,7 @@ fn card_line(card: &Card) -> String {
     format!("[card: {}]", parts.join(" | "))
 }
 
-/// `2026-10-03 周六 14:02`, in local time.
+/// Formats a timestamp in local time (for example, `2026-10-03 周六 14:02`).
 #[must_use]
 pub fn moment(at: DateTime<Utc>, offset: FixedOffset) -> String {
     let local = at.with_timezone(&offset);
@@ -527,8 +513,8 @@ pub(crate) fn weekday(day: Weekday) -> &'static str {
     }
 }
 
-/// A span of time, as the prompt and the notices say it: `两小时`, or
-/// `90 分钟`.
+/// Formats a duration in human-readable Chinese for prompts and notices
+/// (for example, `两小时` or `90 分钟`).
 #[must_use]
 pub fn span(time: Duration) -> String {
     let minutes = time.as_secs() / 60;

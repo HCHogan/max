@@ -1,16 +1,18 @@
-//! Max's Markdown as Discord shows it, in messages Discord takes: see
-//! "Outbound" in docs/design/discord.md.
+//! Markdown adaptation and message splitting for Discord's formatting rules
+//! and character limits.
+//!
+//! See `docs/design/platforms.md`.
 
-/// The most characters a message of a bot's holds.
+/// Maximum character count for a standard Discord bot message.
 pub const LIMIT: usize = 2000;
-/// The most characters a card's body takes in one message: Components V2
-/// holds 4,000 in all of a message's text, and the card's title and its
-/// unit's line take some.
+/// Maximum character count for a Components V2 card body (Components V2 allows
+/// 4,000 total text characters across a message, leaving headroom for the card
+/// title and unit footer).
 pub const CARD_LIMIT: usize = 3600;
 
-/// `text` as Discord renders it: it shows a table's pipes as they are, so
-/// a table goes in a code block, its columns as written; it has headings
-/// to `###`, so a deeper one is `###`.
+/// Adapts Markdown `text` for Discord rendering: wraps pipe tables in fenced
+/// code blocks (Discord renders raw pipes), replaces standalone horizontal
+/// rules with subtext bars, and clamps headings deeper than `###` to `###`.
 #[must_use]
 pub fn discord(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
@@ -59,8 +61,8 @@ pub fn discord(text: &str) -> String {
     out.join("\n")
 }
 
-/// A standalone Markdown horizontal rule (`---`, `***`, `___`), which
-/// Discord doesn't render as a rule on its own.
+/// Returns `true` if `line` is a standalone Markdown horizontal rule
+/// (`---`, `***`, `___`), which Discord does not render natively.
 fn is_hr(line: &str) -> bool {
     let trimmed = line.trim();
     let Some(first) = trimmed.chars().next() else {
@@ -69,7 +71,7 @@ fn is_hr(line: &str) -> bool {
     matches!(first, '-' | '*' | '_') && trimmed.len() >= 3 && trimmed.chars().all(|c| c == first)
 }
 
-/// A heading deeper than Discord's as its deepest.
+/// Clamps Markdown headings of level 4–6 (`####`–`######`) to `###`.
 fn shallow(line: &str) -> String {
     let hashes = line.chars().take_while(|&c| c == '#').count();
     match line[hashes..].strip_prefix(' ') {
@@ -78,7 +80,7 @@ fn shallow(line: &str) -> String {
     }
 }
 
-/// A table's line under its head: `|---|:--:|`.
+/// Returns `true` if `line` is a Markdown table separator row (e.g., `|---|:--:|`).
 fn is_rule(line: &str) -> bool {
     let cells = line.trim().trim_matches('|');
     !cells.is_empty()
@@ -88,8 +90,8 @@ fn is_rule(line: &str) -> bool {
         })
 }
 
-/// The fence `line` opens a code block with, if it does: its run of
-/// backticks or tildes.
+/// Returns the opening fence delimiter (3+ backticks or tildes) if `line`
+/// starts a fenced code block.
 fn opens(line: &str) -> Option<String> {
     let line = line.trim_start();
     let mark = line.chars().next().filter(|&c| c == '`' || c == '~')?;
@@ -102,16 +104,17 @@ fn closes(open: &str, line: &str) -> bool {
     line.starts_with(open) && line.chars().all(|c| open.starts_with(c))
 }
 
-/// `text` as messages of at most [`LIMIT`] characters, cut where a line
-/// ends, or within a line longer than a message. A code block that is cut
-/// is closed at the cut and opened again, with its language, after it.
+/// Splits `text` into chunks of at most [`LIMIT`] characters, preferring line
+/// boundaries and hard-wrapping oversized lines. Fenced code blocks split
+/// across chunks are closed before the break and reopened with their original
+/// info string in the next chunk.
 #[must_use]
 pub fn parts(text: &str) -> Vec<String> {
     parts_within(text, LIMIT)
 }
 
-/// Like [`parts`], with a caller-chosen character limit (such as
-/// [`CARD_LIMIT`] for a card's body).
+/// Splits `text` like [`parts`] using a custom character `limit` (e.g.,
+/// [`CARD_LIMIT`] for card bodies).
 #[must_use]
 pub fn parts_within(text: &str, limit: usize) -> Vec<String> {
     if text.chars().count() <= limit {
@@ -119,7 +122,7 @@ pub fn parts_within(text: &str, limit: usize) -> Vec<String> {
     }
     let mut parts = Vec::new();
     let mut part = String::new();
-    // The open code block's first line (used when reopening), and its fence.
+    // Tracks the open code block as `(opening_line_with_info, fence_delimiter)`.
     let mut fence: Option<(String, String)> = None;
     for line in text.split_inclusive('\n') {
         let bare = line.trim_end_matches('\n');
@@ -183,7 +186,7 @@ fn len(text: &str) -> usize {
     text.chars().count()
 }
 
-/// `line` in pieces of at most `room` characters.
+/// Splits `line` into slices of at most `room` Unicode scalar values.
 fn pieces(line: &str, room: usize) -> Vec<&str> {
     let mut pieces = Vec::new();
     let mut rest = line;
@@ -230,7 +233,7 @@ mod tests {
                 .any(|part| part.starts_with("```rust\nlet x"))
         );
         assert!(parts.last().unwrap().ends_with("```\n后记"));
-        // Nothing lost but the fences added and the cut's line ends.
+        // Verify all content is preserved aside from inserted fences and split newlines.
         let joined: String = parts.concat().replace("```rust\n", "").replace('\n', "");
         let expected = text.replace("```rust\n", "").replace('\n', "");
         assert_eq!(joined.replace("```", ""), expected.replace("```", ""));

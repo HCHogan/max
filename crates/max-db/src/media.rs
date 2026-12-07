@@ -1,6 +1,7 @@
-//! The content store's index: what was downloaded, and for which message.
-//! The download worker records what comes in; a picture Max sends again
-//! is linked to its new row when that is committed. See "Media".
+//! Database index for the content-addressed media store.
+//!
+//! Records downloaded blobs and links them to `(message_id, ordinal)` pairs.
+//! See `docs/design/platforms.md`.
 
 use std::collections::BTreeMap;
 
@@ -12,55 +13,53 @@ use sqlx::{Connection, PgConnection};
 
 use crate::named;
 
-/// Downloaded bytes, as the content store holds them.
+/// Metadata for a downloaded content-store blob.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blob {
     pub sha256: Sha256,
-    /// Its MIME type, where it is known.
+    /// Detected or reported MIME type, if known.
     pub mime: Option<String>,
-    /// Its size in bytes.
+    /// File size in bytes.
     pub size: u64,
-    /// A picture's width in pixels.
+    /// Image width in pixels, if applicable.
     pub width: Option<u32>,
-    /// A picture's height in pixels.
+    /// Image height in pixels, if applicable.
     pub height: Option<u32>,
-    /// What the model is sent of a picture: these bytes, or a smaller
-    /// copy. None for what isn't a picture.
+    /// Content hash of the model-ready image variant (original or downscaled);
+    /// `None` for non-image media.
     pub model_sha256: Option<Sha256>,
 }
 
-/// A message with media still to download.
+/// Ledger message with one or more undownloaded remote media attachments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     pub message: MessageId,
-    /// Those not downloaded yet.
+    /// Remote attachments not yet present in `message_media`.
     pub remote: Vec<Remote>,
 }
 
-/// A medium still at its address: which of its message's it is.
+/// Undownloaded remote media attachment within a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Remote {
-    /// Which of the message's media it is.
+    /// Zero-based media ordinal within the message.
     pub ordinal: u16,
-    /// What it was sent as.
+    /// Media category.
     pub kind: MediaKind,
-    /// Where the platform has it.
+    /// Platform download URL.
     pub url: String,
 }
 
-/// What a model call wants of a message's pictures.
+/// Model-ready image variants resolved for a single message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForModel {
-    /// When the message came in.
+    /// Host ingest timestamp of the message.
     pub received: DateTime<Utc>,
-    /// The version made for the model of each picture downloaded so far,
-    /// by ordinal.
+    /// Downloaded model-ready image hashes keyed by zero-based media ordinal.
     pub pictures: BTreeMap<u16, Sha256>,
 }
 
-/// Records that the `ordinal`-th media of `message` is `blob`. The media
-/// row is the first sighting's; a second message with the same bytes only
-/// adds its link.
+/// Atomically records `blob` in `media` (ignoring duplicates) and links it to
+/// `(message, ordinal)` in `message_media`.
 pub async fn record(
     conn: &mut PgConnection,
     message: MessageId,
@@ -74,8 +73,7 @@ pub async fn record(
     tx.commit().await
 }
 
-/// Records a file the store has, unless it is known: a message links to
-/// it later.
+/// Inserts `blob` into `media` if not already present (for later linking).
 pub async fn remember(conn: &mut PgConnection, blob: &Blob, at: DateTime<Utc>) -> sqlx::Result<()> {
     sqlx::query!(
         "insert into media (sha256, mime, size, width, height, model_sha256, first_seen_at)
@@ -96,8 +94,7 @@ pub async fn remember(conn: &mut PgConnection, blob: &Blob, at: DateTime<Utc>) -
     Ok(())
 }
 
-/// Records that the `ordinal`-th media of `message` is a file the store
-/// has.
+/// Links `(message, ordinal)` to an existing content-store blob `sha256`.
 pub async fn link(
     conn: &mut PgConnection,
     message: MessageId,
@@ -116,24 +113,24 @@ pub async fn link(
     Ok(())
 }
 
-/// A row's medium that the store has, to send again.
+/// Stored media attachment resolved for re-sending or copying into a VM.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stored {
-    /// The row's.
+    /// Conversation owning the source message.
     pub conversation: ConversationId,
-    /// As the row's node has it.
+    /// Media kind from the message's node metadata.
     pub kind: MediaKind,
-    /// A file's, as the row's node has it.
+    /// Original filename from the message's node metadata, if any.
     pub name: Option<String>,
     pub sha256: Sha256,
-    /// Its MIME type, where it is known.
+    /// MIME type, if known.
     pub mime: Option<String>,
-    /// Its size in bytes.
+    /// File size in bytes.
     pub size: u64,
 }
 
-/// The `ordinal`-th medium of `message`, in any conversation, if it was
-/// downloaded.
+/// Looks up the downloaded `ordinal`-th media attachment of `message` across
+/// all conversations.
 pub async fn stored(
     conn: &mut PgConnection,
     message: MessageId,
@@ -168,7 +165,7 @@ pub async fn stored(
     }))
 }
 
-/// A message's downloaded media, by ordinal.
+/// Returns all downloaded `(ordinal, sha256)` pairs for `message`, ordered by ordinal.
 pub async fn downloaded(
     conn: &mut PgConnection,
     message: MessageId,
@@ -187,7 +184,7 @@ pub async fn downloaded(
         .collect()
 }
 
-/// Each of `messages` there is, with its pictures for the model.
+/// Resolves model-ready image hashes for each existing message in `messages`.
 pub async fn for_model(
     conn: &mut PgConnection,
     messages: &[MessageId],
@@ -223,8 +220,8 @@ pub async fn for_model(
     Ok(found)
 }
 
-/// Messages received since `since` whose remote media aren't all
-/// downloaded: what the worker missed while it was down.
+/// Lists messages received since `since` that still have undownloaded remote
+/// media (used for catch-up after worker downtime).
 pub async fn pending(conn: &mut PgConnection, since: DateTime<Utc>) -> sqlx::Result<Vec<Pending>> {
     let rows = sqlx::query!(
         r#"

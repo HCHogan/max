@@ -1,5 +1,4 @@
-//! What a conversation's model calls used, for `/status`: their tokens
-//! in a window of time, and what they cost at the models' list prices.
+//! Token usage and cost aggregation for `/status` over a time window.
 
 use std::fmt;
 
@@ -7,22 +6,21 @@ use max_db::usage::Used;
 
 use crate::config::Price;
 
-/// A window's calls, summed.
+/// Aggregated token usage and USD cost over a time window.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Spent {
     input: i64,
-    /// Of the input, how much hit the cache.
+    /// Portion of `input` served from prompt cache.
     cached: i64,
     output: i64,
-    /// US dollars, of the calls whose model has a price.
+    /// Total cost in USD across calls whose model has configured pricing.
     cost: f64,
-    /// Whether some calls' models had none, so `cost` leaves them out.
+    /// `true` if any call lacked configured pricing (making `cost` a lower bound).
     unpriced: bool,
 }
 
 impl Spent {
-    /// The calls of `used`, priced by `price` from the provider and the
-    /// model.
+    /// Sums token counts and USD costs across `used` using the `price` lookup.
     pub(super) fn sum(used: &[Used], price: impl Fn(&str, &str) -> Option<Price>) -> Self {
         let mut spent = Self::default();
         for used in used {
@@ -38,17 +36,16 @@ impl Spent {
     }
 }
 
-/// In US dollars: input read from the cache at its own price, the rest
-/// at the input's.
+/// Computes USD cost for a single usage record, applying the cached-input rate
+/// when configured and the regular input rate otherwise.
 fn cost(used: &Used, price: Price) -> f64 {
     let fresh = (used.input - used.cached).max(0) as f64;
     let cached = used.cached as f64 * price.cached.unwrap_or(price.input);
     (fresh * price.input + cached + used.output as f64 * price.output) / 1e6
 }
 
-/// `` `$5.31` · 34.2M / 360k · 79.8% cache ``, the cache's the share of
-/// the input that hit it; the cost is a floor, `` `≥$5.31` ``, when some
-/// calls had no price.
+/// Formats usage as `` `$5.31` · 34.2M / 360k · 79.8% cache ``, prefixing the
+/// cost with `≥` when unpriced calls were omitted.
 impl fmt::Display for Spent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.input == 0 && self.output == 0 {
@@ -70,7 +67,7 @@ impl fmt::Display for Spent {
     }
 }
 
-/// A count of tokens, to three figures: 950, 1.23k, 12.3k, 437M.
+/// Formats a token count to three significant figures (e.g., `950`, `1.23k`, `12.3k`, `437M`).
 fn tokens(count: i64) -> String {
     let count = u64::try_from(count).unwrap_or(0);
     super::figures(count, 1000.0, &["k", "M", "B"])

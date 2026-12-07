@@ -1,5 +1,4 @@
-// The run_code runner. max runs it in a group's VM once per run, as
-// `node /run/max/runner.js`; see "Running in the group's VM" in
+// `run_code` execution harness (`node /run/max/runner.js`). See
 // docs/design/tools.md.
 //
 // stdin is one JSON object: {code, tools}. code is an async

@@ -1,5 +1,6 @@
-//! `file`: a medium of the conversation's record, by its handle, copied
-//! into /work/chat for a program to read. See "Reading files".
+//! `file` tool: copies a stored attachment from the conversation's history
+//! into `/work/chat/` by handle so guest programs can read it. See
+//! `docs/design/tools.md`.
 
 use max_core::ids::MessageId;
 use max_db::media::{self, Stored};
@@ -12,9 +13,9 @@ use super::work::put;
 use super::{Context, Failure, internal};
 use max_core::limits::KEPT_FILE_BYTES;
 
-/// Where in /work the files go.
+/// Subdirectory under `/work` where fetched chat files are placed.
 const DIR: &str = "chat";
-/// The most of a file's name kept, in bytes.
+/// Maximum sanitized filename length in bytes.
 const LONGEST_NAME: usize = 150;
 
 pub(super) struct File;
@@ -91,8 +92,8 @@ async fn fetch(context: &Context, handle: &str) -> Result<Fetched, Failure> {
     })
 }
 
-/// `file#123.0`, also as the record shows it: in brackets, with what it
-/// is after a colon.
+/// Parses a media handle (`file#123.0`, or bracketed/annotated forms such as
+/// `[image#123.0: ...]`) into `(message_id, ordinal)`.
 fn parse(handle: &str) -> Option<(MessageId, u16)> {
     let handle = handle.trim().trim_start_matches('[');
     let handle = handle.split([':', ']']).next()?.trim();
@@ -104,8 +105,8 @@ fn parse(handle: &str) -> Option<(MessageId, u16)> {
     Some((MessageId::new(message.parse().ok()?), ordinal.parse().ok()?))
 }
 
-/// `123.0-周报.pdf` for a file with a name, `123.0.jpg` for the rest: the
-/// handle's numbers first, so that no two clash.
+/// Builds a collision-free filename prefixed with `<message>.<ordinal>` (e.g.
+/// `123.0-report.pdf` or `123.0.jpg`).
 fn file_name(message: MessageId, ordinal: u16, stored: &Stored) -> String {
     let numbers = format!("{}.{ordinal}", message.get());
     let name = stored.name.as_deref().map(cleaned).unwrap_or_default();
@@ -118,8 +119,9 @@ fn file_name(message: MessageId, ordinal: u16, stored: &Stored) -> String {
     }
 }
 
-/// A name someone gave a file, as one path component: `/`, `\` and
-/// control characters as `_`, and no longer than a file system takes.
+/// Sanitizes an untrusted filename into a single path component by replacing
+/// `/`, `\`, and control characters with `_` and truncating to [`LONGEST_NAME`]
+/// UTF-8 bytes.
 fn cleaned(name: &str) -> String {
     let mut cleaned = String::new();
     for c in name.trim().chars() {
@@ -136,7 +138,7 @@ fn cleaned(name: &str) -> String {
     cleaned
 }
 
-/// `jpg` for `image/jpeg`, the subtype itself when it is short and plain.
+/// Maps a MIME type to a short alphanumeric file extension (`jpg` for `image/jpeg`).
 fn extension(mime: &str) -> Option<&str> {
     let subtype = mime.split(';').next()?.split_once('/')?.1.trim();
     match subtype {

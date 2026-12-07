@@ -1,5 +1,5 @@
-//! `send_image`: a picture a program made or fetched in /work, sent to
-//! its group. See "Sending images".
+//! `send_image` tool: sends an image from `/work` to the conversation with an
+//! optional caption. See `docs/design/platforms.md`.
 
 use chrono::Utc;
 use image::ImageFormat;
@@ -17,7 +17,7 @@ use super::{Context, Failure, internal};
 use crate::media::prepare::prepare;
 use max_core::limits::PICTURE_BYTES;
 
-/// The longest caption, in characters: as long as what a program says.
+/// Maximum caption length in characters, matching `say`.
 const LONGEST_CAPTION: u32 = 4000;
 
 pub(super) struct SendImage;
@@ -145,8 +145,8 @@ async fn send(
     })
 }
 
-/// The picture's type: PNG, JPEG, GIF or WebP, kept as they are. A
-/// platform that doesn't take one converts it as it sends it.
+/// Detects supported image formats (PNG, JPEG, GIF, WebP) and returns the MIME
+/// type; platforms requiring another format convert during delivery.
 fn picture(bytes: &[u8]) -> Result<&'static str, Failure> {
     let not_one = || Failure::new("not_a_picture", "only PNG, JPEG, GIF and WebP can be sent");
     match image::guess_format(bytes).map_err(|_| not_one())? {

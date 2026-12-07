@@ -1,4 +1,4 @@
-//! `run_code`: a program in the guest's runner, which calls Max's tools.
+//! `run_code` tool execution via the guest Node.js runner (`/run/max/runner.js`).
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -10,21 +10,20 @@ use super::{Call, Ran, Told, shell, shown, wait, with};
 use crate::service;
 use crate::vm::Vm;
 
-/// What the runner reads on its stdin: the program, and the names of
-/// Max's tools.
+/// JSON payload written to the runner's stdin.
 #[derive(Serialize)]
 struct RunnerInput<'a> {
     code: &'a str,
     tools: &'static [&'static str],
 }
 
-/// The tools a program may call: all of them, as its `maxx` may, those
-/// the prompt doesn't declare too.
+/// All registered MCP tool names exposed on the runner's `tools` proxy
+/// (including tools omitted from the system prompt declarations).
 static TOOL_NAMES: LazyLock<Vec<&'static str>> =
     LazyLock::new(|| service::tool::TOOLS.iter().map(|tool| tool.name).collect());
 
-/// What the model is told of the program. The result and the console are
-/// cut as `shell`'s output is.
+/// Executes `code` in the guest runner with `limit` and formats its return
+/// value and console output (truncated identically to `shell`).
 pub(super) async fn run_code(vm: &Vm, code: &str, limit: Duration) -> Result<Told> {
     let input = RunnerInput {
         code,

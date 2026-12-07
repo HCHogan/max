@@ -1,10 +1,8 @@
-//! `edit_message`: changes a message of Max's account, through the actor
-//! and the platform's sender. See "Edits and deletions" in
-//! docs/design/ledger.md.
+//! `edit_message` tool: edits one of Max's sent messages via the conversation
+//! actor and platform adapter. See `docs/design/storage-and-context.md`.
 //!
-//! What would be refused anyway is refused here, with the reason, and
-//! leaves no row: by Max's rules, and by the platform's, which its adapter
-//! checks (`Adapter::editable`).
+//! Enforces Max's rules and platform editability (`Adapter::editable`) before
+//! dispatching so invalid requests fail without writing a ledger row.
 
 use max_core::ids::{MessageId, PrincipalId};
 use max_core::message::{Content, Draft, DraftNode};
@@ -22,7 +20,7 @@ use super::tool::Tool;
 use super::{Context, Failure};
 use crate::conversation::ingest;
 
-/// The longest text it takes, in characters, as `say` does.
+/// Maximum text length in characters, matching `say`.
 const LONGEST: u32 = 4000;
 
 pub(super) struct EditMessage;
@@ -157,8 +155,8 @@ async fn edit(
     Ok(())
 }
 
-/// `text` as one message of words, as a card is read; why not if it is
-/// more or other than that.
+/// Parses `text` as a single text/mention-only card draft, rejecting `[split]`,
+/// unfilled placeholders, replies, media, and interactive elements.
 async fn written(context: &Context, text: &str) -> Result<Draft, Failure> {
     let mentioned: Vec<PrincipalId> = project::mentioned(text).into_iter().collect();
     let mut conn = context.services.pool.acquire().await?;

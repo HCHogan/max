@@ -1,5 +1,4 @@
-//! A model call: the core's request sent through avouch's client, its
-//! text read as it streams, and what it came to.
+//! Streaming LLM client wrapper around `avouch::http`.
 
 use avouch::Delta;
 use max_core::item::{ModelOutput, ModelTag, Timing};
@@ -10,26 +9,25 @@ pub use avouch::http::Endpoint;
 use crate::lower::{Lowered, codec};
 use crate::{Error, Options, Pictures};
 
-/// A provider's client: one call, one attempt.
+/// Single-attempt LLM HTTP client for a provider endpoint.
 #[derive(Debug)]
 pub struct Client(avouch::http::Client);
 
 impl Client {
-    /// A client for `endpoint`.
+    /// Creates a client targeting `endpoint`.
     ///
     /// # Errors
     ///
-    /// [`Error::Connect`] if the HTTP client can't be made.
+    /// Returns [`Error::Connect`] if the underlying HTTP client fails to build.
     pub fn new(endpoint: Endpoint) -> Result<Self, Error> {
         avouch::http::Client::new(endpoint).map(Self)
     }
 
-    /// Sends the request, in the protocol of its model, and waits for the
-    /// response to start.
+    /// Dispatches `request` using its model protocol and awaits response headers.
     ///
     /// # Errors
     ///
-    /// As [`avouch::http::Client::call`].
+    /// Returns any error from [`avouch::http::Client::call`].
     pub async fn call(
         &self,
         request: &Request,
@@ -49,7 +47,7 @@ impl Client {
     }
 }
 
-/// A response on its way in. Dropping it cancels the call.
+/// Active streaming model response; dropping cancels the in-flight HTTP request.
 #[derive(Debug)]
 pub struct Call {
     call: avouch::http::Call,
@@ -57,19 +55,19 @@ pub struct Call {
 }
 
 impl Call {
-    /// A response recorded earlier, read as if it were arriving.
+    /// Constructs a [`Call`] that replays a recorded SSE response stream.
     #[must_use]
     pub fn replay(model: ModelTag, recorded: Vec<u8>) -> Self {
         let call = avouch::http::Call::replay(codec(model.protocol), &model.model, recorded);
         Self { call, model }
     }
 
-    /// The next text the model wrote, to be said, or `None` once no more
-    /// is coming. Reasoning isn't said.
+    /// Yields the next assistant text delta, skipping reasoning/tool deltas, or
+    /// `None` once the stream completes.
     ///
     /// # Errors
     ///
-    /// As [`avouch::http::Call::next`].
+    /// Returns any error from [`avouch::http::Call::next`].
     pub async fn next(&mut self) -> Result<Option<String>, Error> {
         loop {
             match self.call.next().await? {
@@ -80,8 +78,8 @@ impl Call {
         }
     }
 
-    /// How the call has gone in time; once [`Call::next`] has returned
-    /// `None`, how it went.
+    /// Returns elapsed request timing metrics (finalized once [`Call::next`]
+    /// returns `None`).
     #[must_use]
     pub fn timing(&self) -> Timing {
         let timing = self.call.timing();
@@ -92,11 +90,11 @@ impl Call {
         }
     }
 
-    /// What the model produced, once [`Call::next`] has returned `None`.
+    /// Consumes the completed stream and returns the assembled [`ModelOutput`].
     ///
     /// # Errors
     ///
-    /// As [`avouch::http::Call::finish`].
+    /// Returns any error from [`avouch::http::Call::finish`].
     pub fn finish(self) -> Result<ModelOutput, Error> {
         Ok(crate::output(self.call.finish()?, &self.model))
     }

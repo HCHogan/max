@@ -1,9 +1,7 @@
-# What Max runs in the guest, each a unit of its own in max-jobs.slice,
-# which systemd starts, limits, stops and sees end: `maxx jobs`, which
-# bin/maxx runs (maxx.nix). max asks for a call and for a background
-# command so, each with its arguments as a JSON object, and the units'
-# own hooks are here. They are max's and the units' own, and no tools.
-# See "Background commands" in docs/design/jobs.md.
+# Guest job runner (`maxx jobs`), launching foreground tool calls and
+# background commands as transient systemd units in `max-jobs.slice`.
+# Invoked directly by `bin/maxx` and systemd hooks. See
+# docs/design/vm-and-jobs.md.
 #
 #   maxx jobs run JSON
 #       A call: runs .command as a unit, max-call-…, waits for its end,

@@ -1,5 +1,5 @@
-//! `send_file`: a file a program made or fetched in /work, sent to its
-//! group as a file. See "Sending files".
+//! `send_file` tool: sends a file from `/work` to the conversation as a
+//! downloadable attachment. See `docs/design/platforms.md`.
 
 use std::fs::File;
 use std::path::Path;
@@ -20,7 +20,7 @@ use super::work::{beneath_work, open, shown, too_big};
 use super::{Context, Failure, internal};
 use crate::media::store::Store;
 
-/// The longest name, in characters.
+/// Maximum filename length in characters.
 const LONGEST_NAME: usize = 100;
 
 pub(super) struct SendFile;
@@ -127,9 +127,9 @@ async fn send(
     })
 }
 
-/// Copies `file`, `relative` under /work, into the store as it reads it:
-/// its SHA-256 and size. Not past `most` bytes, though the guest may
-/// write more after it was opened; not an empty one.
+/// Streams `file` (`relative` under `/work`) into the content store, enforcing
+/// non-empty content and the `most`-byte cap even if the guest appends
+/// concurrently, and returns `(sha256, size)`.
 pub(super) async fn keep(
     store: &Store,
     file: File,
@@ -165,8 +165,8 @@ pub(super) async fn keep(
     partial.finish().await.map_err(stored)
 }
 
-/// The name a file is shown and saved under: one path component, without
-/// control characters.
+/// Validates a single-component display filename with no slashes or control
+/// characters.
 pub(super) fn named(name: &str) -> Result<String, Failure> {
     let name = name.trim();
     let bad = |why: String| Failure::new("bad_name", format!("the file name {why}"));

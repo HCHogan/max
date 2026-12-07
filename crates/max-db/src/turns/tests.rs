@@ -7,7 +7,7 @@ use super::*;
 use crate::platform::Endpoint;
 use crate::testing::{self, at};
 
-/// A group with one message in it, for turns to start from.
+/// Creates a group with one seed message to serve as a turn's `from_id`.
 async fn group(conn: &mut PgConnection, native_id: &str) -> sqlx::Result<(Endpoint, MessageId)> {
     let group = testing::group(conn, native_id).await?;
     let max = testing::sender(group.max, "Max", None);
@@ -15,7 +15,7 @@ async fn group(conn: &mut PgConnection, native_id: &str) -> sqlx::Result<(Endpoi
     Ok((group.endpoint, message))
 }
 
-/// A run that called the model once.
+/// Constructs a minimal [`Run`] that has dispatched one model call.
 fn run() -> Run {
     let spec = RunSpec {
         model: ModelTag {

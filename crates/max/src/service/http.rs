@@ -1,14 +1,12 @@
-//! Max's tools over HTTP, on the unix socket the VMs' guests reach max
-//! at: `GET /tools` lists them, with their schemas, and `POST
-//! /tools/<name>`, with the arguments as a JSON object, calls one. The
-//! answer is the call's outcome, `{"ok": true, "value": …}` or `{"ok":
-//! false, "error": {"code", "message"}}`; a call is cancelled by closing
-//! its connection, which drops it. A call is the VM's: whose VM made its
-//! connection says which conversation it is ([`Calling`]), whose actor
-//! runs it, and nothing says which program in the VM made it. A turn's
-//! program, a background command, an agent and a unit of Max's own call
-//! alike, and have every tool. See "The guest's calls" in
-//! docs/design/tools.md.
+//! Guest-facing HTTP tool service served on Max's shared Unix socket.
+//!
+//! `GET /tools` returns tool metadata and JSON Schemas; `POST /tools/{name}`
+//! invokes a tool with a JSON object body and returns
+//! `{"ok": true, "value": ...}` or `{"ok": false, "error": {"code", "message"}}`.
+//! Closing the HTTP connection cancels the in-flight call. Requests are
+//! attributed to a conversation by the peer process's VM identity ([`Calling`]),
+//! and all callers within a VM share the same tool surface. See
+//! `docs/design/tools.md`.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -44,15 +42,13 @@ use super::tool::{self, Spec};
 use crate::conversation::Signal;
 use max_core::limits::{CALLS_AT_ONCE, CONNECTIONS_AT_ONCE, Setting};
 
-/// What a call that didn't finish may still have done. Nothing is retried
-/// or classified by its effects: what acts on the group goes through the
-/// timeline, where the model sees whether it happened.
+/// Caveat appended to timeout messages. Max does not classify or retry
+/// side-effecting calls; callers inspect the chat timeline to check state.
 const MAYBE_DONE: &str =
     "what acts in the chat may have taken effect: look at the records before trying again";
 
-/// max's service to the VMs: the tools, whose calls go to their
-/// conversations' actors through `calls`, and the VM service's own
-/// routes, `host`.
+/// Builds the guest-facing HTTP router, forwarding tool calls to `calls` and
+/// merging additional host routes from `host`.
 pub fn router(calls: UnboundedSender<Signal>, host: axum::Router) -> axum::Router {
     let handler = Handler {
         calls,
@@ -65,53 +61,46 @@ pub fn router(calls: UnboundedSender<Signal>, host: axum::Router) -> axum::Route
         .merge(host)
 }
 
-/// Whose VM the process with this pid is of, if it is one's: the VM
-/// service's to say (`vm::machine::whose`).
+/// Callback resolving a connecting peer PID to its owning conversation ID
+/// (`vm::machine::whose`).
 pub type Whose = Arc<dyn Fn(i32) -> BoxFuture<'static, Option<ConversationId>> + Send + Sync>;
 
-/// Whose VM a connection at max's socket is from: the conversation of the
-/// VM whose process made it. A guest's connection to the host is made
-/// for it by its VM's cloud-hypervisor, which nothing in the guest
-/// chooses, so no VM speaks for another's. None for a connection that no
-/// VM's process made.
+/// Verified conversation identity of a connection on `max.sock`.
+///
+/// Guest connections are proxied by the VM's `cloud-hypervisor` process, so
+/// peer credentials uniquely identify the originating VM. `None` indicates a
+/// non-VM local process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caller(pub Option<ConversationId>);
 
-/// How many connections that no VM's process made max holds at once:
-/// its own user's, looking at what it answers. Each is one a VM can't
-/// have, so they are few.
+/// Maximum concurrent connections accepted from non-VM local processes.
 const NOBODYS_AT_ONCE: usize = 16;
 
-/// The socket the VMs' guests reach max at, every VM's port for the host
-/// being a link to it (`vm::machine`). It says whose VM each connection
-/// is from, by the process at its other end, and takes none whose other
-/// end is gone, nor more of one VM's than [`CONNECTIONS_AT_ONCE`] at
-/// once. The socket waits through a restart of max (`maxx.socket`,
-/// nix/module.nix), so a call made meanwhile is there when max is back,
-/// with its request to read, even if its caller has left since: its turn
-/// was cut off, or its unit stopped. Its connection closed when its
-/// caller went, and the kernel says so of it before anything is read: it
-/// is dropped, and the call never begun. One that hangs up later is
-/// dropped as any call is whose caller closes.
+/// `axum` listener wrapping Max's shared VM Unix socket (`max.sock`).
+///
+/// Resolves each connection's peer PID to a [`Caller`], caps concurrent
+/// connections per VM at [`CONNECTIONS_AT_ONCE`], and discards already-closed
+/// connections queued while Max was restarting (`maxx.socket`, `nix/module.nix`)
+/// before reading any request bytes so abandoned calls are never executed.
 pub struct Waited {
     listener: UnixListener,
     whose: Whose,
-    /// The most connections a VM holds at once.
+    /// Per-VM concurrent connection cap.
     most: usize,
-    /// What each VM holds of them, and under None what no VM does.
+    /// Active connection limits keyed by conversation (`None` for non-VM peers).
     held: HashMap<Option<ConversationId>, Places>,
 }
 
-/// The places for one caller's connections.
+/// Per-caller connection semaphore and rate-limited warning state.
 struct Places {
-    /// Those nothing holds.
+    /// Remaining connection slots.
     free: Arc<Semaphore>,
-    /// Whether it was said that none is left.
+    /// Whether saturation has been logged since usage last dropped below 50%.
     told: bool,
 }
 
-/// A connection max holds, with its place among its caller's: the place
-/// is free when the connection is dropped, however it ended.
+/// Accepted Unix stream paired with its per-caller connection permit; releases
+/// the permit on drop.
 #[derive(Debug)]
 pub struct Held {
     stream: UnixStream,
@@ -127,7 +116,8 @@ impl fmt::Debug for Waited {
 }
 
 impl Waited {
-    /// A listener at `listener`, which `whose` tells each connection's VM.
+    /// Wraps `listener` with peer-identity lookup `whose` and the default
+    /// [`CONNECTIONS_AT_ONCE`] per-VM cap.
     pub fn new(listener: UnixListener, whose: Whose) -> Self {
         Self {
             listener,
@@ -137,10 +127,9 @@ impl Waited {
         }
     }
 
-    /// A place for one more of `caller`'s connections, unless it holds
-    /// all it may. That it does is logged once, and again only after it
-    /// has been down to half of them: a guest that keeps connecting
-    /// doesn't fill the log.
+    /// Acquires a connection permit for `caller`, or returns `None` if at cap.
+    /// Logs saturation once until available permits recover to at least half
+    /// the limit.
     fn place(&mut self, caller: Option<ConversationId>) -> Option<OwnedSemaphorePermit> {
         let most = match caller {
             Some(_) => self.most,
@@ -187,7 +176,7 @@ impl Listener for Waited {
                     "a connection at max's socket that no VM's process made"
                 );
             }
-            // One over what its VM may hold is closed here, unanswered.
+            // Drop connections above the caller's concurrency limit immediately.
             let Some(place) = self.place(caller) else {
                 continue;
             };
@@ -199,7 +188,7 @@ impl Listener for Waited {
         }
     }
 
-    /// This end is max's, and no VM's.
+    /// Host side has no owning VM.
     fn local_addr(&self) -> std::io::Result<Caller> {
         Ok(Caller(None))
     }
@@ -251,10 +240,9 @@ impl AsyncWrite for Held {
     }
 }
 
-/// Whether the other end of `stream` is gone, as it stands now.
+/// Non-blocking check for whether the peer of `stream` has already hung up.
 fn hung_up(stream: &UnixStream) -> bool {
-    // Asked for what there is to read, since not every system says of a
-    // connection it is asked nothing about that it has hung up.
+    // Pass `POLLIN` as well because some platforms omit `POLLHUP` when `events` is empty.
     let mut asked = [PollFd::new(stream, PollFlags::IN)];
     let at_once = Timespec {
         tv_sec: 0,
@@ -263,8 +251,8 @@ fn hung_up(stream: &UnixStream) -> bool {
     poll(&mut asked, Some(&at_once)).is_ok() && asked[0].revents().contains(PollFlags::HUP)
 }
 
-/// Serves `app` to the VMs on `listener` until `stop`, each request with
-/// whose VM its connection is from.
+/// Serves `app` on `listener` with [`Caller`] connection info until `stop` is
+/// cancelled.
 pub async fn serve(listener: Waited, app: axum::Router, stop: CancellationToken) {
     let app = app.into_make_service_with_connect_info::<Caller>();
     if let Err(error) = axum::serve(listener, app)
@@ -275,8 +263,8 @@ pub async fn serve(listener: Waited, app: axum::Router, stop: CancellationToken)
     }
 }
 
-/// The conversation whose VM a request comes from, by its connection
-/// ([`Caller`]). One from no VM is nobody's call.
+/// `axum` extractor yielding the verified conversation ID of the calling VM.
+/// Rejects connections not originating from a VM with `400 Bad Request`.
 #[derive(Debug)]
 pub struct Calling(pub ConversationId);
 
@@ -296,13 +284,13 @@ impl<S: Sync> FromRequestParts<S> for Calling {
 
 #[derive(Clone)]
 struct Handler {
-    /// To the conversations' actors, through the table.
+    /// Channel forwarding tool calls to conversation actors.
     calls: UnboundedSender<Signal>,
-    /// How many calls a VM makes at once; more wait their turn.
+    /// Per-conversation semaphore limiting concurrent tool calls to [`CALLS_AT_ONCE`].
     slots: Arc<Mutex<HashMap<ConversationId, Arc<Semaphore>>>>,
 }
 
-/// Every tool, those the prompt doesn't declare too.
+/// Lists all registered tools (including those hidden from the turn prompt).
 async fn list() -> Response {
     let tools: Vec<Listed> = tool::TOOLS.iter().map(listed).collect();
     answer(StatusCode::OK, &json!({ "tools": tools }))
@@ -314,9 +302,9 @@ fn answer(status: StatusCode, body: &Value) -> Response {
     (status, json, body).into_response()
 }
 
-/// A call of the tool `name`, its arguments the body: a JSON object, or
-/// nothing for none. Its outcome is the answer, whichever way it went;
-/// what isn't a call is 400, with why as a failed call's.
+/// Invokes tool `name` with a JSON object body (empty body defaults to `{}`).
+/// Returns `200 OK` with the tool outcome envelope, or `400 Bad Request` if
+/// the body is not a JSON object.
 async fn call(
     State(handler): State<Handler>,
     Calling(conversation): Calling,
@@ -343,15 +331,15 @@ async fn call(
     answer(StatusCode::OK, &outcome(done))
 }
 
-/// The header in which the guest names the unit of its whose call it is,
-/// percent-encoded (nix/client.js): what a row the call says is shown
-/// with. Only a name to show; nothing is allowed or refused by it.
+/// Request header carrying the percent-encoded guest unit name (`nix/client.js`).
+/// Display metadata only; never used for authorization.
 const UNIT: &str = "x-max-unit";
-/// The most characters of a unit's name that are kept.
+/// Maximum characters retained from [`UNIT`].
 const UNIT_CHARS: usize = 60;
 
-/// A unit's name as the header has it, decoded, on one line and at most
-/// [`UNIT_CHARS`] long; None if there is nothing to show.
+/// Percent-decodes, normalizes whitespace to single spaces, and truncates a
+/// unit name header to [`UNIT_CHARS`] characters; returns `None` if invalid
+/// UTF-8 or empty.
 fn named(encoded: &[u8]) -> Option<String> {
     let mut bytes = Vec::with_capacity(encoded.len());
     let mut rest = encoded;
@@ -377,7 +365,7 @@ fn named(encoded: &[u8]) -> Option<String> {
     (!kept.is_empty()).then_some(kept)
 }
 
-/// A call's outcome, as its caller reads it.
+/// Wraps a tool result into the `{ ok, value | error }` JSON envelope.
 fn outcome(done: Result<Value, Failure>) -> Value {
     match done {
         Ok(value) => json!({ "ok": true, "value": value }),
@@ -388,10 +376,9 @@ fn outcome(done: Result<Value, Failure>) -> Value {
 }
 
 impl Handler {
-    /// Has the conversation's actor run the call: its result. The actor
-    /// stops it when this stops waiting, as when the caller closes its
-    /// connection. One Max stopped with it in its hands is `closed`: it
-    /// may have acted.
+    /// Dispatches a tool call to `conversation`'s actor, bounded by
+    /// [`CALLS_AT_ONCE`]. Dropping this future cancels the call in the actor;
+    /// actor shutdown returns `Failure::closed()`.
     async fn call(
         &self,
         conversation: ConversationId,
@@ -417,8 +404,8 @@ impl Handler {
             self.calls.send(call).map_err(|_| Failure::closed())?;
             result.await.unwrap_or_else(|_| Err(Failure::closed()))
         };
-        // The actor holds the call to the conversation's own call time;
-        // this is for one that never reaches the actor.
+        // Outer fallback bound if the call never reaches the actor; the actor
+        // itself enforces the conversation's configured `call_time_secs`.
         let longest = Duration::from_secs(*Setting::CallTimeSecs.range().end());
         timeout(longest, call)
             .await
@@ -426,7 +413,7 @@ impl Handler {
     }
 }
 
-/// A call that didn't end within `limit`.
+/// Builds a `timeout` failure for a call that exceeded `limit`.
 pub(super) fn late(limit: Duration) -> Failure {
     Failure::new(
         "timeout",
@@ -434,7 +421,7 @@ pub(super) fn late(limit: Duration) -> Failure {
     )
 }
 
-/// A tool as the list shows it.
+/// Wire representation of a tool returned by `GET /tools`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Listed {
@@ -467,29 +454,27 @@ mod tests {
 
     use crate::scope::Scope;
 
-    /// A directory of the test's own for its sockets.
+    /// Creates a per-test temporary directory for Unix sockets.
     fn sockets(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("max-http-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
-    /// Every process is of `conversation`'s VM, or of none's.
+    /// Mock [`Whose`] mapping every PID to `conversation`.
     fn all(conversation: Option<i64>) -> Whose {
         Arc::new(move |_| Box::pin(async move { conversation.map(ConversationId::new) }))
     }
 
-    /// A call is the VM's whose process made its connection, whatever the
-    /// request says of itself; one that no VM's process made is nobody's.
-    /// The unit the guest names comes with it, decoded.
+    /// Verifies that calls are attributed strictly by peer PID (ignoring
+    /// spoofed headers), non-VM peers are rejected, and `x-max-unit` is decoded.
     #[tokio::test]
     async fn a_call_is_the_vms_that_made_its_connection() {
         let dir = sockets("whose");
         let (calls, mut called) = tokio::sync::mpsc::unbounded_channel();
         let mut scope = Scope::new();
-        // Two sockets: at one every connection is the test's own process
-        // and is taken for conversation 9's VM's, at the other for no
-        // VM's.
+        // Bind two sockets: one maps this test's PID to conversation 9, the
+        // other rejects all peers.
         let (mine, nobodys) = (dir.join("mine.sock"), dir.join("nobodys.sock"));
         let me = i32::try_from(std::process::id()).unwrap();
         let whose: Whose = Arc::new(move |pid| {
@@ -539,15 +524,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A VM holds only so many connections at once: one more is closed
-    /// unanswered while another VM's is served, and one that closes
-    /// leaves its place to the next.
+    /// Verifies per-VM connection limits: excess connections from one VM are
+    /// closed immediately without affecting other VMs, and closing a connection
+    /// frees its slot.
     #[tokio::test]
     async fn a_vm_with_all_its_connections_gets_no_more() {
         let dir = sockets("held");
         let socket = dir.join("max.sock");
         let _ = std::fs::remove_file(&socket);
-        // Whose VM the next connection is taken for.
+        // Conversation ID assigned to the next accepted connection.
         let next = Arc::new(AtomicI64::new(1));
         let from = Arc::clone(&next);
         let whose: Whose = Arc::new(move |_| {
@@ -560,8 +545,7 @@ mod tests {
         let mut scope = Scope::new();
         let app = router(calls, axum::Router::new());
         scope.spawn(move |stop| serve(listener, app, stop));
-        // A connection max holds answers, and stays open; one it doesn't
-        // only closes.
+        // Accepted connections return 404 and stay open; rejected ones close immediately.
         let asked = async || {
             let mut stream = UnixStream::connect(&socket).await.unwrap();
             let _ = stream
@@ -579,7 +563,7 @@ mod tests {
         let others = asked().await;
         assert!(others.is_some(), "VM 2 was refused with VM 1");
 
-        // The place is free once max has seen the connection close.
+        // Wait until the server observes EOF on `first` and releases its permit.
         next.store(1, Ordering::Relaxed);
         drop(first);
         let next_of_1s = loop {
@@ -594,9 +578,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A call waits at the socket while max restarts. One whose caller
-    /// gave up meanwhile is still there to read when max is back, and
-    /// isn't begun; one whose caller waits is.
+    /// Verifies that requests queued on the socket whose client disconnected
+    /// before `accept()` are dropped without invoking the tool, while live
+    /// queued requests still execute.
     #[tokio::test]
     async fn a_call_whose_caller_left_while_it_waited_isnt_begun() {
         let dir = sockets("left");
@@ -610,8 +594,7 @@ mod tests {
                 body.len()
             )
         };
-        // Nobody takes connections yet: both wait, and the first one's
-        // caller goes.
+        // Enqueue both requests before starting `serve`; drop the first client.
         let mut left = UnixStream::connect(&socket).await.unwrap();
         left.write_all(request("走了").as_bytes()).await.unwrap();
         drop(left);

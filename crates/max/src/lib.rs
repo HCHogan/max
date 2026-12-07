@@ -1,11 +1,10 @@
-//! Max, a group chat agent: the services and the conversation actors
-//! around max-core's state machines, and what a platform's adapter
-//! implements (`adapter`). The binary, max-cli, is a thin command line
-//! over this.
+//! Max group chat agent: services, conversation actors wrapping `max-core`
+//! state machines, and the [`adapter::Adapter`] trait implemented by chat
+//! platforms. `max-cli` is a thin CLI wrapper around this crate.
 
-/// The version max was built as: the day (UTC) and the commit of the
-/// source, `20261123.4999d8f`, which the flake sets as `MAX_VERSION`. A
-/// cargo build outside it is dev.
+/// Build version formatted as UTC date and commit hash (e.g.,
+/// `20261123.4999d8f`), injected via `MAX_VERSION` by the Nix flake, or
+/// `"dev"` for local Cargo builds.
 pub const VERSION: &str = match option_env!("MAX_VERSION") {
     Some(version) => version,
     None => "dev",

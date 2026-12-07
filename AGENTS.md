@@ -187,10 +187,11 @@ mirror [README.zh-CN.md](README.zh-CN.md) at the repo root) and lives in
   Rust struct definitions, exact dependency versions from `Cargo.toml`, or
   verbatim command wording unless the wire contract requires it. Keep
   diagrams inline (Mermaid or ASCII); never link to external diagram URLs.
-- **Stale comment references.** Older comments in Rust code, Nix files,
-  and migrations may reference removed files (`docs/rust-rewrite.md`,
-  `docs/decisions/*`, or older `docs/design/*` names). Update them to the
-  current `docs/design/*.md` file when touching that code. Never edit an
-  applied SQL migration (sqlx checks checksums), and do not edit comments
-  in guest files (`nix/guest.nix` and guest scripts/JS under `nix/`)
-  unless already changing the guest image.
+- **Code comments.** Write `//!`, `///`, and `//` comments in plain,
+  direct technical English — state what a module, function, or invariant
+  does and why, without literary prose or filler. Preserve `# Errors` and
+  `# Panics` sections on fallible/panicking public APIs. Do not modify
+  applied SQL migrations (sqlx checks checksums), and avoid unnecessary
+  comment edits in `crates/max-core/src/segment/chunk.rs` (triggers Lean
+  re-extraction) or guest files under `nix/` (triggers VM image restarts
+  on deploy).

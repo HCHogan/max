@@ -127,7 +127,7 @@ async fn a_core_sees_the_tail_and_its_trigger(pool: PgPool) {
         ]
     );
 
-    // Cleared up to the first row: it is quoted, not in the tail.
+    // With `cleared_upto` at the first row, it moves from the tail into `[quoted]`.
     projection.cleared_upto = Some(a);
     let (context, _) = projection.base(&mut conn, d, first.to_vec()).await.unwrap();
     let volatile = user_text(context.items.last().unwrap());

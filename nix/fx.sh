@@ -1,7 +1,6 @@
-# fx, as the guest has it: the pinned fx (FX_BIN) on the models max
-# serves the VM at 127.0.0.1:7777/llm, which keeps their keys. Max runs
-# it in a background command for work of many steps, and programs may
-# run it too. See "Background agents" in docs/design/jobs.md.
+# Guest wrapper for the pinned `fx` coding agent (`FX_BIN`), routing model
+# calls through the host proxy at 127.0.0.1:7777/llm. See
+# docs/design/vm-and-jobs.md.
 #
 #   fx ask [--session NAME] [fx ask's own options] [task]
 #   fx models

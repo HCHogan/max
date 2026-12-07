@@ -1,10 +1,11 @@
-//! Max's commands as Discord's slash commands, made from Max's list of
-//! them (`max::command::SPECS`): declared to Discord as Max starts, with
-//! their options' suggestions, and taken as a typed command
-//! is. Discord's answer to the interaction is a message of the bot's that
-//! shows the command; it is the command's row, sent by whoever used it, and
-//! Max's answer quotes it as it would a typed one. See "Slash commands" in
-//! docs/design/discord.md.
+//! Discord slash commands, autocomplete, interactive component cards, modals,
+//! and `[ask]` question controls.
+//!
+//! Global commands are generated from `max::command::SPECS` and registered at
+//! startup. Confirmed slash commands and interactive picks are posted publicly
+//! as bot messages and ingested as inbound command rows attributed to the
+//! invoking user so replies quote them like typed commands.
+//! See `docs/design/platforms.md`.
 
 pub(crate) mod interactive;
 
@@ -50,41 +51,42 @@ use crate::markdown::LIMIT as MESSAGE_LIMIT;
 use max::command::{Arg, ArgKind, EFFORTS, SPECS, Spec, Suggestions};
 use max::inbound::{Chat as InChat, InEvent, InNode, Inbound, Person, Quote};
 
-/// How many questions [`Commands::answering`] keeps: one falls out long
-/// after its answer is in the ledger.
+/// Bounded ring buffer capacity for [`Commands::answering`] and
+/// [`Commands::picking`] duplicate-click guards.
 const ANSWERING: usize = 64;
 
-/// The most suggestions Discord shows.
+/// Maximum number of autocomplete choices Discord accepts per response.
 const SUGGESTED: usize = 25;
 
-/// What the commands need of Discord and of Max's configuration.
+/// Shared state for handling Discord slash commands and message interactions.
 #[derive(Debug)]
 pub struct Commands {
     pub client: Arc<Client>,
-    /// The same token, without twilight's ratelimiter, for answering
-    /// interactions: they share one bucket there, so one slow answer
-    /// would hold the rest past their 3 seconds, and each is answered
-    /// once, so there is nothing to limit.
+    /// Separate HTTP client with Twilight's ratelimiter disabled for interaction
+    /// callbacks. Twilight places all interaction responses in one bucket, so a
+    /// slow callback could otherwise push concurrent interactions past Discord's
+    /// 3-second deadline; each interaction token is answered at most once.
     pub answers: Client,
     pub application: Id<ApplicationMarker>,
-    /// The models `/model` suggests, `provider/model`.
+    /// Configured model references (`provider/model`) offered by `/model`.
     pub models: Vec<String>,
-    /// The default model, shown on `/model`'s card.
+    /// Default model reference displayed on the `/model` card.
     pub default_model: String,
     pub pool: PgPool,
-    /// Max's own identity on Discord, to check whether a channel is bound.
+    /// Bot's Discord identity ID, used to look up bound channel endpoints.
     pub me: IdentityId,
-    /// The questions this process answered last, newest last: what keeps
-    /// a second answer out until the first is in the ledger.
+    /// Recently answered `[ask]` question IDs (oldest first) to guard against
+    /// concurrent duplicate answers before the first commits to the ledger.
     pub answering: Mutex<VecDeque<MessageId>>,
-    /// The commands' cards this process turned into a choice last, newest
-    /// last: what keeps a second pick from choosing again.
+    /// Recently resolved command card message IDs (oldest first) to prevent
+    /// concurrent double-selection on the same interactive card.
     pub picking: Mutex<VecDeque<Id<MessageMarker>>>,
 }
 
-/// The commands, as Discord's JSON, from Max's list: in a server and in
-/// the bot's private chats. Those only admins may run at all are shown
-/// only to them; the rest Max refuses in words, as it does a typed one.
+/// Serializes `max::command::SPECS` into Discord's global application command
+/// JSON payload (guild + bot DM contexts). Admin-only commands set
+/// `default_member_permissions` to `ADMINISTRATOR`; finer role checks are
+/// enforced by the actor.
 fn declared() -> Value {
     let commands: Vec<Value> = SPECS
         .iter()
@@ -108,7 +110,7 @@ fn declared() -> Value {
     Value::Array(commands)
 }
 
-/// An argument as a string option.
+/// Converts a command [`Arg`] into a Discord string option JSON object.
 fn option(arg: &Arg) -> Value {
     let mut option = json!({
         "type": 3,
@@ -130,11 +132,12 @@ fn option(arg: &Arg) -> Value {
 }
 
 impl Commands {
-    /// Declares the commands, in place of any declared before.
+    /// Overwrites all global slash commands with the current command specs.
     ///
     /// # Errors
     ///
-    /// If Discord doesn't take them.
+    /// Returns an error if serializing the request or updating commands via
+    /// Discord fails.
     pub async fn declare(&self) -> Result<()> {
         let route = Route::SetGlobalCommands {
             application_id: self.application.get(),
@@ -144,8 +147,8 @@ impl Commands {
         Ok(())
     }
 
-    /// Answers an interaction: a slash command, autocomplete, component
-    /// click, or modal submission.
+    /// Dispatches a Discord interaction (slash command, autocomplete,
+    /// message component, or modal submission) and logs any response failure.
     pub async fn interaction(
         &self,
         interaction: Interaction,
@@ -156,7 +159,7 @@ impl Commands {
             return;
         };
         let started = std::time::Instant::now();
-        // An id's top bits are when Discord made it, in ms since 2015.
+        // Extract creation timestamp from the snowflake's upper bits (ms since Discord epoch).
         let made = i64::try_from((interaction.id.get() >> 22) + 1_420_070_400_000).unwrap_or(0);
         let age = Utc::now().timestamp_millis() - made;
         let (label, done) = match (interaction.kind, data) {
@@ -236,10 +239,9 @@ impl Commands {
         Ok(())
     }
 
-    /// The command shown in the channel, by the bot for whoever used it,
-    /// and entered as their message saying it, an @ of Max in a server.
-    /// Bare configuration commands open a card in the channel or a modal;
-    /// the confirmed choice enters the ledger publicly like a typed command.
+    /// Handles a slash command interaction. Bare configuration commands open an
+    /// interactive card or modal; commands with arguments are posted publicly
+    /// and ingested as inbound rows (with an `@Max` mention in guilds).
     async fn command(
         &self,
         interaction: &Interaction,
@@ -255,8 +257,7 @@ impl Commands {
         };
         if data.options.is_empty() {
             match data.name.as_str() {
-                // Models a menu can't hold are shown as the typed command
-                // shows them.
+                // Fall through to the text command when the model list exceeds Discord's select-menu limits.
                 "model" => {
                     let settings = self.settings(place.endpoint).await?;
                     if let Some(response) = interactive::model_card(
@@ -285,8 +286,7 @@ impl Commands {
                     let response = interactive::unlink_card(&peers);
                     return self.respond(interaction, &response).await;
                 }
-                // A persona longer than a modal holds is shown as the typed
-                // command shows it, to be set by typing.
+                // Fall through to the text command if the current persona exceeds Discord's modal input limit.
                 "persona" if can_edit(interaction, place.owner) => {
                     let settings = self.settings(place.endpoint).await?;
                     let persona = settings.persona.as_deref();
@@ -322,9 +322,8 @@ impl Commands {
             .await
     }
 
-    /// A button click or select menu pick: an answer to a question of
-    /// Max's, a card's choice, which the card becomes, as the command row
-    /// of whoever chose, or a /clear's Undo.
+    /// Handles a button click or select-menu choice: program-owned components,
+    /// `[ask]` question controls, `/clear` Undo, or interactive command cards.
     async fn component(
         &self,
         interaction: &Interaction,
@@ -375,8 +374,8 @@ impl Commands {
         self.picked(interaction, &command, &place, table).await
     }
 
-    /// A /clear's Undo: takes the button off, and submits `/unclear` while
-    /// that /clear is the context's last.
+    /// Handles the Undo button attached to a `/clear` message: removes the
+    /// button and submits `/unclear` if that `/clear` is still the active cutoff.
     async fn unclear(
         &self,
         interaction: &Interaction,
@@ -391,7 +390,7 @@ impl Commands {
                 .tell(interaction, "Only server admins can undo /clear.")
                 .await;
         }
-        // The button undoes its own /clear, while it is the last.
+        // Only allow undoing if this message is still the conversation's active `cleared_upto` row.
         let last = match place.endpoint {
             Some(endpoint) => {
                 let mut conn = self.pool.acquire().await?;
@@ -426,11 +425,9 @@ impl Commands {
         answer
     }
 
-    /// A choice on a command's card: the card becomes `command`, said by
-    /// whoever chose, within Discord's 3 seconds, and is that command's
-    /// row, which the actor takes as a typed command, checking their rank.
-    /// A card is chosen on once: a second pick that came first to Discord
-    /// is told so.
+    /// Commits a selection on an interactive command card: replaces the card
+    /// with the chosen command text and ingests it as a command row for the
+    /// actor to validate and execute. Concurrent picks on the same card are rejected.
     async fn picked(
         &self,
         interaction: &Interaction,
@@ -457,9 +454,9 @@ impl Commands {
         Ok(())
     }
 
-    /// Replaces the controls of `message`, Max's, with `rows`, keeping what
-    /// else it shows: Discord takes a Components V2 layout whole, so the
-    /// message is read first.
+    /// Replaces action-row controls on a bot message with `rows` while
+    /// preserving its non-row Components V2 elements (fetched first because
+    /// Discord requires the full component tree on update).
     async fn controls(
         &self,
         channel: Id<ChannelMarker>,
@@ -480,12 +477,10 @@ impl Commands {
         Ok(())
     }
 
-    /// A control on a message a program sent, its id the program's: a use
-    /// row, and an acknowledgement that changes nothing Discord shows. The
-    /// program that follows the chat answers, if any does, by changing the
-    /// message or saying more; Discord gives it 3 seconds, too few for it.
-    /// The row is entered even if Discord didn't take the acknowledgement,
-    /// as the control was used all the same.
+    /// Handles a component interaction on a program-authored `send_components`
+    /// message. Acknowledges Discord immediately with `DeferredUpdateMessage`
+    /// (since background programs cannot respond within Discord's 3-second
+    /// deadline) and always ingests a `Use` event row even if the ack fails.
     async fn used(
         &self,
         interaction: &Interaction,
@@ -514,8 +509,7 @@ impl Commands {
         answered
     }
 
-    /// A submitted `/persona` modal, which enters the changed command
-    /// publicly into the ledger, or a question's "Other…" modal.
+    /// Handles modal submissions for `/persona` edits and `[ask]` "Other…" answers.
     async fn modal(
         &self,
         interaction: &Interaction,
@@ -552,8 +546,9 @@ impl Commands {
         }
     }
 
-    /// Resolves where `interaction` happened, replying ephemerally if it is in
-    /// a thread or an unbound server channel (unless `allow_unbound` for `/bind`).
+    /// Resolves the chat and endpoint for `interaction`, replying ephemerally
+    /// if invoked in a thread or an unbound guild channel (unless `allow_unbound`
+    /// is true for `/bind`).
     async fn resolve_place(
         &self,
         interaction: &Interaction,
@@ -630,10 +625,9 @@ impl Commands {
         Ok(peers.into_values().collect())
     }
 
-    /// Shows each of `commands` in the channel, in a message of the bot's
-    /// for whoever used the interaction, and enters it as their row saying
-    /// it. The first is the interaction's answer, with `components`; the
-    /// rest are follow-ups, each a message, and a row, of its own.
+    /// Posts each command string as a public interaction response (with
+    /// optional `components` on the first message and follow-ups for any
+    /// remaining ones) and ingests each posted message as an inbound row.
     async fn submit(
         &self,
         interaction: &Interaction,
@@ -647,7 +641,7 @@ impl Commands {
         for (n, text) in commands.iter().enumerate() {
             let shown_text = clamp_message(text);
             let shown = if n == 0 {
-                // With controls, a Components V2 layout, its text first.
+                // Use a Components V2 layout when attaching action rows alongside text.
                 let data = match components.take() {
                     Some(rows) => InteractionResponseData {
                         allowed_mentions: Some(none.clone()),
@@ -718,8 +712,7 @@ impl Commands {
         Ok(())
     }
 
-    /// A pick on a question's buttons or menu, or its "Other…" button,
-    /// which opens a modal.
+    /// Handles an `[ask]` button click, select-menu pick, or "Other…" modal trigger.
     async fn ask_component(
         &self,
         interaction: &Interaction,
@@ -755,7 +748,7 @@ impl Commands {
             .await
     }
 
-    /// An answer written in a question's "Other…" modal.
+    /// Handles submission of an `[ask]` question's "Other…" free-text modal.
     async fn ask_modal(
         &self,
         interaction: &Interaction,
@@ -776,8 +769,8 @@ impl Commands {
             .await
     }
 
-    /// Question `message` in this chat, unless it has been answered; then
-    /// whoever used `interaction` is told so.
+    /// Loads an unanswered [`AskCard`] for `message`, or replies ephemerally
+    /// if the question does not exist or has already been answered.
     async fn open_ask(
         &self,
         interaction: &Interaction,
@@ -799,11 +792,10 @@ impl Commands {
         Ok(None)
     }
 
-    /// Answers `card` for whoever used `interaction`: shows `shown` in the
-    /// channel, in a message of the bot's, locks the card's controls as
-    /// `locked`, and enters `answer` as their row quoting the card. The
-    /// interaction's own answer says nothing: Discord would show it as a
-    /// reply to the card.
+    /// Records an interactive answer to `card`: acknowledges the interaction
+    /// silently (`DeferredUpdateMessage` to avoid Discord rendering a reply
+    /// header), posts `shown` in the channel, locks the card's controls, and
+    /// ingests `answer` as a reply quoting the question.
     #[expect(clippy::too_many_arguments, reason = "the answer's parts")]
     async fn answer_ask(
         &self,
@@ -855,9 +847,8 @@ impl Commands {
         Ok(())
     }
 
-    /// Locks the question `inbound` quotes, when it is the question's
-    /// answer: the first message of someone else's to quote it. A click's
-    /// answer locked it already.
+    /// Locks an `[ask]` card's controls when `inbound` is the first external
+    /// chat reply quoting that question (button/modal answers lock it directly).
     pub async fn lock_answered(&self, inbound: &Inbound) {
         let Some(quote_id) = inbound.quote.as_ref().and_then(|q| q.quote_id.as_deref()) else {
             return;
@@ -895,7 +886,8 @@ impl Commands {
             .await;
     }
 
-    /// Disables `card`'s controls on Discord, showing how it was answered.
+    /// Updates `card`'s message on Discord to disable its controls and mark
+    /// the selected answer.
     async fn lock_ask(
         &self,
         channel: Id<ChannelMarker>,
@@ -921,7 +913,8 @@ impl Commands {
         }
     }
 
-    /// Whether this process may turn `card` into a choice now: nobody has.
+    /// Claims exclusive in-process ownership of resolving command card `card`,
+    /// returning `false` if already claimed.
     fn take_card(&self, card: Id<MessageMarker>) -> bool {
         let mut picking = self.picking.lock().unwrap_or_else(PoisonError::into_inner);
         if picking.contains(&card) {
@@ -941,8 +934,8 @@ impl Commands {
             .retain(|taken| *taken != card);
     }
 
-    /// Whether this process may answer question `message` now: nobody else
-    /// is, as far as it knows.
+    /// Claims exclusive in-process ownership of answering question `message`,
+    /// returning `false` if already claimed.
     fn take_ask(&self, message: MessageId) -> bool {
         let mut answering = self
             .answering
@@ -965,7 +958,7 @@ impl Commands {
             .retain(|taken| *taken != message);
     }
 
-    /// Says `what` to whoever used the command, alone.
+    /// Sends an ephemeral response visible only to the invoking user.
     async fn tell(&self, interaction: &Interaction, what: &str) -> Result<()> {
         let response = InteractionResponse {
             kind: InteractionResponseType::ChannelMessageWithSource,
@@ -985,10 +978,9 @@ struct ResolvedPlace {
     endpoint: Option<Endpoint>,
 }
 
-/// Whether whoever used `interaction` may change a chat on Discord: in a
-/// DM, or as the server's owner or a member with Administrator. They get
-/// bare `/persona`'s modal, and may undo a `/clear`; the
-/// actor still holds them to Max's own ranks.
+/// Returns `true` if the interaction author can edit chat settings on Discord
+/// (DM user, guild owner, or member with `ADMINISTRATOR`). Gates the `/persona`
+/// modal and `/clear` Undo button; final privilege checks remain in the actor.
 fn can_edit(interaction: &Interaction, owner: Option<Id<UserMarker>>) -> bool {
     let Some(owner) = owner else {
         return true;
@@ -1006,7 +998,8 @@ fn can_edit(interaction: &Interaction, owner: Option<Id<UserMarker>>) -> bool {
         .is_some_and(|permissions| permissions.contains(Permissions::ADMINISTRATOR))
 }
 
-/// The name whoever used `interaction` goes by here.
+/// Returns the display name (guild nick, global name, or username) of the
+/// interaction author.
 fn name_of(interaction: &Interaction) -> String {
     let Some(user) = interaction.author() else {
         return String::new();
@@ -1020,8 +1013,8 @@ fn name_of(interaction: &Interaction) -> String {
         .unwrap_or_else(|| user.name.clone())
 }
 
-/// `text`, shown in `shown`, as the row of whoever used `interaction`
-/// saying it: in a server, an @ of Max.
+/// Builds an [`Inbound`] command row attributed to the interaction author for
+/// posted message `shown`, prefixing an `@Max` mention in guild channels.
 fn said_by(
     interaction: &Interaction,
     chat: Chat,
@@ -1046,8 +1039,7 @@ fn said_by(
     entered(interaction, chat, owner, shown, nodes)
 }
 
-/// `nodes`, shown in `shown`, as the row of whoever used `interaction`: in
-/// a server, with their role there.
+/// Builds an [`Inbound`] row with `nodes` and metadata from posted message `shown`.
 fn entered(
     interaction: &Interaction,
     chat: Chat,
@@ -1062,8 +1054,8 @@ fn entered(
     Some(entered)
 }
 
-/// An empty row of whoever used `interaction`, now: in a server, with
-/// their role there.
+/// Builds an empty [`Inbound`] shell attributed to the interaction author
+/// with their guild role (if any).
 fn by(interaction: &Interaction, chat: Chat, owner: Option<Id<UserMarker>>) -> Option<Inbound> {
     let user = interaction.author()?;
     let (kind, role) = match owner {
@@ -1118,8 +1110,8 @@ fn spec(name: &str) -> Option<&'static Spec> {
     SPECS.iter().find(|spec| spec.name == name)
 }
 
-/// The command as it would be typed: its name, then its arguments in the
-/// list's order.
+/// Reconstructs a slash command invocation as its equivalent typed `/cmd arg…`
+/// string, ordering arguments according to `SPECS`.
 fn text(data: &CommandData) -> String {
     let mut text = format!("/{}", data.name);
     let args = spec(&data.name).map_or(&[][..], |spec| spec.args);

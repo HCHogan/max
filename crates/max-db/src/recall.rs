@@ -1,53 +1,50 @@
-//! Recall: where in a conversation the terms of a `history` search are. A
-//! term is found as a substring of lowercased text: a row's rendered text
-//! or the captions of its pictures and stickers. This finds the
-//! candidates; ranking them is the caller's. See "Recall".
+//! Candidate retrieval for `history` substring search across message text and
+//! media captions (ranking is performed by the caller).
+//! See `docs/design/storage-and-context.md`.
 
 use max_core::ids::{ConversationId, MessageId};
 use sqlx::{Connection, PgConnection};
 
-/// What to look for, and where.
+/// Search filter parameters for [`messages`].
 #[derive(Clone, Debug)]
 pub struct Query<'a> {
-    /// The conversation searched.
+    /// Target conversation.
     pub conversation: ConversationId,
-    /// A LIKE pattern per term, for lowercased text: `%term%`, with `%`,
-    /// `_` and `\` in the term escaped.
+    /// Escaped lowercase SQL `LIKE` patterns (`%term%`), one per search term.
     pub patterns: &'a [String],
-    /// Rows from `from` and before `until`, by id: a stretch of the
-    /// timeline, as `history` works out from days, moments or rows.
+    /// Inclusive lower bound on `MessageId`, if any.
     pub from: Option<MessageId>,
-    /// The stretch's end, as `from` is its start.
+    /// Exclusive upper bound on `MessageId`, if any.
     pub until: Option<MessageId>,
-    /// Rows whose sender's name, lowercased, is like this; with no
-    /// patterns, all of them.
+    /// Optional lowercase SQL `LIKE` filter on `sender_name`; when `patterns`
+    /// is empty, matches all rows from that sender.
     pub sender: Option<&'a str>,
-    /// The most candidates.
+    /// Maximum number of candidates to return.
     pub limit: i64,
 }
 
-/// A candidate, with which of the patterns it has, by index.
+/// Candidate item paired with zero-based indexes of matched `Query::patterns`.
 pub type Found<T> = (T, Vec<usize>);
 
-/// Chat rows with any of the terms in their text or in a caption of their
-/// pictures or stickers, or with no terms all the sender's: the most terms
-/// first, then the newest. Commands,
-/// events and rows taken back are left out; a row Max tried to take back
-/// and couldn't is still there, as `ledger::unsent` has it. What /clear
-/// hid from the context is not.
+/// Returns chat messages matching any pattern in `query.patterns` (across
+/// message text or image/sticker captions), or all rows matching `query.sender`
+/// when `patterns` is empty.
+///
+/// Ordered by distinct matched term count descending, then newest first.
+/// Excludes commands, events, and non-failed unsent messages (matching
+/// [`crate::ledger::unsent`]); does not exclude history hidden by `/clear`.
 pub async fn messages(
     conn: &mut PgConnection,
     query: &Query<'_>,
 ) -> sqlx::Result<Vec<Found<MessageId>>> {
     let mut tx = conn.begin().await?;
-    // Planned with the terms in hand: one of two characters has no
-    // trigrams, and the index would be read whole for it. A generic plan,
-    // which a prepared statement settles on after a few runs, can't tell.
+    // Force custom planning per call: short (<3 char) patterns produce no
+    // trigrams and would trigger a full index scan under a cached generic plan.
     sqlx::query!("set local plan_cache_mode = force_custom_plan")
         .execute(&mut *tx)
         .await?;
-    // Materialized, so that each row and caption is lowercased once, and
-    // each row's terms worked out once, not again for the sort.
+    // Materialize CTEs so each row and caption is lowercased and matched once
+    // rather than re-evaluated during sorting.
     let rows = sqlx::query!(
         r#"
         with hits as materialized (
@@ -108,7 +105,7 @@ pub async fn messages(
         .collect())
 }
 
-/// SQL's ordinals, from 1, as indexes.
+/// Converts 1-based SQL `with ordinality` positions to 0-based `usize` indexes.
 pub(crate) fn indexes(ordinals: &[i32]) -> Vec<usize> {
     ordinals
         .iter()

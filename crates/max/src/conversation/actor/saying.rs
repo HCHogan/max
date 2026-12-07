@@ -1,5 +1,5 @@
-//! What Max's account says in the chat: rows the actor commits and hands
-//! to the sender, for a turn, a command's answer or a tool.
+//! Outbound message committing and dispatch for model turns, slash-command
+//! replies, and VM tool actions.
 
 use std::sync::Arc;
 
@@ -16,8 +16,8 @@ use crate::conversation::project;
 use crate::conversation::{Act, Post, Receipt, Refused};
 
 impl Conversation {
-    /// What a tool says or does, called from the VM: by a turn's program,
-    /// whose result tells the core what it did, or by any other there.
+    /// Executes an out-of-band [`Post`] requested by a VM tool (from either a
+    /// turn's program or a background unit), enforcing stop/shutdown rules.
     pub(super) async fn post(&mut self, post: Post) -> Result<()> {
         let Post { act, receipt } = post;
         if let Some(refused) = self.refuses(Does::ACTS) {
@@ -81,10 +81,11 @@ impl Conversation {
         Ok(())
     }
 
-    /// Commits what Max's account says, `by` whom, and hands it to the
-    /// sender; the row and when it was committed, if it was. A running
-    /// core is fed what a tool from the VM or the host said, as it is
-    /// others' rows: the chat has it. Its own words are in its transcript.
+    /// Commits a draft emitted by `by` and enqueues it for outbound delivery,
+    /// returning the committed row ID and timestamp if anything was sent.
+    ///
+    /// Host and VM-program messages are fed into any active core so it stays in
+    /// sync with chat output; the core's own model output is already in its transcript.
     pub(super) async fn say(
         &mut self,
         draft: Draft,
@@ -92,13 +93,13 @@ impl Conversation {
         by: By,
         receipt: Option<Receipt>,
     ) -> Result<Option<(MessageId, DateTime<Utc>)>> {
-        // What a running core is fed, as it is others' rows.
+        // Feed host and VM-program rows to the active core like inbound chat rows.
         let fed = matches!(by, By::Program { .. } | By::Host).then(|| project::by_mark(&by));
         let (reactions, draft) = reactions(draft);
         let mut receipt = receipt;
         if !reactions.is_empty() {
-            // The receipt hears of the message, or of the first reaction
-            // when that is all there is.
+            // Attach the receipt to the main message, or to the first reaction if
+            // the draft contains only reactions.
             let alone = draft.nodes.is_empty();
             let mut first = None;
             for (target, emoji) in reactions {
@@ -143,8 +144,8 @@ impl Conversation {
         Ok(Some((message.id, message.at)))
     }
 
-    /// Takes back `target`, as `say` says something, and shows a running
-    /// core that it went.
+    /// Commits a recall for `target`, dispatches it to the outbound sender, and
+    /// feeds the recall row into any active core.
     pub(super) async fn unsend(
         &mut self,
         target: MessageId,
@@ -164,13 +165,13 @@ impl Conversation {
         let Some(message) = self.hand_over(unsend, receipt, Refused::NoSuchMessage) else {
             return Ok(None);
         };
-        // The chat sees the message go.
+        // Feed the recall row so the active core observes the deletion.
         self.feed(&[(&message, Mark::None)]).await?;
         Ok(Some((message.id, message.at)))
     }
 
-    /// Changes `target`, a message of Max's account, to `draft`, `by` a
-    /// program, and shows a running core the change, as the chat sees it.
+    /// Commits an edit to `target` (one of Max's messages) from a VM program,
+    /// dispatches it to the outbound sender, and feeds the edit row to any active core.
     async fn edit(
         &mut self,
         target: MessageId,
@@ -189,8 +190,8 @@ impl Conversation {
         Ok(())
     }
 
-    /// A row of Max's that was committed, for the sender: the row; if
-    /// none was, the receipt hears `why` at once.
+    /// Publishes a committed outbound row to subscribers and the platform sender,
+    /// or fails `receipt` immediately with `why` if nothing was committed.
     pub(super) fn hand_over(
         &mut self,
         committed: Option<Message>,
@@ -218,13 +219,14 @@ impl Conversation {
     }
 }
 
-/// The reactions in `draft`, each a row of its own, and what else it says.
+/// Extracts reaction nodes from `draft` (each committed as its own row) and
+/// returns the remaining draft content.
 fn reactions(draft: Draft) -> (Vec<(MessageId, String)>, Draft) {
     let (reactions, mut nodes): (Vec<_>, Vec<_>) = draft
         .nodes
         .into_iter()
         .partition(|node| matches!(node, DraftNode::React { .. }));
-    // What stood between a reaction and the words.
+    // Trim whitespace left behind after stripping reaction nodes.
     if !reactions.is_empty() {
         Draft::trim(&mut nodes);
     }

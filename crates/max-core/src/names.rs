@@ -1,27 +1,26 @@
-//! The names of an enum's variants, as they are stored and written:
-//! given once, for both directions. A name written in one function and
-//! read in another, in another file, is two lists to keep alike.
+//! Single-source-of-truth string mapping macro for `Copy` enums, generating
+//! formatting and parsing from one declaration.
 
-/// A name that isn't one of a type's.
+/// Error returned when parsing an unrecognized enum variant name.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("unknown {what}: {name:?}")]
 pub struct Unknown {
-    /// What was to be named, such as `role`.
+    /// Human-readable category name (for example, `"role"`).
     pub what: &'static str,
-    /// What was given for one.
+    /// Unrecognized input string.
     pub name: String,
 }
 
-/// Gives a `Copy` enum its variants' names: `ALL`, `as_str`, `FromStr`,
-/// whose error is [`Unknown`] of `$what`, and `Display`.
+/// Implements `ALL`, `as_str`, `FromStr` (with [`Unknown`] error), and
+/// `Display` for a `Copy` enum.
 #[macro_export]
 macro_rules! names {
     ($type:ty, $what:literal, { $($variant:ident => $name:literal),+ $(,)? }) => {
         impl $type {
-            /// Every one, in the order they are declared.
+            /// All variants in declaration order.
             pub const ALL: [Self; $crate::names!(@count $($variant)+)] = [$(Self::$variant),+];
 
-            /// Its name, as it is stored and written.
+            /// Canonical serialized string name for this variant.
             #[must_use]
             pub const fn as_str(self) -> &'static str {
                 match self {
@@ -64,8 +63,7 @@ mod tests {
 
     use crate::message::{MediaKind, Platform, Role};
 
-    /// serde writes these into the stored JSON by the names the columns
-    /// have them by.
+    /// Verifies that serde JSON serialization matches the canonical column names.
     #[test]
     fn serde_and_the_columns_name_them_alike() {
         fn alike<T>(all: &[T], as_str: fn(T) -> &'static str)

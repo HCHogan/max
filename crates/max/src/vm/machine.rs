@@ -1,10 +1,9 @@
-//! A VM as a unit of the host's systemd, which max starts and stops but
-//! doesn't own: the VM outlives max, and the max that comes after attaches
-//! to it. max makes the VM's directory and disk, writes what the unit and
-//! its own successor need (`boot.env`, `boot.json`), and has
-//! systemd start the unit; then SSH once the guest answers. The unit's
-//! processes are the NixOS module's to run (nix/module.nix). See "Starting
-//! a VM" and "A VM outlives max" in docs/design/vm.md.
+//! Host systemd unit management for per-conversation VMs.
+//!
+//! VMs run as independent systemd template units (`nix/module.nix`) so they
+//! outlive Max restarts. Max prepares the VM directory, store disk,
+//! `boot.env`, and `boot.json`, starts or stops the unit via `systemctl`, and
+//! connects to the guest over SSH. See `docs/design/vm-and-jobs.md`.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -21,25 +20,24 @@ use tracing::warn;
 use super::ssh::{self, Connection};
 use crate::config::{self, Slot};
 
-/// How long the guest has to boot and let max in.
+/// Maximum wait for a fresh VM to boot and accept SSH login.
 pub(super) const BOOT: Duration = Duration::from_secs(60);
-/// How long a VM that runs already has to let max in.
+/// Maximum wait to establish SSH login when attaching to an already-running VM.
 const ATTACH: Duration = Duration::from_secs(10);
-/// Between tries to log in while the guest boots.
+/// Delay between SSH connection retries during boot or attach.
 const RETRY: Duration = Duration::from_millis(100);
 
-/// What the unit reads of a boot: nix/module.nix's `EnvironmentFile`.
+/// `EnvironmentFile` consumed by the VM systemd unit (`nix/module.nix`).
 const ENV: &str = "boot.env";
-/// What the next max reads of it.
+/// Boot metadata read by subsequent Max instances when attaching.
 const RECORD: &str = "boot.json";
-/// Where the guest's calls arrive: the hybrid vsock's port 7777, as
-/// cloud-hypervisor names the socket it connects to when the guest
-/// connects to the host's port. A link to max's own socket ([`calls`]).
+/// Hybrid vsock port 7777 socket path used by `cloud-hypervisor` for
+/// guest-to-host calls; symlinked to Max's shared socket by [`calls`].
 const CALLS: &str = "notify.vsock_7777";
-/// The VM's hybrid vsock socket, where max reaches the guest's ports.
+/// VM hybrid vsock socket path used by Max to connect to guest ports.
 pub(super) const VSOCK: &str = "notify.vsock";
 
-/// What the flake's `guest` package says to boot.
+/// Guest image manifest produced by the flake's `guest` package.
 #[derive(Debug, Deserialize)]
 pub(super) struct Guest {
     pub kernel: PathBuf,
@@ -55,21 +53,20 @@ impl Guest {
     }
 }
 
-/// What max wrote down of a VM as it booted it, for the max that attaches
-/// to it later: where it is, and what it runs.
+/// Persisted boot record written to `boot.json` so a restarted Max can decide
+/// whether to attach to the running VM.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Boot {
-    /// Its tap's slot.
+    /// Assigned network/tap slot index.
     pub slot: usize,
-    /// The image it booted: the configuration's `guest` then. A max that
-    /// boots another doesn't attach to it.
+    /// Guest manifest path booted by this VM; attach requires an exact match.
     pub guest: PathBuf,
-    /// Whether with Max's units.
+    /// Whether the VM was booted with resident units enabled.
     pub units: bool,
 }
 
 impl Boot {
-    /// The one in the VM's directory.
+    /// Reads `boot.json` from the VM directory `dir`.
     pub(super) async fn read(dir: &Path) -> Result<Self> {
         let path = dir.join(RECORD);
         let text = fs::read(&path)
@@ -84,15 +81,14 @@ impl Boot {
     }
 }
 
-/// A conversation's VM: its unit, and what goes with it on the host.
+/// Host-side handle for a conversation's VM systemd unit and state files.
 #[derive(Debug)]
 pub(super) struct Machine {
     systemctl: PathBuf,
     unit: String,
-    /// The VM's files.
+    /// VM state directory on the host.
     pub dir: PathBuf,
-    /// The link that keeps the image it booted from the garbage
-    /// collector.
+    /// Nix GC root symlink pinning the booted guest image while the VM runs.
     root: Option<PathBuf>,
 }
 
@@ -107,11 +103,10 @@ impl Machine {
         }
     }
 
-    /// Has systemd stop it, without waiting for it to end: the VM ends,
-    /// and what it ran is the collector's again. The request is on its
-    /// way when this returns, and systemd has it when what this returns
-    /// is done: a boot of the same VM waits for that, since a start that
-    /// reached systemd first would be the one stopped.
+    /// Requests `systemctl stop --no-block` and removes the GC root immediately.
+    /// The returned future resolves once `systemctl` accepts the stop request;
+    /// a subsequent boot of the same VM awaits it so the stop cannot race with
+    /// and cancel the new start.
     pub(super) fn stop(&self) -> impl Future<Output = ()> + Send + use<> {
         let stopping = self
             .systemctl(&["stop", "--no-block"])
@@ -128,17 +123,15 @@ impl Machine {
         }
     }
 
-    /// What it ran is the collector's again: a VM that has ended. An
-    /// unlink, done before this returns: left for later, it could take
-    /// the link of the boot that comes next.
+    /// Synchronously unlinks the Nix GC root for this VM so it cannot race
+    /// with a subsequent boot's `keep`.
     pub(super) fn unroot(&self) {
         if let Some(root) = &self.root {
             let _ = std::fs::remove_file(root);
         }
     }
 
-    /// Roots `image`, which the VM boots, in place of what it booted
-    /// before.
+    /// Replaces this VM's Nix GC root symlink with `image`.
     async fn keep(&self, image: &Path) {
         let Some(root) = &self.root else {
             return;
@@ -149,7 +142,7 @@ impl Machine {
         }
     }
 
-    /// Stops it, and waits until it has stopped.
+    /// Stops the unit synchronously and removes its GC root.
     pub(super) async fn stopped(&self) {
         if let Err(error) = self.run(&["stop"]).await {
             warn!(unit = %self.unit, error = format!("{error:#}"), "couldn't stop a VM");
@@ -157,7 +150,7 @@ impl Machine {
         self.unroot();
     }
 
-    /// Whether its unit runs.
+    /// Returns whether the systemd unit is currently active.
     async fn active(&self) -> bool {
         let asked = self.systemctl(&["is-active", "--quiet"]).status().await;
         asked.is_ok_and(|status| status.success())
@@ -188,8 +181,7 @@ impl Machine {
     }
 }
 
-/// The conversations whose VMs run, by the units systemd has active: the
-/// ones a max before this one booted.
+/// Lists conversations with currently active VM units matching `config`.
 pub(super) async fn running(config: &config::Vm) -> Result<Vec<ConversationId>> {
     let pattern = format!("{}{}*", config.unit, config.instances);
     let listed = Command::new(&config.systemctl)
@@ -209,19 +201,17 @@ pub(super) async fn running(config: &config::Vm) -> Result<Vec<ConversationId>> 
         .collect())
 }
 
-/// Lets the collector have what the VMs that no longer run were rooted
-/// for: all but those of `running`. A VM that ended without max, as when
-/// the host restarted, left its links, which max removes only as it
-/// stops one.
+/// Removes stale Nix GC root symlinks for VMs not in `running` (e.g. VMs that
+/// exited outside Max's control, such as across a host reboot).
 pub(super) fn unroot_ended(config: &config::Vm, running: &[ConversationId]) {
     if let Some(roots) = &config.roots {
         unroot_but(roots, &config.instances, running);
     }
 }
 
-/// [`unroot_ended`]'s work, among the links in `roots` of the VMs whose
-/// instances' names begin with `instances`: another's, such as
-/// vm-check's beside max's, are left.
+/// Removes GC root symlinks in `roots` with prefix `instances` whose
+/// conversation ID is not in `running`, leaving other prefixes (e.g.
+/// `vm-check`) untouched.
 fn unroot_but(roots: &Path, instances: &str, running: &[ConversationId]) {
     let Ok(entries) = std::fs::read_dir(roots) else {
         return;
@@ -238,33 +228,28 @@ fn unroot_but(roots: &Path, instances: &str, running: &[ConversationId]) {
     }
 }
 
-/// The conversation whose VM the unit `name` is, if it is one of those
-/// whose names begin with `prefix`: another's, such as vm-check's beside
-/// max's, isn't.
+/// Parses a conversation ID from a systemd unit `name` with `prefix`, ignoring
+/// unrelated instance prefixes (e.g. `vm-check`).
 fn conversation(name: &str, prefix: &str) -> Option<ConversationId> {
     let instance = name.strip_prefix(prefix)?.strip_suffix(".service")?;
     instance.parse().ok().map(ConversationId::new)
 }
 
-/// Makes the guest's port for the host, in the VM's directory `dir`, max's
-/// socket: a link to the one socket beside the VMs' directories
-/// (`super::SOCKET`), which systemd listens at whether max runs or not.
-/// What a guest asks comes to max itself, and waits there while max
-/// restarts. Which VM a connection is from is [`whose`] to say.
+/// Symlinks the VM's vsock port-7777 path in `dir` to Max's shared parent
+/// socket (`super::SOCKET`), allowing guest requests to queue across Max
+/// restarts. Peer identity is resolved by [`whose`].
 async fn calls(dir: &Path) -> std::io::Result<()> {
     let link = dir.join(CALLS);
-    // An earlier boot's.
+    // Remove any symlink left by an earlier boot.
     let _ = fs::remove_file(&link).await;
     fs::symlink(Path::new("..").join(super::SOCKET), &link).await
 }
 
-/// The conversation whose VM the process `pid` is of, if it is one's:
-/// systemd says which unit a process belongs to, and a VM's unit is
-/// named for its conversation. A guest's connection to max is made by
-/// its VM's cloud-hypervisor, the unit's main process, so this is whose
-/// guest a connection at max's socket is from. /proc doesn't say: each
-/// unit is in a user namespace of its own, and with `ProtectProc=invisible`
-/// sees none of another's processes.
+/// Resolves the conversation owning `pid` via `systemctl whoami`.
+///
+/// Guest connections to `max.sock` originate from the VM's `cloud-hypervisor`
+/// process; `/proc` cannot be inspected directly because `ProtectProc=invisible`
+/// and per-unit user namespaces hide other units' processes.
 pub(super) async fn whose(config: &config::Vm, pid: i32) -> Option<ConversationId> {
     let asked = Command::new(&config.systemctl)
         .args(["whoami", &pid.to_string()])
@@ -279,14 +264,14 @@ pub(super) async fn whose(config: &config::Vm, pid: i32) -> Option<ConversationI
     conversation(String::from_utf8_lossy(&asked.stdout).trim(), &prefix)
 }
 
-/// A VM max can use: its unit, and the SSH connection.
+/// A ready VM handle and its established SSH connection.
 pub(super) struct Booted {
     pub machine: Machine,
     pub connection: Connection,
 }
 
-/// Boots `conversation`'s VM on `slot`, the slot `index`; without the
-/// units Max keeps in its /work unless `units`.
+/// Boots `conversation`'s VM on `(index, slot)`. Passes `max.units=off` when
+/// `units` is `false`.
 pub(super) async fn boot(
     config: &config::Vm,
     guest: &Guest,
@@ -331,7 +316,7 @@ pub(super) async fn boot(
         units,
     };
     record.write(dir).await?;
-    // What the guest reads from the host's store, for as long as it runs.
+    // Pin the guest image in the Nix store for the lifetime of this VM.
     machine.keep(&config.guest).await;
     machine.run(&["start"]).await?;
 
@@ -360,9 +345,8 @@ pub(super) async fn boot(
     }
 }
 
-/// Attaches to `conversation`'s VM, which runs, and logs in. None if its
-/// unit has ended: there is nothing to attach to,
-/// and its socket, which stays, would only be waited on.
+/// Attaches to an already-running VM for `conversation` and opens an SSH
+/// session. Returns `Ok(None)` if the systemd unit is no longer active.
 pub(super) async fn attach(
     config: &config::Vm,
     conversation: ConversationId,
@@ -374,7 +358,7 @@ pub(super) async fn attach(
     let dir = &machine.dir;
     let connection = match let_in(&dir.join(VSOCK), ATTACH).await {
         Ok(connection) => connection,
-        // It ended while max tried.
+        // The unit exited while we were connecting.
         Err(_) if !machine.active().await => return Ok(None),
         Err(error) => return Err(error),
     };
@@ -384,10 +368,8 @@ pub(super) async fn attach(
     }))
 }
 
-/// Logs in at `socket`, again while the guest refuses, for at most
-/// `within`. One that takes the connection and then says nothing has no
-/// longer: such a VM outlives max, and would keep the next one waiting
-/// as well.
+/// Retries SSH login on `socket` up to `within`. Caps stalled handshakes with
+/// `timeout_at` so a hung guest cannot block attachment indefinitely.
 async fn let_in(socket: &Path, within: Duration) -> Result<Connection> {
     let deadline = Instant::now() + within;
     let mut refused = None;
@@ -404,8 +386,8 @@ async fn let_in(socket: &Path, within: Duration) -> Result<Connection> {
         .wrap_err(format!("the guest didn't let max in within {within:?}")))
 }
 
-/// `variables` as systemd reads an `EnvironmentFile`: a line each, the
-/// value in double quotes.
+/// Formats `variables` as double-quoted `KEY="VALUE"` lines for a systemd
+/// `EnvironmentFile`.
 fn environment(variables: &[(&str, String)]) -> String {
     variables
         .iter()
@@ -416,8 +398,8 @@ fn environment(variables: &[(&str, String)]) -> String {
         .collect()
 }
 
-/// The store disk, made on the first boot and grown when the configured
-/// size grows; the guest grows its file system to match.
+/// Ensures the VM's Nix store disk image exists and is at least `disk_gib`
+/// GiB; the guest resizes its filesystem on boot to match.
 async fn disk(config: &config::Vm, image: &Path) -> Result<()> {
     let size = u64::from(config.disk_gib) << 30;
     match fs::metadata(image).await {

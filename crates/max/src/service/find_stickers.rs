@@ -1,6 +1,6 @@
-//! `find_stickers`: the stickers whose captions have the keywords the
-//! program asks for, by their handles; the reply sends one by writing its
-//! handle. See "Sending images".
+//! `find_stickers` tool: searches the cross-chat sticker library by caption
+//! keywords and returns handles for inclusion in replies. See
+//! `docs/design/platforms.md`.
 
 use max_core::item::Image;
 use max_core::message::MediaKind;

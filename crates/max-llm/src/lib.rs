@@ -1,10 +1,11 @@
-//! Max's model calls, which avouch makes: the core's request lowered to
-//! avouch's items, with the pictures `max` read for it, the marks where
-//! its prefix stays the same and the model's settings; and what the
-//! provider answered, back in the core's items.
+//! Adapter between `max-core` model requests/outputs and the `avouch` LLM
+//! client crate.
 //!
-//! The protocols themselves, Responses, Chat Completions and Anthropic's
-//! Messages, are avouch's; see docs/decisions/own-llm-client.md.
+//! Lowers core requests into `avouch` items (attaching resolved media, prompt
+//! cache breakpoints, and per-call options) and converts streamed provider
+//! outputs back into `max-core` items. Wire protocol implementations
+//! (Responses, Chat Completions, and Anthropic Messages) live in `avouch`;
+//! see `docs/architecture.md`.
 
 mod client;
 mod lower;
@@ -19,29 +20,26 @@ use max_core::ids::CallId;
 use max_core::item::{Image, Item, ItemKind, ModelOutput, ModelTag, ToolCall, Usage};
 use max_core::message::Sha256;
 
-/// Per-call settings the core's request doesn't carry.
+/// Per-call provider options not stored on `max_core::run::Request`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
-    /// Reasoning effort, as the provider spells it.
+    /// Provider-specific reasoning effort setting, if any.
     pub effort: Option<String>,
-    /// The sampling temperature, if the model has one set.
+    /// Sampling temperature override, if configured.
     pub temperature: Option<f64>,
-    /// The nucleus sampling cut-off, if the model has one set.
+    /// Nucleus sampling (`top_p`) override, if configured.
     pub top_p: Option<f64>,
-    /// Mark where each stable block of the context ends, for servers that
-    /// cache a prefix only where told to (NInfer). Chat only.
+    /// Emit explicit cache breakpoints after each stable context block for
+    /// Chat Completions servers that require them (such as NInfer).
     pub cache_breakpoints: bool,
-    /// How long what stays the same from turn to turn is kept cached.
-    /// Messages only, which always marks it.
+    /// Prompt-cache retention TTL for stable blocks (Anthropic Messages only).
     pub cache_ttl: CacheTtl,
-    /// What the call is part of, for a provider or a gateway to keep such
-    /// calls together, on one cache or one account: an `X-Session-Id`
-    /// header, and in Responses `prompt_cache_key` as well.
+    /// Session affinity key sent via `X-Session-Id` (and `prompt_cache_key` in
+    /// Responses) to improve cache/account locality across turns.
     pub session: Option<String>,
 }
 
-/// How long Anthropic keeps a marked prefix: five minutes from its last
-/// read, or for twice the price of writing it, an hour.
+/// Prompt-cache retention duration for Anthropic Messages breakpoints.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CacheTtl {
     #[default]
@@ -49,24 +47,25 @@ pub enum CacheTtl {
     Hour,
 }
 
-/// The media a request's items name, which `max` reads before the call.
-/// One it couldn't read, or that isn't downloaded, is left out of the
-/// request; its handle is still in the text.
+/// Preloaded media payloads referenced by a request.
+///
+/// Missing or unreadable blobs are omitted from the lowered request while
+/// keeping their text handle in the prompt.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pictures {
-    /// Rows' pictures, each by which medium of which row it is.
+    /// Message-attached images/stickers keyed by [`Image`] reference.
     rows: HashMap<Image, Media>,
-    /// The pictures and videos tool results show, each by its file.
+    /// Tool-output images and videos keyed by content-store [`Sha256`].
     files: HashMap<Sha256, Media>,
 }
 
 impl Pictures {
-    /// A row's picture.
+    /// Registers a resolved image or sticker for a timeline row.
     pub fn add_row(&mut self, image: Image, media: Media) {
         self.rows.insert(image, media);
     }
 
-    /// A picture or a video a tool result shows.
+    /// Registers a resolved image or video blob for a tool result.
     pub fn add_file(&mut self, sha256: Sha256, media: Media) {
         self.files.insert(sha256, media);
     }
@@ -77,8 +76,8 @@ impl Pictures {
     }
 }
 
-/// What a call came to, in the core's terms: its items from `model`, each
-/// with its share of the output's tokens.
+/// Converts an `avouch::Output` into a [`ModelOutput`], tagging items with
+/// `model` and distributing provider output tokens across items.
 fn output(output: avouch::Output, model: &ModelTag) -> ModelOutput {
     let usage = Usage {
         input: output.usage.input,
@@ -98,7 +97,7 @@ fn output(output: avouch::Output, model: &ModelTag) -> ModelOutput {
                     name: call.name,
                     arguments: call.arguments,
                 }),
-                // A parser gives only what the model wrote.
+                // Response parsers only emit model-authored item kinds.
                 avouch::ItemKind::System { .. }
                 | avouch::ItemKind::User { .. }
                 | avouch::ItemKind::ToolResult { .. } => return None,
@@ -115,11 +114,12 @@ fn output(output: avouch::Output, model: &ModelTag) -> ModelOutput {
     ModelOutput { items, usage }
 }
 
-/// Spreads the provider's output count over the items it produced, by the
-/// length of what each holds: reasoning items share the reasoning tokens,
-/// the rest share the remainder. An item's tokens are what it will cost
-/// when sent again, so reasoning the provider kept to itself, with no item
-/// to carry it, counts for nothing.
+/// Distributes provider-reported output tokens across emitted items
+/// proportionally by byte length: reasoning items share `usage.reasoning`, and
+/// all other items share `usage.output - usage.reasoning`.
+///
+/// Hidden provider reasoning without a returned reasoning item receives zero
+/// tokens since it will not be re-sent on subsequent calls.
 fn share_tokens(items: &mut [Item], usage: &Usage) {
     let visible = usage.output.saturating_sub(usage.reasoning);
     let (reasoning, rest): (Vec<_>, Vec<_>) = items

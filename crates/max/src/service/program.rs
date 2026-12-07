@@ -1,8 +1,6 @@
-//! What the programs Max keeps in the group's VM are for, and the system
-//! prompt doesn't declare: `say`, which says something in the group as
-//! Max would, and `wake`, which wakes Max. A turn says things in its own
-//! output, and is awake; its programs may call these all the same. See
-//! "Resident programs" in docs/design/jobs.md.
+//! `say` and `wake` tools for resident VM programs (omitted from the turn
+//! system prompt since turns reply directly and are already awake, though any
+//! VM caller may invoke them). See `docs/design/vm-and-jobs.md`.
 
 use max_core::ids::PrincipalId;
 use max_core::project;
@@ -17,9 +15,9 @@ use super::{Context, Failure};
 use crate::conversation::SayOptions;
 use crate::conversation::ingest::Level;
 
-/// The longest text either takes, in characters.
+/// Maximum text length in characters for `say` and `wake`.
 const LONGEST: u32 = 4000;
-/// The longest title `say` takes, in characters.
+/// Maximum card title length in characters for `say`.
 const LONGEST_TITLE: u32 = 256;
 
 pub(super) struct Say;
@@ -80,8 +78,8 @@ impl Tool for Say {
         let title = title
             .map(|title| title.replace(['\n', '\r'], " ").trim().to_owned())
             .filter(|title| !title.is_empty());
-        // As the model's output is read: a handle of someone the group
-        // doesn't know stays text.
+        // Resolve only principals known in this conversation; unknown mention
+        // markers remain literal text, matching normal turn output.
         let mentioned: Vec<PrincipalId> = project::mentioned(&text).into_iter().collect();
         let mut conn = context.services.pool.acquire().await?;
         let known = platform::roster(&mut conn, context.place.endpoint, &mentioned).await?;
@@ -99,9 +97,8 @@ impl Tool for Say {
         if segments.is_empty() {
             return Err(Failure::new("nothing", "there was nothing in it to send"));
         }
-        // Outside code, where it would be a placeholder; the shell
-        // swallowing a script's `${…}` as Max writes it does this
-        // (2026-11-05).
+        // Reject unfilled markers (e.g. from unexpanded shell `${...}` variables)
+        // outside code spans before sending anything.
         let unfilled = segments.iter().flat_map(|segment| &segment.unfilled);
         if let Some(marker) = unfilled.into_iter().next() {
             return Err(Failure::new(
@@ -111,16 +108,15 @@ impl Tool for Say {
                 ),
             ));
         }
-        // All handed over before any is waited for: a say goes out whole,
-        // as Max's own reply does, even once the program has stopped
-        // waiting for it. Each message still says how it went.
+        // Enqueue all segments before awaiting delivery so multi-segment sends
+        // complete atomically even if the caller disconnects mid-call.
         let options = SayOptions {
             quiet: quiet.unwrap_or(false),
             level,
             title,
             components: None,
         };
-        // The title heads the notice's first message; the rest keep its level.
+        // Attach the title only to the first segment; keep `level` on all segments.
         let sendings: Vec<_> = segments
             .into_iter()
             .enumerate()

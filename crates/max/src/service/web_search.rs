@@ -1,4 +1,4 @@
-//! `web_search`: what the configured search finds.
+//! `web_search` tool: queries the configured web search backend.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -33,8 +33,8 @@ impl Tool for WebSearch {
     type Args = Args;
     type Output = Results;
 
-    // Always shown: when the Haskell version kept it in a skill, the model
-    // answered from memory instead, and got plots and prices wrong.
+    // Declared directly in the turn system prompt so the model searches for
+    // current facts rather than answering stale questions from training memory.
     fn guide() -> String {
         format!(
             "Searches the web (knowledge ends at training, before [现在]; prefer results nearest [现在] for recent facts). limit 1..={MOST} (default {DEFAULT}); snippets up to {SNIPPET} chars. Use tools.webread({{url}}) to read a page in full."

@@ -1,6 +1,5 @@
-//! The core's request in avouch's terms: its items with the pictures they
-//! name, its tools, where its stable prefix ends, and the settings of the
-//! model it goes to.
+//! Lowers `max_core::run::Request` into `avouch::Request` with resolved media
+//! attachments, cache breakpoints, and provider-specific options.
 
 use avouch::{Breakpoint, Codec, Placeholders, Ttl};
 use max_core::item::{Image, Item, ItemKind, Part, Protocol, ToolOutput};
@@ -9,13 +8,13 @@ use max_core::run::Request;
 
 use crate::{CacheTtl, Media, Options, Pictures};
 
-/// What a tool result says where a picture was that the request doesn't
-/// carry: an old one, past the budget, or one gone from the store.
+/// Fallback text inserted in a tool result when an image is omitted (aged out
+/// of budget or missing from the content store).
 const LEFT_OUT: &str = "[这张图省略了，要看再 tools.show]";
-/// And where a video was.
+/// Fallback text inserted in a tool result when a video is omitted.
 const VIDEO_LEFT_OUT: &str = "[这段视频省略了，要看再 tools.video]";
 
-/// A request lowered, which the avouch request borrows.
+/// Owned lowered request buffers borrowed by `avouch::Request`.
 pub(crate) struct Lowered {
     items: Vec<avouch::Item>,
     tools: Vec<avouch::Tool>,
@@ -42,7 +41,7 @@ impl Lowered {
         }
     }
 
-    /// The request for `request`'s model.
+    /// Builds a borrowed `avouch::Request` targeting `request.model`.
     pub(crate) fn request<'a>(
         &'a self,
         request: &'a Request,
@@ -68,7 +67,7 @@ impl Lowered {
     }
 }
 
-/// The codec of `protocol`.
+/// Maps a [`Protocol`] to its `avouch` wire codec.
 pub(crate) fn codec(protocol: Protocol) -> &'static dyn Codec {
     match protocol {
         Protocol::Responses => &avouch::responses::Responses,
@@ -77,7 +76,8 @@ pub(crate) fn codec(protocol: Protocol) -> &'static dyn Codec {
     }
 }
 
-/// What is said where a protocol can't show a part as it is.
+/// Fallback placeholders substituted when a wire protocol cannot represent a
+/// media part natively.
 fn placeholders() -> Placeholders {
     Placeholders {
         no_video: "[这里有一段视频，这个模型看不了]".into(),
@@ -121,10 +121,9 @@ fn lower(item: &Item, pictures: &Pictures) -> avouch::Item {
     }
 }
 
-/// A user item's parts: its text, with each picture after its handle
-/// right after the line of its row, so that it is next to who sent it; at
-/// the end if no line names it. With all of them at the end, the model
-/// has to match handles to rows to tell whose is whose.
+/// Interleaves resolved images into a user item immediately after the line
+/// referencing each image handle (or at the end if unreferenced) so each image
+/// stays adjacent to its sender.
 fn user_parts(text: &str, images: &[Image], pictures: &Pictures) -> Vec<avouch::Part> {
     let mut placed: Vec<(usize, String, &Media)> = images
         .iter()
@@ -160,8 +159,8 @@ fn user_parts(text: &str, images: &[Image], pictures: &Pictures) -> Vec<avouch::
     parts
 }
 
-/// Where the last line naming `handle` ends, after its newline: rows come
-/// after the memory, which could name one too.
+/// Finds the byte offset immediately after the last line referencing `handle`
+/// (searching backwards so chat rows after `[记忆]` take precedence).
 fn after_line(text: &str, handle: &str) -> Option<usize> {
     let named = format!("[{handle}");
     let at = text
@@ -171,8 +170,8 @@ fn after_line(text: &str, handle: &str) -> Option<usize> {
     Some(text[at..].find('\n').map_or(text.len(), |end| at + end + 1))
 }
 
-/// A tool result's parts: its text, and the pictures and videos it shows
-/// that the request carries.
+/// Lowers [`ToolOutput`] parts into `avouch::Part` values, substituting text
+/// placeholders for any media blobs omitted from `pictures`.
 fn tool_parts(output: &ToolOutput, pictures: &Pictures) -> Vec<avouch::Part> {
     let left_out = |text: &str| avouch::Part::Text { text: text.into() };
     output
@@ -203,26 +202,22 @@ fn tool_parts(output: &ToolOutput, pictures: &Pictures) -> Vec<avouch::Part> {
         .collect()
 }
 
-/// Where the request's stable stretches end, for the protocols that cache
-/// only where told.
+/// Computes explicit prompt-cache breakpoints for protocols that require them.
 ///
-/// Messages takes four marks. The base context is the system prompt, then
-/// the tail in pieces as user items, then the volatile block, and they are
-/// marked as:
+/// Anthropic Messages uses up to four breakpoints (base context consists of
+/// system prompt, tail segments as user items, and a final volatile user item):
 ///
-/// 1. the system prompt;
-/// 2. and 3. the end of the tail's last two pieces: the next turn's call
-///    is one without the volatile block and with one more piece, so it
-///    reads what 3 writes here at its own 2, wherever that is: a mark
-///    looks back for an entry only 20 blocks, and a piece full of
-///    pictures has more;
-/// 4. the end of the request, which this turn's next call reads.
+/// - Breakpoint 1: end of the system prompt (`options.cache_ttl`).
+/// - Breakpoints 2–3: end of the last two tail segments (`options.cache_ttl`).
+///   The next turn drops the volatile block and appends one new tail segment,
+///   so its breakpoint 2 hits what breakpoint 3 wrote (avoiding Anthropic's
+///   20-block cache lookback limit when a tail segment contains many images).
+/// - Breakpoint 4: end of the request (`Ttl::Short`), reused by subsequent
+///   calls in the same turn. Longer TTLs precede shorter ones as required by
+///   Anthropic.
 ///
-/// The first three last as long as `options.cache_ttl` says, the turn's
-/// own five minutes; the longer must come first, and do.
-///
-/// NInfer's Chat marks the end of each user item followed by another: the
-/// base context's blocks, the most volatile last.
+/// When `options.cache_breakpoints` is enabled on Chat Completions (NInfer),
+/// marks the boundary between every pair of consecutive user items.
 fn breakpoints(request: &Request, options: &Options) -> Vec<Breakpoint> {
     let items = &request.items;
     match request.model.protocol {

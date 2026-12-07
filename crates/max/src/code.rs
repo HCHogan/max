@@ -1,6 +1,5 @@
-//! Codes said once: an owner asks for one in one conversation and says it
-//! in another, which ties the two, for `/bind` and for `/link`. Codes live
-//! in memory: a restart forgets them.
+//! Single-use in-memory verification codes shared between conversations (used
+//! by `/bind` and `/link`). Codes do not survive restarts.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -9,12 +8,12 @@ use std::time::{Duration, Instant};
 
 const VALID: Duration = Duration::from_secs(600);
 
-/// The codes out, and what each is for.
+/// Active one-time codes and their associated payloads.
 pub struct Codes<T> {
     codes: Mutex<HashMap<String, Issued<T>>>,
 }
 
-/// By how many are out: a code is for whoever says it.
+/// Logs only the active code count to avoid leaking secret codes.
 impl<T> fmt::Debug for Codes<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let out = self.codes.lock().map_or(0, |codes| codes.len());
@@ -22,7 +21,7 @@ impl<T> fmt::Debug for Codes<T> {
     }
 }
 
-/// A code's meaning: what it is for, and when it was issued.
+/// Payload and issuance timestamp for an active code.
 struct Issued<T> {
     what: T,
     at: Instant,
@@ -43,10 +42,11 @@ impl<T> Default for Codes<T> {
 }
 
 impl<T: Clone> Codes<T> {
-    /// A ten-digit code, valid for ten minutes. Whoever says a `/bind`
-    /// code in a group becomes the owner who asked for it there, and
-    /// nothing counts wrong guesses: ten digits leave a guess a second for
-    /// the ten minutes six chances in a hundred million.
+    /// Issues a random 10-digit code valid for 10 minutes.
+    ///
+    /// Redeeming a `/bind` code grants ownership in the target group without
+    /// failed-attempt rate limiting; 10 digits limit 1 guess/sec over 10
+    /// minutes to a 6e-8 probability of guessing.
     pub fn issue(&self, what: T, now: Instant) -> String {
         let mut codes = self
             .codes
@@ -54,9 +54,8 @@ impl<T: Clone> Codes<T> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         codes.retain(|_, issued| issued.valid(now));
         loop {
-            // A code lets whoever says it first tie two conversations:
-            // from the generator the VMs' keys are made with, which the
-            // OS seeds.
+            // Use the OS-seeded CSPRNG (same generator as VM keys) since codes
+            // grant cross-conversation access.
             let code = format!("{:010}", rand::random_range(0..10_000_000_000_u64));
             if !codes.contains_key(&code) {
                 codes.insert(code.clone(), Issued { what, at: now });
@@ -65,7 +64,7 @@ impl<T: Clone> Codes<T> {
         }
     }
 
-    /// What the code is for, once: a used or expired code is gone.
+    /// Consumes and returns the payload for `code` if it exists and has not expired.
     pub fn redeem(&self, code: &str, now: Instant) -> Option<T> {
         let mut codes = self
             .codes
@@ -75,7 +74,7 @@ impl<T: Clone> Codes<T> {
         issued.valid(now).then_some(issued.what)
     }
 
-    /// What the code is for, without using it.
+    /// Returns a clone of the payload for `code` without consuming it, if valid.
     pub fn peek(&self, code: &str, now: Instant) -> Option<T> {
         let codes = self
             .codes
@@ -98,7 +97,7 @@ mod tests {
         assert_eq!(code.len(), 10);
         assert!(code.bytes().all(|b| b.is_ascii_digit()));
         assert_eq!(codes.redeem("0000000000x", now), None);
-        // A look doesn't use it.
+        // Peeking does not consume the code.
         assert_eq!(codes.peek(&code, now), Some(3));
         assert_eq!(codes.redeem(&format!(" {code}\n"), now), Some(3));
         assert_eq!(codes.peek(&code, now), None);

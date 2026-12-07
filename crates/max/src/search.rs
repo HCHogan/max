@@ -1,6 +1,6 @@
-//! Web search, for the `web_search` tool: Exa's, by the endpoint that
-//! takes no key while it answers, then by each key in turn, all on the
-//! host. See "Web search" in docs/design/tools.md.
+//! Host-side Exa web search backend for the `web_search` tool. Tries Exa's
+//! keyless MCP endpoint first while available, then falls back through
+//! configured API keys in order. See `docs/design/tools.md`.
 
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
@@ -15,73 +15,66 @@ use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
-/// Exa's search endpoint, which takes a key.
+/// Exa API search endpoint (requires an API key).
 pub const EXA: &str = "https://api.exa.ai/search";
-/// Exa's MCP server, which searches without a key: so many a second and
-/// a day from one address, and it doesn't say how many.
+/// Exa keyless MCP search endpoint (rate-limited per IP without published quotas).
 pub const EXA_FREE: &str = "https://mcp.exa.ai/mcp";
-/// Searches at once, from every conversation.
+/// Maximum concurrent searches across all conversations.
 const AT_ONCE: usize = 4;
-/// And of those, without a key: Exa's server allows two a second, and
-/// one answers in half a second.
+/// Maximum concurrent keyless searches (Exa allows ~2/sec at ~0.5s latency).
 const FREE_AT_ONCE: usize = 1;
-/// How long a key that has no credit left, or that Exa doesn't know, is
-/// left out before it is tried again: credit comes back when the month
-/// turns or it is bought.
+/// Cooldown duration for an API key returning 401/402/403 before retrying.
 const SPENT: Duration = Duration::from_secs(3600);
-/// How long a source that says "too many" is left out when it doesn't
-/// say for how long: the endpoint without a key, and a key.
+/// Default cooldown durations on HTTP 429 when `Retry-After` is absent.
 const FREE_REST: Duration = Duration::from_secs(60);
 const KEY_REST: Duration = Duration::from_secs(1);
-/// The longest a source is left out on its own word.
+/// Upper bound applied to server-supplied `Retry-After` durations.
 const LONGEST_REST: Duration = Duration::from_secs(24 * 3600);
-/// A rest from this long on is worth a line in the log.
+/// Minimum cooldown duration logged at `WARN` instead of `DEBUG`.
 const LOGGED_REST: Duration = Duration::from_secs(60);
-/// What the model sees of a result, in characters. Most summaries are as
-/// long as they may be, and a program that searches several things at
-/// once gets them all in one result, of which `run_code` shows
-/// [`SHOWN_BYTES`](max_core::limits::SHOWN_BYTES).
+/// Character limits for returned result fields. Kept compact so batched
+/// searches fit within `run_code`'s [`SHOWN_BYTES`](max_core::limits::SHOWN_BYTES).
 const TITLE: usize = 200;
 pub(crate) const SNIPPET: usize = 400;
-/// What is kept of what a source said when it failed.
+/// Maximum characters retained from an upstream error response body.
 const SAID: usize = 200;
 
-/// The ways to search, in the order they are tried.
+/// Ordered pool of Exa search sources with shared concurrency limiting.
 pub struct Search {
     http: Client,
     sources: Vec<Source>,
     slots: Semaphore,
 }
 
-/// One way to search: the endpoint without a key, or a key.
+/// Single search backend (either the keyless MCP endpoint or one API key).
 struct Source {
-    /// What the log calls it: `free`, `key 1`. Never the key.
+    /// Log identifier (`free`, `key 1`, etc.); never contains the raw API key.
     name: String,
     how: How,
-    /// Its own searches at once.
+    /// Per-source concurrency limit.
     slots: Semaphore,
-    /// Until when it is left out: used up, or asked too fast.
+    /// Cooldown deadline while rate-limited or out of credit.
     out: Mutex<Option<Instant>>,
 }
 
 enum How {
-    /// The MCP server at this address, without a key.
+    /// Keyless MCP server URL.
     Free(String),
-    /// The search endpoint at this address, with this key.
+    /// Keyed search API URL and API key.
     Key(String, String),
 }
 
-/// Why a source didn't answer a search.
+/// Internal classification of a failed search attempt against one source.
 enum Failed {
-    /// The query's own fault: no other source would take it either.
+    /// Invalid query rejected by the API; do not fall back to other sources.
     Query(String),
-    /// Used up, or asked too fast: it is left out this long.
+    /// Rate-limited or out of credit; put this source on cooldown for `Duration`.
     Out(Duration, Error),
-    /// Down, out of reach, or what it said can't be read.
+    /// Network, server, or parse error; try the next source.
     Down(String),
 }
 
-/// Without the keys.
+/// Logs only source names, omitting API keys.
 impl fmt::Debug for Search {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let sources: Vec<&str> = self.sources.iter().map(|source| &*source.name).collect();
@@ -91,31 +84,30 @@ impl fmt::Debug for Search {
     }
 }
 
-/// A result, as the program gets it.
+/// Single web search result returned to tool callers.
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Found {
-    /// The page's title.
+    /// Page title.
     pub title: String,
-    /// Its address.
+    /// Page URL.
     pub url: String,
-    /// An excerpt of it.
+    /// Relevant text excerpt.
     pub snippet: String,
-    /// The day it was published, if Exa knows.
+    /// Publication date (`YYYY-MM-DD`), if known by Exa.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub published: Option<String>,
 }
 
-/// Why a search gave nothing.
+/// Search failure returned to tool callers.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    /// Exa says too many, too fast, and no other source answered.
+    /// All tried sources were rate-limited.
     #[error("searching too fast: wait a while and search again")]
     RateLimited,
-    /// Exa turned the query down.
+    /// Exa rejected the query as invalid.
     #[error("the search service doesn't take this query: {0}")]
     BadQuery(String),
-    /// Exa is down or out of reach, or every source is used up or
-    /// refused.
+    /// Exa is unreachable, errored, or all sources are exhausted.
     #[error("the search service can't be used right now: {0}")]
     Unavailable(String),
 }
@@ -139,7 +131,7 @@ struct Exa {
     text: Option<String>,
 }
 
-/// What Exa's MCP server answers a call with, as much as is read of it.
+/// JSON-RPC response envelope from Exa's MCP server (only fields we read).
 #[derive(Deserialize)]
 struct Rpc {
     result: Option<Called>,
@@ -167,13 +159,12 @@ struct Content {
 }
 
 impl Search {
-    /// Searches without a key through `free`, if given, and then with
-    /// each of `keys` in order through `keyed`: Exa's addresses, or a
-    /// test's.
+    /// Creates a search client trying `free` (if provided) followed by `keys`
+    /// against `keyed` in order.
     ///
     /// # Errors
     ///
-    /// If the HTTP client can't be made.
+    /// Returns an error if the underlying HTTP client fails to build.
     pub fn new(free: Option<&str>, keyed: &str, keys: Vec<String>) -> reqwest::Result<Self> {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(10))
@@ -197,20 +188,19 @@ impl Search {
         })
     }
 
-    /// The first `limit` results for `query`, from the first source that
-    /// has them: one that is used up or fails passes the search on to the
-    /// next, and one that said it is used up isn't asked again until it
-    /// may have more.
+    /// Executes `query` returning up to `limit` results from the first
+    /// available source. Rate-limited or exhausted sources enter cooldown and
+    /// fall through to the next source.
     ///
     /// # Errors
     ///
-    /// [`Error`], which says why the last source asked gave nothing.
+    /// Returns the last [`Error`] encountered if no source succeeds.
     pub async fn search(&self, query: &str, limit: u8) -> Result<Vec<Found>, Error> {
         let _slot = self.slots.acquire().await;
         let mut last = None;
         for source in &self.sources {
-            // Waited for rather than passed over: a search without a key
-            // costs nothing.
+            // Queue on the free source's semaphore rather than skipping it so
+            // keyless searches are preferred over paid API keys.
             let _own = source.slots.acquire().await;
             if source.is_out() {
                 continue;
@@ -250,7 +240,7 @@ impl Source {
         out.is_some_and(|until| Instant::now() < until)
     }
 
-    /// Leaves it out for `rest` from now.
+    /// Places this source on cooldown for `rest`.
     fn rest(&self, rest: Duration) {
         let mut out = self.out.lock().unwrap_or_else(PoisonError::into_inner);
         *out = Some(Instant::now() + rest);
@@ -280,7 +270,7 @@ impl Source {
                         StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
                             Failed::Query(why)
                         }
-                        // No credit left, or no such key.
+                        // Exhausted credits or invalid/unauthorized key.
                         StatusCode::PAYMENT_REQUIRED
                         | StatusCode::UNAUTHORIZED
                         | StatusCode::FORBIDDEN => Failed::Out(SPENT, Error::Unavailable(code)),
@@ -319,7 +309,7 @@ impl Source {
                         said(&text)
                     )));
                 }
-                // The answer as it is, or as the last event of a stream.
+                // Handle either a plain JSON body or the last `data:` SSE event.
                 let mut events = text.lines().filter_map(|line| line.strip_prefix("data:"));
                 let answer = events.next_back().unwrap_or(&text);
                 let rpc: Rpc = serde_json::from_str(answer)
@@ -339,29 +329,30 @@ impl Source {
     }
 }
 
-/// How long a source asks to be left alone, if it says.
+/// Parses a numeric `Retry-After` header in seconds, clamped to `[1s, LONGEST_REST]`.
 fn retry_after(response: &Response) -> Option<Duration> {
     let seconds = response.headers().get(RETRY_AFTER)?.to_str().ok()?;
     let rest = Duration::from_secs(seconds.trim().parse().ok()?);
     Some(rest.clamp(Duration::from_secs(1), LONGEST_REST))
 }
 
-/// The start of what a source said, for an error.
+/// Truncates a response body to [`SAID`] characters for error reporting.
 fn said(text: &str) -> String {
     text.trim().chars().take(SAID).collect()
 }
 
-/// A field of a result, unless Exa's server wrote that it has none.
+/// Filters out Exa's `"N/A"` placeholder value.
 fn known(value: &str) -> Option<&str> {
     (value != "N/A").then_some(value)
 }
 
-/// The results in what Exa's MCP server says of a search, which is text:
-/// for each, a line each of `Title:`, `URL:`, `Published:` and `Author:`,
-/// then `Highlights:` and its excerpts, or `Text:`; a line `---` between
-/// two. A result starts where those four lines do, since an excerpt may
-/// have a `---` of its own. Text without any, as when nothing was found,
-/// has no results.
+/// Parses plain-text results returned by Exa's MCP server.
+///
+/// Each entry begins with four header lines (`Title:`, `URL:`, `Published:`,
+/// `Author:`), followed by `Highlights:` or `Text:` content and a `---`
+/// separator. Entries are delimited by the four-line header sequence rather
+/// than `---` alone because excerpts may contain `---`. Text with no matching
+/// headers yields an empty list.
 fn listed(text: &str) -> Vec<Found> {
     const HEAD: [&str; 4] = ["Title: ", "URL: ", "Published: ", "Author: "];
     let lines: Vec<&str> = text.lines().collect();

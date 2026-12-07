@@ -1,7 +1,8 @@
-//! The model's two tools. They are the same in every request, so the
-//! request prefix stays cached: `run_code` runs a program that can call
-//! Max's tools, `shell` runs a command. Both run in the group's VM, where
-//! anything may call every tool of Max's.
+//! Static tool schemas exposed to the LLM (`run_code` and `shell`).
+//!
+//! Keeping the tool list fixed across every request maximizes prompt-cache
+//! prefix reuse. Both tools execute inside the conversation's VM, where code
+//! and shell commands can call any Max host tool.
 
 use std::sync::LazyLock;
 
@@ -11,23 +12,23 @@ use crate::ids::CallId;
 use crate::item::ToolCall;
 use crate::limits::{BACKGROUND_TIME, BACKGROUND_TIME_MAX, RUN_TIME, RUN_TIME_MAX, SHOWN_BYTES};
 
-/// The program tool's name, as the model calls it.
+/// Tool name for executing JavaScript programs in the VM.
 pub const RUN_CODE: &str = "run_code";
-/// The command tool's name.
+/// Tool name for executing shell commands in the VM.
 pub const SHELL: &str = "shell";
 
-/// A tool as a request declares it.
+/// Tool declaration included in every model request.
 #[derive(Debug)]
 pub struct ToolSpec {
-    /// What the model calls it by.
+    /// Tool name exposed to the model.
     pub name: &'static str,
-    /// Written from [`limits`](crate::limits), once.
+    /// Tool description interpolated once from [`crate::limits`].
     pub description: String,
-    /// JSON Schema.
+    /// JSON Schema for tool arguments.
     pub parameters: &'static str,
 }
 
-/// The two tools, in the order every request declares them.
+/// Static tool declarations sent in fixed order with every model request.
 pub static TOOLS: LazyLock<[ToolSpec; 2]> = LazyLock::new(|| {
     let run = RUN_TIME.as_secs();
     let run_max = RUN_TIME_MAX.as_millis();
@@ -64,33 +65,33 @@ pub static TOOLS: LazyLock<[ToolSpec; 2]> = LazyLock::new(|| {
     ]
 });
 
-/// A tool call that is well formed.
+/// A validated tool call ready for execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
-    /// The provider's id for the call.
+    /// Provider-assigned call identifier.
     pub id: CallId,
-    /// What it asks for.
+    /// Parsed tool invocation.
     pub tool: Tool,
 }
 
-/// A call's tool and arguments, parsed.
+/// Parsed arguments for a supported LLM tool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tool {
-    /// A program for the runner.
+    /// JavaScript program executed by the codemode runner.
     RunCode {
-        /// The body of an async function.
+        /// Body of an async JavaScript function.
         code: String,
-        /// Its wall clock, if not the default.
+        /// Optional wall-clock timeout override in milliseconds.
         timeout_ms: Option<u64>,
     },
-    /// A command for bash.
+    /// Shell command executed via `bash -lc`.
     Shell {
         command: String,
-        /// Where it runs, if not /work.
+        /// Optional working directory (defaults to `/work`).
         workdir: Option<String>,
-        /// Its wall clock, if not the default.
+        /// Optional wall-clock timeout override in milliseconds.
         timeout_ms: Option<u64>,
-        /// Runs on after the call returns; its end wakes Max.
+        /// Run detached as a background systemd unit and wake Max on exit.
         background: bool,
     },
 }
@@ -111,7 +112,7 @@ struct ShellArgs {
 }
 
 impl Tool {
-    /// The name the model calls it by.
+    /// Returns the canonical tool name exposed to the model.
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
@@ -121,29 +122,28 @@ impl Tool {
     }
 }
 
-/// What is wrong with a tool call, worded for the model: a malformed call
-/// gets it as its result and is never run.
+/// Validation error returned directly to the model as a synthetic tool error
+/// without executing the call.
 #[derive(Debug, thiserror::Error)]
 pub enum Malformed {
-    /// The arguments aren't the tool's: what serde says of them.
+    /// JSON deserialization failed for the tool's argument schema.
     #[error("{tool}'s arguments are wrong: {error}")]
     Arguments {
-        /// The tool called.
+        /// Target tool name.
         tool: &'static str,
-        /// What serde says of them.
+        /// Underlying JSON deserialization error.
         error: serde_json::Error,
     },
-    /// The code or the command is blank.
+    /// Required `code` or `command` string was blank.
     #[error("{tool}: {field} is empty")]
     Empty {
-        /// The tool called.
+        /// Target tool name.
         tool: &'static str,
-        /// The argument that is blank.
+        /// Blank argument field name.
         field: &'static str,
     },
-    /// No tool has that name. It is mostly one of Max's, which the system
-    /// prompt declares as functions: the model is told how those are
-    /// called.
+    /// Unrecognized tool name (typically a host tool invoked directly instead
+    /// of through `run_code`).
     #[error(
         "there is no tool named {0}: only {RUN_CODE} and {SHELL}. One of Max's tools is called from \
          a program: {RUN_CODE} with code such as `return await tools.{0}(args)`"
@@ -151,11 +151,12 @@ pub enum Malformed {
     Unknown(String),
 }
 
-/// The call, or what is wrong with it.
+/// Parses and validates a raw [`ToolCall`] emitted by the model.
 ///
 /// # Errors
 ///
-/// [`Malformed`], which says what is wrong with the call.
+/// Returns [`Malformed`] if the tool name is unknown, JSON arguments fail to
+/// deserialize, or required fields are blank.
 pub fn parse(call: &ToolCall) -> Result<Call, Malformed> {
     let arguments = |tool| move |error| Malformed::Arguments { tool, error };
     let empty = |tool, field| Malformed::Empty { tool, field };

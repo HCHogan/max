@@ -1,12 +1,12 @@
-//! `/connect/<n>` on max's service to the VMs: a guest's ssh into another
-//! conversation's VM, along a link from A to B. A's ssh asks for an
-//! upgrade at `/connect/9` (`maxx
-//! connect`, the guest's ProxyCommand); max checks the link, boots B's VM
-//! if it isn't running, and once the upgrade is done copies the bytes both
-//! ways between the connection and B's sshd. A connection holds B's VM as
-//! a call does, and ends when either end closes or as max stops; one that
-//! is open as the link is removed runs on. See "Entering another
-//! conversation's VM" in docs/design/vm.md.
+//! Cross-VM SSH tunneling on `/connect/{to}` of the guest-facing HTTP service.
+//!
+//! A guest's `maxx connect` `ProxyCommand` sends an HTTP `Upgrade: ssh`
+//! request to `/connect/<id>`. Max verifies a conversation link from the
+//! caller to the target, boots the target VM if needed, and proxies bytes
+//! bidirectionally between the upgraded HTTP connection and the target's
+//! `sshd`. Each tunnel holds a [`Vm`] lease on the target until either side
+//! closes or Max shuts down; removing the link does not sever existing
+//! connections. See `docs/design/vm-and-jobs.md`.
 
 use axum::Router;
 use axum::body::Body;
@@ -34,7 +34,7 @@ struct Enter {
     joins: UnboundedSender<Join>,
 }
 
-/// The route, which gives `joins` each connection to join.
+/// Builds the `/connect/{to}` router, sending upgraded tunnels to `joins`.
 pub(super) fn router(pool: PgPool, vms: Vms, joins: UnboundedSender<Join>) -> Router {
     Router::new()
         .route("/connect/{to}", get(connect))
@@ -42,14 +42,15 @@ pub(super) fn router(pool: PgPool, vms: Vms, joins: UnboundedSender<Join>) -> Ro
 }
 
 impl Enter {
-    /// Whether Max in `from` may enter `to`'s VM.
+    /// Returns whether `from` is linked to `to`.
     async fn linked(&self, from: ConversationId, to: ConversationId) -> sqlx::Result<bool> {
         let mut conn = self.pool.acquire().await?;
         links::linked(&mut conn, from, to).await
     }
 }
 
-/// The calling VM's connection, upgraded, joined to the sshd of `to`'s.
+/// Validates the link, upgrades the calling VM's connection, and hands off a
+/// tunnel to `to`'s `sshd`.
 async fn connect(
     State(enter): State<Enter>,
     Calling(from): Calling,
@@ -102,7 +103,7 @@ async fn connect(
         .expect("a response with its headers")
 }
 
-/// Whether the request asks for an upgrade to ssh.
+/// Returns whether the request headers ask for an HTTP upgrade to `ssh`.
 fn upgrading(headers: &HeaderMap) -> bool {
     let said = |name, word: &str| {
         headers.get_all(name).iter().any(|value| {
@@ -121,8 +122,8 @@ fn refuse(status: StatusCode, why: &str) -> Response {
     (status, [(header::CONTENT_TYPE, "text/plain")], body).into_response()
 }
 
-/// A connection to join, once its upgrade is done: the VM it enters is
-/// held until it ends.
+/// Pending upgraded connection to proxy to the target VM's `sshd`. Holds the
+/// target [`Vm`] lease until the tunnel closes.
 pub(super) struct Join {
     upgrade: OnUpgrade,
     sshd: UnixStream,
@@ -144,8 +145,8 @@ impl Join {
     }
 }
 
-/// Joins the connections `joins` gives, each until it ends, all of them
-/// until `stop`.
+/// Spawns bidirectional proxy tasks for tunnels received on `joins` until
+/// `joins` closes or `stop` is cancelled.
 pub(super) async fn join(mut joins: UnboundedReceiver<Join>, stop: CancellationToken) {
     let mut running = JoinSet::new();
     loop {

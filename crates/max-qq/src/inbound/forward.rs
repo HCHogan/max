@@ -1,10 +1,11 @@
-//! A merged forward in Max's form. QQ sends no messages for it, only a
-//! transcript it writes itself, which qqbot reads (`qqbot::transcript`).
-//! Here it becomes a line for the forward and one for each of its
-//! messages, a nickname and what it said. A message's later lines are
-//! indented under it, as are the messages of a forward it holds. Its
-//! pictures, videos and files become media nodes, downloaded as any
-//! attachment is, while QQ's links still work.
+//! Rendering of QQ merged-forward transcripts (`qqbot::transcript`) into
+//! [`InNode`]s.
+//!
+//! QQ delivers merged forwards as a text transcript rather than structured
+//! message objects. Each forwarded entry is rendered as `sender: content`,
+//! with continuation lines and nested forwards indented underneath. Media
+//! attachments inside the transcript become [`Node::Media`] nodes so the media
+//! worker downloads them while QQ's remote URLs are still valid.
 //!
 //! ```text
 //! [forward: 群聊的聊天记录, 3 条]
@@ -21,7 +22,7 @@ use qqbot::transcript::{Entry, FileKind, Kind, Transcript};
 use super::{content_nodes, plain};
 use max::inbound::InNode;
 
-/// How much of a quoted message's text its `[reply: …]` shows.
+/// Maximum number of characters shown for an inline `[reply: …]` snippet.
 const QUOTE_CHARS: usize = 40;
 
 pub(super) fn nodes(forward: &Transcript) -> Vec<InNode> {
@@ -33,8 +34,8 @@ pub(super) fn nodes(forward: &Transcript) -> Vec<InNode> {
     out.nodes
 }
 
-/// `[forward: 群聊的聊天记录, 3 条]`, without the count when QQ left the
-/// messages out.
+/// Formats the forward header (e.g., `[forward: 群聊的聊天记录, 3 条]`),
+/// omitting the count when QQ did not include any messages.
 fn heading(forward: &Transcript) -> String {
     let title = forward.title.as_deref().unwrap_or("聊天记录");
     match forward.messages.len() {
@@ -43,7 +44,7 @@ fn heading(forward: &Transcript) -> String {
     }
 }
 
-/// Nodes being written, adjacent text joined.
+/// Accumulator for [`InNode`]s that coalesces adjacent text nodes.
 #[derive(Default)]
 struct Out {
     nodes: Vec<InNode>,
@@ -66,7 +67,7 @@ impl Out {
         }
     }
 
-    /// A message on a line of its own, `depth` levels in.
+    /// Appends a single forwarded entry on its own line at nesting `depth`.
     fn entry(&mut self, entry: &Entry, depth: usize) {
         let indent = "  ".repeat(depth);
         let sender = entry.sender.as_deref().unwrap_or("某人");
@@ -111,7 +112,8 @@ impl Out {
     }
 }
 
-/// A quoted message's text on one line, shortened, without its faces.
+/// Normalizes a quoted entry's plain text to a single truncated line,
+/// stripping mentions and faces.
 fn quote(entry: &Entry) -> String {
     let text = plain(entry.text.as_deref().unwrap_or_default());
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");

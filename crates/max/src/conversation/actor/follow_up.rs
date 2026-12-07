@@ -1,6 +1,8 @@
-//! What the core's model calls say, and taking back the one in flight
-//! when whoever it answers goes on talking: people finish an @ in a second
-//! message 3 to 38 seconds later (2026-11-04).
+//! Output segment tracking and in-flight model call retraction for user follow-ups.
+//!
+//! Users frequently split an `@` request across two messages within tens of seconds;
+//! if the in-flight model call has not emitted anything yet, it can be retracted and
+//! restarted with the follow-up message appended.
 
 use std::time::Duration;
 
@@ -14,39 +16,38 @@ use tracing::{info, warn};
 use super::Conversation;
 use crate::conversation::{TaskId, ingest};
 
-/// How long after someone addresses Max their next message may finish
-/// what they meant, and start over the model call in flight.
+/// Window after a direct address during which a follow-up from the same user
+/// can retract and restart an in-flight model call.
 const FOLLOW_UP: Duration = Duration::from_secs(60);
-/// The most times a model call starts over before one finishes.
+/// Maximum consecutive retractions allowed before a model call must complete.
 const MOST_RESTARTS: u32 = 3;
 
-/// What a core's model calls have said, and the call in flight: for a
-/// row's segment number, for the words a call cut off had got out, and to
-/// tell whether the call in flight may still be taken back.
+/// Tracks segments emitted by the core and the state of any in-flight model call,
+/// supporting partial-output recovery and follow-up retraction.
 #[derive(Default)]
 pub(super) struct Voice {
-    /// What the model call in flight has said, segment by segment.
+    /// Raw segment text emitted by the current model call.
     said: Vec<String>,
-    /// How many segments the core has said.
+    /// Total segments emitted during this core run.
     segments: i32,
-    /// The model call in flight, if one is.
+    /// Handle to the currently running model call, if any.
     calling: Option<Calling>,
-    /// How many times the model call has started over since one finished.
+    /// Consecutive retractions since the last completed model call.
     restarts: u32,
-    /// When the core last said something.
+    /// Timestamp of the last emitted segment.
     said_at: Option<Instant>,
 }
 
-/// A model call in flight.
+/// Metadata for an in-flight model call.
 struct Calling {
     task: TaskId,
     abort: AbortHandle,
-    /// How many segments the core had said when it started.
+    /// Value of `Voice::segments` when this call started.
     segments: i32,
 }
 
 impl Voice {
-    /// A model call starts.
+    /// Records the start of a new in-flight model call.
     pub(super) fn calls(&mut self, task: TaskId, abort: AbortHandle) {
         let segments = self.segments;
         self.calling = Some(Calling {
@@ -56,32 +57,32 @@ impl Voice {
         });
     }
 
-    /// The call in flight said a segment.
+    /// Records a segment emitted by the in-flight model call.
     pub(super) fn says(&mut self, source: String) {
         self.said.push(source);
         self.segments += 1;
         self.said_at = Some(Instant::now());
     }
 
-    /// The call in flight ended by itself.
+    /// Marks the in-flight model call as completed and resets the restart counter.
     pub(super) fn called(&mut self) {
         self.calling = None;
         self.restarts = 0;
     }
 
-    /// Its output is the run's now: nothing of it is left to give.
+    /// Clears buffered segments after the run consumes the call's output.
     pub(super) fn taken(&mut self) {
         self.said.clear();
     }
 
-    /// What a call that was cut off had said, if anything.
+    /// Returns any partial output already emitted by an interrupted model call.
     pub(super) fn cut_off(&self) -> Option<String> {
         (!self.said.is_empty()).then(|| self.said.join("\n\n"))
     }
 
-    /// Whether the call in flight may be taken back for someone who
-    /// addressed Max at `since`: it has said nothing yet, hasn't started
-    /// over too often, and the core hasn't spoken since they did.
+    /// Returns `true` if the in-flight call can be retracted for a user who
+    /// addressed Max at `since`: no segments emitted by this call yet, below
+    /// [`MOST_RESTARTS`], and no output emitted since `since`.
     fn may_start_over(&self, since: Instant) -> bool {
         let calling = self.calling.as_ref();
         calling.is_some_and(|calling| self.segments == calling.segments)
@@ -91,14 +92,13 @@ impl Voice {
 }
 
 impl Conversation {
-    /// Starts the model call in flight over when `committed` looks like
-    /// the rest of what its sender meant: they addressed Max in the last
-    /// [`FOLLOW_UP`], haven't been answered since, and aren't talking to
-    /// someone else now. Nothing is lost: the call hasn't said anything,
-    /// tools run only after it, and the next one is the same request with
-    /// the row added, which the provider has cached. Other wakes, a
-    /// program's or the classifier's, wait for the next call: they don't
-    /// change the answer someone is waiting for.
+    /// Retracts and restarts an in-flight model call when `committed` appears to
+    /// continue a recent direct request from the same user (within [`FOLLOW_UP`],
+    /// unanswered so far, and not addressed to someone else).
+    ///
+    /// Retracting is lossless because no output has been sent, tools only execute
+    /// after the call completes, and the re-issued request reuses the provider's
+    /// prompt cache prefix. Program and classifier wakes wait for the next round.
     pub(super) async fn follow_up(&mut self, committed: &ingest::Committed) -> Result<()> {
         let now = Instant::now();
         let sender = committed.sender.identity;
@@ -122,8 +122,8 @@ impl Conversation {
         Ok(())
     }
 
-    /// Whether a row that isn't to Max isn't to anyone else either: it
-    /// mentions nobody, and quotes nobody but its sender.
+    /// Returns `true` if a non-direct message mentions no one and quotes at most
+    /// the sender's own message.
     async fn own_words(&self, committed: &ingest::Committed) -> Result<bool> {
         let Content::Message { reply_to, nodes } = &committed.message.content else {
             return Ok(false);
@@ -142,7 +142,7 @@ impl Conversation {
         Ok(row.is_some_and(|row| row.message.sender.identity == committed.sender.identity))
     }
 
-    /// Takes back the model call in flight; the next step makes it again.
+    /// Aborts and retracts the in-flight model call so the next tick re-issues it.
     fn start_over(&mut self) {
         let Some(active) = self.core.as_mut() else {
             return;

@@ -1,11 +1,12 @@
-//! `/events` on max's service to the groups' VMs: the group's timeline as it is
-//! committed, a JSON line a row, for the programs Max keeps in the VM,
-//! which read it with `maxx events`. `?after=<id>` first sends the rows
-//! after that one, the latest [`EVENTS_CAUGHT_UP`] of them, from the database. A
-//! line with nothing on it is the heartbeat. With `full=1` a line has the
-//! row as data too, as the `rows` tool gives it (service/rows.rs). Which
-//! group it is is its connection's to say, as for the programs' calls.
-//! See "Resident programs" in docs/design/jobs.md.
+//! `/events` NDJSON timeline stream on the guest-facing HTTP service, consumed
+//! by resident VM programs via `maxx events`.
+//!
+//! Emits one JSON line per committed chat row (and blank lines as heartbeats).
+//! `?after=<id>` replays up to the latest [`EVENTS_CAUGHT_UP`] rows after
+//! `<id>` from PostgreSQL before streaming live events; `?full=1` includes
+//! structured row payloads and mention maps matching `service/rows.rs`. The
+//! conversation is identified by the caller's Unix socket peer identity. See
+//! `docs/design/vm-and-jobs.md`.
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, VecDeque};
@@ -38,15 +39,14 @@ use crate::conversation::{Subscription, ingest, project};
 use crate::service::{Calling, rows};
 use max_core::limits::EVENTS_CAUGHT_UP;
 
-/// A stream with no row for this long sends the heartbeat, so that the
-/// program knows it is still there.
+/// Interval between empty heartbeat lines when no rows are emitted.
 const HEARTBEAT: Duration = Duration::from_secs(30);
-/// How long the group's conversation has to answer.
+/// Timeout waiting for the conversation actor to acknowledge subscription.
 const WAIT: Duration = Duration::from_secs(10);
-/// The rows read from the database at once.
+/// Number of backlog rows fetched per database query.
 const PAGE: usize = 100;
-/// The response's header with the last row before the stream: where a
-/// program that has had no row yet starts again from.
+/// Response header carrying the latest message ID before the stream starts,
+/// used by clients as a cursor when no rows arrive.
 const HEAD: &str = "max-head";
 
 #[derive(Clone)]
@@ -55,41 +55,40 @@ struct Events {
     stop: CancellationToken,
 }
 
-/// A row as the program reads it.
+/// Serialized timeline event line emitted on `/events`.
 #[derive(Serialize)]
 struct Line<'a> {
     id: i64,
-    /// Local time, in RFC 3339.
+    /// Timestamp in local offset, formatted as RFC 3339.
     at: String,
     sender: &'a str,
-    /// The sender's person, as `[mention#…]` writes them.
+    /// Sender's person ID (matching `[mention#…]`).
     #[serde(skip_serializing_if = "Option::is_none")]
     person: Option<i64>,
-    /// `max` or `program`, for what Max or a program of its said.
+    /// Origin marker (`"max"` or `"program"`) for bot- or program-authored rows.
     #[serde(skip_serializing_if = "Option::is_none")]
     by: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reply_to: Option<i64>,
-    /// As `history` shows it.
+    /// Rendered message text matching `history` output.
     text: String,
-    /// The row as data, and whose its accounts are, for a stream that
-    /// asked for them: as `rows` gives both.
+    /// Structured row payload matching `rows` (present when `full=1`).
     #[serde(skip_serializing_if = "Option::is_none")]
     row: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     people: Option<BTreeMap<String, i64>>,
 }
 
-/// What a stream's query asks for.
+/// Parsed query parameters for `/events`.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Asked {
-    /// The rows after this one first; from now without it.
+    /// Replay rows strictly after this message ID; omit to stream from head.
     after: Option<i64>,
-    /// Each row as data too.
+    /// Include structured `row` and `people` fields in each line.
     full: bool,
 }
 
-/// `/events` for the VMs; its streams end at `stop`.
+/// Builds the `/events` router; all active streams close when `stop` is cancelled.
 pub(super) fn router(signals: UnboundedSender<Signal>, stop: CancellationToken) -> Router {
     Router::new()
         .route("/events", get(events))
@@ -137,7 +136,7 @@ async fn events(
         }
         _ => VecDeque::new(),
     };
-    // No row has the id 0, or one below: from there on is from the first.
+    // Message IDs are strictly positive; `after <= 0` replays from the beginning.
     let last = match after {
         Some(after) => (after > 0).then(|| MessageId::new(after)),
         None => head,
@@ -161,8 +160,8 @@ async fn events(
         })
 }
 
-/// What `?after=<id>&full=1` asks for, either of them or neither; None
-/// for anything else in a query.
+/// Parses `?after=<id>&full=1` (in any combination); returns `None` for
+/// unrecognized parameters or invalid values.
 fn asked(query: Option<&str>) -> Option<Asked> {
     let mut asked = Asked::default();
     for pair in query.unwrap_or_default().split('&') {
@@ -176,7 +175,8 @@ fn asked(query: Option<&str>) -> Option<Asked> {
     Some(asked)
 }
 
-/// The rows after `after` up to `head`, the latest [`EVENTS_CAUGHT_UP`].
+/// Returns up to the latest [`EVENTS_CAUGHT_UP`] message IDs in `(after, head]`
+/// in ascending order.
 async fn backlog(
     subscription: &Subscription,
     after: i64,
@@ -201,21 +201,20 @@ async fn backlog(
     Ok(ids.into())
 }
 
-/// Whether a row is of the chat: what woke Max is a row only Max reads,
-/// and a program that follows the chat and wakes Max for what it sees
-/// would be woken by its own wakes.
+/// Returns whether `message` belongs to the chat timeline rather than an
+/// internal wake notice, preventing programs from triggering on their own
+/// `maxx wake` events.
 fn chat(message: &Message) -> bool {
     ingest::by(message).sends()
 }
 
-/// A program's stream: the backlog, then the rows as they come.
+/// Stateful stream yielding backlog pages followed by live committed rows.
 struct Following {
     subscription: Subscription,
     backlog: VecDeque<MessageId>,
-    /// The last row sent, or where the stream starts: none before the
-    /// first row.
+    /// Last emitted message ID (or initial cursor); `None` before any row.
     last: Option<MessageId>,
-    /// Whether a line has its row as data too.
+    /// Whether to include structured `row` and `people` fields.
     full: bool,
     stop: CancellationToken,
 }
@@ -236,8 +235,8 @@ impl Following {
         })
     }
 
-    /// A page of the backlog, a row just committed, or the heartbeat;
-    /// None once the stream ends.
+    /// Returns the next NDJSON chunk (a backlog page, a live row, or a
+    /// heartbeat), or `None` when the stream ends.
     async fn next(&mut self) -> sqlx::Result<Option<Bytes>> {
         while !self.backlog.is_empty() {
             let page: Vec<MessageId> = self.backlog.drain(..self.backlog.len().min(PAGE)).collect();
@@ -264,21 +263,21 @@ impl Following {
             match received {
                 Ok(message) if Some(message.id) <= self.last || !chat(&message) => {}
                 Ok(message) => return self.written(std::slice::from_ref(&message)).await.map(Some),
-                // Too far behind, the program asks again from its last
-                // row, which the database has; or the actor stopped.
+                // Close on lag or shutdown; lagged clients reconnect from
+                // their last received ID via `?after=`.
                 Err(RecvError::Lagged(_) | RecvError::Closed) => return Ok(None),
             }
         }
     }
 
-    /// `messages`, a line each.
+    /// Serializes `messages` into newline-delimited JSON bytes.
     async fn written<M: Borrow<Message>>(&mut self, messages: &[M]) -> sqlx::Result<Bytes> {
         let messages: Vec<&Message> = messages.iter().map(Borrow::borrow).collect();
         let place = &self.subscription.place;
         let mut conn = self.subscription.services.pool.acquire().await?;
         let people = project::people(&mut conn, messages.iter().copied(), place).await?;
-        // As the ledger has them now: a row just committed has no more
-        // to it than its message, and one caught up on may.
+        // Reload full ledger rows when requested (replayed rows may have
+        // edits or recalls recorded since initial commit).
         let mut stored = BTreeMap::new();
         if self.full {
             let ids: Vec<MessageId> = messages.iter().map(|message| message.id).collect();

@@ -1,5 +1,5 @@
-//! A conversation's actor: the one writer of its timeline and the driver
-//! of its core. See docs/design/actor.md.
+//! Conversation actor: sole writer of a conversation's timeline and driver
+//! of its core run loop. See `docs/design/runtime.md`.
 
 mod actor;
 pub mod classify;
@@ -30,133 +30,124 @@ pub use actor::{Conversation, Outgoing, Shared};
 use crate::inbound::Inbound;
 use crate::service;
 
-/// What arrives in an actor's mailbox: everything that happens to a
-/// conversation, in the order the actor handles it.
+/// Events delivered to a conversation actor's mailbox in processing order.
 #[derive(Debug)]
 pub enum Event {
-    /// A message someone sent.
+    /// Inbound message from a platform adapter.
     Inbound(Inbound),
-    /// The `/bind <码>` that just bound this group, from the table.
+    /// The `/bind <code>` message that bound this group, routed from the conversation table.
     Bound(Inbound),
-    /// Something to say or do that isn't the model's text, such as a
-    /// tool's picture or recall.
+    /// Out-of-band action not originating from model text (for example, a tool image or recall).
     Post(Post),
-    /// The model call's segmenter cut a message out of the stream.
+    /// Complete message segment extracted from a streaming model call.
     Said {
-        /// The model call that said it.
+        /// Task running the model call.
         task: TaskId,
-        /// The message.
+        /// Extracted message segment.
         segment: Segment,
     },
-    /// The model call ended. An error once something was said is not
-    /// retried.
+    /// Completion of a model call. Errors occurring after any segment was sent
+    /// are not retried.
     ModelDone {
-        /// The model call.
+        /// Task that ran the model call.
         task: TaskId,
-        /// What the model produced, and how long the call took; or why it gave
-        /// nothing.
+        /// Model output and call timing, or failure reason.
         out: Result<(ModelOutput, Timing), ModelFailed>,
     },
-    /// A tool call ended.
+    /// Completion of a tool call.
     ToolDone {
-        /// The task that ran it.
+        /// Task that ran the tool call.
         task: TaskId,
-        /// The call.
+        /// Tool call identifier.
         call: CallId,
-        /// What it gave.
+        /// Tool execution output.
         out: ToolOutput,
     },
-    /// The classifier's answer.
+    /// Intent classifier verdict for a pending batch.
     Verdict {
-        /// The batch it judged.
+        /// Batch evaluated by the classifier.
         batch: BatchId,
-        /// What it said; None if it failed.
+        /// Classifier verdict, or `None` if classification failed.
         verdict: Option<Verdict>,
     },
-    /// A tool asks something of the conversation, and waits for the
-    /// answer.
+    /// Synchronous request from a tool awaiting a reply from the actor.
     Request(Request),
-    /// The VM service has something to tell Max about the group's VM.
+    /// Status notice from the VM service about this conversation's VM.
     Vm(String),
-    /// Something in the group's VM calls a tool, and waits for the
-    /// result.
+    /// Tool invocation originating from a program inside the conversation's VM.
     Call {
-        /// The tool's name.
+        /// Tool name.
         tool: String,
-        /// Its arguments.
+        /// JSON arguments for the tool.
         args: serde_json::Value,
-        /// Which unit of the VM's calls, as the guest says: what a row it
-        /// says is shown with. None for a turn's own call.
+        /// Guest unit name attributed to emitted rows, or `None` for a turn's own call.
         unit: Option<String>,
-        /// Where the result goes.
+        /// Channel for returning the tool result.
         reply: oneshot::Sender<Result<serde_json::Value, service::Failure>>,
     },
-    /// A program in the group's VM follows the timeline: `maxx events`.
+    /// Timeline subscription request from a VM program (`maxx events`).
     Subscribe(oneshot::Sender<Subscription>),
-    /// Max restarts: end the core, within a grace, then stop.
+    /// Graceful shutdown signal: finish or abort the active core within the grace period, then exit.
     Stop,
 }
 
-/// Why a model call gave no output.
+/// Failure reason for a model call that produced no output.
 #[derive(Debug, thiserror::Error)]
 pub enum ModelFailed {
-    /// As max-llm says of the last attempt.
+    /// Underlying `max-llm` error from the final attempt.
     #[error(transparent)]
     Call(#[from] max_llm::Error),
-    /// Its task was aborted or panicked before it said how the call
-    /// went.
+    /// Task was aborted or panicked before reporting a result.
     #[error("model request aborted unexpectedly")]
     Lost,
 }
 
-/// What goes to a conversation's actor by its conversation, whatever chat
-/// it is in, through the conversation table, which starts the actor if it
-/// isn't running: what the VM service has for it.
+/// Signals routed to a conversation actor by [`ConversationId`] through the
+/// conversation table (spawning the actor if needed), primarily from the VM service.
 #[derive(Debug)]
 pub enum Signal {
-    /// Something in the VM calls a tool: the conversation's actor runs
-    /// it, and says how it went.
+    /// Tool call from inside a conversation's VM, executed by its actor.
     Call {
-        /// Whose VM calls.
+        /// Conversation owning the calling VM.
         conversation: ConversationId,
-        /// The tool's name.
+        /// Tool name.
         tool: String,
-        /// Its arguments.
+        /// JSON arguments for the tool.
         args: serde_json::Value,
-        /// Which unit of the VM's calls, as the guest says: what a row it
-        /// says is shown with. None for a turn's own call.
+        /// Guest unit name attributed to emitted rows, or `None` for a turn's own call.
         unit: Option<String>,
-        /// Where the result goes.
+        /// Channel for returning the tool result.
         reply: oneshot::Sender<Result<serde_json::Value, service::Failure>>,
     },
-    /// Something about the conversation's VM that Max there is told.
+    /// Notice from the VM service directed to a conversation.
     Vm {
-        /// Whose VM it is.
+        /// Target conversation.
         conversation: ConversationId,
-        /// What Max is told.
+        /// Notice text.
         text: String,
     },
-    /// A program in the VM follows the conversation's timeline.
+    /// Timeline subscription request from a program inside a conversation's VM.
     Subscribe {
-        /// Whose timeline.
+        /// Target conversation.
         conversation: ConversationId,
-        /// Where the subscription goes.
+        /// Channel for returning the subscription.
         reply: oneshot::Sender<Subscription>,
     },
 }
 
-/// The timeline from `head` on, for a program in the group's VM: every
-/// row committed after it comes to `rows`, until the actor stops. The rows
-/// up to `head` are in the database; a conversation without a row has
-/// none.
+/// Live timeline subscription starting at `head` for a VM program.
+///
+/// Rows up to `head` are read from the database (`None` if the conversation has
+/// no rows yet); every row committed afterward is broadcast on `rows` until the
+/// actor stops.
 pub struct Subscription {
-    /// The conversation's place.
+    /// Conversation endpoint metadata.
     pub place: Arc<Place>,
-    /// The last row committed when the subscription was made, if any.
+    /// Last row committed when the subscription was created, if any.
     pub head: Option<MessageId>,
-    /// Each row committed after `head`.
+    /// Broadcast receiver for rows committed after `head`.
     pub rows: broadcast::Receiver<Arc<Message>>,
-    /// The database, and what the tools reach.
+    /// Shared database and tool services.
     pub services: Arc<service::Services>,
 }
 
@@ -169,76 +160,71 @@ impl fmt::Debug for Subscription {
     }
 }
 
-/// Why the conversation won't do what an event asks, by the one rule of
-/// what goes on once Max is stopped or stopping.
+/// Reason an event is rejected under the conversation stop/shutdown rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
-    /// `/stop` stopped Max here.
+    /// The conversation is paused via `/stop`.
     #[error("Max is stopped here (/stop), so this wasn't done")]
     Stopped,
-    /// Max is shutting down.
+    /// The process is shutting down.
     #[error("Max is restarting, so this wasn't done")]
     Stopping,
 }
 
-/// Why a conversation didn't do what a tool asked of it, worded as the
-/// tool's caller is told.
+/// Reason a tool request or post was rejected by the conversation actor.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
-    /// The actor is gone: it stopped on an error, or Max is stopping.
+    /// The actor has already exited (due to an error or shutdown).
     #[error("this conversation's actor has stopped")]
     Gone,
-    /// The actor went with the request in its hands.
+    /// The actor exited before replying to an in-flight request.
     #[error("the conversation stopped before answering")]
     Abandoned,
-    /// The stop rule: Max is stopped here, or stopping.
+    /// Rejected because the conversation is stopped or shutting down.
     #[error(transparent)]
     Rule(#[from] Refusal),
-    /// Nothing in a draft could be said.
+    /// The draft contained no sendable content.
     #[error("there was nothing in it to send")]
     NothingToSay,
-    /// The row to take back isn't one of this conversation's.
+    /// The target message does not belong to this conversation.
     #[error("no such message here")]
     NoSuchMessage,
-    /// The platform didn't take it, or its answer was lost: what the
-    /// sender says of that.
+    /// Platform delivery failed or the delivery receipt was lost.
     #[error("{0}")]
     Unsent(String),
 }
 
-/// Where a request's answer goes: what was asked for, or why it wasn't
-/// done.
+/// Oneshot channel for returning a [`Request`] result or refusal.
 pub type Reply<T> = oneshot::Sender<Result<T, Refused>>;
 
-/// What a tool asks of its conversation's actor, each with where its
-/// answer goes.
+/// Synchronous requests that tools send to a conversation actor.
 #[derive(Debug)]
 pub enum Request {
-    /// Set the conversation's limits, None back to the default: what
-    /// each is now.
+    /// Update per-conversation limits (`None` resets a setting to its default)
+    /// and return the resulting effective values.
     Configure {
-        /// Each limit to set, and what to.
+        /// Settings to update and their new values (`None` for default).
         changes: Vec<(Setting, Option<u64>)>,
-        /// Where the limits as they are then go.
+        /// Reply channel receiving the resulting limit values.
         reply: Reply<Vec<Configured>>,
     },
-    /// Wake Max with a program's `text`: what the program is told.
+    /// Wake the conversation with text from a VM program.
     Wake {
-        /// What the program says.
+        /// Message text from the program.
         text: String,
-        /// Where what it is told goes.
+        /// Reply channel receiving the acknowledgment message.
         reply: Reply<String>,
     },
-    /// Whether the tool may go on to act in the chat by itself, as a mute
-    /// does, not through the actor: it may unless Max is stopped here.
+    /// Check whether a tool may perform a direct platform action outside the
+    /// actor (such as muting); allowed unless `/stop` is active.
     Act {
-        /// Where the leave, or the refusal, goes.
+        /// Reply channel receiving permission or a refusal.
         reply: Reply<()>,
     },
 }
 
 impl Request {
-    /// Answers that it wasn't done, and why.
+    /// Replies to the caller with the given refusal reason.
     pub fn refuse(self, why: Refused) {
         match self {
             Self::Act { reply } => drop(reply.send(Err(why))),
@@ -248,16 +234,16 @@ impl Request {
     }
 }
 
-/// What Max says or does that isn't the model's text, which a tool
-/// called from the VM asked for: committed by the actor and sent like a
-/// segment. Its row is no turn's, and marked with the tool that said it
-/// and the unit that called, as the guest names it. See "Sending via
-/// `Post`".
+/// Out-of-band message or action requested by a VM tool.
+///
+/// Committed by the actor and dispatched through the outbound sender like a
+/// model segment, but not attached to any turn. Rows record the originating
+/// tool (`via`) and optional guest unit name. See `docs/design/runtime.md`.
 #[derive(Debug)]
 pub struct Post {
-    /// What to say or do.
+    /// Action to commit and perform.
     pub act: Act,
-    /// Told how the sending went.
+    /// Optional receipt notified when delivery (or commit, for [`Act::Queue`]) completes.
     pub receipt: Option<Receipt>,
 }
 
@@ -274,29 +260,28 @@ pub struct SayOptions {
     pub components: Option<Vec<serde_json::Value>>,
 }
 
-/// What a tool has Max's account say or do.
+/// Outbound action performed on behalf of a tool using Max's account.
 #[derive(Debug)]
 pub enum Act {
-    /// Say it, and tell the receipt once it is sent; `options` carries
-    /// quiet/level/title presentation hints.
+    /// Commit and send a draft, resolving the receipt after platform delivery.
+    /// `options` carries quiet/level/title/component presentation hints.
     Say {
         draft: Draft,
         via: Via,
         options: SayOptions,
         unit: Option<String>,
     },
-    /// Say, but the receipt hears once the row is committed: it goes out
-    /// after what was said before it, and the records show if it didn't.
-    /// For a file, whose upload can take minutes.
+    /// Commit and enqueue a draft, resolving the receipt as soon as the row is
+    /// committed rather than waiting for upload/delivery (used for large files).
     Queue {
         draft: Draft,
         via: Via,
         unit: Option<String>,
     },
-    /// Take back an earlier message of the timeline.
+    /// Recall an earlier message from this conversation's timeline.
     Unsend(MessageId),
-    /// Change an earlier message of Max's account to `draft`, or, one
-    /// sent as components, to `components`.
+    /// Edit an earlier message sent by Max's account with `draft`, or with
+    /// `components` for component messages.
     Edit {
         target: MessageId,
         draft: Draft,
@@ -305,84 +290,76 @@ pub enum Act {
     },
 }
 
-/// A limit as the conversation has it: what is in force, and what it
-/// would be had nobody set it.
+/// Effective value and default for a per-conversation limit setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Configured {
-    /// The limit.
+    /// Setting identifier.
     pub setting: Setting,
-    /// What is in force.
+    /// Active effective value.
     pub value: u64,
-    /// What it would be had nobody set it.
+    /// Default value when no override is configured.
     pub default: u64,
 }
 
-/// Where the sender says how a row's sending went: the row, or why it
-/// didn't go out.
+/// Oneshot channel reporting the committed [`MessageId`] or delivery refusal.
 pub type Receipt = oneshot::Sender<Result<MessageId, Refused>>;
 
-/// Something handed to the conversation to say or do, on its way.
+/// Handle to an in-flight [`Post`] awaiting commit or delivery confirmation.
 #[derive(Debug)]
 pub struct Sending(oneshot::Receiver<Result<MessageId, Refused>>);
 
 impl Sending {
-    /// Waits until it is sent, or only committed for [`Act::Queue`]: the
-    /// row, or why it didn't go out.
+    /// Awaits delivery confirmation (or commit confirmation for [`Act::Queue`]).
     ///
     /// # Errors
     ///
-    /// [`Refused`], which says why it didn't go out; [`Refused::Abandoned`]
-    /// if the conversation stopped first.
+    /// Returns [`Refused`] if delivery fails or is rejected, including
+    /// [`Refused::Abandoned`] if the actor exits before responding.
     pub async fn sent(self) -> Result<MessageId, Refused> {
         self.0.await.map_err(|_| Refused::Abandoned)?
     }
 }
 
-/// Lets a tool act in its conversation: say something, ask another
-/// conversation or answer one.
+/// Handle allowing tools to send posts and requests to a conversation actor.
 #[derive(Clone, Debug)]
 pub struct Poster {
     mailbox: UnboundedSender<Event>,
-    /// The unit of the VM's whose call this is, which what it says is
-    /// shown with; None for a turn's own.
+    /// Guest unit name attributed to emitted rows, or `None` for a turn's own call.
     unit: Option<String>,
 }
 
 impl Poster {
-    /// A poster into the conversation whose mailbox this is, for a call
-    /// of `unit`'s.
+    /// Creates a poster targeting the conversation's `mailbox` for calls from `unit`.
     #[must_use]
     pub fn new(mailbox: UnboundedSender<Event>, unit: Option<String>) -> Self {
         Self { mailbox, unit }
     }
 
-    /// Wakes Max with a program's `text`: what the program is told, or
-    /// why not.
+    /// Wakes the conversation with `text` from a VM program and returns the reply.
     ///
     /// # Errors
     ///
-    /// [`Refused`]: the conversation is gone, or Max is stopped or stopping.
+    /// Returns [`Refused`] if the actor is stopped, shutting down, or gone.
     pub async fn wake(&self, text: String) -> Result<String, Refused> {
         self.request(|reply| Request::Wake { text, reply }).await
     }
 
-    /// Says `draft` with the tool `via`, and waits until it is sent.
+    /// Posts `draft` attributed to tool `via` and waits until platform delivery completes.
     ///
     /// # Errors
     ///
-    /// [`Refused`]: the conversation is gone or stopped, nothing in the draft
-    /// could be said, or the platform didn't take it.
+    /// Returns [`Refused`] if the actor is gone or stopped, the draft is empty,
+    /// or platform delivery fails.
     pub async fn post(&self, draft: Draft, via: Via) -> Result<MessageId, Refused> {
         self.say(draft, via, SayOptions::default())?.sent().await
     }
 
-    /// Hands `draft`, from the tool `via`, to the conversation, which
-    /// says it whether or not anyone waits: what comes back is how the
-    /// sending went.
+    /// Submits `draft` attributed to tool `via` for asynchronous delivery and returns
+    /// a [`Sending`] handle for optional confirmation.
     ///
     /// # Errors
     ///
-    /// [`Refused::Gone`] if the conversation's actor has stopped.
+    /// Returns [`Refused::Gone`] if the conversation actor has stopped.
     pub fn say(&self, draft: Draft, via: Via, options: SayOptions) -> Result<Sending, Refused> {
         self.act(Act::Say {
             draft,
@@ -392,13 +369,12 @@ impl Poster {
         })
     }
 
-    /// Hands `draft`, from the tool `via`, to the conversation, and waits
-    /// only until it is committed, not sent: the row.
+    /// Submits `draft` attributed to tool `via` and waits only until the row is
+    /// committed to the ledger, not until platform delivery finishes.
     ///
     /// # Errors
     ///
-    /// [`Refused`]: the conversation is gone or stopped, or nothing in the
-    /// draft could be said.
+    /// Returns [`Refused`] if the actor is gone or stopped, or if the draft is empty.
     pub async fn queue(&self, draft: Draft, via: Via) -> Result<MessageId, Refused> {
         self.act(Act::Queue {
             draft,
@@ -409,24 +385,23 @@ impl Poster {
         .await
     }
 
-    /// Takes back `target`, and waits until the platform has.
+    /// Recalls `target` and waits for platform confirmation.
     ///
     /// # Errors
     ///
-    /// [`Refused`]: the conversation is gone or stopped, the row isn't one of
-    /// its, or the platform didn't take it back.
+    /// Returns [`Refused`] if the actor is gone or stopped, `target` is not in
+    /// this conversation, or the platform rejects the recall.
     pub async fn unsend(&self, target: MessageId) -> Result<MessageId, Refused> {
         self.act(Act::Unsend(target))?.sent().await
     }
 
-    /// Changes `target`, a message of Max's account, to `draft`, or to
-    /// `components` for one sent as components, and waits until the
-    /// platform has: the edit's row.
+    /// Edits `target` (sent by Max's account) with `draft`, or with `components`
+    /// for component messages, and waits for platform confirmation.
     ///
     /// # Errors
     ///
-    /// [`Refused`]: the conversation is gone or stopped, the row isn't one
-    /// of Max's here, or the platform didn't change it.
+    /// Returns [`Refused`] if the actor is gone or stopped, `target` is not one
+    /// of Max's messages in this conversation, or the platform rejects the edit.
     pub async fn edit(
         &self,
         target: MessageId,
@@ -443,12 +418,12 @@ impl Poster {
         .await
     }
 
-    /// Sets the conversation's limits, None back to the default: what
-    /// each is now, or why not.
+    /// Updates per-conversation limits (`None` resets a setting to its default)
+    /// and returns the effective values.
     ///
     /// # Errors
     ///
-    /// [`Refused`] if the conversation is gone.
+    /// Returns [`Refused`] if the actor is gone or exits before replying.
     pub async fn configure(
         &self,
         changes: Vec<(Setting, Option<u64>)>,
@@ -457,18 +432,17 @@ impl Poster {
             .await
     }
 
-    /// Asks whether the tool may act in the chat by itself: `/stop`
-    /// forbids it.
+    /// Checks whether a tool may perform a direct platform action outside the
+    /// actor; rejected when `/stop` is active.
     ///
     /// # Errors
     ///
-    /// [`Refused`]: the conversation is gone, or Max is stopped here.
+    /// Returns [`Refused`] if the actor is gone or the conversation is stopped.
     pub async fn act_alone(&self) -> Result<(), Refused> {
         self.request(|reply| Request::Act { reply }).await
     }
 
-    /// Sends the request `make` builds around where its answer goes, and
-    /// waits for the answer.
+    /// Sends a [`Request`] constructed by `make` and awaits its reply.
     async fn request<T>(&self, make: impl FnOnce(Reply<T>) -> Request) -> Result<T, Refused> {
         let (reply, answer) = oneshot::channel();
         self.send(make(reply))?;
@@ -493,13 +467,14 @@ impl Poster {
     }
 }
 
-/// An I/O task, numbered within its conversation and never reused: an
-/// event from a task the actor no longer waits for is dropped.
+/// Monotonically increasing I/O task identifier scoped to a conversation.
+///
+/// Events from tasks no longer tracked by the active core are discarded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TaskId(u64);
 
 impl TaskId {
-    /// The `n`th task of its conversation.
+    /// Creates the `n`-th task identifier for a conversation.
     #[must_use]
     pub const fn new(n: u64) -> Self {
         Self(n)
@@ -512,22 +487,24 @@ impl fmt::Display for TaskId {
     }
 }
 
-/// Where a conversation lives. v1 has one endpoint per conversation; the
-/// mirror will make this a list.
+/// Platform endpoint metadata for a conversation.
+///
+/// Currently one endpoint per conversation; multi-endpoint mirroring will turn
+/// this into a list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
-    /// The conversation.
+    /// Conversation identifier.
     pub conversation: ConversationId,
-    /// A group or a private chat.
+    /// Group chat or direct message.
     pub kind: ConversationKind,
-    /// Its endpoint.
+    /// Endpoint identifier.
     pub endpoint: EndpointId,
-    /// The platform the endpoint is on.
+    /// Platform hosting the endpoint.
     pub platform: Platform,
-    /// The adapter's id for the endpoint, such as `group:<group_openid>`.
+    /// Platform-native endpoint identifier (for example, `group:<group_openid>`).
     pub native_id: String,
-    /// Max's account there.
+    /// Max's bot account on this endpoint.
     pub me: Account,
-    /// What Max is called there.
+    /// Max's display name in this chat.
     pub my_name: String,
 }

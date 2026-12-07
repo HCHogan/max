@@ -1,5 +1,5 @@
-//! Downloading a medium: one GET, from a public address only, read up to
-//! a limit.
+//! Safe HTTP media fetching: single GET request restricted to public IP
+//! addresses with a hard byte limit.
 
 use std::error::Error as StdError;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -11,28 +11,27 @@ use reqwest::redirect::{Action, Attempt, Policy};
 use reqwest::{Client, ClientBuilder, Response, Url, header};
 use tokio::net::lookup_host;
 
-/// What a download may take, from connecting to the last byte.
+/// End-to-end request timeout from connection establishment to last byte.
 pub const TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The client downloads go through. It connects only to public addresses
-/// ([`is_public`]): a URL in a message is a chat member's to choose (a
-/// card's preview, an attachment's line in a forward's transcript), and
-/// what is downloaded can be read back in the VM, which is itself kept
-/// off every private address.
+/// Builds the HTTP client used for media downloads, restricted to public IPs
+/// ([`is_public`]).
 ///
-/// Each address a download connects to is checked, a redirect's as the
-/// first URL's: what a name resolves to by the client's resolver
-/// (`PublicOnly`), and an address written in a URL, which is never
-/// resolved, by [`open`] for the first URL and by the redirect policy
-/// (`hop`) for each one after.
+/// Chat members can supply arbitrary URLs (e.g., card previews or forwarded
+/// attachments), and downloaded files become readable inside guest VMs that are
+/// otherwise isolated from private networks.
 ///
-/// A proxy the environment names is used as by any reqwest client, and
-/// it looks a download's name up itself: behind one, only the addresses
-/// written in URLs are checked.
+/// Both initial URLs and redirect targets are validated: hostnames are
+/// filtered via the custom DNS resolver (`PublicOnly`), while literal IP URLs
+/// (which bypass DNS resolution) are checked by [`open`] and the redirect
+/// policy (`hop`).
+///
+/// If an environment proxy is configured, reqwest delegates DNS resolution to
+/// the proxy, so only literal IP URLs are checked locally.
 ///
 /// # Errors
 ///
-/// If the HTTP client can't be made.
+/// Returns an error if the HTTP client fails to build.
 pub fn client() -> reqwest::Result<Client> {
     builder().build()
 }
@@ -45,33 +44,30 @@ fn builder() -> ClientBuilder {
         .redirect(Policy::custom(hop))
 }
 
-/// Whether `address` is on the public internet, where a download may
-/// connect. These aren't, each for what a chat member would reach there
-/// through the host:
+/// Returns `true` if `address` is a publicly routable IP address safe for
+/// media downloads.
 ///
-/// - loopback (`127.0.0.0/8`, `::1`) and "this network" with the
-///   unspecified address (`0.0.0.0/8`, `::`): the host itself, max's own
-///   service and whatever else listens there;
-/// - private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
-///   and IPv6's unique local `fc00::/7`): the host's LAN and the VMs'
-///   taps;
-/// - carrier-grade NAT's shared space (`100.64.0.0/10`): the host's
-///   tailnet;
-/// - link-local (`169.254.0.0/16`, `fe80::/10`): the host's neighbours on
-///   a link, and a cloud's metadata service;
-/// - broadcast and multicast (`255.255.255.255`, `224.0.0.0/4`,
-///   `ff00::/8`): nobody's own address.
+/// Rejects addresses that could reach internal or host-local services:
 ///
-/// An IPv6 address that holds an IPv4 one, mapped (`::ffff:a.b.c.d`) or
-/// compatible (`::a.b.c.d`), is judged as the one it holds.
+/// - loopback (`127.0.0.0/8`, `::1`) and unspecified / "this network"
+///   (`0.0.0.0/8`, `::`): host-local services including `max` itself;
+/// - private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, and
+///   IPv6 ULA `fc00::/7`): host LAN and VM TAP interfaces;
+/// - CGNAT shared space (`100.64.0.0/10`): host tailnet;
+/// - link-local (`169.254.0.0/16`, `fe80::/10`): link neighbors and cloud
+///   metadata endpoints;
+/// - broadcast and multicast (`255.255.255.255`, `224.0.0.0/4`, `ff00::/8`).
 ///
-/// `198.18.0.0/15`, set aside for benchmarks, is public here: a
-/// transparent proxy's fake-IP DNS answers in it for public names.
+/// IPv4-mapped (`::ffff:a.b.c.d`) and IPv4-compatible (`::a.b.c.d`) IPv6
+/// addresses are evaluated using their embedded IPv4 address.
+///
+/// `198.18.0.0/15` (benchmark range) is allowed because transparent proxies
+/// commonly return fake-IP DNS answers in this block for public hostnames.
 #[must_use]
 pub fn is_public(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => is_public_v4(address),
-        // `::1` and `::` hold 0.0.0.1 and 0.0.0.0, of "this network".
+        // `::1` and `::` map via `to_ipv4` to 0.0.0.1 and 0.0.0.0 ("this network").
         IpAddr::V6(address) => match address.to_ipv4() {
             Some(held) => is_public_v4(held),
             None => {
@@ -96,25 +92,23 @@ fn is_public_v4(address: Ipv4Addr) -> bool {
         || address.is_multicast())
 }
 
-/// The address `url` is written with, if it has one in place of a name:
-/// the client connects to it without asking its resolver.
+/// Extracts a literal IP address from `url`'s host, if present (literal IPs
+/// bypass the DNS resolver).
 fn written(url: &Url) -> Option<IpAddr> {
     let host = url.host_str()?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
     host.parse().ok()
 }
 
-/// Why `url` is refused, if it is written with an address that isn't
-/// public.
+/// Returns `Some(Error::NotPublic)` if `url` specifies a non-public literal IP.
 fn refused(url: &Url) -> Option<Error> {
     written(url)
         .filter(|address| !is_public(*address))
         .map(Error::NotPublic)
 }
 
-/// The client's resolver: the system's, as reqwest's own is, keeping of
-/// what a name resolves to only the public addresses. A name with none is
-/// refused.
+/// System DNS resolver wrapper that filters out non-public IPs and rejects
+/// hostnames resolving exclusively to non-public addresses.
 struct PublicOnly;
 
 impl Resolve for PublicOnly {
@@ -134,8 +128,8 @@ impl Resolve for PublicOnly {
     }
 }
 
-/// The client's redirect policy: reqwest's own, up to 10 in a row, but
-/// none to a URL written with an address that isn't public.
+/// Redirect policy matching reqwest's default (up to 10 hops) while rejecting
+/// redirects to non-public literal IP URLs.
 fn hop(attempt: Attempt<'_>) -> Action {
     match refused(attempt.url()) {
         Some(error) => attempt.error(error),
@@ -143,7 +137,7 @@ fn hop(attempt: Attempt<'_>) -> Action {
     }
 }
 
-/// A download's body, read as it comes, up to a limit.
+/// Streaming response body bounded by a maximum byte count.
 #[derive(Debug)]
 pub struct Body {
     response: Response,
@@ -151,28 +145,26 @@ pub struct Body {
     read: u64,
 }
 
-/// Why a download failed.
+/// Download failure.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    /// More than the limit: only what QQ said about it is kept.
+    /// Payload exceeded the configured byte limit.
     #[error("too large")]
     TooLarge,
-    /// The server's answer, such as 404 for an address that expired.
+    /// Non-2xx HTTP status (e.g., 404 for an expired URL).
     #[error("HTTP {0}")]
     Status(u16),
-    /// It leads, by its URL, a name's addresses or a redirect, to an
-    /// address downloads don't go to: see [`is_public`].
+    /// URL, DNS answer, or redirect resolved to a non-public IP (see [`is_public`]).
     #[error("refused, {0} isn't a public address")]
     NotPublic(IpAddr),
-    /// The connection failed or timed out.
+    /// Network, TLS, URL parse, or timeout error.
     #[error("{0}")]
     Failed(String),
 }
 
 impl Error {
-    /// A server error or a broken connection may go another way next
-    /// time; an expired address, a file too large or an address that
-    /// isn't public won't.
+    /// Returns `true` for transient errors (5xx, 429, or transport failures)
+    /// and `false` for permanent errors (4xx, oversized, or non-public IP).
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         match self {
@@ -183,17 +175,15 @@ impl Error {
     }
 }
 
-/// Starts downloading `url` with [`client`]'s client, and says what the
-/// server said it is. One the server says is over `most` bytes is
-/// refused, and so is one that leads to an address that isn't public.
+/// Opens a GET download for `url` using [`client`], returning the bounded
+/// [`Body`] and parsed MIME type (if present). Rejects non-public targets and
+/// responses whose `Content-Length` exceeds `most` bytes.
 ///
 /// # Errors
 ///
-/// [`Error::Status`] for an answer that isn't a success,
-/// [`Error::TooLarge`] for one the server says is over `most`,
-/// [`Error::NotPublic`] for one that leads to an address that isn't
-/// public, and [`Error::Failed`] when it isn't a URL or the connection
-/// fails.
+/// Returns [`Error::Status`] on non-2xx responses, [`Error::TooLarge`] when
+/// `Content-Length` exceeds `most`, [`Error::NotPublic`] when targeting a
+/// non-public IP, and [`Error::Failed`] on invalid URLs or transport failures.
 pub async fn open(http: &Client, url: &str, most: u64) -> Result<(Body, Option<String>), Error> {
     let url = Url::parse(url).map_err(|error| Error::Failed(error.to_string()))?;
     if let Some(error) = refused(&url) {
@@ -226,13 +216,12 @@ pub async fn open(http: &Client, url: &str, most: u64) -> Result<(Body, Option<S
 }
 
 impl Body {
-    /// The next piece, None at the end. Past the limit, the download is
-    /// too large.
+    /// Reads the next response chunk, or `None` at EOF.
     ///
     /// # Errors
     ///
-    /// [`Error::TooLarge`] once more than the limit has come, and
-    /// [`Error::Failed`] when the connection breaks.
+    /// Returns [`Error::TooLarge`] if cumulative bytes exceed `most`, or
+    /// [`Error::Failed`] if reading from the stream fails.
     pub async fn chunk(&mut self) -> Result<Option<Bytes>, Error> {
         let Some(chunk) = self.response.chunk().await.map_err(failed)? else {
             return Ok(None);
@@ -244,13 +233,13 @@ impl Body {
         Ok(Some(chunk))
     }
 
-    /// The whole body: `head`, what was read of it already, and the rest.
+    /// Reads the remainder of the body and appends it to `head`.
     ///
     /// # Errors
     ///
-    /// As [`Body::chunk`].
+    /// Same as [`Body::chunk`].
     pub async fn rest(mut self, mut head: Vec<u8>) -> Result<Vec<u8>, Error> {
-        // As long as the server says, which is within the limit.
+        // Reserve based on server-reported length (already verified <= `most`).
         let length = self.response.content_length().unwrap_or(0);
         head.reserve(
             usize::try_from(length)
@@ -264,8 +253,8 @@ impl Body {
     }
 }
 
-/// What a failed request says: the refusal among its causes, where the
-/// resolver or the redirect policy put it, or else all of them.
+/// Converts a `reqwest::Error`, unwrapping any nested [`Error::NotPublic`]
+/// injected by the custom DNS resolver or redirect policy.
 fn failed(error: reqwest::Error) -> Error {
     let mut cause: Option<&(dyn StdError + 'static)> = Some(&error);
     while let Some(under) = cause {
@@ -335,8 +324,7 @@ mod tests {
         }
     }
 
-    /// A listener on a loopback port, which keeps what connects to it
-    /// waiting, unaccepted.
+    /// Binds a non-blocking loopback TCP listener without accepting connections.
     fn loopback() -> (std::net::TcpListener, u16) {
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -344,7 +332,7 @@ mod tests {
         (listener, port)
     }
 
-    /// Whether nothing has connected to `listener`.
+    /// Returns `true` if no client has connected to `listener`.
     fn untouched(listener: &std::net::TcpListener) -> bool {
         matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock)
     }
@@ -355,7 +343,7 @@ mod tests {
         let http = client().unwrap();
         let v4 = IpAddr::from(Ipv4Addr::LOCALHOST);
         let mapped = IpAddr::from(Ipv4Addr::LOCALHOST.to_ipv6_mapped());
-        // The same address, as a URL may spell it.
+        // Alternate URL encodings of the same loopback address.
         for (host, address) in [
             ("127.0.0.1", v4),
             ("2130706433", v4),
@@ -405,8 +393,8 @@ mod tests {
         scope.spawn(move |_| async move {
             let _ = axum::serve(listener, app).await;
         });
-        // The one way to a server here that the client's checks let by:
-        // a name it is told the address of, and doesn't resolve.
+        // Bypass DNS resolution via a static host override so the test can
+        // reach the local server before testing the redirect refusal.
         let http = builder()
             .no_proxy()
             .resolve("outside.test", server)

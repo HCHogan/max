@@ -1,13 +1,12 @@
-//! Max's PostgreSQL schema: migrations, every sqlx query and the row types.
+//! PostgreSQL schema, embedded migrations, `sqlx` queries, and row types.
 //!
-//! Queries take a `&mut PgConnection`, so the caller decides what shares a
-//! transaction: `&mut *tx` inside one, or a connection from the pool. A
-//! query that needs several statements to agree opens its own (a
-//! savepoint when the caller already has a transaction).
+//! Query functions take `&mut PgConnection` so callers control transaction
+//! boundaries (passing `&mut *tx` or a pooled connection). Multi-statement
+//! helpers open a transaction (or savepoint inside an existing transaction)
+//! when atomicity is required.
 //!
-//! Every function fails as its queries do, with sqlx's error: the
-//! database's own, or a decode error where a column holds what this code
-//! doesn't know. That goes for all of them, and none says it again.
+//! All query functions return `sqlx::Result` and fail with database or column
+//! decode errors.
 
 #![expect(
     clippy::missing_errors_doc,
@@ -34,17 +33,17 @@ use std::str::FromStr;
 use serde_json::Value;
 pub use sqlx::{PgConnection, PgPool};
 
-/// The migrations in `migrations/`, embedded.
+/// Embedded SQL migrations from `migrations/`.
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 
-/// A column holds a value this code doesn't know: the schema's checks and
-/// the code disagree.
+/// Constructs a decode error when a database column contains an unrecognized
+/// value (indicating schema/code drift).
 fn unknown(column: &str, value: &str) -> sqlx::Error {
     sqlx::Error::Decode(format!("unknown {column}: {value:?}").into())
 }
 
-/// What a column names: one of an enum's `max_core::names!`, or a file
-/// in the content store.
+/// Parses a string column into a `FromStr` type (typically an enum generated
+/// with `max_core::names!` or a `Sha256` digest).
 fn named<T>(name: &str) -> sqlx::Result<T>
 where
     T: FromStr<Err: std::error::Error + Send + Sync + 'static>,
@@ -53,12 +52,12 @@ where
         .map_err(|error: T::Err| sqlx::Error::Decode(error.into()))
 }
 
-/// What stands for U+0000, which Postgres's text and jsonb can't hold. A
-/// tool's output, the model's text or a platform's payload can have one,
-/// and the row would fail to write.
+/// Replacement character substituted for U+0000, which PostgreSQL `text` and
+/// `jsonb` columns reject (tool output, model text, or raw platform payloads
+/// may contain NUL bytes).
 const NUL: &str = "\u{FFFD}";
 
-/// `text` as a text column can hold it.
+/// Sanitizes `text` for PostgreSQL `text` columns by replacing NUL bytes.
 fn text(text: &str) -> Cow<'_, str> {
     if text.contains('\0') {
         Cow::Owned(text.replace('\0', NUL))
@@ -67,7 +66,7 @@ fn text(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// A value serialized for a jsonb column, as one can hold it.
+/// Sanitizes a serialized JSON value for PostgreSQL `jsonb` columns.
 fn json(value: serde_json::Result<Value>) -> sqlx::Result<Value> {
     let mut value = value.map_err(|error| sqlx::Error::Encode(error.into()))?;
     storable(&mut value);

@@ -1,10 +1,11 @@
-//! The one token estimate. Everything the model is shown gets its count
-//! here before it reaches the core: context blocks, new rows, tool
-//! results. The core adds these up but never counts, and where the
-//! provider has measured a request, its count wins; see "The core".
+//! Token count estimation for model inputs.
+//!
+//! Context blocks, new ledger rows, and tool outputs are estimated here before
+//! entering `max-core`. The core sums these estimates and overrides them with
+//! provider-reported token counts whenever available. See `docs/design/runtime.md`.
 
-/// Tokens in `text`, by GPT-5's encoding. For other providers' models it
-/// is an estimate, as is every count that isn't the provider's own.
+/// Estimates the token count of `text` using the `o200k_base` (GPT-5) tokenizer.
+/// Serves as an approximation for other providers until actual usage is reported.
 #[must_use]
 pub fn count(text: &str) -> u32 {
     let tokens = tiktoken_rs::o200k_base_singleton().encode_ordinary(text);

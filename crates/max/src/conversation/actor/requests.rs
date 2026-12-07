@@ -1,5 +1,7 @@
-//! What tools and programs ask of the conversation: each is refused by
-//! the one rule, or done here, and answered where the request says.
+//! Handling of synchronous [`Request`]s from tools and VM programs.
+//!
+//! Each request is checked against the conversation stop/shutdown rules before
+//! executing and sending its reply.
 
 use color_eyre::eyre::Result;
 
@@ -29,7 +31,7 @@ impl Conversation {
     }
 }
 
-/// What a request would have the conversation do.
+/// Classifies the side effects of a [`Request`] for stop/shutdown enforcement.
 fn does(request: &Request) -> Does {
     match request {
         Request::Wake { .. } => Does::STARTS,

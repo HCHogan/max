@@ -1,7 +1,7 @@
-//! The content store: files named by the SHA-256 of their bytes, under
-//! `objects/<first two hex digits>/`, read-only once written. The Haskell
-//! version used the same layout, so its files move over as they are. A
-//! file is written in `tmp/` first.
+//! Content-addressed media store.
+//!
+//! Blobs are staged in `tmp/`, marked read-only (`0444`), and atomically
+//! renamed to `objects/<first two hex digits>/<sha256>`.
 
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -12,7 +12,7 @@ use sha2::Digest;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 
-/// The content store: see the module.
+/// Content-addressed on-disk blob store.
 #[derive(Debug)]
 pub struct Store {
     objects: PathBuf,
@@ -20,12 +20,12 @@ pub struct Store {
 }
 
 impl Store {
-    /// The store in `dir`. What a write left in `tmp/` when max stopped is
-    /// thrown away.
+    /// Opens the store rooted at `dir`, clearing any incomplete staging files
+    /// left in `tmp/` from previous runs.
     ///
     /// # Errors
     ///
-    /// If `tmp/` can't be emptied and made.
+    /// Returns an error if `tmp/` cannot be recreated.
     pub async fn open(dir: &Path) -> io::Result<Self> {
         let tmp = dir.join("tmp");
         match fs::remove_dir_all(&tmp).await {
@@ -39,20 +39,19 @@ impl Store {
         })
     }
 
-    /// Where the file of this name is, or would be.
+    /// Returns the canonical object path for `sha256`.
     #[must_use]
     pub fn path(&self, sha256: &Sha256) -> PathBuf {
         let name = sha256.as_str();
         self.objects.join(name.get(..2).unwrap_or("00")).join(name)
     }
 
-    /// Stores `bytes` and returns their SHA-256. Bytes already there are
-    /// left alone. A new file is renamed into its place, so no one reads
-    /// half of one.
+    /// Stores `bytes` atomically and returns their SHA-256 digest. No-op if an
+    /// object with the same hash already exists.
     ///
     /// # Errors
     ///
-    /// If the file can't be written or put in its place.
+    /// Returns an error if writing the temporary file or renaming it fails.
     pub async fn put(&self, bytes: Vec<u8>) -> io::Result<Sha256> {
         let (sha256, bytes) = named(bytes).await?;
         let path = self.path(&sha256);
@@ -73,12 +72,12 @@ impl Store {
         written.map(|()| sha256)
     }
 
-    /// A file to store a piece at a time, hashed as it's written: one
-    /// too large to hold.
+    /// Opens a streaming staging file in `tmp/` for hashing and storing large
+    /// blobs incrementally.
     ///
     /// # Errors
     ///
-    /// If the file can't be made.
+    /// Returns an error if the staging file cannot be created.
     pub async fn partial(&self) -> io::Result<Partial<'_>> {
         let path = self.tmp.join(format!("{:016x}", rand::random::<u64>()));
         let file = fs::OpenOptions::new()
@@ -96,8 +95,7 @@ impl Store {
         })
     }
 
-    /// Makes the file written at `written` read-only and renames it to
-    /// `path`, its place.
+    /// Marks `written` read-only (`0444`) and atomically renames it to `path`.
     async fn place(&self, written: &Path, path: &Path) -> io::Result<()> {
         fs::create_dir_all(path.parent().unwrap_or(&self.objects)).await?;
         fs::set_permissions(written, std::fs::Permissions::from_mode(0o444)).await?;
@@ -105,8 +103,8 @@ impl Store {
     }
 }
 
-/// A file being written into the store. One dropped before it's
-/// finished is removed, and so is one whose bytes were there already.
+/// Streaming writer for staging a blob in `tmp/`. Unlinks the staging file on
+/// drop if it was not moved into `objects/` (e.g., on abort or duplicate hash).
 #[derive(Debug)]
 pub struct Partial<'a> {
     store: &'a Store,
@@ -118,23 +116,23 @@ pub struct Partial<'a> {
 }
 
 impl Partial<'_> {
-    /// Writes more of the file.
+    /// Appends `bytes` to the staging file and updates the running SHA-256 hash.
     ///
     /// # Errors
     ///
-    /// If the file can't be written.
+    /// Returns an error if writing to disk fails.
     pub async fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.hasher.update(bytes);
         self.size += bytes.len() as u64;
         self.file.write_all(bytes).await
     }
 
-    /// Puts what was written in its place, and returns its SHA-256 and
-    /// size.
+    /// Flushes and commits the staging file into `objects/`, returning its
+    /// `(sha256, size)`.
     ///
     /// # Errors
     ///
-    /// If the file can't be put in its place.
+    /// Returns an error if flushing, statting, or renaming the file fails.
     pub async fn finish(mut self) -> io::Result<(Sha256, u64)> {
         self.file.flush().await?;
         let sha256 = Sha256::of(std::mem::take(&mut self.hasher).finalize().into());
@@ -149,21 +147,21 @@ impl Partial<'_> {
 
 impl Drop for Partial<'_> {
     fn drop(&mut self) {
-        // One unlink, quick enough not to need a blocking thread.
+        // Single unlink is fast enough to run synchronously on drop.
         if !self.placed {
             let _ = std::fs::remove_file(&self.path);
         }
     }
 }
 
-/// The name `bytes` are stored by, without storing them; and the bytes
-/// back.
+/// Computes the SHA-256 digest of `bytes` on a blocking thread and returns
+/// `(sha256, bytes)` without writing to disk.
 ///
 /// # Errors
 ///
-/// If the task that hashes them is lost.
+/// Returns an error if the blocking task fails to join.
 pub async fn named(bytes: Vec<u8>) -> io::Result<(Sha256, Vec<u8>)> {
-    // A video's hash takes a while: not on the runtime's threads.
+    // Offload hashing of large media blobs (e.g., videos) from async worker threads.
     let hashed = move || (Sha256::of(sha2::Sha256::digest(&bytes).into()), bytes);
     tokio::task::spawn_blocking(hashed)
         .await

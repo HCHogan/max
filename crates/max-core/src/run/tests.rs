@@ -128,8 +128,8 @@ fn texts(request: &Request) -> Vec<String> {
 
 #[test]
 fn the_limit() {
-    // 400k window, 128k output: 252k available; 100k of base leaves 152k,
-    // where half the window alone would allow 200k.
+    // 400k window - 128k output - 20k (5% margin) = 252k available;
+    // minus 100k base leaves 152k (below the 200k half-window cap).
     assert_eq!(spec(400_000, Some(128_000)).limit(100_000), 152_000);
     assert_eq!(spec(400_000, Some(128_000)).limit(10_000), 200_000);
     assert_eq!(spec(10_000, None).limit(1_000), 5_000);
@@ -211,7 +211,7 @@ fn malformed_calls_get_an_error_and_never_run() {
             "result b error=false"
         ]
     );
-    // Only malformed calls: straight back to the model.
+    // Only malformed calls: immediately schedule another model call.
     run.model_output(calls(&[("c", "nope")])).unwrap();
     call_model(&mut run);
 }
@@ -228,7 +228,7 @@ fn the_record_is_what_the_model_saw_and_said() {
     let record = run.record();
     let shown: Vec<&Arc<Item>> = record.base.items.iter().chain(record.transcript).collect();
     assert_eq!(shown, request.items.iter().collect::<Vec<_>>());
-    // The model's output is in it once.
+    // The model output appears once in the transcript.
     run.model_output(says("好")).unwrap();
     let json = serde_json::to_value(run.record()).unwrap();
     assert_eq!(json["transcript"].as_array().unwrap().len(), 4);
@@ -244,7 +244,7 @@ fn a_trigger_is_handled_at_the_next_output_without_tools() {
     run_tools(&mut run);
     run.tool_result(CallId::new("a"), result(5)).unwrap();
     call_model(&mut run);
-    // The model has seen both but hasn't finished with them.
+    // The model has seen both wakes but has not yet produced a tool-free reply.
     assert_eq!(run.unhandled().len(), 2);
     run.model_output(says("好")).unwrap();
     assert!(run.unhandled().is_empty());
@@ -252,14 +252,14 @@ fn a_trigger_is_handled_at_the_next_output_without_tools() {
     assert_eq!(run.unhandled(), [wake(3)]);
 }
 
-/// An @ the model answered stays answered when a wake came while it
-/// wrote: if the call that wake makes due fails, the failure is the
-/// wake's, not the @'s.
+/// Verifies that answering a direct mention marks it handled even if a
+/// programmatic wake arrives mid-call; if the follow-up call fails, only the
+/// new wake remains unhandled.
 #[test]
 fn a_wake_during_an_answer_leaves_what_was_answered_handled() {
     let mut run = Run::new(spec(400_000, None), base(100), vec![Input::Wake(wake(1))]);
     call_model(&mut run);
-    // A program wakes Max while the model answers the @.
+    // Programmatic wake arrives while the model is answering the direct trigger.
     let program = Wake {
         ids: vec![MessageId::new(2)],
         reason: Reason::Program,
@@ -267,7 +267,7 @@ fn a_wake_during_an_answer_leaves_what_was_answered_handled() {
     };
     run.input(Input::Wake(program.clone())).unwrap();
     run.model_output(says("好")).unwrap();
-    // The model is through with the @; the wake it hasn't seen is left.
+    // Direct trigger is handled; only the unseen programmatic wake remains.
     assert_eq!(run.unhandled(), std::slice::from_ref(&program));
     call_model(&mut run);
     let error = "the provider answered 500".to_owned();

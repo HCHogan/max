@@ -1,5 +1,7 @@
-//! Discord's adapter, through its bot API: the gateway in, REST out. See
-//! docs/design/discord.md.
+//! Discord platform adapter using the bot API (WebSocket gateway for inbound
+//! events, REST API for outbound delivery).
+//!
+//! See `docs/design/platforms.md`.
 
 mod backfill;
 pub mod commands;
@@ -35,20 +37,19 @@ use max::inbound::Inbound;
 use max::media::store::Store;
 use max::service::Failure;
 
-/// `[platforms.discord]`.
+/// Configuration for the `[platforms.discord]` section.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub token_file: PathBuf,
 }
 
-/// Discord's adapter.
+/// Platform adapter for Discord.
 pub struct Discord {
     token: String,
     client: Arc<twilight_http::Client>,
     pool: PgPool,
-    /// Where the pictures, voice messages and files Max sends are, if
-    /// anywhere.
+    /// Content store backing outbound media uploads, if configured.
     store: Option<Arc<Store>>,
     me: Bot,
     my_id: Id<UserMarker>,
@@ -67,14 +68,15 @@ impl std::fmt::Debug for Discord {
 }
 
 impl Discord {
-    /// The bot `config` names, which Discord is asked who it is, and the
-    /// servers it is in.
+    /// Loads the bot token from `config`, verifies the bot account, fetches
+    /// initial guild metadata, and registers global slash commands.
+    ///
+    /// `models` populates autocomplete suggestions and card options for `/model`.
     ///
     /// # Errors
     ///
-    /// If the token can't be read, Discord doesn't take it, or Discord
-    /// can't be reached.
-    /// `models` are what `/model` suggests.
+    /// Returns an error if the token file cannot be read, Discord rejects the
+    /// token, or initial API queries fail.
     pub async fn connect(
         config: &Config,
         pool: PgPool,
@@ -158,8 +160,8 @@ impl Discord {
     }
 }
 
-/// The servers the bot is in, read whole: a resumed gateway session isn't
-/// sent them again.
+/// Loads full metadata for all guilds the bot belongs to, since resumed
+/// gateway sessions do not replay `GUILD_CREATE` events.
 async fn load(client: &twilight_http::Client) -> Result<Guilds> {
     let guilds = Guilds::default();
     for listed in client.current_user_guilds().await?.models().await? {
@@ -208,8 +210,8 @@ impl Adapter for Discord {
         })
     }
 
-    /// "Max is typing…", which Discord shows for 10 seconds, or until Max
-    /// sends a message.
+    /// Triggers Discord's typing indicator (displayed for up to 10 seconds or
+    /// until the bot sends a message).
     fn typing<'a>(&'a self, place: &'a Place) -> Answer<'a, ()> {
         Box::pin(async move {
             let Some(chat) = Chat::parse(&place.native_id) else {
@@ -234,14 +236,14 @@ impl Adapter for Discord {
         })
     }
 
-    /// Discord lets any message be deleted, at any age; whether Max may
-    /// delete someone else's, Discord says when asked.
+    /// Discord allows deleting messages of any age; permission checks for
+    /// deleting other users' messages are deferred to the API call.
     fn recallable(&self, _: &Place, _: &Message, _: DateTime<Utc>) -> Result<(), String> {
         Ok(())
     }
 
-    /// Any of Max's own, at any age, but for a voice message, which has
-    /// no text, and audio, which may have gone out as one.
+    /// Discord allows editing any bot-authored text message regardless of age,
+    /// except voice/audio messages which cannot be edited in place.
     fn editable(&self, message: &Message) -> Result<(), String> {
         let Content::Message { nodes, .. } = &message.content else {
             return Err("it isn't a message".to_owned());
@@ -267,7 +269,7 @@ impl Adapter for Discord {
         Box::pin(groups::mute(&self.client, place, member, until))
     }
 
-    /// There was no Discord before this one.
+    /// Discord has no legacy platform mapping.
     fn old_chat(&self, _: &str) -> Option<(Platform, String)> {
         info!("there is no old Discord to bind a channel to");
         None
@@ -277,20 +279,20 @@ impl Adapter for Discord {
 const CHANNEL: &str = "channel:";
 const DM: &str = "dm:";
 
-/// A chat on Discord: a server's channel, or a private chat.
+/// A Discord conversation target: a guild channel or a direct message channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chat {
     Channel {
         guild: Id<GuildMarker>,
         channel: Id<ChannelMarker>,
     },
-    /// The private chat's channel.
+    /// Direct message channel ID.
     Direct(Id<ChannelMarker>),
 }
 
 impl Chat {
-    /// As its endpoint's native id has it: `channel:<guild>/<channel>` or
-    /// `dm:<channel>`.
+    /// Encodes the chat as an endpoint native ID (`channel:<guild>/<channel>`
+    /// or `dm:<channel>`).
     #[must_use]
     pub fn native_id(self) -> String {
         match self {
@@ -299,7 +301,7 @@ impl Chat {
         }
     }
 
-    /// The chat a native id names, if it is one of Discord's.
+    /// Parses a Discord endpoint native ID into a [`Chat`].
     #[must_use]
     pub fn parse(native_id: &str) -> Option<Self> {
         if let Some(direct) = native_id.strip_prefix(DM) {
@@ -312,7 +314,7 @@ impl Chat {
         })
     }
 
-    /// The channel its messages are in.
+    /// Returns the underlying Discord channel ID.
     #[must_use]
     pub fn channel(self) -> Id<ChannelMarker> {
         match self {

@@ -1,12 +1,11 @@
-//! An error with what it came of, on one line: for a log, and for what a
-//! failure line says in the chat.
+//! Single-line error cause chain formatting for logs and chat error messages.
 
 use std::error::Error;
 
-/// `error` and its causes, `: ` between them, as `{:#}` has a report's.
-/// An error says what happened and leaves what that came of to its
-/// source; a cause its error ends with all the same, as sqlx's database
-/// error ends with its source, is left out.
+/// Formats `error` and its `source()` chain on one line separated by `: `,
+/// matching `{:#}` on `eyre::Report`. Skips any source whose string
+/// representation is already a suffix of the accumulated message (e.g., `sqlx`
+/// database errors).
 pub fn chain(error: &(dyn Error + 'static)) -> String {
     let mut line = error.to_string();
     let mut source = error.source();

@@ -1,8 +1,9 @@
-//! Interactive Discord components and modals for Max's commands: public
-//! cards of buttons and select menus, which a pick turns into the command
-//! it chose, and modals, and every confirmed choice enters the ledger
-//! publicly as the corresponding command row. See "Slash commands" in
-//! docs/design/discord.md.
+//! Discord interactive components and modals for Max's slash commands and
+//! `[ask]` questions.
+//!
+//! Public cards present buttons or select menus; selecting an option updates
+//! the card in place and ingests the corresponding command row into the ledger.
+//! See `docs/design/platforms.md`.
 
 use std::collections::HashMap;
 
@@ -23,15 +24,15 @@ use twilight_model::http::interaction::{
     InteractionResponse, InteractionResponseData, InteractionResponseType,
 };
 
-/// Discord's limit on options in a select menu.
+/// Maximum number of options Discord allows in a select menu.
 const MAX_OPTIONS: usize = 25;
-/// Discord's limit on a select option's label, value, or description.
+/// Maximum character length for a select option's label, value, or description.
 const MAX_OPTION_TEXT: usize = 100;
-/// Discord's limit on a modal text input's length.
+/// Maximum character length for a Discord modal text input.
 pub(super) const MAX_MODAL_TEXT: usize = 4000;
 
-/// What Max's own controls' ids start with; any other is a program's
-/// (`send_components`), whose use is a row of its own.
+/// Custom ID prefix reserved for Max's built-in controls; all other custom IDs
+/// belong to program-authored `send_components` messages and emit `Use` rows.
 pub(super) const OURS: &str = "max:";
 pub(super) const MODEL: &str = "max:model";
 pub(super) const EFFORT_PREFIX: &str = "max:effort:";
@@ -43,38 +44,37 @@ pub(super) const CONFIG_PREFIX: &str = "max:config:";
 const ASK_PREFIX: &str = "max:ask:";
 const PERSONA_FIELD: &str = "persona";
 const ASK_OTHER_FIELD: &str = "answer";
-/// Discord's limit on a button's label.
+/// Maximum character length for a Discord button label.
 const MAX_BUTTON_LABEL: usize = 80;
-/// The longest answer the "Other…" modal takes, so the message that shows
-/// it, under a line naming who wrote it, holds it whole.
+/// Maximum character length accepted by the `[ask]` "Other…" modal so the
+/// posted answer message (including its author header) fits under 2,000 chars.
 const MAX_ANSWER: u16 = 1800;
 
-/// How a question's controls show once it is answered.
+/// Resolution state used to render locked `[ask]` controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AskLocked {
-    /// Someone picked option `n`, from the buttons or the menu.
+    /// Option at index `n` was selected via button or select menu.
     Picked(usize),
-    /// Someone wrote an answer in the "Other…" modal.
+    /// A custom answer was submitted via the "Other…" modal.
     Other,
-    /// Someone replied to the question in the chat.
+    /// Answered via a regular Discord reply to the question message.
     Replied,
 }
 
-/// What a question's control or modal was used for.
+/// Action encoded in an `[ask]` component or modal `custom_id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ask {
-    /// Option `n`'s button.
+    /// Button click for option index `n`.
     Pick(usize),
-    /// The menu, which holds the pick.
+    /// Select-menu submission carrying the chosen index in `values`.
     Select,
-    /// The "Other…" button.
+    /// "Other…" button click (opens the free-text modal).
     Other,
-    /// The "Other…" modal's submission.
+    /// "Other…" modal submission.
     Modal,
 }
 
-/// The question and use a `custom_id` of `max:ask:<message id>:<use>`
-/// names.
+/// Parses an `[ask]` custom ID of the form `max:ask:<message_id>:<action>`.
 pub(super) fn parse_ask_id(custom_id: &str) -> Option<(MessageId, Ask)> {
     let (id, ask) = custom_id.strip_prefix(ASK_PREFIX)?.split_once(':')?;
     let ask = match ask {
@@ -86,10 +86,11 @@ pub(super) fn parse_ask_id(custom_id: &str) -> Option<(MessageId, Ask)> {
     Some((MessageId::new(id.parse().ok()?), ask))
 }
 
-/// The controls of question `message`: up to four options are buttons on
-/// one row with "Other…"; more are a menu, with "Other…" on a row below.
-/// Once it is answered, as `locked` says, every control is disabled and
-/// the answer is marked.
+/// Builds action rows for `[ask]` question `message`.
+///
+/// Renders up to 4 options plus "Other…" as a single button row; 5 or more
+/// options use a select menu with "Other…" on a second row. When `locked` is
+/// `Some`, all controls are disabled and the chosen option is highlighted.
 pub(crate) fn ask_components(
     message: MessageId,
     options: &[String],
@@ -133,8 +134,7 @@ pub(crate) fn ask_components(
                 .iter()
                 .enumerate()
                 .map(|(n, option)| SelectMenuOption {
-                    // By its place: two options may read the same, and
-                    // a menu of one choice takes one default.
+                    // Match by index so duplicate option labels never mark multiple defaults.
                     default: locked == Some(AskLocked::Picked(n)),
                     description: None,
                     emoji: None,
@@ -152,7 +152,7 @@ pub(crate) fn ask_components(
     vec![action_row(vec![menu]), action_row(vec![other])]
 }
 
-/// A question's button, marked ✓ when it is the answer.
+/// Builds an `[ask]` button, styling it green with a `✓` prefix when it is the selected answer.
 fn marked(custom_id: String, label: &str, answer: bool, disabled: bool) -> Component {
     let (label, style) = if answer {
         (format!("✓ {label}"), ButtonStyle::Success)
@@ -167,7 +167,7 @@ fn marked(custom_id: String, label: &str, answer: bool, disabled: bool) -> Compo
     )
 }
 
-/// The modal a question's "Other…" button opens.
+/// Builds the free-text modal opened by an `[ask]` card's "Other…" button.
 pub(crate) fn ask_modal(message: MessageId) -> InteractionResponse {
     #[expect(
         deprecated,
@@ -201,16 +201,16 @@ pub(crate) fn ask_modal(message: MessageId) -> InteractionResponse {
     }
 }
 
-/// The answer written in a question's "Other…" modal, unless it is blank.
+/// Extracts the trimmed non-empty answer from a submitted `[ask]` "Other…" modal.
 pub(crate) fn ask_modal_submit(data: &ModalInteractionData) -> Option<String> {
     let values = modal_values(data);
     let text = values.get(ASK_OTHER_FIELD).copied().unwrap_or("").trim();
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// What a card shows once someone picked on it: the command it chose, and
-/// who chose it, which the header Discord puts over it, naming whoever
-/// opened the card, may not.
+/// Builds an `UpdateMessage` response replacing a command card with the chosen
+/// `command` and attribution (`chosen by {by}`, since Discord's interaction
+/// header shows whoever opened the card rather than whoever clicked).
 pub(super) fn chosen(command: &str, by: &str) -> InteractionResponse {
     InteractionResponse {
         kind: InteractionResponseType::UpdateMessage,
@@ -231,8 +231,8 @@ pub(super) fn unclear_row() -> Component {
     )])
 }
 
-/// Select menu for bare `/model`; none when the models don't fit
-/// in one, past its 25 options or an option's 100 characters.
+/// Builds the select-menu card for bare `/model`, returning `None` if the
+/// model list exceeds Discord's 25-option or 100-character limits.
 pub(super) fn model_card(
     models: &[String],
     default_model: &str,
@@ -370,8 +370,8 @@ pub(super) fn unlink_card(peers: &[Peer]) -> InteractionResponse {
     )
 }
 
-/// Modal for bare `/persona`, pre-filled with the conversation's current
-/// persona, which fits in it.
+/// Builds the modal for bare `/persona`, pre-filled with the current persona
+/// (caller ensures it fits within [`MAX_MODAL_TEXT`]).
 pub(super) fn persona_modal(current: Option<&str>) -> InteractionResponse {
     #[expect(
         deprecated,
@@ -407,7 +407,8 @@ pub(super) fn persona_modal(current: Option<&str>) -> InteractionResponse {
     }
 }
 
-/// Modal for bare `/config`, pre-filled with each setting's current override.
+/// Builds the select-menu card for bare `/config`, showing each setting's
+/// current override and preset choices.
 pub(super) fn config_card(overrides: &Overrides) -> InteractionResponse {
     let rows = Setting::ALL
         .into_iter()
@@ -463,8 +464,7 @@ pub(super) fn config_card(overrides: &Overrides) -> InteractionResponse {
     )
 }
 
-/// The values `/config`'s card offers for `setting`, in seconds, within its
-/// range.
+/// Returns preset values (in seconds) offered in the `/config` card for `setting`.
 fn presets(setting: Setting) -> &'static [u64] {
     match setting {
         Setting::IdleWindowSecs => &[300, 900, 1800, 3600, 7200],
@@ -472,7 +472,7 @@ fn presets(setting: Setting) -> &'static [u64] {
     }
 }
 
-/// Seconds as a person reads them: `90s`, `15 min`, `2 h`.
+/// Formats a duration in seconds into a short human-readable label (`90s`, `15 min`, `2 h`).
 fn duration(secs: u64) -> String {
     if secs.is_multiple_of(3600) {
         format!("{} h", secs / 3600)
@@ -483,8 +483,8 @@ fn duration(secs: u64) -> String {
     }
 }
 
-/// The command a submitted `/persona` modal says: an empty one, the
-/// default.
+/// Formats a submitted `/persona` modal into a `/persona …` command string
+/// (blank input resets to `default`).
 pub(super) fn persona_submit(data: &ModalInteractionData) -> String {
     let values = modal_values(data);
     match values.get(PERSONA_FIELD).copied().unwrap_or("").trim() {
@@ -519,8 +519,8 @@ fn modal_values(data: &ModalInteractionData) -> HashMap<&str, &str> {
     out
 }
 
-/// A card for the channel: `content` over `rows` of controls, in a
-/// Components V2 layout, pinging nobody.
+/// Builds a public Components V2 card containing `content` above `rows` of
+/// interactive controls, with all mentions suppressed.
 fn card(content: String, rows: Vec<Component>) -> InteractionResponse {
     let mut components = vec![text(&content)];
     components.extend(rows);
@@ -535,7 +535,7 @@ fn card(content: String, rows: Vec<Component>) -> InteractionResponse {
     }
 }
 
-/// Text in a Components V2 layout.
+/// Wraps `content` in a Components V2 `TextDisplay` component.
 pub(super) fn text(content: &str) -> Component {
     Component::TextDisplay(TextDisplay {
         content: content.to_owned(),

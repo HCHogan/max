@@ -1,6 +1,6 @@
-//! What Max needs of a chat platform. A platform's adapter implements
-//! [`Adapter`] and `max-cli` starts it; nothing else in max tells one
-//! platform from another. See docs/design/platforms.md.
+//! Chat platform adapter interface. Each platform implements [`Adapter`] and
+//! is started by `max-cli`; the rest of `max` is platform-agnostic.
+//! See `docs/design/platforms.md`.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -20,64 +20,63 @@ use crate::conversation::{Outgoing, Place};
 use crate::inbound::Inbound;
 use crate::service::Failure;
 
-/// A platform's answer, some time later.
+/// Boxed future returned by async [`Adapter`] methods.
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub type Adapters = HashMap<Platform, Arc<dyn Adapter>>;
 
-/// Max's account on a platform, as the platform has it.
+/// Max's bot account identity on a platform.
 #[derive(Clone, Debug)]
 pub struct Bot {
     pub id: String,
     pub name: String,
 }
 
-/// A chat platform, as Max uses it.
+/// Interface to a chat platform.
 pub trait Adapter: Send + Sync + 'static {
-    /// The platform, as rows record it.
+    /// Platform identifier stored in database rows.
     fn platform(&self) -> Platform;
 
-    /// Max's account there.
+    /// Bot account identity on this platform.
     fn me(&self) -> &Bot;
 
-    /// What the model is told of the platform in the system prompt of a
-    /// conversation on it, such as what its rules let the tools do; empty
-    /// for nothing.
+    /// Platform-specific notes appended to the system prompt (e.g., tool
+    /// constraints); empty if none.
     fn notes(&self) -> &str;
 
-    /// Says what conversations say, each conversation's in the order it
-    /// was committed, and records how each went, as the only writer of
-    /// the platform's deliveries. Until every sender of `outbound` is
-    /// gone, then until what was queued is said or `drain` runs out.
+    /// Sends outbound messages for each conversation in commit order and
+    /// records delivery results as the sole writer for this platform's
+    /// deliveries. Runs until all `outbound` senders are dropped and either
+    /// the queue drains or `drain` expires.
     fn send(&self, outbound: UnboundedReceiver<Outgoing>, drain: Duration) -> Answer<'static, ()>;
 
-    /// Hands what is said on the platform to the conversation table, until
-    /// `stop`. It fails when the platform shuts Max out for good.
+    /// Forwards incoming platform messages to the conversation table until
+    /// `stop` is cancelled. Returns an error on fatal/permanent platform
+    /// disconnection.
     fn listen(
         &self,
         table: UnboundedSender<Inbound>,
         stop: CancellationToken,
     ) -> Answer<'static, Result<()>>;
 
-    /// Shows the chat that Max is writing, for the few seconds the
-    /// platform shows it; nothing where the platform can't. Whether it
-    /// worked doesn't matter to anyone.
+    /// Sends a typing indicator to `place` if supported by the platform.
+    /// Best-effort; errors are ignored.
     fn typing<'a>(&'a self, place: &'a Place) -> Answer<'a, ()> {
         let _ = place;
         Box::pin(async {})
     }
 
-    /// What the chat is called on the platform, if it has a name there.
+    /// Returns the platform's display name for `place`, if any.
     fn title<'a>(&'a self, place: &'a Place) -> Answer<'a, Result<Option<String>>>;
 
-    /// Whether the platform lets `message` in `place`, which went out or
-    /// came in at `sent`, be recalled now; why not if it doesn't. Max's
-    /// own rules are checked already: it is a message of this chat, not
-    /// recalled before, and someone else's only in a group.
+    /// Checks whether the platform allows recalling `message` in `place` (sent
+    /// or received at `sent`). Max's own invariants are already verified: the
+    /// message belongs to this chat, has not been recalled, and recalling
+    /// another user's message is only attempted in groups.
     ///
     /// # Errors
     ///
-    /// Why it can't be recalled, in the platform's terms.
+    /// Returns a platform-specific reason why the message cannot be recalled.
     fn recallable(
         &self,
         place: &Place,
@@ -85,19 +84,18 @@ pub trait Adapter: Send + Sync + 'static {
         sent: DateTime<Utc>,
     ) -> Result<(), String>;
 
-    /// Whether the platform lets `message`, one of Max's account's that
-    /// went out, be edited; why not if it doesn't. Max's own rules are
-    /// checked already: it is Max's, of this chat, not recalled, and offers
-    /// no options.
+    /// Checks whether the platform allows editing `message`. Max's own
+    /// invariants are already verified: the message is Max's, belongs to this
+    /// chat, has not been recalled, and has no interactive options.
     ///
     /// # Errors
     ///
-    /// Why it can't be edited, in the platform's terms.
+    /// Returns a platform-specific reason why the message cannot be edited.
     fn editable(&self, message: &Message) -> Result<(), String>;
 
-    /// Mutes `member` of the group `place` until `until`, or lifts their
-    /// mute; muting someone muted moves the end. It isn't Max, and has
-    /// spoken in the group.
+    /// Mutes `member` in group `place` until `until`, or unmutes them if
+    /// `None`. Muting an already-muted member updates the expiration time.
+    /// The caller guarantees `member` is not Max and has spoken in the group.
     fn mute<'a>(
         &'a self,
         place: &'a Place,
@@ -105,19 +103,19 @@ pub trait Adapter: Send + Sync + 'static {
         until: Option<DateTime<Utc>>,
     ) -> Answer<'a, Result<(), Failure>>;
 
-    /// The chat of the platform as it was, whose history `/bind <old>`
-    /// goes on with: its platform and native id. None where there was no
-    /// such platform.
+    /// Maps a legacy chat identifier for `/bind <old>` to its
+    /// `(Platform, native_id)` pair, or `None` if this platform has no legacy
+    /// counterpart.
     fn old_chat(&self, old: &str) -> Option<(Platform, String)>;
 }
 
-/// Before anything is said on `platform`: what the last run committed and
-/// never heard back about may or may not have gone out. It isn't said
-/// again. How many there were.
+/// Marks unacknowledged outbound deliveries from a previous run on `platform`
+/// as unknown so they are not retried. Must be called before sending new
+/// messages. Returns the number of updated rows.
 ///
 /// # Errors
 ///
-/// If the query fails.
+/// Returns an error if the database query fails.
 pub async fn recover(pool: &PgPool, platform: Platform) -> sqlx::Result<u64> {
     let mut conn = pool.acquire().await?;
     ledger::mark_unknown(&mut conn, platform, Utc::now()).await

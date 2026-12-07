@@ -1,5 +1,5 @@
-//! Which conversation's Max may enter which other's VM: the edges `/link`
-//! makes. See "Entering another conversation's VM" in docs/design/vm.md.
+//! Directed cross-conversation VM access edges managed by `/link`.
+//! See `docs/design/vm-and-jobs.md`.
 
 use std::fmt::{self, Write};
 
@@ -7,21 +7,19 @@ use chrono::{DateTime, Utc};
 use max_core::ids::ConversationId;
 use sqlx::PgConnection;
 
-/// A conversation as another one names it: `c#N`, with its title if it
-/// has one.
+/// Conversation reference (`c#N`) paired with its optional display title.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
     pub conversation: ConversationId,
-    /// Its title, a group's name as its platform has it.
+    /// Platform-supplied conversation or group title, if known.
     pub title: Option<String>,
 }
 
-/// The most of a title a name shows.
+/// Maximum title characters rendered by [`Peer`]'s `Display` impl.
 const TITLE_CHARS: usize = 40;
 
-/// On one line, whatever the title holds: a title is a QQ group's name
-/// or a person's, which they choose, and the name goes into lines that
-/// maxx says.
+/// Formats as `c#<id>` plus a sanitized single-line title (stripping control
+/// characters so untrusted group/user names cannot inject line breaks).
 impl fmt::Display for Peer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "c#{}", self.conversation)?;
@@ -38,8 +36,7 @@ impl fmt::Display for Peer {
     }
 }
 
-/// The conversation a handle names: `c#7` as [`Peer`] shows it, or the
-/// number alone.
+/// Parses a conversation handle (`c#7`, `C#7`, or bare `7`) into a [`ConversationId`].
 #[must_use]
 pub fn named(handle: &str) -> Option<ConversationId> {
     let handle = handle.trim();
@@ -52,8 +49,7 @@ pub fn named(handle: &str) -> Option<ConversationId> {
     Some(ConversationId::new(id))
 }
 
-/// A conversation as another one names it, if there is such a
-/// conversation.
+/// Looks up a conversation as a [`Peer`], returning `None` if it does not exist.
 pub async fn peer(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -70,8 +66,8 @@ pub async fn peer(
     }))
 }
 
-/// Lets Max in `from` enter the VM of `to`, and not the other way: false
-/// if it already could. The two must differ.
+/// Grants conversation `from` one-way SSH access to `to`'s VM; returns `true`
+/// if a new edge was inserted (`from` and `to` must differ).
 pub async fn link(
     conn: &mut PgConnection,
     from: ConversationId,
@@ -90,8 +86,8 @@ pub async fn link(
     Ok(made.rows_affected() > 0)
 }
 
-/// Removes the edges between two conversations, both ways: how many
-/// there were.
+/// Deletes any directed VM access edges in either direction between `one` and
+/// `other`, returning the number of rows removed.
 pub async fn unlink(
     conn: &mut PgConnection,
     one: ConversationId,
@@ -108,7 +104,7 @@ pub async fn unlink(
     Ok(removed.rows_affected())
 }
 
-/// Whether Max in `from` may enter the VM of `to`.
+/// Returns `true` if `from` is allowed to enter `to`'s VM.
 pub async fn linked(
     conn: &mut PgConnection,
     from: ConversationId,
@@ -123,7 +119,7 @@ pub async fn linked(
     .await
 }
 
-/// The conversations whose VMs Max in `from` may enter, by id.
+/// Lists conversations whose VMs `from` may enter, ordered by conversation ID.
 pub async fn enterable(conn: &mut PgConnection, from: ConversationId) -> sqlx::Result<Vec<Peer>> {
     let rows = sqlx::query!(
         "select c.id, c.title from links l join conversations c on c.id = l.to_id
@@ -141,7 +137,7 @@ pub async fn enterable(conn: &mut PgConnection, from: ConversationId) -> sqlx::R
         .collect())
 }
 
-/// The conversations whose Max may enter the VM of `to`, by id.
+/// Lists conversations permitted to enter `to`'s VM, ordered by conversation ID.
 pub async fn enterers(conn: &mut PgConnection, to: ConversationId) -> sqlx::Result<Vec<Peer>> {
     let rows = sqlx::query!(
         "select c.id, c.title from links l join conversations c on c.id = l.from_id

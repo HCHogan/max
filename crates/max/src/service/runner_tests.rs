@@ -1,7 +1,5 @@
-//! The guest's runner and maxx, run here with Node against max's
-//! service on TCP: they need nothing of the VM but `/work`, which tests
-//! point at a directory of their own, and a call's directory, which is
-//! one of the test's.
+//! Integration tests running the guest Node.js runner (`nix/runner.js`)
+//! locally against Max's HTTP tool service over TCP without a VM.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -29,9 +27,8 @@ struct Ran {
     stderr: String,
 }
 
-/// The service for the VM of `context`'s conversation on a port of
-/// its own, in `scope`, its calls run in `context` as the conversation's
-/// actor would run them: its URL.
+/// Starts the HTTP tool service on an ephemeral loopback port in `scope` and
+/// returns its base URL.
 async fn served(scope: &mut Scope, context: Context) -> String {
     let conversation = context.place.conversation;
     let calls = testing::answering(scope, context);
@@ -46,8 +43,7 @@ async fn run(url: &str, code: &str) -> Ran {
     run_with(json!({ "code": code, "url": url }), None).await
 }
 
-/// Runs `input` with Max's tools, as part of the call whose directory is
-/// `call`, if it is part of one.
+/// Executes `nix/runner.js` with `input`, optionally setting `MAX_CALL` to `call`.
 async fn run_with(mut input: Value, call: Option<&Path>) -> Ran {
     let tools: Vec<&str> = TOOLS.iter().map(|tool| tool.name).collect();
     input["tools"] = json!(tools);
@@ -137,8 +133,7 @@ async fn programs_call_max_tools_and_return(pool: PgPool) {
         ran.stdout
     );
 
-    // An error's message is shown whole: Playwright's says why in the
-    // lines after the first.
+    // Preserve full multi-line error messages (e.g. Playwright call logs).
     let ran = run(
         &url,
         r#"throw new Error("等不到\nCall log:\n  - 被挡住了")"#,
@@ -149,7 +144,7 @@ async fn programs_call_max_tools_and_return(pool: PgPool) {
         "Error: 等不到\nCall log:\n  - 被挡住了\n    at the program's line 1, column 7"
     );
 
-    // A program has Node's require.
+    // Built-in Node `require` is available to user scripts.
     let ran = run(&url, r#"return require("node:path").basename("/a/b.txt")"#).await;
     assert_eq!(ran.stdout, "b.txt", "{}", ran.stderr);
 
@@ -173,8 +168,8 @@ async fn programs_call_max_tools_and_return(pool: PgPool) {
     assert_eq!(ran.status, 1);
     assert!(ran.stdout.starts_with("SyntaxError"), "{}", ran.stdout);
 
-    // Every tool is a program's, those the prompt doesn't declare too;
-    // and the runner has no request of its own for a file.
+    // All tools (including non-turn ones like `say`) are exposed on `tools`;
+    // `max.file` does not exist.
     let ran = run(
         &url,
         "return [typeof tools.say, typeof tools.file, typeof max.file]",

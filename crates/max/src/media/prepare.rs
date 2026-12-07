@@ -1,6 +1,7 @@
-//! What the model is sent of a picture: the original when it is small
-//! enough, else a JPEG at most 1568 pixels on its long edge. The Haskell
-//! version first sent originals of several MB, base64 and all (0a2addb).
+//! Image validation and downscaling for LLM inputs.
+//!
+//! Small PNG/JPEG/WebP originals are passed through as-is; larger images and
+//! GIFs are converted to JPEG with a maximum long edge of 1568 pixels.
 
 use std::io::Cursor;
 
@@ -8,28 +9,28 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, ImageReader, ImageResult, Limits, Rgb, RgbImage};
 
-/// The long edge the model gets at most.
+/// Maximum long-edge dimension in pixels for model-ready images.
 pub const EDGE: u32 = 1568;
-/// The most an original may be and still go as it is.
+/// Maximum byte size for passing an original image through without re-encoding.
 const SMALL: usize = 1 << 20;
 const QUALITY: u8 = 85;
 
-/// A picture's size, and its copy for the model.
+/// Validated image dimensions and optional re-encoded JPEG copy for the model.
 #[derive(Debug)]
 pub struct Prepared {
-    /// Its width in pixels.
+    /// Original image width in pixels.
     pub width: u32,
-    /// Its height in pixels.
+    /// Original image height in pixels.
     pub height: u32,
-    /// None when the original will do.
+    /// Re-encoded JPEG bytes, or `None` when the original can be used directly.
     pub copy: Option<Vec<u8>>,
 }
 
-/// Enough of a file's beginning to tell whether it's a picture.
+/// Number of leading bytes required to sniff supported image formats.
 pub const SNIFF: usize = 16;
 
-/// Whether `bytes`, a file's first [`SNIFF`] bytes or all of a shorter
-/// one, begin a picture [`prepare`] reads.
+/// Returns `true` if `bytes` (at least [`SNIFF`] bytes, or the full file if
+/// shorter) begins with a format supported by [`prepare`].
 #[must_use]
 pub fn is_picture(bytes: &[u8]) -> bool {
     format(bytes).is_some()
@@ -44,26 +45,27 @@ fn format(bytes: &[u8]) -> Option<ImageFormat> {
     })
 }
 
-/// None when the bytes aren't PNG, JPEG, GIF or WebP; an error when they
-/// say they are and don't decode. Blocking: a large picture takes a
-/// while, bounded by the limits.
+/// Validates and prepares an image for model input.
+///
+/// Returns `Ok(None)` if `bytes` is not PNG, JPEG, GIF, or WebP. CPU-bound and
+/// blocking; callers should run this on a blocking thread pool.
 ///
 /// # Errors
 ///
-/// If the bytes say they are a picture and don't decode, or its copy
-/// can't be written.
+/// Returns an error if the image header is recognized but decoding fails or
+/// JPEG re-encoding fails.
 pub fn prepare(bytes: &[u8]) -> ImageResult<Option<Prepared>> {
     let Some(format) = format(bytes) else {
         return Ok(None);
     };
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits());
-    // Decoded even when the bytes are sent as they are: a cut-off file has
-    // a whole header, and a provider refuses the whole request over it.
+    // Decode unconditionally even when reusing original bytes: truncated files
+    // still have valid headers but cause LLM providers to reject the entire request.
     let mut image = reader.decode()?;
     let (width, height) = (image.width(), image.height());
     let large = width.max(height) > EDGE;
-    // A GIF's first frame: providers take one frame at most.
+    // Always re-encode GIFs so only the first frame is sent (providers reject animations).
     if !large && bytes.len() <= SMALL && format != ImageFormat::Gif {
         return Ok(Some(Prepared {
             width,
@@ -83,12 +85,12 @@ pub fn prepare(bytes: &[u8]) -> ImageResult<Option<Prepared>> {
     }))
 }
 
-/// A picture as PNG, for a platform that doesn't take its format.
-/// Blocking.
+/// Transcodes an image to PNG for chat platforms that do not accept its
+/// original format. Blocking.
 ///
 /// # Errors
 ///
-/// If the bytes don't decode, or the PNG can't be written.
+/// Returns an error if decoding or PNG encoding fails.
 pub fn png(bytes: &[u8]) -> ImageResult<Vec<u8>> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     reader.limits(limits());
@@ -99,7 +101,7 @@ pub fn png(bytes: &[u8]) -> ImageResult<Vec<u8>> {
     Ok(png)
 }
 
-/// Downloads are anyone's: a small file may say it is a huge picture.
+/// Decoder resource limits to defend against decompression bombs from untrusted downloads.
 fn limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(16_384);
@@ -108,7 +110,8 @@ fn limits() -> Limits {
     limits
 }
 
-/// JPEG has no transparency: a sticker's goes white, not black.
+/// Composites alpha channels over white before JPEG encoding so transparent
+/// stickers do not render with black backgrounds.
 fn on_white(image: DynamicImage) -> RgbImage {
     if !image.color().has_alpha() {
         return image.into_rgb8();
@@ -128,8 +131,8 @@ fn on_white(image: DynamicImage) -> RgbImage {
 mod tests {
     use super::*;
 
-    /// A picture cut off after its header goes nowhere: a small one, which
-    /// would be sent as it is, is decoded too.
+    /// Verifies that truncated images are rejected even when small enough to
+    /// pass through without re-encoding.
     #[test]
     fn a_cut_off_picture_is_refused() {
         let noise = RgbImage::from_fn(256, 256, |x, y| {

@@ -1,8 +1,7 @@
-//! The groups' VMs: one per conversation, started when a tool first needs
-//! it and stopped once it has gone unused for a while, unless the group
-//! keeps units of Max's in it. The VM service owns them all; a tool call
-//! borrows a VM's SSH connection. See docs/design/vm.md, and "Resident
-//! programs" in docs/design/jobs.md.
+//! Per-conversation VMs, started on demand by tool calls and stopped after an
+//! idle timeout unless kept alive by resident systemd units. The VM service
+//! owns all VM lifecycles; tool calls borrow an SSH connection to a running VM.
+//! See `docs/design/vm-and-jobs.md`.
 
 mod about;
 mod enter;
@@ -38,38 +37,35 @@ use crate::service;
 use crate::service::api::Apis;
 use max_db::PgPool;
 
-/// The files `maxx units apply` installs.
+/// Unit file extensions installed by `maxx units apply`.
 const UNIT_KINDS: [&str; 5] = ["service", "socket", "timer", "path", "target"];
-/// Where max listens for what the guests ask of it, beside the VMs'
-/// directories: one socket for them all.
+/// Shared host Unix socket where guests reach Max, placed alongside the VM
+/// directories.
 const SOCKET: &str = "max.sock";
-/// The units of Max's background commands in a guest, as its systemctl
-/// takes them (nix/max-jobs.sh). A call's is `max-call-…`, which ends
-/// with its caller.
+/// Pattern matching background job units in the guest (`nix/max-jobs.sh`).
+/// Foreground call units (`max-call-…`) stop when their caller disconnects.
 const JOBS: &str = "'max-job-*.service'";
 
-/// Whether a background command runs in the guest at `connection`, which
-/// its systemd says by how systemctl ends: nothing the guest's shell
-/// writes is read. A guest that doesn't answer runs none.
+/// Returns whether any background job unit is active in the guest on
+/// `connection`, determined solely by `systemctl`'s exit status. Returns
+/// `false` if the guest is unreachable.
 async fn busy(connection: &Connection) -> bool {
     let asked = format!("systemctl is-active --quiet {JOBS}");
     ssh::ask(connection, &asked).await.is_ok()
 }
 
-/// Where `conversation`'s /work is on the host, under the VMs' `dir`,
-/// whether or not its VM runs.
+/// Host path to `conversation`'s `/work` directory under `dir`, whether or not
+/// the VM is running.
 #[must_use]
 pub fn work(dir: &Path, conversation: ConversationId) -> PathBuf {
     dir.join(conversation.to_string()).join("work")
 }
 
-/// Listens where the VMs' guests reach max: `max.sock` in `dir`, beside
-/// the VMs' directories, one socket for them all, which each VM's port
-/// for the host is a link to (`machine`). As a unit of systemd's the
-/// socket isn't max's to make: systemd listens there and gives max the
-/// socket ([`given`]), so what a guest asks while max restarts waits at it
-/// for the max that comes. Otherwise, as under vm-check or in a terminal,
-/// max binds it, in place of what an earlier one left.
+/// Listens on `max.sock` inside `dir`, the shared Unix socket symlinked into
+/// each VM directory (`machine`). When run as a systemd service, adopts the
+/// socket-activated listener passed via [`given`] so guest requests queue
+/// across restarts; otherwise binds a fresh socket directly (e.g. under
+/// `vm-check` or in a local terminal).
 fn listen(dir: &Path) -> Result<UnixListener> {
     let socket = dir.join(SOCKET);
     if let Some(given) = given(&socket) {
@@ -81,80 +77,77 @@ fn listen(dir: &Path) -> Result<UnixListener> {
     UnixListener::bind(&socket).wrap_err_with(|| format!("listening at {}", socket.display()))
 }
 
-/// The socket systemd listens at for this process, if max runs as its
-/// unit: with `StandardInput=socket` (`maxx.socket` and max's unit,
-/// nix/module.nix) it is the standard input, which takes no `unsafe` to
-/// have. systemd names no socket it gives so, with no `LISTEN_FDS`: it is
-/// known by what it is, a Unix socket bound at `socket`. A terminal, or
-/// nothing, as under vm-check, isn't one.
+/// Returns the systemd-activated Unix listener bound to `socket`, if stdin is
+/// a socket passed via `StandardInput=socket` (`maxx.socket` in
+/// `nix/module.nix`). Using stdin avoids `unsafe` fd lookup and does not rely
+/// on `LISTEN_FDS`; non-socket stdin (terminals, `vm-check`) returns `None`.
 fn given(socket: &Path) -> Option<std::io::Result<UnixListener>> {
     let input = std::io::stdin().as_fd().try_clone_to_owned().ok()?;
     let listener = std::os::unix::net::UnixListener::from(input);
     let bound = listener.local_addr().ok()?;
     (bound.as_pathname() == Some(socket)).then(move || {
-        // systemd gives it blocking.
+        // systemd hands over the socket in blocking mode.
         listener.set_nonblocking(true)?;
         UnixListener::from_std(listener)
     })
 }
 
-/// How long a VM may idle, by the configuration.
+/// Configured idle timeout before an unused VM is stopped.
 fn idle(config: &config::Vm) -> Duration {
     Duration::from_secs(config.idle_minutes * 60)
 }
 
-/// A handle to the VM service; it stops once every handle is gone.
+/// Handle to the VM service. The service stops when all handles are dropped.
 #[derive(Clone, Debug)]
 pub struct Vms {
     requests: UnboundedSender<Request>,
     apis: Arc<Apis>,
     idle: Duration,
-    /// Ends max's service to the VMs.
+    /// Cancels the guest-facing HTTP listener on shutdown.
     listening: CancellationToken,
 }
 
 enum Request {
-    /// A conversation's VM.
+    /// Fetch or boot a conversation's VM.
     Vm {
         conversation: ConversationId,
-        /// Whether to start it if it isn't running.
+        /// Start the VM if it is not already running.
         boot: bool,
         reply: oneshot::Sender<Result<Vm, NoVm>>,
     },
-    /// Stop every VM, and say once they have stopped.
+    /// Stop all VMs and acknowledge once stopped.
     Shut { reply: oneshot::Sender<()> },
 }
 
-/// Why there is no VM for a call to use, as its caller is told.
+/// Reasons a VM cannot be provided to a caller.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NoVm {
-    /// The service has ended, as Max stops.
+    /// The VM service has shut down.
     #[error("the VM service has stopped")]
     Stopped,
-    /// It was asked for only if it runs.
+    /// The caller requested an already-running VM (`boot == false`) and none is running.
     #[error("the VM isn't running")]
     NotRunning,
-    /// Every slot has a VM that can't be stopped for this one.
+    /// All VM slots are occupied by active, busy, or kept-alive VMs.
     #[error("too many VMs are running at once; try again in a while")]
     Full,
-    /// It didn't boot, or its guest didn't let max in: why, with the
-    /// causes. Everyone who waited for the boot is told.
+    /// Boot or SSH login failed; carries the formatted error chain for all waiters.
     #[error("the VM didn't start: {0}")]
     Failed(String),
 }
 
-/// A running VM, lent to a tool call. It isn't idle while one is held.
+/// Lease on a running VM. While any clone is held, the VM is not considered idle.
 #[derive(Clone)]
 pub struct Vm {
     connection: Arc<Connection>,
     closes: Closes,
     work: Arc<Path>,
-    /// Where max reaches the guest's ports.
+    /// Host path to the VM's hybrid vsock socket.
     vsock: Arc<Path>,
     _lent: Arc<()>,
 }
 
-/// By the /work it is the VM of.
+/// Formats `Vm` using its `/work` directory path.
 impl fmt::Debug for Vm {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Vm")
@@ -164,16 +157,16 @@ impl fmt::Debug for Vm {
 }
 
 impl Vms {
-    /// Starts the service in `scope`; what programs in the VMs say to Max
-    /// goes to `signals`, and which VM may enter which is read from the
-    /// links in `pool`. What they call besides Max's tools is carried
-    /// here too: the models, `agents`, if the background agents have one,
-    /// and the `apis` the host keeps the keys of.
+    /// Starts the VM service and guest-facing HTTP server in `scope`.
+    ///
+    /// Guest tool calls and events are routed to `signals`, cross-VM SSH links
+    /// are checked against `pool`, background agent LLM requests use `agents`,
+    /// and host-authenticated external HTTP calls use `apis`.
     ///
     /// # Errors
     ///
-    /// If the guest's image can't be read, the VMs' directory can't be made,
-    /// or their socket can't be listened at.
+    /// Returns an error if the guest manifest cannot be read, the VM directory
+    /// cannot be created, or the guest Unix socket cannot be bound/adopted.
     pub fn start(
         config: config::Vm,
         scope: &mut Scope,
@@ -185,11 +178,9 @@ impl Vms {
         let guest = Guest::load(&config.guest)?;
         std::fs::create_dir_all(&config.dir)?;
         let idle = idle(&config);
-        // Where every VM's guest reaches max: the tools, the timeline's
-        // rows, the models, the keyed APIs and the way into another
-        // conversation's VM. Whose
-        // VM a connection is from is systemd's to say, by the process
-        // that made it.
+        // Shared Unix socket serving tools, timeline events, LLM proxies, keyed
+        // APIs, and cross-VM SSH upgrades. Peer identity is resolved from the
+        // connecting process's systemd unit.
         let listener = listen(&config.dir)?;
         let config = Arc::new(config);
         let units = Arc::clone(&config);
@@ -199,9 +190,9 @@ impl Vms {
         });
         let listener = service::Waited::new(listener, whose);
         let calls = signals.clone();
-        // The service's own end, which `stop_listening` brings before
-        // the scope's: no more is taken, and the timeline's streams
-        // end, while the calls it has go on.
+        // Listener-specific token cancelled by `stop_listening` before the
+        // scope shuts down: stops accepting new connections and ends `/events`
+        // streams while letting in-flight requests finish.
         let listening = CancellationToken::new();
         let ends = listening.clone();
         let (requests, rx) = mpsc::unbounded_channel();
@@ -211,8 +202,7 @@ impl Vms {
             idle,
             listening,
         };
-        // A VM's ssh into another's: the connections, joined until they
-        // end, and the route that makes them.
+        // Cross-VM SSH tunneling (`/connect/{to}`) and its active proxy tasks.
         let (joins, joining) = mpsc::unbounded_channel();
         scope.spawn(move |stop| enter::join(joining, stop));
         let entering = enter::router(pool, vms.clone(), joins);
@@ -236,39 +226,38 @@ impl Vms {
         Ok(vms)
     }
 
-    /// Takes no more of what the VMs ask, as max begins to stop. What it
-    /// has taken goes on, until its conversation stops; what comes from
-    /// here on waits at the socket systemd holds, for the max that comes.
+    /// Stops accepting new guest connections during shutdown. In-flight calls
+    /// continue until their conversations finish; new connections queue on the
+    /// systemd-held socket for the next Max instance.
     pub fn stop_listening(&self) {
         self.listening.cancel();
     }
 
-    /// How long a VM may go without a command before it is stopped,
-    /// unless it is kept on.
+    /// Configured idle timeout before an unused, non-kept VM is stopped.
     #[must_use]
     pub fn idle(&self) -> Duration {
         self.idle
     }
 
-    /// The HTTP APIs the VMs call through the host, as the system prompt
-    /// lists them.
+    /// Formatted list of host-proxied HTTP APIs for inclusion in the system
+    /// prompt.
     #[must_use]
     pub fn apis(&self) -> &str {
         self.apis.prompt()
     }
 
-    /// The conversation's VM, started if it isn't running; or why there
-    /// isn't one.
+    /// Returns a lease on `conversation`'s VM, booting it if not running.
     ///
     /// # Errors
     ///
-    /// [`NoVm`], which says why there is none.
+    /// Returns [`NoVm`] if the VM cannot be started or the service is full or
+    /// stopped.
     pub async fn get(&self, conversation: ConversationId) -> Result<Vm, NoVm> {
         self.ask(conversation, true).await
     }
 
-    /// The conversation's VM if it runs: nothing is started for the
-    /// asking.
+    /// Returns a lease on `conversation`'s VM if it is already running; never
+    /// boots a VM.
     pub async fn running(&self, conversation: ConversationId) -> Option<Vm> {
         self.ask(conversation, false).await.ok()
     }
@@ -284,9 +273,8 @@ impl Vms {
         answer.await.map_err(|_| NoVm::Stopped)?
     }
 
-    /// Stops every VM and waits until they have stopped. The VMs outlive
-    /// the service otherwise, as they outlive max: this is for vm-check,
-    /// which leaves none behind.
+    /// Stops all managed VMs and waits for them to exit. Normally VMs outlive
+    /// Max across restarts; this is used by `vm-check` for clean teardown.
     pub async fn shut(&self) {
         let (reply, done) = oneshot::channel();
         if self.requests.send(Request::Shut { reply }).is_ok() {
@@ -296,44 +284,46 @@ impl Vms {
 }
 
 impl Vm {
-    /// Starts `line`, a call (`maxx jobs run`), in the guest's shell, and
-    /// gives it `input`. The guest stops the call when what this returns
-    /// is dropped, or max's connection goes.
+    /// Starts `line` (a `maxx jobs run` command) in the guest shell and writes
+    /// `input` to its stdin. Dropping the returned [`Command`] or losing the
+    /// SSH connection causes the guest to stop the call unit.
     ///
     /// # Errors
     ///
-    /// If the command's channel can't be opened, or the line or its input
-    /// sent.
+    /// Returns an error if the SSH channel cannot be opened or the command or
+    /// input cannot be sent.
     pub async fn command(&self, line: &str, input: &[u8]) -> Result<Command> {
         Command::start(&self.connection, line, input, self.closes.clone()).await
     }
 
-    /// Runs `line`, a command of max's own that is no unit, and waits for
-    /// it: what it wrote to stdout.
+    /// Runs a short host control command `line` in the guest and returns its
+    /// stdout.
     ///
     /// # Errors
     ///
-    /// If the command can't be run, or doesn't exit with 0.
+    /// Returns an error if the command fails to run or exits with a non-zero
+    /// status.
     pub async fn ask(&self, line: &str) -> Result<String> {
         ssh::ask(&self.connection, line).await
     }
 
-    /// What the guest says of itself, and of those of `units` its systemd
-    /// knows: for `/status`.
+    /// Queries the guest for system metrics and the status of `units` (used by
+    /// `/status`).
     ///
     /// # Errors
     ///
-    /// As [`Vm::ask`], or if what the guest says can't be read.
+    /// Returns an error if [`Vm::ask`] fails or the guest output cannot be
+    /// parsed.
     pub async fn about(&self, units: &[String]) -> Result<About> {
         about::read(&self.ask(&about::line(units)).await?)
     }
 
-    /// Has the guest stop every background command, and waits until it
-    /// has. One stopped on request tells nobody of its end.
+    /// Stops all background job units in the guest and waits for `systemctl
+    /// stop` to finish. Explicitly stopped jobs do not emit completion notices.
     ///
     /// # Errors
     ///
-    /// As [`Vm::ask`].
+    /// Returns an error if [`Vm::ask`] fails.
     pub async fn stop_jobs(&self) -> Result<()> {
         self.ask(&format!("systemctl stop {JOBS}")).await?;
         Ok(())
@@ -344,26 +334,26 @@ impl Vm {
         &self.connection
     }
 
-    /// A connection of its own to the guest's sshd, not logged in: for
-    /// another conversation's VM to enter this one.
+    /// Opens a raw, unauthenticated Unix stream to the guest's `sshd` for
+    /// cross-VM SSH forwarding.
     ///
     /// # Errors
     ///
-    /// If the VM's socket can't be reached, or the guest's port 22 isn't
-    /// there.
+    /// Returns an error if the VM's vsock cannot be reached or port 22 refuses
+    /// the connection.
     pub async fn sshd(&self) -> Result<tokio::net::UnixStream> {
         ssh::sshd(&self.vsock).await
     }
 
-    /// The host's side of the guest's /work.
+    /// Host path to the guest's `/work` directory.
     #[must_use]
     pub fn work(&self) -> &Path {
         &self.work
     }
 }
 
-/// The conversations whose /work, under `dir`, has units of Max's, in
-/// order; not vm-check's, conversation 0, which keeps one of its own.
+/// Returns sorted conversation IDs under `dir` that have resident systemd
+/// units in `/work`, excluding conversation `0` (reserved for `vm-check`).
 fn with_units(dir: &Path) -> Vec<ConversationId> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -382,12 +372,11 @@ fn has_units(work: &Path) -> bool {
     !units(work).is_empty()
 }
 
-/// The units Max keeps in a group's /work, by name, in order: the files
-/// `maxx units apply` installs. The guest writes /work, links included,
-/// so the directory is opened a component at a time with none followed,
-/// and what is listed is that directory: a link at `.max` or
-/// `.max/systemd` would have the host list a directory of its own, or
-/// another conversation's. Blocking.
+/// Lists sorted systemd unit filenames in `<work>/.max/systemd` (the files
+/// installed by `maxx units apply`). Because the guest controls `/work` and
+/// may create symlinks, each path component is opened with `O_NOFOLLOW` so
+/// symlinks cannot escape into the host or another conversation's directory.
+/// Performs blocking filesystem I/O.
 pub fn units(work: &Path) -> Vec<String> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::DIRECTORY;
     let opened = rustix::fs::open(work, flags, Mode::empty())
@@ -407,8 +396,9 @@ pub fn units(work: &Path) -> Vec<String> {
                 entry.file_name().to_str().ok()?.to_owned(),
             ))
         })
-        // Not a link: it could point anywhere on the host. A filesystem
-        // that doesn't say what an entry is, is asked of the entry itself.
+        // Reject symlinks so entries cannot point outside `/work`. Fall back
+        // to `statat(..., AT_SYMLINK_NOFOLLOW)` on filesystems that return
+        // `DT_UNKNOWN`.
         .filter(|(kind, name)| match kind {
             FileType::RegularFile => true,
             FileType::Unknown => rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)
@@ -431,8 +421,8 @@ mod tests {
 
     use super::*;
 
-    /// The guest writes /work: a link among the units isn't one, and a
-    /// link in place of their directory isn't listed.
+    /// Symlinks inside `.max/systemd` and symlinks replacing `.max` or
+    /// `.max/systemd` must be ignored.
     #[test]
     fn units_are_the_files_in_works_own_directory() {
         let dir = std::env::temp_dir().join(format!("max-units-{:016x}", rand::random::<u64>()));

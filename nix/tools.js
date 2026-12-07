@@ -1,12 +1,7 @@
-// Max's tools, for whatever calls them in a group's VM: the runner's
-// tools.<name>(args), maxx on the command line and a program's own
-// require of this file are all this, so none has a tool another lacks. A
-// tool is the host's, called through its service (client.js), or the
-// guest's own, in local.json: one the guest's systemd does, which `maxx
-// <words> <json>` runs, or one of Node's own here: show and video, which
-// leave the model something to see (shown.js, video.js), and webread,
-// which runs the guest's command of that name. Nothing here is about one
-// tool but those last. See "maxx" in docs/design/tools.md.
+// Unified guest tool client used by `runner.js` (`tools.<name>`), `maxx`, and
+// standalone Node scripts. Dispatches host tools via `client.js` and guest-local
+// tools (`show`, `video`, `webread`, `units apply`) from `local.json`. See
+// docs/design/tools.md.
 "use strict";
 
 const { execFile, spawn } = require("node:child_process");

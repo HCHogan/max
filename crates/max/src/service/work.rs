@@ -1,9 +1,8 @@
-//! A group's /work as the host sees it. The guest writes it, symlinks
-//! included, so a path in it is opened one component at a time without
-//! following them: a link the guest put there would have the host read
-//! or write anywhere the maxx user can. Every file the host reads or
-//! writes there goes through here: what a tool is given, the chat's
-//! files put there, Max's memory.
+//! Safe host-side file access into a conversation VM's `/work` directory.
+//!
+//! Because the guest controls `/work` and may create arbitrary symlinks, all
+//! host reads and writes traverse paths component-by-component with `openat`
+//! and `O_NOFOLLOW` so symlinks cannot escape into the host filesystem.
 
 use std::fs::{File, Metadata};
 use std::io::Read;
@@ -15,8 +14,8 @@ use rustix::io::Errno;
 
 use super::Failure;
 
-/// The path under /work that `path` names, from /work: absolute within
-/// it, or relative to it. No `..`.
+/// Normalizes a guest `path` (absolute under `/work` or relative to it) into a
+/// relative path within `/work`, rejecting `..`, root escapes, and empty paths.
 pub(crate) fn beneath_work(path: &str) -> Result<PathBuf, Failure> {
     let path = Path::new(path);
     let path = path.strip_prefix("/work").unwrap_or(path);
@@ -39,15 +38,14 @@ pub(crate) fn beneath_work(path: &str) -> Result<PathBuf, Failure> {
     Ok(relative)
 }
 
-/// Reads `relative` under `work`, at most `most` bytes, opening one
-/// component at a time without following a symlink: the guest writes
-/// /work, and a link there would point into the host. Blocking.
+/// Reads `relative` under `work` (up to `most` bytes), opening each path
+/// component with `O_NOFOLLOW` to block symlink escapes. Blocking.
 pub(crate) fn read(work: &Path, relative: &Path, most: u64) -> Result<Vec<u8>, Failure> {
     let (mut file, metadata) = open(work, relative, most)?;
     let shown = shown(relative);
     let unreadable =
         |error: std::io::Error| Failure::new("unreadable", format!("can't read {shown}: {error}"));
-    // As large as the file says: through Take, the read wouldn't know.
+    // Pre-allocate from `metadata.len()`; `Take::read_to_end` does not size from the file.
     let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
     (&mut file)
         .take(most + 1)
@@ -59,9 +57,9 @@ pub(crate) fn read(work: &Path, relative: &Path, most: u64) -> Result<Vec<u8>, F
     Ok(bytes)
 }
 
-/// Opens `relative` under `work` as [`read`] does, if it is a file of at
-/// most `most` bytes: the file, and what it said of itself. It may grow
-/// while it's read, the guest writing it. Blocking.
+/// Opens regular file `relative` under `work` without following symlinks,
+/// verifying its initial size is at most `most` bytes (callers must still cap
+/// reads since the guest can append concurrently). Blocking.
 pub(super) fn open(work: &Path, relative: &Path, most: u64) -> Result<(File, Metadata), Failure> {
     let shown = shown(relative);
     let failed = |errno: Errno| match errno {
@@ -83,7 +81,7 @@ pub(super) fn open(work: &Path, relative: &Path, most: u64) -> Result<(File, Met
         dir = rustix::fs::openat(&dir, *name, flags | OFlags::DIRECTORY, Mode::empty())
             .map_err(failed)?;
     }
-    // Without blocking, so that a FIFO can't hold the open.
+    // Use `O_NONBLOCK` so opening a guest-created FIFO cannot hang the host.
     let file =
         rustix::fs::openat(&dir, *last, flags | OFlags::NONBLOCK, Mode::empty()).map_err(failed)?;
     let file = File::from(file);
@@ -102,12 +100,12 @@ pub(super) fn open(work: &Path, relative: &Path, most: u64) -> Result<(File, Met
     Ok((file, metadata))
 }
 
-/// `relative` as the guest sees it.
+/// Formats `relative` as its guest-visible `/work/...` path.
 pub(super) fn shown(relative: &Path) -> String {
     Path::new("/work").join(relative).display().to_string()
 }
 
-/// `relative` is past `most` bytes.
+/// Builds a `too_big` failure reporting the `most` MiB limit.
 pub(super) fn too_big(relative: &Path, most: u64) -> Failure {
     Failure::new(
         "too_big",
@@ -115,8 +113,8 @@ pub(super) fn too_big(relative: &Path, most: u64) -> Failure {
     )
 }
 
-/// Copies the host's file `from` to `dir/name` under `work`, making `dir`
-/// if it isn't there and replacing what is at `name`. Blocking.
+/// Copies host file `from` into `<work>/<dir>/<name>`, creating `dir` if
+/// needed and atomically replacing any existing file at `name`. Blocking.
 pub(super) fn put(work: &Path, dir: &str, name: &str, from: &Path) -> Result<(), Failure> {
     place(work, dir, name, |file| {
         File::open(from).and_then(|mut source| std::io::copy(&mut source, file))?;
@@ -130,8 +128,8 @@ const CREATED: OFlags = OFlags::WRONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-/// `dir` under `work`, made if it isn't there, one component at a time,
-/// none of them followed if it is a link.
+/// Creates and opens `dir` under `work` one component at a time with
+/// `O_NOFOLLOW`, rejecting `..` and symlinks.
 fn make_dir(work: &Path, dir: &str) -> Result<OwnedFd, Errno> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::DIRECTORY;
     let mut at = rustix::fs::open(work, flags, Mode::empty())?;
@@ -151,7 +149,7 @@ fn make_dir(work: &Path, dir: &str) -> Result<OwnedFd, Errno> {
     Ok(at)
 }
 
-/// Why `dir/name` under /work couldn't be written.
+/// Maps filesystem errors writing `/work/<dir>/<name>` to a [`Failure`].
 fn written<'a>(dir: &'a str, name: &'a str) -> impl Fn(Errno) -> Failure + 'a {
     move |errno| {
         let shown = format!("/work/{dir}/{name}");
@@ -169,10 +167,8 @@ fn written<'a>(dir: &'a str, name: &'a str) -> impl Fn(Errno) -> Failure + 'a {
     }
 }
 
-/// What `fill` writes, put at `dir/name` under `work`. It goes to a new
-/// file first and is renamed into place, all through descriptors opened
-/// without following a symlink, so no link the guest puts in /work sends
-/// it into the host.
+/// Atomically writes a file at `<work>/<dir>/<name>` via a temp file and
+/// `renameat`, keeping all directory and file operations `O_NOFOLLOW`-safe.
 fn place(
     work: &Path,
     dir: &str,
@@ -186,8 +182,7 @@ fn place(
     let file = rustix::fs::openat(&dir, &temporary, CREATED, Mode::from_raw_mode(0o644))
         .map_err(&failed)?;
     let renamed = match fill(&mut File::from(file)) {
-        // Over a directory: EISDIR, or EEXIST or ENOTEMPTY for one with
-        // something in it.
+        // Renaming a file over a directory yields `EISDIR`, `EEXIST`, or `ENOTEMPTY`.
         Ok(_) => rustix::fs::renameat(&dir, &temporary, &dir, name).map_err(|errno| match errno {
             Errno::EXIST => failed(Errno::ISDIR),
             errno => failed(errno),

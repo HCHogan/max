@@ -45,7 +45,7 @@ async fn every_kind_of_row_reads_back_as_written(pool: PgPool) -> sqlx::Result<(
     assert_eq!(read, contents.iter().collect::<Vec<_>>());
     let row = &rows[0];
     assert_eq!(row.message.sender, xiaoming);
-    // Of the payload, only who said a row of Max's account is read back.
+    // Raw platform payloads are omitted on read for non-Max rows.
     assert_eq!(row.message.raw, serde_json::Value::Null);
     assert_eq!(
         (row.message.at, row.command, row.delivery),
@@ -75,7 +75,7 @@ async fn a_question_s_options_read_back_on_rows_of_max_s(pool: PgPool) -> sqlx::
     let options = serde_json::json!(["保留", "归档"]);
     let max_s = serde_json::json!({ ASK: options });
     let program_s = serde_json::json!({ SAID_BY: "program", TITLE: "备份", ASK: options });
-    // Someone else's payload is their platform's, whatever its keys.
+    // Third-party rows carry raw platform payloads and must not surface `ask`/`title`.
     let payload = serde_json::json!({ ASK: options, TITLE: "备份" });
     for (id, turn, raw) in [
         (theirs, None, &payload),
@@ -151,14 +151,13 @@ async fn deliveries_and_platform_ids(pool: PgPool) -> sqlx::Result<()> {
     record_delivery(&mut conn, sent, endpoint, &delivered, at(0)).await?;
     let refused = Sent::Failed { error: "风控" };
     record_delivery(&mut conn, failed, endpoint, &refused, at(1)).await?;
-    // What woke Max is a row of its account that was never for the
-    // platform.
+    // Internal wake rows are never sent to platforms and must not be marked unknown.
     let woke = commit(&mut conn, &group, &max, &said("CI 挂了"), 4).await?;
     sqlx::query(r#"update messages set raw = '{"said_by": "wake"}' where id = $1"#)
         .bind(woke.get())
         .execute(&mut *conn)
         .await?;
-    // Only the third, which never heard back, is unknown; and only once.
+    // Only the third row lacks a delivery record; marking it unknown is idempotent.
     assert_eq!(mark_unknown(&mut conn, Platform::Qq, at(9)).await?, 1);
     assert_eq!(mark_unknown(&mut conn, Platform::Qq, at(9)).await?, 0);
     let rows = rows(&mut conn, group.endpoint.conversation, None, inbound).await?;

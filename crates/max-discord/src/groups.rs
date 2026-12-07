@@ -1,8 +1,10 @@
-//! Muting, as Discord's timeout: what Discord would refuse anyway is
-//! refused here, with the reason, and the rest is asked of Discord straight
-//! away, not through the sender. A mute leaves no row on the timeline, and
-//! doing one twice does no harm. Whether Max may time people out isn't
-//! asked: Discord's refusal comes back in words.
+//! Discord member muting via guild member timeouts.
+//!
+//! Pre-validates constraints that Discord always rejects (DMs, server owners
+//! and admins, durations beyond 28 days), then calls the REST API directly
+//! rather than routing through the outbound sender. Timeouts do not produce
+//! timeline rows and are idempotent; missing permissions are surfaced from
+//! Discord's API error.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use max_core::message::Role;
@@ -14,7 +16,7 @@ use crate::send::{Error, MISSING_PERMISSIONS, error};
 use max::conversation::Place;
 use max::service::Failure;
 
-/// Discord's longest timeout.
+/// Maximum timeout duration permitted by Discord.
 pub(super) const LONGEST: TimeDelta = TimeDelta::days(28);
 
 pub(super) async fn mute(
@@ -56,7 +58,7 @@ pub(super) async fn mute(
         .map_err(|e| not_muted(&error(&e)))
 }
 
-/// What Discord's refusal, or its silence, tells Max.
+/// Converts a Discord API error into a user-facing mute [`Failure`].
 fn not_muted(error: &Error) -> Failure {
     let why = match error {
         Error::Refused {

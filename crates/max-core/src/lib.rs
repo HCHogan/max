@@ -1,9 +1,10 @@
-//! Max's pure logic: message types, rendering for the model, the segmenter,
-//! the core and intent state machines, and request construction.
+//! Pure domain logic for Max: message types, prompt rendering, response
+//! segmentation, core and intent state machines, and request construction.
 //!
-//! Nothing here does I/O or reads the clock. The only dependencies allowed
-//! are serde, serde_json, thiserror and chrono without its `clock` feature;
-//! the flake's `max-core-deps` check enforces that.
+//! This crate performs no I/O and does not read the system clock. Allowed
+//! dependencies are restricted to `serde`, `serde_json`, `thiserror`, and
+//! `chrono` (without its `clock` feature), enforced by the flake's
+//! `max-core-deps` check.
 
 pub mod ids;
 pub mod intent;

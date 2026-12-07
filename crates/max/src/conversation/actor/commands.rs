@@ -1,9 +1,9 @@
-//! Running commands. The answer is said in the same conversation, as a row
-//! of Max's outside any turn: QQ gives no way from a group member's id to a
-//! private chat with them. It doesn't quote the command, which is right
-//! above it, and reads like a log: terse, in English, the result alone,
-//! in a code block (see `command::answer`). Like the command, it is in the
-//! next core's context, as the host's words.
+//! Slash-command execution for a conversation actor.
+//!
+//! Replies are posted in the same conversation outside any turn (QQ provides no
+//! way to DM a group member by ID), without quoting the triggering command, and
+//! formatted as terse English log blocks via `command::answer`. Both the command
+//! and its reply remain visible in subsequent turns as host messages.
 
 use std::fmt::Write;
 use std::time::Duration;
@@ -27,18 +27,18 @@ mod spent;
 
 use self::spent::Spent;
 
-/// How long `/status` waits for the guest to say how it is, and for
-/// /work to be counted: the actor does nothing else meanwhile.
+/// Timeout for `/status` when querying the guest VM and measuring `/work`;
+/// the actor blocks on this call until it completes or times out.
 const VM_WAIT: Duration = Duration::from_secs(2);
-/// The units `/status` gives a line each; of more, it says how many.
+/// Maximum number of VM units listed individually in `/status` before summarizing.
 const UNITS_SHOWN: usize = 12;
 
-/// What the conversation's VM said when `/status` asked how it is.
+/// Result of querying the conversation's VM for `/status`.
 enum Guest {
     Up(vm::About),
-    /// It isn't running, and wasn't started for the asking.
+    /// VM is not running (and is not started just to answer `/status`).
     Off,
-    /// It runs, or is booting, and didn't say in time.
+    /// VM is running or booting, but did not respond before [`VM_WAIT`].
     Silent,
 }
 
@@ -69,7 +69,7 @@ impl Conversation {
                 let status = self.status().await?;
                 return self.answer_raw(&status).await;
             }
-            // Not answered: whoever ran it sees Max stop.
+            // No text reply: stopping the active turn is the visible confirmation.
             Command::Kill => return self.kill(committed, "kill").await,
             Command::Stop => self.stop_replying(committed).await?,
             Command::Start => self.start_replying().await?,
@@ -96,12 +96,10 @@ impl Conversation {
         self.answer(&answer).await
     }
 
-    /// Ends the running core quietly, for `/kill` and `/stop`, the command
-    /// `name`. The background commands and agents are the guest's units,
-    /// and it is told to stop them: a person's way to stop what runs
-    /// without asking Max.
+    /// Quietly terminates the active core for `/kill` or `/stop` (named by `name`)
+    /// and instructs the guest VM to stop any running background jobs/agents.
     async fn kill(&mut self, committed: &Committed, name: &str) -> Result<()> {
-        // Nothing the model has seen wakes it again, held or not.
+        // Advance `seen` so pending or held wakes do not re-trigger on seen rows.
         self.seen = self.head;
         if self.core.is_some() {
             let reason = format!("{} ran /{name}", committed.message.sender.name);
@@ -111,9 +109,9 @@ impl Conversation {
         Ok(())
     }
 
-    /// Has the guest stop every background command, if the VM runs: one
-    /// stopped on request tells nobody. In a task of its own: the actor
-    /// waits on a guest only for `/status`, and not for long.
+    /// Instructs the running guest VM, if any, to stop all background jobs
+    /// without notifying the chat. Runs in a background task so the actor loop
+    /// does not block on guest I/O.
     fn stop_commands(&mut self) {
         let Some(vms) = self.shared.vms.clone() else {
             return;
@@ -129,25 +127,23 @@ impl Conversation {
         });
     }
 
-    /// `/stop`: `/kill`, and then nothing starts a turn until `/start`,
-    /// though every message is still recorded. Saved, so it outlasts a
-    /// restart.
+    /// Handles `/stop`: kills any active work and persists the stopped flag so
+    /// no new turns start until `/start`, while continuing to record messages.
     async fn stop_replying(&mut self, committed: &Committed) -> Result<String> {
         if self.settings.stopped {
             return Ok("already stopped".to_owned());
         }
         self.settings.stopped = true;
         self.save_settings().await?;
-        // Chatter waiting for the classifier, and the batch it is judging,
-        // wake nobody now.
+        // Discard queued chatter and any in-flight classifier batch.
         self.intent.forget();
         self.kill(committed, "stop").await?;
         let how = command::how(self.place.kind, &self.place.my_name, "/start");
         Ok(format!("stopped; run {how} to resume"))
     }
 
-    /// `/start`: what was said while stopped isn't answered, but it is in
-    /// the next turn's context.
+    /// Handles `/start`: resumes replying. Messages sent while stopped are not
+    /// retroactively answered, but remain in context for future turns.
     async fn start_replying(&mut self) -> Result<String> {
         if !self.settings.stopped {
             return Ok("already running".to_owned());
@@ -157,8 +153,8 @@ impl Conversation {
         Ok("resumed".to_owned())
     }
 
-    /// Takes `/clear` back: what came before its mark is in the
-    /// context again, as far back as the tail goes.
+    /// Handles `/unclear`: removes the `/clear` watermark so earlier messages
+    /// within the context window are visible again.
     async fn unclear(&mut self) -> Result<String> {
         if self.settings.cleared_upto.take().is_none() {
             return Ok("nothing to restore".to_owned());
@@ -195,10 +191,9 @@ impl Conversation {
         Ok(())
     }
 
-    /// Native Markdown status report, split into short grouped lines so
-    /// mobile bubbles don't wrap or clip. `/model` and `/persona` show those.
-    /// A colon follows each bold key, as QQ swallows a space right after
-    /// bold; a blank line parts the groups.
+    /// Formats the Markdown `/status` report into short grouped lines for mobile
+    /// readability. A colon follows each bold key because QQ strips spaces
+    /// immediately after bold text; blank lines separate sections.
     async fn status(&self) -> Result<String> {
         let [may_enter, open_to] = self.linked().await?;
         let settings = &self.settings;
@@ -207,9 +202,8 @@ impl Conversation {
         // Section 1: version, model (own line), and compact chat state.
         let mut head = Vec::new();
         head.push(format!("**maxx**: `{}`", crate::VERSION));
-        // What the next reply uses; a running core keeps the one it began
-        // with. A choice the configuration no longer has gives way to the
-        // default, and the line names it.
+        // Resolve the model for the next turn (an active core keeps its initial
+        // model). If the saved override was removed from config, note the fallback.
         let (next, gone) = self
             .shared
             .models
@@ -303,10 +297,8 @@ impl Conversation {
         Ok(sections.join("\n\n"))
     }
 
-    /// The lines of `/status` about the conversation's VM: the NixOS its
-    /// guest runs (own line), memory + `/work` together, and its units
-    /// (problems and running services listed; healthy timers summarised by
-    /// count). With them, how long a guest that answered has been up.
+    /// Builds the VM status lines (guest NixOS version, memory + `/work` usage,
+    /// and systemd unit summary) and returns the guest uptime if reachable.
     async fn machine(&self) -> (Vec<String>, Option<Duration>) {
         let conversation = self.place.conversation;
         let work = self.shared.vm_dir.as_deref();
@@ -371,8 +363,7 @@ impl Conversation {
         (lines, up)
     }
 
-    /// What this conversation's model calls used in the last day and
-    /// week.
+    /// Aggregates token usage and estimated cost over the last 24h and 7d.
     async fn spent(&self) -> Result<Vec<(&'static str, Spent)>> {
         let mut conn = self.shared.services.pool.acquire().await?;
         let models = &self.shared.models;
@@ -398,8 +389,7 @@ impl Conversation {
             return Ok(format!("current: {current}\navailable: {list}"));
         };
         let answer = match choice {
-            // The conversation's own choice goes: it has whatever the
-            // configuration's default is from then on.
+            // Clear the per-conversation override to follow the configured default.
             Choice::Default => {
                 self.settings.model = None;
                 format!("model: {} (default)", models.default_model())
@@ -468,9 +458,8 @@ impl Conversation {
         Ok(format!("{answer}; {}", self.takes_effect()))
     }
 
-    /// When a change of model, effort, persona or the context's mark
-    /// shows: a running core keeps what it started with until it ends,
-    /// which is mostly when it has been idle for its window.
+    /// Describes when a setting change (model, effort, persona, or `/clear`)
+    /// takes effect: immediately for the next turn, or after the active core ends.
     fn takes_effect(&self) -> String {
         let Some(active) = &self.core else {
             return "applies to next turn".to_owned();
@@ -483,8 +472,8 @@ impl Conversation {
         format!("applies after current turn ends (idle timeout: {idle})")
     }
 
-    /// The `/bind <码>` that bound this group, which the table hands over
-    /// instead of running it.
+    /// Confirms a `/bind <code>` action that was already executed by the
+    /// conversation table before routing the event here.
     pub(super) async fn bound(&mut self, continued: bool) -> Result<()> {
         let text = if continued {
             "bound (migrated history from previous group)"
@@ -494,10 +483,8 @@ impl Conversation {
         self.answer(text).await
     }
 
-    /// In a private chat, a code to bind a group with; in a group, the
-    /// group is bound already, or it wouldn't have an actor. With an
-    /// argument, the code goes on with an old group's history, which the
-    /// platform's adapter names.
+    /// Issues a single-use bind code in a direct chat (groups are already bound).
+    /// With `argument`, attaches a legacy group's conversation history for migration.
     async fn bind(&mut self, committed: &Committed, argument: Option<&str>) -> Result<String> {
         if self.place.kind != ConversationKind::Direct {
             return Ok("error: group is already bound".to_owned());
@@ -543,8 +530,8 @@ impl Conversation {
     }
 }
 
-/// A model as `/status` shows it: its short name (after the last `/`),
-/// and the effort if set.
+/// Formats a model choice for `/status` using its short name (after the last `/`)
+/// and optional reasoning effort.
 fn model(chosen: &Chosen) -> String {
     let reference = chosen.reference();
     let short = short_model(&reference);
@@ -558,7 +545,7 @@ fn short_model(reference: &str) -> &str {
     reference.rsplit('/').next().unwrap_or(reference)
 }
 
-/// The two largest units: 3d 4h, 2h 13m, 5m 12s, 12s.
+/// Formats `duration` using the two largest units (e.g., `3d 4h`, `2h 13m`, `5m 12s`, `12s`).
 fn span(duration: Duration) -> String {
     let s = duration.as_secs();
     let (d, h, m, s) = (s / 86400, s / 3600 % 24, s / 60 % 60, s % 60);
@@ -573,10 +560,11 @@ fn span(duration: Duration) -> String {
     }
 }
 
-/// The VM's units for `/status`: timers that are waiting or running, and
-/// their services between runs (`dead`), are counted rather than listed;
-/// failed and unloaded units come first, then running services, then the
-/// rest, a stopped timer among them.
+/// Formats guest systemd unit status lines for `/status`.
+///
+/// Active/waiting timers and their idle (`dead`) services are summarized by count;
+/// failed or unloaded units are listed first, followed by running services and
+/// remaining units (such as stopped timers).
 fn unit_lines(names: &[String], units: &[vm::Unit]) -> Vec<String> {
     if names.is_empty() {
         return Vec::new();
@@ -587,7 +575,7 @@ fn unit_lines(names: &[String], units: &[vm::Unit]) -> Vec<String> {
             .is_some_and(|stem| names.iter().any(|n| n == &format!("{stem}.timer")))
     };
     if units.is_empty() {
-        // VM is off or didn't answer: we only have file names in /work.
+        // VM is off or unreachable: fall back to unit file names found in `/work`.
         let timers = names.iter().filter(|n| n.ends_with(".timer")).count();
         let services: Vec<&str> = names
             .iter()
@@ -617,7 +605,7 @@ fn unit_lines(names: &[String], units: &[vm::Unit]) -> Vec<String> {
         return out;
     }
 
-    // A timer that will fire again.
+    // Timer scheduled to fire again.
     let ticking = |unit: &vm::Unit| matches!(unit.state.as_str(), "waiting" | "running");
     let mut failed = Vec::new();
     let mut running = Vec::new();
@@ -640,7 +628,7 @@ fn unit_lines(names: &[String], units: &[vm::Unit]) -> Vec<String> {
                 units.iter().any(|unit| unit.name == timer && ticking(unit))
             })
         {
-            // A ticking timer's service between runs.
+            // Skip idle service paired with an active timer.
         } else if info.state == "running" {
             running.push(format!("- {}", unit(info, false)));
         } else {
@@ -678,15 +666,14 @@ fn short_unit(name: &str) -> &str {
     name.strip_suffix(".service").unwrap_or(name)
 }
 
-/// A unit as the guest's systemd has it: `` `web` · 3d 4h · 182M · 2 restarts ``
-/// when running, `` `scrape` · failed (exit-code) 5m 12s `` when failed, or
-/// `` `new` · not installed `` when `maxx units apply` hasn't run.
+/// Formats a single systemd unit summary (e.g., `` `web` · 3d 4h · 182M · 2 restarts ``,
+/// `` `scrape` · failed (exit-code) 5m 12s ``, or `` `new` · not installed ``).
 fn unit(unit: &vm::Unit, show_state: bool) -> String {
     let mut shown = format!("`{}`", short_unit(&unit.name));
     match unit.load.as_str() {
         "loaded" => {}
         "not-found" => return shown + " · not installed",
-        // A file systemd couldn't make a unit of: bad-setting, error.
+        // Unloadable systemd unit state (e.g., `bad-setting`, `error`).
         load => return format!("{shown} · {load}"),
     }
     if show_state {
@@ -713,7 +700,8 @@ fn unit(unit: &vm::Unit, show_state: bool) -> String {
     shown
 }
 
-/// A size in bytes, to three figures in units of 1024: 812B, 264M, 1.21G.
+/// Formats a byte count to three significant figures using base-1024 units
+/// (e.g., `812B`, `264M`, `1.21G`).
 fn size(bytes: u64) -> String {
     if bytes < 1000 {
         return format!("{bytes}B");
@@ -721,9 +709,8 @@ fn size(bytes: u64) -> String {
     figures(bytes, 1024.0, &["K", "M", "G", "T"])
 }
 
-/// `count` to three figures, in the largest of `units` that leaves it
-/// one or more, each `base` times the one before: 950, 1.23k, 12.3k,
-/// 437M.
+/// Formats `count` to three significant figures using `units` scaled by `base`
+/// per step (e.g., `950`, `1.23k`, `12.3k`, `437M`).
 fn figures(count: u64, base: f64, units: &[&str]) -> String {
     let (mut value, mut unit) = (count as f64, "");
     for next in units {
@@ -743,7 +730,7 @@ fn figures(count: u64, base: f64, units: &[&str]) -> String {
     format!("{value:.decimals$}{unit}")
 }
 
-/// How long the host has been up, from /proc/uptime on Linux.
+/// Reads host uptime from `/proc/uptime` on Linux.
 fn host_uptime() -> Option<Duration> {
     let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
     let seconds: f64 = uptime.split_whitespace().next()?.parse().ok()?;

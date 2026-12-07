@@ -1,26 +1,22 @@
-//! The sticker library, which `find_stickers` searches: every sticker seen
-//! in any conversation, one per file, by the keywords in its caption. See
-//! "Sending images".
+//! Global sticker search index backing `find_stickers`, deduplicated by
+//! content hash across all conversations. See `docs/design/platforms.md`.
 
 use max_core::ids::MessageId;
 use sqlx::PgConnection;
 
-/// A sticker in the library: the last row that has it as a sticker, which
-/// of the row's media it is, and its caption.
+/// Sticker search hit pointing to the most recent message containing the blob.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sticker {
     pub message: MessageId,
-    /// Which of the row's media it is.
+    /// Zero-based media ordinal within `message`.
     pub ordinal: u16,
-    /// What the caption says.
+    /// Caption text describing the sticker.
     pub caption: String,
 }
 
-/// Up to `limit` stickers whose captions have any of `patterns` (LIKE
-/// patterns for lowercased text, as `recall`'s), those with the most of
-/// them first, then those seen last; one per file: captions that aren't
-/// skipped or empty, of files some row in any conversation has as a
-/// sticker.
+/// Returns up to `limit` distinct non-skipped stickers whose captions match any
+/// lowercase SQL `LIKE` pattern in `patterns`, ordered by matched pattern count
+/// descending, then most recently seen.
 pub async fn matching(
     conn: &mut PgConnection,
     patterns: &[String],

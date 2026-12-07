@@ -1,6 +1,5 @@
-//! The derived-data workers' feed: every committed row, fanned out to
-//! each worker's mailbox. How a worker schedules its work is its own;
-//! see "The three roles" in docs/architecture.md.
+//! Broadcast feed of committed ledger rows to derived-data workers, plus
+//! in-flight work deduplication ([`Busy`]). See `docs/architecture.md`.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -12,22 +11,22 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use crate::conversation::Place;
 
-/// A row as committed, in the conversation it was committed in.
+/// Committed ledger row paired with its conversation [`Place`].
 #[derive(Clone, Debug)]
 pub struct Row {
-    /// Where it was committed.
+    /// Conversation where the row was committed.
     pub place: Arc<Place>,
     pub message: Arc<Message>,
 }
 
 type Mailbox = Box<dyn Fn(Row) + Send + Sync>;
 
-/// The workers' mailboxes. Sending never waits; a worker that stopped is
-/// skipped.
+/// Fan-out broadcaster delivering committed rows to worker mailboxes.
+/// Non-blocking; closed worker receivers are silently ignored.
 #[derive(Default)]
 pub struct Rows(Vec<Mailbox>);
 
-/// By how many workers take rows.
+/// Formats only the number of subscribed workers.
 impl fmt::Debug for Rows {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Rows").field(&self.0.len()).finish()
@@ -35,7 +34,8 @@ impl fmt::Debug for Rows {
 }
 
 impl Rows {
-    /// A mailbox that gets every row, as a `T`.
+    /// Subscribes a worker mailbox receiving every committed [`Row`] converted
+    /// to `T`.
     pub fn subscribe<T: From<Row> + Send + 'static>(&mut self) -> UnboundedReceiver<T> {
         let (mailbox, rx) = mpsc::unbounded_channel();
         self.0.push(Box::new(move |row| {
@@ -44,7 +44,7 @@ impl Rows {
         rx
     }
 
-    /// Gives every worker the row committed at `place`.
+    /// Broadcasts a committed row at `place` to all subscribed workers.
     pub fn send(&self, place: &Arc<Place>, message: &Arc<Message>) {
         if self.0.is_empty() {
             return;
@@ -59,10 +59,9 @@ impl Rows {
     }
 }
 
-/// The units a worker has in flight, so that one that comes again
-/// meanwhile isn't started twice. A unit is among them for as long as its
-/// [`Claim`] lives: a task that ends, one that panics and one that is
-/// aborted let go of it alike.
+/// Tracks in-flight work keys so duplicate tasks are not started concurrently.
+/// A key stays claimed for the lifetime of its [`Claim`] RAII guard, releasing
+/// automatically on normal exit, panic, or task abort.
 #[derive(Debug)]
 pub struct Busy<K>(Arc<Mutex<HashSet<K>>>);
 
@@ -73,7 +72,7 @@ impl<K> Default for Busy<K> {
 }
 
 impl<K: Clone + Eq + Hash> Busy<K> {
-    /// Takes `key`, unless something has it.
+    /// Claims `key` if not currently in flight, returning a [`Claim`] guard.
     pub fn claim(&self, key: &K) -> Option<Claim<K>> {
         let mut keys = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         keys.insert(key.clone()).then(|| Claim {
@@ -83,7 +82,7 @@ impl<K: Clone + Eq + Hash> Busy<K> {
     }
 }
 
-/// A unit in flight: dropping it lets the unit be started again.
+/// RAII guard for an in-flight work key; releases the key on drop.
 #[derive(Debug)]
 pub struct Claim<K: Eq + Hash> {
     busy: Arc<Mutex<HashSet<K>>>,

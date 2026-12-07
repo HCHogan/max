@@ -1,8 +1,7 @@
-//! Responses recorded from real providers with avouch's
-//! `examples/record.rs`: the model is asked for 2⁶⁴, calls `run_code`,
-//! gets the number back and answers. Each one is read the way a live call
-//! would be, and the first step's items are lowered again to check what
-//! would be sent back.
+//! Replay tests against SSE fixtures captured with `avouch`'s
+//! `examples/record.rs` (asking for `2^64`, calling `run_code`, and replying).
+//! Each fixture is replayed through [`Call::replay`], and step 1's output items
+//! are lowered back into a follow-up request to verify round-trip serialization.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -13,7 +12,7 @@ use serde_json::Value;
 
 use super::*;
 
-/// What a recorded response said as it streamed, and what it came to.
+/// Streamed text and final [`ModelOutput`] produced by replaying a fixture.
 struct Replayed {
     said: String,
     output: ModelOutput,
@@ -129,7 +128,7 @@ async fn gpt_through_cliproxy() {
         matches!(&reasoning.kind, ItemKind::Reasoning { text: Some(text) } if !text.is_empty())
     );
     assert_eq!(first.usage.reasoning, reasoning.tokens);
-    // Back exactly as it came, encrypted reasoning and all.
+    // Replays opaque encrypted reasoning verbatim alongside tool call/result.
     let input = body["input"].as_array().unwrap();
     assert_eq!(Some(&input[1]), reasoning.opaque.as_ref());
     assert!(input[1]["encrypted_content"].as_str().is_some());
@@ -147,8 +146,7 @@ async fn claude_haiku() {
     let thinking = &first.items[0];
     assert!(matches!(&thinking.kind, ItemKind::Reasoning { text: Some(text) } if !text.is_empty()));
     assert_eq!(first.usage.reasoning, thinking.tokens);
-    // Back exactly as it came, signature and all, then the call and its
-    // result.
+    // Replays opaque thinking block with signature verbatim, followed by tool_use/tool_result.
     let messages = body["messages"].as_array().unwrap();
     let said = messages[1]["content"].as_array().unwrap();
     assert_eq!(Some(&said[0]), thinking.opaque.as_ref());
@@ -159,7 +157,7 @@ async fn claude_haiku() {
     );
     assert_eq!(said[1]["type"], "tool_use");
     assert_eq!(messages[2]["content"][0]["type"], "tool_result");
-    // The second step read what the first wrote at its end.
+    // Step 2 hit the prompt cache written at the end of step 1.
     let second = replay(&haiku, "messages-haiku-2").await;
     assert!(second.output.usage.cached > 0);
 }
@@ -201,7 +199,7 @@ async fn qwen_on_vllm() {
         ItemKind::Reasoning { text: Some(_) }
     ));
     assert_eq!(body["messages"][2]["role"], "tool");
-    // The second step reused the cached prefix.
+    // Step 2 reused the cached prompt prefix.
     let second = replay(&qwen, "chat-qwen-2").await;
     assert!(second.output.usage.cached > 0);
 }

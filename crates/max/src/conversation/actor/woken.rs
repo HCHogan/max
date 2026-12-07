@@ -1,8 +1,9 @@
-//! Wakes from outside the chat: `maxx wake` from something in the group's
-//! own VM, and what the VM service says about the VM. Each is a row of
-//! the timeline that is never sent: the core it wakes is shown it, and so
-//! is every later one, which would otherwise see what Max said and not
-//! why. See "Resident programs" in docs/design/jobs.md.
+//! Non-chat wake triggers: `maxx wake` calls from the conversation's VM and
+//! lifecycle notices from the VM service.
+//!
+//! Each wake is committed as an internal timeline row that is never sent to the
+//! chat, so both the woken core and future turns see why Max spoke.
+//! See `docs/design/vm-and-jobs.md`.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -21,13 +22,13 @@ use tracing::{info, warn};
 use super::{Conversation, Does};
 use crate::conversation::ingest::{self, By};
 
-/// When the group's programs woke Max, in the last hour, for `/status`.
-/// Not a cap.
+/// Rolling one-hour count of program wake timestamps for `/status` reporting
+/// (informational only; not a rate cap).
 #[derive(Default)]
 pub(super) struct Woken(VecDeque<Instant>);
 
 impl Woken {
-    /// Counts a wake at `now`: the hour's, this one too.
+    /// Records a wake at `now` and returns the count within the trailing hour.
     fn count(&mut self, now: Instant) -> usize {
         while self.0.front().is_some_and(|&at| at + HOUR <= now) {
             self.0.pop_front();
@@ -36,7 +37,7 @@ impl Woken {
         self.0.len()
     }
 
-    /// For `/status`: the wakes in the last hour.
+    /// Formats the trailing-hour wake rate for `/status`, or `None` if zero.
     pub(super) fn summary(&self, now: Instant) -> Option<String> {
         let recent = self.0.iter().filter(|&&at| at + HOUR > now).count();
         (recent > 0).then(|| format!("{recent}/h"))
@@ -44,8 +45,7 @@ impl Woken {
 }
 
 impl Conversation {
-    /// `maxx wake` from a program in the group's VM: what the program is
-    /// told.
+    /// Handles a `maxx wake` request from a guest VM program and returns the reply.
     pub(super) async fn woken(&mut self, text: &str) -> Result<String> {
         let count = self.woken.count(Instant::now());
         info!(conversation = %self.place.conversation, count, "a program wakes Max");
@@ -53,7 +53,8 @@ impl Conversation {
         Ok("woke Max".to_owned())
     }
 
-    /// The VM service on the group's VM. Stopped, Max isn't told.
+    /// Handles a VM service notice, ignoring it if the conversation is stopped
+    /// or shutting down.
     pub(super) async fn vm_notice(&mut self, text: &str) -> Result<()> {
         if self.refuses(Does::STARTS).is_some() {
             return Ok(());
@@ -61,9 +62,8 @@ impl Conversation {
         self.wake(By::Vm, text).await
     }
 
-    /// Wakes Max with `text`, `by` what: a row of the timeline, which
-    /// the sender never sees, fed to the running core or the first input
-    /// of a new one, and the trigger either way.
+    /// Commits an unsent wake row with `text` attributed to `by`, feeds it to
+    /// any running core, and triggers a wake (starting a new core if idle).
     async fn wake(&mut self, by: By, text: &str) -> Result<()> {
         let draft = Draft {
             reply_to: None,
@@ -102,8 +102,8 @@ impl Conversation {
         Ok(())
     }
 
-    /// The most tokens one item may take: the running core's, or the
-    /// next one's.
+    /// Returns the single-item token budget for the active core's model (or the
+    /// configured default model when idle).
     pub(super) fn single(&self) -> u32 {
         let settings = &self.settings;
         let window = match &self.core {

@@ -2,7 +2,7 @@ use super::*;
 
 const MOST: u64 = 1 << 20;
 
-/// A scratch directory, gone when dropped.
+/// Temporary test directory removed on drop.
 struct Scratch(PathBuf);
 
 impl Scratch {

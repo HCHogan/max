@@ -1,6 +1,5 @@
-//! `send_components`: sends raw Discord Components V2 JSON (with optional
-//! local `/work` attachments) directly to a Discord chat. See "Outbound" in
-//! docs/design/discord.md.
+//! `send_components` tool: sends raw Discord Components V2 JSON (with optional
+//! `/work` attachments) to a Discord chat. See `docs/design/platforms.md`.
 
 use std::collections::HashSet;
 
@@ -31,8 +30,8 @@ const MAX_FILES: u32 = 10;
 const MAX_DEPTH: usize = 16;
 /// Discord's limit on a control's `custom_id`.
 const MAX_CUSTOM_ID: usize = 100;
-/// The prefix of the controls of Max's own features (questions, command
-/// pickers), which the Discord adapter answers itself.
+/// Reserved `custom_id` prefix owned by Max's built-in interactive controls
+/// (questions, command pickers) handled directly by the Discord adapter.
 const RESERVED: &str = "max:";
 
 pub(super) struct SendComponents;
@@ -125,8 +124,8 @@ async fn send(
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let name = named(&raw_name)?;
-            // Discord renames a file whose name has anything else, and
-            // `attachment://` then finds nothing by the name written.
+            // Discord rewrites filenames containing other characters, which
+            // would break `attachment://<name>` references in components.
             let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
             if !name.chars().all(plain) {
                 return Err(Failure::new(
@@ -193,9 +192,8 @@ async fn send(
     Ok(Sent { message: id.get() })
 }
 
-/// What `components` say, as a row's nodes: their text, with the
-/// `[mention#N]`s of people the chat knows as mentions, so that search and
-/// later turns read them.
+/// Builds ledger [`DraftNode`] entries summarizing `components` text and
+/// resolving known `[mention#N]` markers for search and future turn context.
 pub(super) async fn summary(
     context: &Context,
     components: &[Value],
@@ -223,10 +221,9 @@ pub(super) async fn summary(
     Ok(nodes)
 }
 
-/// Rejects malformed top-level values, pathological nesting, what goes
-/// only in a modal (text inputs, labels), and `custom_id`s Discord
-/// wouldn't take or the adapter keeps for Max's own controls. Structural
-/// Discord validation is left to Discord itself.
+/// Validates top-level shape, nesting depth, modal-only component exclusions
+/// (text inputs, labels), and `custom_id` constraints (length, uniqueness,
+/// reserved `max:` prefix). Full schema validation is delegated to Discord.
 pub(super) fn validate(components: &[Value]) -> Result<(), Failure> {
     if components.is_empty() || components.len() > MAX_COMPONENTS as usize {
         return Err(Failure::new(
@@ -262,7 +259,7 @@ fn check_value<'a>(
     }
     match value {
         Value::Object(map) => {
-            // TextInput and Label: a modal's, which a message can't hold.
+            // Reject modal-only components (`TextInput = 4`, `Label = 18`).
             if let Some(4 | 18) = map.get("type").and_then(Value::as_u64) {
                 return Err(Failure::new(
                     "bad_components",
@@ -330,7 +327,7 @@ fn collect_summary(value: &Value, out: &mut Vec<String>) {
                 }
             }
         }
-        // Button: a link's label and URL, a control's id and label.
+        // Button: emit control ID/label for interactive buttons, or markdown link for URL buttons.
         Some(2) => {
             let label = trimmed(map, "label");
             match (label, trimmed(map, "url"), trimmed(map, "custom_id")) {
@@ -344,7 +341,7 @@ fn collect_summary(value: &Value, out: &mut Vec<String>) {
                 (None, None, None) => {}
             }
         }
-        // A string select: its id, and its options' labels and values.
+        // String select menu: record `custom_id` and option labels/values.
         Some(3) => {
             let id = trimmed(map, "custom_id").unwrap_or_default();
             let options: Vec<String> = map
@@ -363,7 +360,7 @@ fn collect_summary(value: &Value, out: &mut Vec<String>) {
                 .collect();
             out.push(format!("[select {id}: {}]", options.join(", ")));
         }
-        // The other selects pick people, roles or channels.
+        // User, role, mentionable, and channel select menus.
         Some(5..=8) => {
             let id = trimmed(map, "custom_id").unwrap_or_default();
             out.push(format!("[select {id}]"));
@@ -413,9 +410,8 @@ fn trimmed<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a
         .filter(|s| !s.is_empty())
 }
 
-/// Splits `text` into `DraftNode::Text` and `DraftNode::Mention` for whole
-/// `[mention#N]` markers of people in `known`, those in code left as
-/// written (`segment::mentions`).
+/// Splits `text` into `DraftNode::Text` and `DraftNode::Mention` for known
+/// `[mention#N]` markers outside code spans (`segment::mentions`).
 fn push_summary_nodes(text: &str, known: &HashSet<PrincipalId>, out: &mut Vec<DraftNode>) {
     let mut cursor = 0;
     for mention in segment::mentions(text) {

@@ -1,4 +1,4 @@
-//! A QQ group and people in it, for the actor's tests.
+//! Test fixtures for a simulated QQ group and participants used by conversation tests.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -29,8 +29,8 @@ pub(crate) fn at(minute: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 10, 29, 4, minute, 0).unwrap()
 }
 
-/// What actors share: a scripted model, a sender that only queues, and no
-/// table to take what one conversation has for another.
+/// Builds [`Shared`] state wired to a scripted model and a recording outbound
+/// channel (no VM or conversation table).
 pub(crate) fn shared(
     pool: &PgPool,
     script: &Arc<Script>,
@@ -63,7 +63,7 @@ pub(crate) fn shared(
     (shared, rx)
 }
 
-/// A QQ group with Max in it.
+/// Creates a test QQ group [`Place`] with Max's bot account.
 pub(crate) async fn group(conn: &mut PgConnection) -> Place {
     place(conn, "group:GROUP1", ConversationKind::Group).await
 }
@@ -86,7 +86,7 @@ async fn place(conn: &mut PgConnection, native_id: &str, kind: ConversationKind)
     }
 }
 
-/// 小明 says something in the group.
+/// Creates an inbound group message sent by `小明` (regular member).
 pub(crate) fn from_xiaoming(n: u32, nodes: Vec<InNode>) -> Inbound {
     Inbound {
         platform: Platform::Qq,
@@ -113,7 +113,7 @@ pub(crate) fn text(text: &str) -> InNode {
     InNode::Node(Node::Text { text: text.into() })
 }
 
-/// 小红 says something in the group.
+/// Creates an inbound group message sent by `小红` (group admin).
 pub(crate) fn from_xiaohong(n: u32, nodes: Vec<InNode>) -> Inbound {
     let mut inbound = from_xiaoming(n, nodes);
     inbound.sender = Person {

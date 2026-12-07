@@ -1,13 +1,12 @@
-//! What a call shows the model after its result: the pictures and videos
-//! its program left with `tools.show` and `tools.video`, or its command with
-//! `maxx show` and `maxx video`. The guest asks the host nothing for
-//! them: each is a path under /work in the list the call's line carries
-//! (nix/shown.js, nix/max-jobs.sh), and the host reads the files here, as
-//! it puts the result together. What can't be shown is said in the
-//! result, since the program is over by then. The host never decodes a
-//! video: the VM's ffmpeg made it small (video.js), the host reads its
-//! movie header for the length, and the provider gets the bytes. See
-//! "Multimodal results".
+//! Host-side loading of multimodal tool results queued by `tools.show` /
+//! `tools.video` or `maxx show` / `maxx video`.
+//!
+//! The guest records `/work` paths in the call's JSON summary (`nix/shown.js`,
+//! `nix/max-jobs.sh`) without calling back to the host. After the call exits,
+//! the host reads and validates those files from `/work`, stores them in the
+//! content store, and appends any refusal reasons to the tool's text output.
+//! Videos are transcoded in the guest (`video.js`); the host only parses the
+//! MP4 header for duration. See `docs/design/tools.md`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -26,28 +25,26 @@ use crate::service::Failure;
 use crate::service::work::{beneath_work, read};
 use max_core::limits::{PICTURE_BYTES, PICTURES_PER_RUN, VIDEO_BYTES, VIDEO_SECONDS};
 
-/// The most of a call's list that is looked at: what a call may show is a
-/// few pictures and ten minutes of video.
+/// Maximum number of queued media items inspected per tool call.
 const MOST: usize = 16;
 
-/// One thing a call left to show: an `image` or a `video`, a file under
-/// /work.
+/// Media item queued by a guest call (`kind` is `"image"` or `"video"`, `path`
+/// is under `/work`).
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Left {
     kind: String,
     path: String,
 }
 
-/// What the model is shown of a call's list, and a line for each thing
-/// that isn't shown, saying why.
+/// Validated media parts to attach to a tool result, plus refusal messages for
+/// items that could not be shown.
 #[derive(Debug, Default)]
 pub(crate) struct Shown {
     pub parts: Vec<Part>,
     pub refused: Vec<String>,
 }
 
-/// Reads what a call `left` from `work`, the host's side of its /work,
-/// in order, each kept in the content store.
+/// Reads and stores up to [`MOST`] media items from `work` in order.
 pub(crate) async fn shown(context: &Context, work: &Path, left: &[Left]) -> Shown {
     let mut shown = Shown::default();
     for Left { kind, path } in left.iter().take(MOST) {
@@ -57,7 +54,7 @@ pub(crate) async fn shown(context: &Context, work: &Path, left: &[Left]) -> Show
             _ => Err(Failure::new("unknown", format!("nothing shows a {kind}"))),
         };
         match part {
-            // The same thing twice is shown once.
+            // Deduplicate identical media items within the same call.
             Ok(part) if shown.parts.contains(&part) => {}
             Ok(part) => shown.parts.push(part),
             Err(failure) => {
@@ -77,8 +74,8 @@ pub(crate) async fn shown(context: &Context, work: &Path, left: &[Left]) -> Show
     shown
 }
 
-/// The model's copy of the picture at `path`, if there is room for one
-/// more after `so_far`.
+/// Validates, prepares, and stores the image at `path` if within
+/// [`PICTURES_PER_RUN`].
 async fn image(
     context: &Context,
     work: &Path,
@@ -114,8 +111,8 @@ async fn image(
         })
 }
 
-/// The MP4 at `path`, which video.js made for the model, if the model
-/// watches videos and there is room for it after `so_far`.
+/// Validates and stores the guest-transcoded MP4 at `path` if the model
+/// supports video and total duration stays within [`VIDEO_SECONDS`].
 async fn video(
     context: &Context,
     work: &Path,
@@ -132,9 +129,8 @@ async fn video(
     let Some(length) = mp4::length(&bytes) else {
         return Err(Failure::new("not_a_video", "it isn't an MP4 that decodes"));
     };
-    // Whole seconds, at least one: the sound runs a little past the last
-    // frame. The header is the program's word, so a length past any real
-    // video's is just too long.
+    // Round to whole seconds (minimum 1 s). Header duration is untrusted guest
+    // input, so absurdly large values simply fail the `VIDEO_SECONDS` budget.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -166,8 +162,8 @@ async fn video(
     })
 }
 
-/// The file at `path` in the call's /work, at most `largest` bytes, and
-/// the store to keep what is shown of it, a `what`.
+/// Reads up to `largest` bytes from `path` under `work` after validating
+/// confinement, returning the content store handle and file bytes.
 async fn read_work(
     context: &Context,
     work: &Path,
@@ -189,10 +185,9 @@ async fn read_work(
     Ok((Arc::clone(store), bytes))
 }
 
-/// What `bytes` are shown as: `part` of their name in the store, where
-/// they are kept if there is `room` for them. Without room nothing is
-/// stored, and they are shown only if they are among `so_far`: one shown
-/// already takes no room, and the store has it.
+/// Stores `bytes` and returns its [`Part`] if `room` is true; otherwise only
+/// hashes `bytes` and returns `Some` if the exact part is already in `so_far`
+/// (allowing duplicates without consuming extra budget).
 async fn kept(
     store: &Store,
     bytes: Vec<u8>,

@@ -1,7 +1,6 @@
-//! What a VM shows of itself for `/status`: the NixOS its guest runs, the
-//! memory in use there and how Max's units are, as the guest says them;
-//! and how much of the disk its /work takes, counted on the host's side,
-//! where it is whether or not the VM runs.
+//! VM status collection for `/status`: NixOS version, uptime, memory usage,
+//! and resident unit states queried from the guest, plus `/work` disk usage
+//! measured on the host.
 
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
@@ -12,49 +11,46 @@ use color_eyre::eyre::{Result, bail};
 
 use super::ssh;
 
-/// What a guest says of itself.
+/// Guest system metrics and resident unit states reported for `/status`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct About {
-    /// Its NixOS, as /run/current-system names it: 26.05.20261108.ac588ef.
+    /// NixOS version from `/run/current-system/nixos-version` (e.g. `26.05.20261108.ac588ef`).
     pub version: String,
-    /// How long it has been up.
+    /// Guest uptime.
     pub up: Duration,
-    /// The memory in use there, in bytes: all of it but what the kernel
-    /// counts as available.
+    /// Used memory in bytes (`MemTotal - MemAvailable`).
     pub used: u64,
-    /// All the memory it has, in bytes.
+    /// Total memory in bytes (`MemTotal`).
     pub memory: u64,
-    /// The units asked about that its systemd answered for.
+    /// Status of each requested unit reported by systemd.
     pub units: Vec<Unit>,
 }
 
-/// One of Max's units, as the guest's systemd has it.
+/// Status of a single resident systemd unit in the guest.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unit {
     pub name: String,
-    /// What systemd made of its file: loaded; not-found of a file
-    /// `maxx units apply` hasn't installed; bad-setting or error of one it
-    /// couldn't read.
+    /// Systemd `LoadState` (e.g. `loaded`, `not-found`, `bad-setting`, `error`).
     pub load: String,
-    /// Its substate: running, exited, waiting, listening, dead, failed,
-    /// auto-restart.
+    /// Systemd `SubState` (e.g. `running`, `exited`, `waiting`, `listening`,
+    /// `dead`, `failed`, `auto-restart`).
     pub state: String,
-    /// How it failed, of one that did: exit-code, signal, timeout,
-    /// oom-kill.
+    /// Failure reason (`Result`, e.g. `exit-code`, `signal`, `timeout`,
+    /// `oom-kill`) when `state == "failed"`.
     pub failure: Option<String>,
-    /// How long it has been in that state; None of one that was never in
-    /// another.
+    /// Elapsed time in the current state, or `None` if the state never changed.
     pub since: Option<Duration>,
-    /// The memory its processes hold, in bytes, of one that has any.
+    /// Current cgroup memory usage in bytes (`MemoryCurrent`), if active.
     pub memory: Option<u64>,
-    /// How often systemd started it again by itself.
+    /// Automatic restart count (`NRestarts`).
     pub restarts: u32,
 }
 
-/// The line that asks a guest about itself and about `units`.
+/// Builds the guest shell command that prints system metrics and `systemctl show`
+/// output for `units`.
 pub(super) fn line(units: &[String]) -> String {
-    // The version's file ends without a new line: echo gives it a line
-    // however it ends, and an empty one without the file.
+    // `nixos-version` has no trailing newline; `echo` ensures one even if the
+    // file is missing.
     let mut line = "echo \"$(cat /run/current-system/nixos-version)\"; cat /proc/uptime; \
                     grep -E '^Mem(Total|Available):' /proc/meminfo"
         .to_owned();
@@ -68,13 +64,13 @@ pub(super) fn line(units: &[String]) -> String {
             line.push_str(&ssh::quote(unit));
         }
     }
-    // Whatever systemctl made of the names, the rest is the answer.
+    // Keep the command's exit status 0 even if `systemctl show` rejects a unit name.
     line.push_str("; true");
     line
 }
 
-/// What a guest answered [`line`] with: its version's line, its uptime's,
-/// the two of its memory, and a paragraph of properties for each unit.
+/// Parses the output of [`line`]: version, uptime, memory lines, and
+/// blank-line-separated `systemctl show` property blocks.
 pub(super) fn read(said: &str) -> Result<About> {
     let mut lines = said.lines();
     let version = lines.next().unwrap_or_default().trim();
@@ -85,7 +81,8 @@ pub(super) fn read(said: &str) -> Result<About> {
     let (mut total, mut available) = (None, None);
     let mut units = Vec::new();
     let mut unit = HashMap::new();
-    // A paragraph ends at an empty line, and the last one at the end.
+    // Flush each unit block on blank lines, appending a trailing sentinel to
+    // flush the final block.
     for line in lines.chain([""]) {
         if let Some(kilobytes) = line.strip_prefix("MemTotal:") {
             total = bytes(kilobytes);
@@ -110,21 +107,21 @@ pub(super) fn read(said: &str) -> Result<About> {
     }
 }
 
-/// `MemTotal:`'s value, `  8040000 kB`, in bytes.
+/// Parses a `/proc/meminfo` value such as `  8040000 kB` into bytes.
 fn bytes(kilobytes: &str) -> Option<u64> {
     let kilobytes: u64 = kilobytes.trim().strip_suffix("kB")?.trim().parse().ok()?;
     Some(kilobytes * 1024)
 }
 
 impl Unit {
-    /// One unit's properties, in a guest up for `up`.
+    /// Parses one unit's `systemctl show` properties using the guest's uptime `up`.
     fn read(properties: &HashMap<&str, &str>, up: Option<Duration>) -> Option<Self> {
         let property = |key: &str| properties.get(key).copied().unwrap_or_default();
         let name = properties.get("Id")?;
         let state = property("SubState");
         let changed = property("StateChangeTimestampMonotonic").parse().ok();
         let since = match (up, changed) {
-            // 0 for one whose state never changed.
+            // `0` indicates the unit has never transitioned state.
             (Some(up), Some(changed)) if changed > 0 => {
                 Some(up.saturating_sub(Duration::from_micros(changed)))
             }
@@ -139,8 +136,7 @@ impl Unit {
             state: state.to_owned(),
             failure,
             since,
-            // "[not set]" of one without processes, which an older
-            // systemd wrote as the largest number there is.
+            // Inactive units report `"[not set]"` (or `u64::MAX` on older systemd).
             memory: (property("MemoryCurrent").parse().ok())
                 .filter(|&held| held > 0 && held < u64::MAX),
             restarts: property("NRestarts").parse().unwrap_or(0),
@@ -148,13 +144,13 @@ impl Unit {
     }
 }
 
-/// How much of the disk `work` takes, in bytes, as du counts it: the
-/// blocks of everything under it, a file with several names once, and no
-/// link followed. It stops at `until` with what it has counted, and says
-/// whether that is all of it. None without the directory.
+/// Computes `du`-style disk usage of `work` in bytes (512-byte blocks,
+/// deduplicating hard links by `(dev, ino)` and never following symlinks).
+/// Stops at `until` and returns `(bytes, complete)`, or `None` if `work`
+/// cannot be opened.
 #[must_use]
 pub fn taken(work: &Path, until: Instant) -> Option<(u64, bool)> {
-    // One directory open at a time: those found in it wait by name.
+    // Keep only one directory handle open at a time, queuing subdirectories by path.
     let mut open = Some(std::fs::read_dir(work).ok()?);
     let mut dirs = Vec::new();
     let mut seen = HashSet::new();
@@ -164,7 +160,7 @@ pub fn taken(work: &Path, until: Instant) -> Option<(u64, bool)> {
             if Instant::now() >= until {
                 return Some((bytes, false));
             }
-            // Of the entry itself, not of what a link points to.
+            // `DirEntry::metadata` uses `lstat` and does not follow symlinks.
             let Ok(entry_is) = entry.metadata() else {
                 continue;
             };

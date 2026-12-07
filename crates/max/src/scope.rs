@@ -1,11 +1,10 @@
-//! `Scope`: the only way max creates tasks. A scope owns its tasks and
-//! takes them down with it, so every task has an owner that ends it; see
-//! "Runtime structure" in docs/architecture.md.
+//! Structured task ownership via [`Scope`], the sole mechanism for spawning
+//! async tasks in `max`. See `docs/architecture.md` and `docs/design/runtime.md`.
 //!
-//! Each task gets a token that `close` cancels. A task that has something
-//! to finish (a delivery, a close) watches it and stops at its own next
-//! await; the rest are simply aborted. Dropping a scope aborts everything
-//! in it at once, without waiting.
+//! Each spawned task receives a child [`CancellationToken`] cancelled by
+//! [`Scope::close`]. Tasks with cleanup work observe the token and exit
+//! cooperatively; remaining tasks are aborted once the grace period expires.
+//! Dropping a [`Scope`] immediately aborts all owned tasks without waiting.
 
 use std::future::Future;
 use std::time::Duration;
@@ -15,7 +14,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::error;
 
-/// Owns the tasks spawned through it: see the module.
+/// Structured owner for spawned Tokio tasks. See module documentation.
 #[derive(Debug, Default)]
 pub struct Scope {
     tasks: JoinSet<()>,
@@ -28,8 +27,8 @@ impl Scope {
         Self::default()
     }
 
-    /// Runs `task` with a token that `close` cancels; the handle aborts it
-    /// alone.
+    /// Spawns `task` with a child cancellation token tied to this scope. The
+    /// returned [`AbortHandle`] can abort this task individually.
     pub fn spawn<F>(&mut self, task: impl FnOnce(CancellationToken) -> F) -> AbortHandle
     where
         F: Future<Output = ()> + Send + 'static,
@@ -38,9 +37,8 @@ impl Scope {
         self.tasks.spawn(task(self.token.child_token()))
     }
 
-    /// Cancels every task and gives them `grace` to stop on their own; then
-    /// aborts what's left and waits until it has really stopped, so nothing
-    /// of this scope runs once `close` returns.
+    /// Cancels all tasks in the scope, waits up to `grace` for cooperative
+    /// shutdown, then aborts any remaining tasks and awaits their termination.
     pub async fn close(mut self, grace: Duration) {
         self.token.cancel();
         let finished = timeout(grace, async {
@@ -54,8 +52,8 @@ impl Scope {
         }
     }
 
-    /// Collects tasks that have finished, so a long-lived scope doesn't
-    /// keep their results.
+    /// Drains already-completed tasks so long-lived scopes do not accumulate
+    /// join handles.
     fn reap(&mut self) {
         while let Some(result) = self.tasks.try_join_next() {
             report(result);
@@ -81,7 +79,7 @@ mod tests {
 
     use super::*;
 
-    /// Counts how its tasks ended.
+    /// Tracks how many spawned tasks completed cleanly vs. were dropped/aborted.
     #[derive(Clone, Default)]
     struct Ends {
         finished: Arc<AtomicU32>,

@@ -1,25 +1,13 @@
-//! The background agents' model calls: fx in a VM posts them to
-//! `/llm/…`, and they go on to the provider with the provider's key, as
-//! they came but for the model id: the other fields are passed on as fx
-//! wrote them, not parsed. The answer streams back as it is, and is
-//! broken off if the provider keeps quiet as long as max-llm would wait:
-//! fx takes it for a failed call, and retries.
+//! LLM proxy (`/llm` and `/llm/{*path}`) for background agents (`fx`) running
+//! inside VMs.
 //!
-//! A call names its model as the configuration does, `provider/model`,
-//! and any configured model can be named: Max runs fx on the one it
-//! wants, which the guest's fx (nix/fx.sh) knows from `GET /llm`. A call
-//! that names none, or one that isn't configured, goes to the agents'
-//! own, `llm.job`.
-//!
-//! max serves this beside its tools, so a call in flight ends with max,
-//! as at a deploy: fx takes that for a failed call too, and its next try
-//! waits at max's socket for the max that comes.
-//!
-//! Any call at max's socket is taken: nothing in the VM holds a key or
-//! a token, and nothing is counted of what it calls, which is the
-//! provider's to say. An agent is a background command of the guest's,
-//! which max keeps nothing of. See "Background agents" in
-//! docs/design/jobs.md.
+//! Forwards request bodies verbatim except for rewriting `model` to the
+//! upstream provider's model ID and attaching host-held API keys. Responses
+//! stream back with the upstream's idle timeout; timeouts or Max restarts close
+//! the stream so `fx` retries (queuing on the systemd-held socket across
+//! restarts). `GET /llm` exposes the default `llm.job` model and all
+//! configured `provider/model` targets to `nix/fx.sh`. See
+//! `docs/design/vm-and-jobs.md`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,24 +32,23 @@ use crate::llm::{Upstream, Upstreams};
 
 pub mod api;
 
-/// A request carries the agent's whole context.
+/// Maximum request body size (must accommodate an agent's full context).
 const LARGEST: usize = 64 << 20;
 const CONNECT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 struct Forward {
-    /// The models the VMs call, and where each one's calls go.
+    /// Configured upstream models available to VM agents.
     models: Option<Arc<Upstreams>>,
     client: reqwest::Client,
 }
 
-/// `/llm` and `/llm/…` for the VMs: the `models` they may call, if the
-/// agents have one.
+/// Builds the `/llm` and `/llm/{*path}` proxy router for background agents.
 ///
 /// # Panics
 ///
-/// If the HTTP client can't be made, which a connect timeout alone
-/// doesn't bring about.
+/// Panics if constructing the `reqwest::Client` fails (unexpected with only a
+/// connect timeout configured).
 pub fn router(models: Option<Arc<Upstreams>>) -> Router {
     let client = reqwest::Client::builder()
         .connect_timeout(CONNECT)
@@ -74,12 +61,11 @@ pub fn router(models: Option<Arc<Upstreams>>) -> Router {
         .with_state(Forward { models, client })
 }
 
-/// Why there is no model to call.
+/// Error message returned when no `llm.job` model is configured.
 const NONE: &str = "no model is configured for background agents";
 
-/// What an agent's harness needs to know of a model before it calls it:
-/// the protocol, as fx names it, the name to call it by, the window, and
-/// the most it writes.
+/// Serializes an upstream's `fx`-compatible protocol name, reference, context
+/// window, and max output tokens.
 fn described(name: &str, upstream: &Upstream) -> serde_json::Value {
     let api = match upstream.protocol {
         Protocol::Chat => "openai-chat-completions",
@@ -94,8 +80,7 @@ fn described(name: &str, upstream: &Upstream) -> serde_json::Value {
     })
 }
 
-/// The agents' own model, with its effort, and under `models` every one
-/// a call can name.
+/// Returns the default agent model, effort level, and full `models` list for `GET /llm`.
 async fn about(State(forward): State<Forward>) -> Response {
     let Some(upstreams) = &forward.models else {
         return refuse(StatusCode::NOT_FOUND, NONE);
@@ -133,8 +118,8 @@ async fn call(State(forward): State<Forward>, Path(path): Path<String>, body: By
         );
     }
     let id = serde_json::value::to_raw_value(&upstream.model).expect("a string is JSON");
-    // One `model`, where the first was: of two, the provider might take
-    // the one max didn't read, and the call go to another's model.
+    // Deduplicate and replace `model` so duplicate JSON keys cannot smuggle an
+    // unapproved model ID to the upstream provider.
     let mut named = false;
     fields.retain_mut(|(name, value)| {
         if name != "model" {
@@ -188,10 +173,10 @@ async fn call(State(forward): State<Forward>, Path(path): Path<String>, body: By
         })
 }
 
-/// A JSON object's fields in order, their values as they were written.
+/// Preserves top-level JSON object fields in order with unparsed raw values.
 struct Fields<'a>(Vec<(String, &'a RawValue)>);
 
-/// The field `name`, if it is there and is a `T`.
+/// Deserializes the first field matching `name` into `T`, if present.
 fn field<T: for<'de> Deserialize<'de>>(fields: &[(String, &RawValue)], name: &str) -> Option<T> {
     let (_, value) = fields.iter().find(|(field, _)| field == name)?;
     serde_json::from_str(value.get()).ok()
@@ -231,7 +216,8 @@ impl Serialize for Fields<'_> {
     }
 }
 
-/// The answer's body, ended with an error if no chunk comes within `idle`.
+/// Streams `answer` chunks, aborting with `TimedOut` if no chunk arrives
+/// within `idle`.
 fn chunks(answer: reqwest::Response, idle: Duration) -> impl Stream<Item = io::Result<Bytes>> {
     futures_util::stream::unfold(Some(answer), move |answer| async move {
         let mut answer = answer?;
@@ -247,7 +233,7 @@ fn chunks(answer: reqwest::Response, idle: Duration) -> impl Stream<Item = io::R
     })
 }
 
-/// An error as OpenAI's APIs put it, whose message fx prints.
+/// Formats an OpenAI-style JSON error response whose `message` `fx` displays.
 fn refuse(status: StatusCode, message: &str) -> Response {
     let body = json!({ "error": { "message": message } }).to_string();
     Response::builder()

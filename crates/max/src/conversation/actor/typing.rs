@@ -1,5 +1,5 @@
-//! Showing the chat that Max is at work, where the platform can: see
-//! "What the group sees" in docs/design/actor.md.
+//! Typing-indicator management for platforms that support it.
+//! See `docs/design/runtime.md`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,15 +9,16 @@ use tokio::time::interval;
 
 use super::Conversation;
 
-/// How often the platform is told again: Discord shows it for 10 seconds,
-/// and stops when Max sends a message.
+/// Refresh interval for typing indicators (Discord expires them after 10 seconds
+/// or when a message is sent).
 const REFRESH: Duration = Duration::from_secs(5);
 
 impl Conversation {
-    /// After every event: the chat is shown that Max is writing while the
-    /// core calls the model or runs tools for a direct trigger, or for any
-    /// wake once Max has said something since it was last idle. A judged
-    /// wake shows nothing until then, as Max mostly stays quiet.
+    /// Reconciles the typing-indicator task after each event.
+    ///
+    /// Shows typing while the core is busy on a direct trigger, or on any wake
+    /// after Max has already emitted a message since last going idle. Judged
+    /// wakes stay silent until Max speaks because they frequently produce no reply.
     pub(super) fn show_typing(&mut self) {
         let adapter = self.shared.services.platforms.get(&self.place.platform);
         let adapter = adapter.map(Arc::clone);

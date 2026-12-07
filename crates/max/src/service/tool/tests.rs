@@ -50,7 +50,7 @@ enum Either {
     Read(Output),
 }
 
-/// What the system prompt says of the tools; a change shows here.
+/// Snapshot of the turn system-prompt TypeScript tool declarations.
 #[test]
 fn declarations() {
     insta::assert_snapshot!(DECLARATIONS.as_str());

@@ -1,5 +1,4 @@
-//! Shaped like what the gateway sent in the 2026-10-29 tests, with made-up
-//! ids.
+//! Unit tests for QQ inbound message parsing using synthetic gateway payloads.
 
 use chrono::TimeZone;
 use serde_json::{Value, json};
@@ -130,8 +129,7 @@ fn medium(kind: MediaKind, name: &str, url: &str) -> InNode {
     })
 }
 
-/// Shaped like the transcripts QQ sent for forwards in November 2026, with
-/// made-up names and links.
+/// Tests parsing of a QQ merged-forward transcript into Max's node format.
 #[test]
 fn a_merged_forward_in_maxs_form() {
     let content = "[群聊的聊天记录]
@@ -203,7 +201,7 @@ fn a_merged_forward_in_maxs_form() {
 
 #[test]
 fn a_card_is_its_fields_and_its_preview() {
-    // As QQ sends them: `content` repeats the fields as lines.
+    // QQ repeats card fields as plain lines in `content`.
     let card = |id: &str, kind: &str, name: &str, fields: Value| {
         json!({
             "id": id,
@@ -271,7 +269,7 @@ fn a_card_is_its_fields_and_its_preview() {
         }))]
     );
 
-    // Nothing to make a card of: its content.
+    // Cards without title or description fall back to raw `content`.
     let bare = card(
         "ROBOT1.0_CARD3",
         "feed",

@@ -1,7 +1,8 @@
-//! The system prompt: who Max is and how a reply is written. It is the
-//! first block of every request and the same for every turn of a
-//! conversation, so it stays cached; anything that changes goes in the
-//! volatile block instead.
+//! System prompt construction defining Max's persona, syntax, and tool usage.
+//!
+//! Placed as the first block of every request and kept identical across turns
+//! within a conversation to maximize prompt caching; dynamic fields belong in
+//! the volatile block.
 
 use std::time::Duration;
 
@@ -10,14 +11,13 @@ use crate::limits::{
 };
 use crate::render::span;
 
-/// The default persona. `/persona` replaces it for one conversation.
+/// Default persona; overridden per conversation via `/persona`.
 pub const PERSONA: &str = "你是 maxx，以前叫 Max，一个银白头发、蓝色挑染、别着鲨鱼发夹的鲨鱼女孩，头像总是眼睛半睁着、没睡醒的样子。
 你平时懒洋洋的，在群里像个常年在线摸鱼的熟人。说话直接、平淡、随意，有什么说什么，偶尔顺嘴吐槽两句。
 有人找你查东西、写代码、办事的时候，靠谱利索地弄好给结果。
 自称“我”，像平时聊天打字那样用口语说话。";
 
-/// The scene, context layout, placeholder syntax and background facts:
-/// what the model is looking at and what syntax it can emit.
+/// Conversation scene, context layout, placeholder syntax, and background facts.
 const SCENE_AND_SYNTAX: &str = "对话场景：多人群聊（也可能是私聊）。上下文里每行消息的开头 [HH:MM 名字 #编号] 标明谁在什么时候说的；大部分消息是成员之间的闲聊。行首标着“@你”“回复你”的才是在叫你；私聊里每条消息都是跟你说的，不另外标。你自己以前说的话也在记录里，行首是记录格式，回复直接从正文写起。行首和里面的 #编号 只有你看得见：跟人提起以前的某条消息，就说是谁、什么时候说的什么，或者用 [reply#id] 引用它。
 
 上下文的结构：
@@ -57,11 +57,12 @@ const SCENE_AND_SYNTAX: &str = "对话场景：多人群聊（也可能是私聊
 
 台下设定（背景知识，有人认真问起才说）：你的实现是开源项目 github.com/HCHogan/max。";
 
-/// The tool manual, with the limits it tells of. `idle` is how long a VM may
-/// idle before it is stopped; None where there are no VMs.
+/// Renders the tool manual with interpolated operational limits.
+///
+/// `idle` is the VM idle shutdown timeout, or `None` when VMs are disabled.
 fn tool_manual(idle: Option<Duration>) -> String {
     let idle_off = match idle.map(span) {
-        // A number has a space on each side.
+        // Add a space before a leading digit for Chinese/ASCII spacing.
         Some(idle) if idle.starts_with(|c: char| c.is_ascii_digit()) => {
             format!("VM 闲置 {idle}会关")
         }
@@ -107,9 +108,8 @@ const CHAT_RULES: &str = "群里的规矩：
   - 空行隔开的段会作为独立消息逐条发出（``` 代码块里的空行不拆）；行内切分用 [split]。
   - 出现 Markdown 标题后改为按节发送：从第一个标题起，一节（标题连同下面的内容）发一条，节里的空行不再拆开；--- 分隔线不会发出。";
 
-/// The manuals `maxx help` reads, for what takes more than one tool and
-/// is seldom done: the system prompt says when, and names the manual that
-/// says how. Why is in docs/decisions/manuals-on-demand.md.
+/// On-demand manual served by `maxx help units` for multi-step daemon and
+/// systemd workflows; see `docs/design/tools.md`.
 #[must_use]
 pub fn units_manual() -> String {
     format!(
@@ -124,7 +124,8 @@ pub fn units_manual() -> String {
     )
 }
 
-/// The manual for handing work to a background agent.
+/// On-demand manual served by `maxx help agent` for delegating work to a
+/// background `fx` agent.
 pub const AGENT_MANUAL: &str = "后台 agent：要很多步的活交给它，你接着聊。
   - 同一次输出里先回一句接了、大概要多久，再用 shell 的 background: true 跑 fx：cd 目录 && fx ask --session 名字 <<'EOF'，下面写任务，最后一行 EOF。
   - 名字是你起的，只用英文字母、数字、-、_ 和 .（比如 review-pr-25）：同一个目录里用过的名字再用，就接着那段对话，它之前读过的、做过的都在；没用过的名字是一段新的。
@@ -134,13 +135,13 @@ pub const AGENT_MANUAL: &str = "后台 agent：要很多步的活交给它，你
   - 卡在只有你或群友知道的事上，它能判断的自己判断，在报告里写明假设；判断不了，就把要问的当最后一句停下。
   - 它在跑的时候收不到新的话；systemctl stop 加 unit 名停掉它，停掉的不回报，手上那一步会丢，到点没做完的也没有报告，对话都还在。";
 
-/// The manual for the browser's less used ways.
+/// On-demand manual served by `maxx help browser` for advanced Chromium usage.
 pub const BROWSER_MANUAL: &str = "浏览器的其他用法：
   - 启动参数：要给本群的 Chromium 加启动参数（比如 --load-extension=/work/ext/某扩展 装扩展），一行一个写进 /work/.max/chromium-flags，再 systemctl restart max-browser，开着的标签页会关掉。
   - 现成的命令行工具：B 站、知乎、小红书这类常见网站，网上有现成的命令行工具，比如 npm 上的 @jackwener/opencli：设 OPENCLI_CDP_ENDPOINT=http://127.0.0.1:9222 它就用本群浏览器的登录状态，会把一个标签页导航走；要用就自己装。
   - 自己写的脚本里（unit、后台命令）：const max = require('/run/max/browser.js')，就有 max.browser()、max.page()、max.snapshot()，用法和 run_code 里一样；脚本做完了调 process.exit()，连着浏览器的进程自己不退。";
 
-/// The manual for sending raw Discord Components V2 messages.
+/// On-demand manual served by `maxx help components` for Discord Components V2.
 pub const COMPONENTS_MANUAL: &str = r####"Discord Components V2（仅 Discord 会话可用）：
   - 调用方式：run_code 里 await tools.send_components({ components, files?, reply_to?, quiet? })，shell 或常驻脚本里 maxx send-components '{...}'（长 JSON 可用 stdin）。返回 { message } 为发出的 #编号；Discord 拒收时会直接返回原生报错。
   - 硬限制：整条消息最多 40 个组件（含嵌套），所有 TextDisplay 正文总计最多 4000 字；文本输入框（type 4）和 Label（type 18）只能放在弹窗里，这里不能用。
@@ -198,10 +199,9 @@ pub const COMPONENTS_MANUAL: &str = r####"Discord Components V2（仅 Discord �
 
 const APIS: &str = "宿主替你带 key 调的 HTTP API：在 VM 里请求 http://127.0.0.1:7777/api/名字/路径，路径接在它的地址后面；curl、fetch 都行，用 SDK 就把 base URL 设成 http://127.0.0.1:7777/api/名字，key 随便填。宿主换上真的 key 转过去，回答原样回来；真的 key 只在宿主上。";
 
-/// The prompt for `persona`, `tools` the Max tools' TypeScript
-/// declarations, which the max crate makes from the tools themselves,
-/// `platform` what the conversation's platform tells of itself, and
-/// `apis` a line for each HTTP API the host calls for the VMs.
+/// Assembles the full system prompt from `persona`, generated TypeScript tool
+/// declarations (`tools`), platform-specific notes (`platform`), host-proxied
+/// API descriptions (`apis`), and the optional VM idle shutdown timeout (`idle`).
 #[must_use]
 pub fn system(
     persona: &str,

@@ -1,25 +1,25 @@
-//! What Discord needs to show an Ogg Opus file as a voice message: its
-//! length and a waveform, read from the Ogg pages without decoding the
-//! audio. See "Voice messages" in docs/design/discord.md.
+//! Duration and waveform extraction for Discord voice messages from raw Ogg
+//! Opus containers without decoding audio.
 //!
-//! The waveform is the Opus packets' sizes: Opus is coded at a variable
-//! rate, so louder, busier speech takes bigger packets and a pause small
-//! ones, and the bars rise and fall with the speech.
+//! Approximates the waveform from variable-bitrate Opus packet sizes: louder
+//! or denser speech produces larger packets while silence produces smaller
+//! ones. See `docs/design/platforms.md`.
 
-/// Opus's granule positions count samples at 48 kHz, whatever the input.
+/// Opus granule positions are always measured in 48 kHz samples regardless of input rate.
 const RATE: f64 = 48_000.0;
-/// The most bars Discord shows.
+/// Maximum number of waveform bars accepted by Discord.
 const BARS: usize = 256;
 
-/// A voice message's length and waveform.
+/// Metadata required by Discord to render an attachment as a voice message.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Voice {
     pub seconds: f64,
-    /// Base64 of a byte a bar, 0 to 255.
+    /// Base64-encoded bar heights (one byte per bar, `0..=255`).
     pub waveform: String,
 }
 
-/// The voice message `ogg` makes, if it is Ogg with Opus in it.
+/// Extracts [`Voice`] metadata from an Ogg Opus byte slice, returning `None`
+/// if `ogg` is malformed, not Opus, or contains no audio packets.
 #[must_use]
 pub fn voice(ogg: &[u8]) -> Option<Voice> {
     let mut packets: Vec<usize> = Vec::new();
@@ -47,8 +47,8 @@ pub fn voice(ogg: &[u8]) -> Option<Voice> {
         at += body;
     }
     let mut packets = packets.into_iter();
-    // The headers: OpusHead, whose bytes 10 and 11 are the samples to skip,
-    // then OpusTags.
+    // Skip the two Opus header packets: `OpusHead` (bytes 10..12 hold pre-skip
+    // samples) followed by `OpusTags`.
     let head_len = packets.next()?;
     let first = 27 + usize::from(*ogg.get(26)?);
     let head = ogg.get(first..first + head_len.min(19))?;
@@ -72,8 +72,8 @@ pub fn voice(ogg: &[u8]) -> Option<Voice> {
     })
 }
 
-/// The packets' sizes as at most [`BARS`] bars, each the mean of its
-/// share, scaled so the largest is 255.
+/// Downsamples packet `sizes` into at most [`BARS`] buckets by mean size and
+/// normalizes them to `0..=255`.
 fn bars(sizes: &[usize]) -> Vec<u8> {
     let count = sizes.len().min(BARS);
     let means: Vec<usize> = (0..count)
@@ -117,7 +117,7 @@ fn base64(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    /// An Ogg page of `packets`, at `granule`.
+    /// Builds a minimal synthetic Ogg page containing `packets` at `granule`.
     fn page(granule: i64, packets: &[Vec<u8>]) -> Vec<u8> {
         let mut lacing = Vec::new();
         for packet in packets {

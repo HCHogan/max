@@ -1,10 +1,6 @@
-// tools.video's half in the VM, which the runner and maxx share: the copy
-// of a video the model watches, made here with ffmpeg so that the host
-// never decodes one. A frame a second, as Gemini samples them, at most
-// 640 pixels a side, the sound in mono: ten minutes come to a few MiB,
-// which every model call left in the turn sends again. The copy is left
-// for the host as a picture is (shown.js): the host stores it and reads
-// its length. See "Multimodal results" in docs/design/tools.md.
+// Guest-side `tools.video` / `maxx video` helper. Transcodes videos in the VM
+// via ffmpeg (1 fps, max 640px edge, mono audio) so the host never runs ffmpeg,
+// then registers the output path via `shown.js`. See docs/design/tools.md.
 "use strict";
 
 const { execFile } = require("node:child_process");

@@ -1,7 +1,8 @@
-//! What Max knows of the servers it is in: their names, owners, roles and
-//! channels, which a message alone doesn't tell. Read whole as Max starts,
-//! and kept by the gateway's events after; see "Servers" in
-//! docs/design/discord.md.
+//! In-memory cache of Discord guild metadata (names, owners, roles, and
+//! non-thread channels) that individual message events omit.
+//!
+//! Populated via REST on startup and kept up to date from gateway events.
+//! See `docs/design/platforms.md`.
 
 use std::collections::HashMap;
 use std::sync::{PoisonError, RwLock};
@@ -13,17 +14,17 @@ use twilight_model::guild::{Permissions, Role as TwilightRole};
 use twilight_model::id::Id;
 use twilight_model::id::marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker};
 
-/// The servers Max is in.
+/// Thread-safe cache of guilds the bot is a member of.
 #[derive(Debug, Default)]
 pub struct Guilds(RwLock<HashMap<Id<GuildMarker>, Guild>>);
 
-/// A server, as Max needs it.
+/// Cached metadata for a single Discord guild.
 #[derive(Clone, Debug)]
 pub struct Guild {
     pub name: String,
     pub owner: Id<UserMarker>,
     pub roles: HashMap<Id<RoleMarker>, Role>,
-    /// Its channels, threads not among them.
+    /// Guild channels, excluding threads.
     pub channels: HashMap<Id<ChannelMarker>, Channel>,
 }
 
@@ -31,7 +32,7 @@ pub struct Guild {
 pub struct Role {
     pub name: String,
     pub permissions: Permissions,
-    /// The bot it is the role of, for a bot's own role.
+    /// Bot user ID if this is a bot-managed role.
     pub bot: Option<Id<UserMarker>>,
 }
 
@@ -42,9 +43,8 @@ pub struct Channel {
 }
 
 impl Channel {
-    /// Whether its messages are a conversation's: a text channel's,
-    /// an announcement channel's, a voice channel's chat. Not a thread's,
-    /// nor a forum's posts, which are threads.
+    /// Returns `true` for channel types supported as Max conversations (text,
+    /// announcement, and voice-channel text chats; excludes threads and forum posts).
     #[must_use]
     pub fn is_chat(&self) -> bool {
         matches!(
@@ -55,7 +55,7 @@ impl Channel {
 }
 
 impl Guild {
-    /// A server as Discord describes it.
+    /// Constructs cached guild metadata from Discord REST/gateway models.
     #[must_use]
     pub fn new(
         name: String,
@@ -94,20 +94,20 @@ impl Channel {
 }
 
 impl Guilds {
-    /// A server, as it is now.
+    /// Inserts or replaces cached metadata for guild `id`.
     pub fn insert(&self, id: Id<GuildMarker>, guild: Guild) {
         self.write(|guilds| {
             guilds.insert(id, guild);
         });
     }
 
-    /// What `f` makes of a server, if Max is in it.
+    /// Runs `f` with a shared reference to guild `id`, if present.
     pub fn with<T>(&self, id: Id<GuildMarker>, f: impl FnOnce(&Guild) -> T) -> Option<T> {
         let guilds = self.0.read().unwrap_or_else(PoisonError::into_inner);
         guilds.get(&id).map(f)
     }
 
-    /// Keeps up with what `event` changes.
+    /// Updates the guild cache in response to a gateway event.
     pub fn apply(&self, event: &Event) {
         match event {
             Event::GuildCreate(created) => {

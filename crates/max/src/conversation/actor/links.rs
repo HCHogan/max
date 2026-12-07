@@ -1,7 +1,6 @@
-//! `/link` and `/unlink`: the edges along which Max in one conversation
-//! enters another's VM, made by the people the two belong to: a group's
-//! owner, the other person in a private chat, and Max's owners. See
-//! "Entering another conversation's VM" in docs/design/vm.md.
+//! `/link` and `/unlink` commands for managing directed cross-conversation VM
+//! access links. Authorized for group owners, direct-chat participants, and bot
+//! owners. See `docs/design/vm-and-jobs.md`.
 
 use chrono::Utc;
 use color_eyre::eyre::Result;
@@ -13,9 +12,9 @@ use super::Conversation;
 use crate::command;
 
 impl Conversation {
-    /// `/link` answers with a code, to be said in the conversation whose
-    /// VM Max here is to enter; `/link <code>` lets Max where the code
-    /// was issued enter the VM here.
+    /// Handles `/link`: without an argument, issues a single-use code to redeem
+    /// in the target conversation; with `code`, grants the issuing conversation
+    /// one-way access to this conversation's VM.
     pub(super) async fn link(&mut self, code: Option<&str>) -> Result<String> {
         let here = self.place.conversation;
         let codes = &self.shared.links;
@@ -29,8 +28,7 @@ impl Conversation {
                  access: one-way (this chat -> target VM)"
             ));
         };
-        // Looked at before it is used: said here by mistake, it still
-        // works where it was meant for.
+        // Peek before redeeming so accidental self-redemption leaves the code valid.
         if codes.peek(code, now) == Some(here) {
             return Ok(format!(
                 "error: code was issued in this chat; run /link {code} in the target chat"
@@ -52,7 +50,8 @@ impl Conversation {
         ))
     }
 
-    /// `/unlink c#N`: neither Max enters the other's VM from now on.
+    /// Handles `/unlink c#N`, revoking VM access links in both directions between
+    /// this conversation and `c#N`.
     pub(super) async fn unlink(&mut self, handle: Option<&str>) -> Result<String> {
         let Some(other) = handle.and_then(links::named) else {
             let (kind, me) = (self.place.kind, &self.place.my_name);
@@ -68,8 +67,8 @@ impl Conversation {
         Ok(format!("unlinked: {other}"))
     }
 
-    /// Whose VMs Max here may enter, and who may enter its own, as
-    /// `/status` shows them, which is by number alone: None for nobody.
+    /// Returns formatted lists of `[outgoing, incoming]` linked conversations
+    /// (by `c#N` ID) for `/status`, or `None` when empty.
     pub(super) async fn linked(&self) -> Result<[Option<String>; 2]> {
         let here = self.place.conversation;
         let mut conn = self.shared.services.pool.acquire().await?;
@@ -83,7 +82,7 @@ impl Conversation {
     }
 }
 
-/// `conversation` as another one names it.
+/// Loads peer metadata for `conversation`, falling back to an untitled [`Peer`].
 pub(super) async fn peer(
     conn: &mut max_db::PgConnection,
     conversation: ConversationId,

@@ -1,13 +1,17 @@
-//! Commands: a message that starts with `/` and a word from this list,
-//! in a group only with Max @-mentioned, since other bots there take `/`
-//! commands too. Only `/`: QQ's command panel fills one in, and `!` is
-//! plain text. There is no `/help`: the panel is the list.
-//! The conversation actor runs them; they never reach a core. Their
-//! answers read like a log, in English, in a code block: see `answer`.
+//! Slash command definitions and parser.
 //!
-//! [`SPECS`] is the list: the parser takes no name that isn't in it, and
-//! a platform's own menu of commands (Discord's slash commands) is made
-//! from it and from [`Command::rank`].
+//! A command is a message starting with `/` (or fullwidth `／`) followed by a
+//! known command name. In groups, Max must be @-mentioned to avoid colliding
+//! with other bots' `/` commands. Only `/` is recognized (`!` is plain text);
+//! there is no `/help` command because platform command panels list available
+//! commands.
+//!
+//! Commands are handled directly by the conversation actor and never reach the
+//! core state machine. Replies are formatted in English inside a fenced code
+//! block (see [`answer`]).
+//!
+//! [`SPECS`] is the single source of truth for command parsing and platform
+//! command menus (such as Discord slash commands), alongside [`Command::rank`].
 
 use std::str::FromStr;
 
@@ -15,51 +19,51 @@ use max_db::platform::ConversationKind;
 
 use crate::inbound::Inbound;
 
-/// A command as a platform's menu shows it.
+/// Command metadata used for parsing and platform command menus.
 #[derive(Clone, Copy, Debug)]
 pub struct Spec {
     pub name: &'static str,
-    /// What it does, in a line of at most 100 characters (Discord's limit).
+    /// Short description, at most 100 characters (Discord's limit).
     pub about: &'static str,
-    /// What follows the name, in order; each may be left out.
+    /// Optional positional arguments in order.
     pub args: &'static [Arg],
 }
 
-/// A word a command takes.
+/// Command argument metadata.
 #[derive(Clone, Copy, Debug)]
 pub struct Arg {
     pub name: &'static str,
-    /// At most 100 characters.
+    /// Short description, at most 100 characters.
     pub about: &'static str,
     pub kind: ArgKind,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum ArgKind {
-    /// Any text.
+    /// Free-form text.
     Text,
-    /// Any text; these are suggested as it is typed.
+    /// Free-form text with autocomplete suggestions.
     Suggested(Suggestions),
-    /// One of these words.
+    /// Fixed set of allowed values.
     OneOf(&'static [&'static str]),
 }
 
-/// What a word is suggested from.
+/// Autocomplete source for a suggested argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Suggestions {
-    /// The configured models, `provider/model`, with `list` and `default`.
+    /// Configured `provider/model` entries, plus `list` and `default`.
     Models,
-    /// [`EFFORTS`].
+    /// Values from [`EFFORTS`].
     Efforts,
-    /// The names of the settings a conversation sets.
+    /// Names of per-conversation settings.
     Settings,
 }
 
-/// The efforts suggested: a provider spells its own, and `/effort` takes
-/// any word.
+/// Suggested reasoning effort levels; `/effort` accepts any string because
+/// providers define their own.
 pub const EFFORTS: [&str; 6] = ["default", "low", "medium", "high", "xhigh", "max"];
 
-/// Every command, in the order a menu lists them.
+/// All supported commands in menu display order.
 pub const SPECS: &[Spec] = &[
     Spec {
         name: "status",
@@ -172,61 +176,59 @@ pub const SPECS: &[Spec] = &[
     },
 ];
 
-/// Who may run what. Commands that change one conversation are also its
-/// group's owner's and admins'; linking it to another is its group
-/// owner's alone, since a link exposes the whole conversation; those that
-/// cost money are also the other person's in a private chat, which is
-/// theirs; binding a group is only for Max's owners.
+/// Minimum privilege level required to execute a command.
+///
+/// Per-conversation controls require group admin or owner; VM linking requires
+/// group owner because it exposes the entire conversation; cost-incurring
+/// settings are also allowed for the peer in a direct chat; `/bind` is
+/// restricted to bot owners.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rank {
     Anyone,
-    /// The group's owner or an admin.
+    /// Group owner or admin.
     Admin,
-    /// The group's owner.
+    /// Group owner.
     GroupOwner,
-    /// The other person in a private chat.
+    /// Peer user in a direct chat.
     ChatOwner,
     Owner,
 }
 
-/// A command and its argument, parsed.
+/// Parsed slash command and its arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// `/status`: how Max is here.
+    /// `/status`: show bot status for this conversation.
     Status,
-    /// `/kill`: ends the running turn.
+    /// `/kill`: cancel the active turn and background jobs.
     Kill,
-    /// `/stop`: Max records messages but doesn't reply, until `/start`.
+    /// `/stop`: pause replies (still recording messages) until `/start`.
     Stop,
-    /// `/start`: Max replies again.
+    /// `/start`: resume replies.
     Start,
-    /// `/model` or `/model list`, which show the models, `/model default`,
-    /// or `/model <provider/model>`.
+    /// `/model`, `/model list`, `/model default`, or `/model <provider/model>`.
     Model(Option<Choice>),
     /// `/effort`, `/effort default`, or `/effort <level>`.
     Effort(Option<Choice>),
-    /// `/proactive`, or on, off, default.
+    /// `/proactive` with no argument, or `on`/`off`/`default`.
     Proactive(Option<bool>),
-    /// `/persona`, alone or with one.
+    /// `/persona`, `/persona <clear|reset|default>`, or `/persona <text>`.
     Persona(Persona),
-    /// `/clear`: earlier messages leave the context.
+    /// `/clear`: exclude earlier messages from model context.
     Clear,
-    /// `/unclear`: takes `/clear` back.
+    /// `/unclear`: undo `/clear`.
     Unclear,
-    /// The limits the conversation sets for itself.
+    /// `/config`: show or update per-conversation limits.
     Config(Config),
-    /// `/bind`, `/bind <legacy group>` in a private chat, `/bind <code>` in
-    /// a group.
+    /// `/bind`, `/bind <legacy_group>` (in DM), or `/bind <code>` (in group).
     Bind(Option<String>),
-    /// `/link`, where Max is to enter another conversation's VM, or
-    /// `/link <code>`, in the conversation whose VM it is.
+    /// `/link` (issue a link code) or `/link <code>` (grant VM access to another chat).
     Link(Option<String>),
-    /// `/unlink c#N`.
+    /// `/unlink c#N`: remove a VM link.
     Unlink(Option<String>),
 }
 
 impl Command {
-    /// Who may run it.
+    /// Returns the minimum [`Rank`] required to execute this command.
     #[must_use]
     pub fn rank(&self) -> Rank {
         match self {
@@ -249,8 +251,8 @@ impl Command {
 }
 
 impl Spec {
-    /// Whether only a group's owner and admins may run it at all, as it
-    /// is given with nothing after its name.
+    /// Returns `true` if invoking this command with no arguments requires
+    /// [`Rank::Admin`] or [`Rank::GroupOwner`].
     #[must_use]
     pub fn admins_only(&self) -> bool {
         format!("/{}", self.name)
@@ -259,40 +261,39 @@ impl Spec {
     }
 }
 
-/// A command's answer as it is said: the result, any more lines under
-/// it, in a text code block, set apart from what Max says in a turn. It
-/// doesn't name the command, which is the message right above it. Only
-/// `/status` is said otherwise, as Markdown of its own.
+/// Formats a command reply as a fenced `text` code block to visually
+/// distinguish it from conversational replies. Omits the command name since it
+/// appears in the triggering message. `/status` is formatted as Markdown instead.
 #[must_use]
 pub fn answer(body: &str) -> String {
     fenced("text", body)
 }
 
-/// `body` in a code block of `language`. The fence outgrows any run of
-/// backticks inside, as a persona may have.
+/// Wraps `body` in a Markdown code fence for `language`, using a fence longer
+/// than any backtick run inside `body`.
 pub fn fenced(language: &str, body: &str) -> String {
     let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest.max(2) + 1);
     format!("{fence}{language}\n{body}\n{fence}")
 }
 
-/// What `/persona` is given.
+/// Action parsed for `/persona`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Persona {
-    /// Nothing: it shows the persona.
+    /// No argument: display the current persona.
     Show,
-    /// `clear`, `reset` or `default`: back to the default one.
+    /// `clear`, `reset`, or `default`: restore the default persona.
     Reset,
-    /// Anything else: the new persona.
+    /// Set a custom persona.
     Set(String),
 }
 
-/// What a command sets something to: `default`, or what it says.
+/// Setting value: reset to `default` or set to an explicit value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
-    /// The word `default`.
+    /// Literal `"default"`.
     Default,
-    /// Any other word, as it was written.
+    /// Explicit value as provided.
     To(String),
 }
 
@@ -305,19 +306,18 @@ impl From<&str> for Choice {
     }
 }
 
-/// `/config`, `/config <name>`, or `/config <name> <value|default>`.
+/// Action parsed for `/config`, `/config <name>`, or `/config <name> <value|default>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Config {
-    /// Every limit as it is.
+    /// Show all settings.
     All,
-    /// The one of this name.
+    /// Show a single setting by name.
     One(String),
-    /// The limit of this name is set.
+    /// Update a setting by name.
     Set { name: String, value: Choice },
 }
 
-/// The command a message gives Max, if any: in a group, only one that
-/// @-mentions Max.
+/// Parses a command from `inbound`, requiring an @-mention in group chats.
 #[must_use]
 pub fn given(inbound: &Inbound) -> Option<Command> {
     if inbound.chat.kind == ConversationKind::Group && !inbound.mentions_me() {
@@ -326,8 +326,7 @@ pub fn given(inbound: &Inbound) -> Option<Command> {
     inbound.plain_text().parse().ok()
 }
 
-/// The same, from what was read of the message already: whether it
-/// @-mentions Max, and its plain text.
+/// Parses a command from pre-extracted plain text and mention metadata.
 #[must_use]
 pub fn in_text(kind: ConversationKind, mentions_me: bool, text: &str) -> Option<Command> {
     if kind == ConversationKind::Group && !mentions_me {
@@ -336,8 +335,7 @@ pub fn in_text(kind: ConversationKind, mentions_me: bool, text: &str) -> Option<
     text.parse().ok()
 }
 
-/// How to give `command` in a conversation of `kind`: after an @ of Max,
-/// whose name there is `me`, in a group.
+/// Formats how to invoke `command` in a chat of `kind` (prefixing `@<me>` in groups).
 #[must_use]
 pub fn how(kind: ConversationKind, me: &str, command: &str) -> String {
     match kind {
@@ -346,8 +344,8 @@ pub fn how(kind: ConversationKind, me: &str, command: &str) -> String {
     }
 }
 
-/// Anything else, such as `/nix/store`, `!help` or an unknown word: that
-/// is chatter, not a command.
+/// Error returned when text is ordinary chat rather than a recognized command
+/// (e.g., `/nix/store`, `!help`, or an unknown command).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("not a command")]
 pub struct NotACommand;
@@ -420,8 +418,8 @@ mod tests {
         text.parse().ok()
     }
 
-    /// Every command in the list parses, alone and with each word it
-    /// offers, and fits Discord's limits.
+    /// Verifies every entry in `SPECS` parses with and without arguments and
+    /// fits Discord's 100-character limit.
     #[test]
     fn the_list_is_what_is_parsed() {
         for spec in SPECS {

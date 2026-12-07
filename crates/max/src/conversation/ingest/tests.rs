@@ -43,7 +43,7 @@ async fn mentions_quotes_and_commands(pool: PgPool) {
         .unwrap();
     assert_eq!(mine.sender.identity, place.me.identity);
 
-    // Quoted by an id QQ never gave us, found by its text.
+    // Quote with an unrecognized QQ ID falls back to text matching.
     let mut reply = from_xiaoming(2, vec![text("/status")]);
     reply.quote = Some(Quote {
         quote_id: Some("UNKNOWN".into()),
@@ -63,10 +63,10 @@ async fn mentions_quotes_and_commands(pool: PgPool) {
         }
     );
     assert_eq!(second.direct, Some(Direct::RepliesToMe));
-    // Not a command: in a group, other bots take `/` too.
+    // Not a command in a group without an explicit `@` mention (other bots share `/`).
     assert!(second.command.is_none());
 
-    // Quoted by its quote id.
+    // Quote resolved directly by its stored quote ID.
     let mut again = from_xiaoming(3, vec![text("嗯")]);
     again.quote = Some(Quote {
         quote_id: Some("IDX0".into()),

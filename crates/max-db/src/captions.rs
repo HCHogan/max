@@ -1,5 +1,7 @@
-//! What a picture or sticker shows, in words. The caption worker is the
-//! only writer; a file gets one row, ever. See "Media".
+//! Generated captions for images and stickers.
+//!
+//! Written exclusively by the caption worker; each content-addressed blob gets
+//! at most one row. See `docs/design/platforms.md`.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -11,18 +13,17 @@ use sqlx::types::Json;
 
 use crate::named;
 
-/// Which prompt a caption was written with.
+/// Prompt profile used to generate a media caption.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
-    /// Written as a picture's: what it shows.
+    /// Image description prompt (visual contents).
     Image,
-    /// Written as a sticker's: what it says, and when to use it.
+    /// Sticker description prompt (meaning and usage context).
     Sticker,
 }
 
 impl Kind {
-    /// What a medium of this kind is captioned as; None for what isn't a
-    /// picture.
+    /// Maps a [`MediaKind`] to its caption kind, or `None` for non-visual media.
     #[must_use]
     pub fn of(kind: MediaKind) -> Option<Self> {
         match kind {
@@ -38,24 +39,25 @@ max_core::names!(Kind, "caption kind", {
     Sticker => "sticker",
 });
 
-/// A caption to write.
+/// Caption record to insert into `media_captions`.
 #[derive(Debug)]
 pub struct Caption<'a> {
-    /// The file it is of.
+    /// Content hash of the captioned blob.
     pub sha256: &'a Sha256,
-    /// The prompt it was written with.
+    /// Prompt profile used.
     pub kind: Kind,
-    /// Empty when the model gave up.
+    /// Generated caption text, or empty if captioning gave up.
     pub text: &'a str,
-    /// A sticker not to send.
+    /// Marks a sticker that should not be reused/sent.
     pub skip: bool,
-    /// The model that wrote it; None for one that was imported.
+    /// Model identifier that generated the caption, or `None` for imports.
     pub model: Option<&'a str>,
-    /// When it was written.
+    /// UTC creation timestamp.
     pub at: DateTime<Utc>,
 }
 
-/// Writes `caption`, unless the file has one: false then.
+/// Inserts `caption` if no row exists for `caption.sha256`; returns `true` if
+/// inserted.
 pub async fn write(conn: &mut PgConnection, caption: &Caption<'_>) -> sqlx::Result<bool> {
     let written = sqlx::query!(
         "insert into media_captions (sha256, kind, text, skip, model, created_at)
@@ -73,7 +75,7 @@ pub async fn write(conn: &mut PgConnection, caption: &Caption<'_>) -> sqlx::Resu
     Ok(written.rows_affected() == 1)
 }
 
-/// Whether the file has a caption, an empty one included.
+/// Returns `true` if `sha256` already has a caption row (including empty rows).
 pub async fn exists(conn: &mut PgConnection, sha256: &Sha256) -> sqlx::Result<bool> {
     let found = sqlx::query_scalar!(
         r#"select exists (select 1 from media_captions where sha256 = $1) as "exists!""#,
@@ -84,20 +86,20 @@ pub async fn exists(conn: &mut PgConnection, sha256: &Sha256) -> sqlx::Result<bo
     Ok(found)
 }
 
-/// A picture without a caption, and the first message it came in.
+/// An uncaptioned image or sticker paired with the earliest message containing it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Uncaptioned {
     pub message: MessageId,
-    /// Which of the message's media it is.
+    /// Zero-based media ordinal within `message`.
     pub ordinal: u16,
     pub sha256: Sha256,
-    /// A picture or a sticker, as that message has it.
+    /// Media kind (`Image` or `Sticker`) from that message.
     pub kind: MediaKind,
 }
 
-/// The pictures first seen since `since` that have no caption: what the
-/// worker missed while it was down. One each, from the first message
-/// that has it.
+/// Lists distinct uncaptioned images/stickers first seen since `since` (used to
+/// catch up after worker downtime), deduplicated by `sha256` using the earliest
+/// referencing message.
 pub async fn uncaptioned(
     conn: &mut PgConnection,
     since: DateTime<Utc>,
@@ -139,8 +141,7 @@ pub async fn uncaptioned(
     Ok(uncaptioned)
 }
 
-/// The captions of the media of `messages`, by message and ordinal; the
-/// empty ones of a model that gave up are left out.
+/// Returns non-empty captions keyed by `(message_id, ordinal)` for `messages`.
 pub async fn of_messages(
     conn: &mut PgConnection,
     messages: &[MessageId],

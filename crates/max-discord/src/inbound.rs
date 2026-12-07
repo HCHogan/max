@@ -1,8 +1,8 @@
-//! Discord's messages as `Inbound`: see "Inbound" in
-//! docs/design/discord.md. Mentions, custom emoji and attachments become
-//! nodes, with where to download each attachment; a forward becomes a line
-//! for it and the message it forwards; a reply quotes the message Discord
-//! sends with it, by its id.
+//! Conversion of Discord gateway/REST events into [`Inbound`] messages.
+//!
+//! Parses Discord markup (mentions, custom emoji, timestamps, code spans),
+//! attachments, stickers, rich embeds, polls, forwarded snapshots, replies,
+//! reactions, edits, and deletions. See `docs/design/platforms.md`.
 
 use chrono::{DateTime, FixedOffset, Utc};
 use max_core::message::{
@@ -27,25 +27,24 @@ use crate::Chat as DiscordChat;
 use crate::guilds::{Guild, Guilds};
 use max::inbound::{Chat, InEvent, InNode, Inbound, Person, Quote};
 
-/// Whom a mention shows when Discord doesn't say.
+/// Fallback display name when Discord omits a mentioned user's name.
 const SOMEONE: &str = "某人";
 
-/// Why a message isn't entered.
+/// Reason an inbound Discord event is ignored rather than ingested.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skipped {
-    /// Max's own, which Discord sends back.
+    /// Authored by the bot itself (echoed back by the gateway).
     Mine,
-    /// A server's notice, such as a pin or someone joining, or a command's.
+    /// System or non-chat message type (e.g., pin notice, member join).
     NotSaid,
-    /// In a thread or a forum's post, or a channel Max doesn't know.
+    /// Sent in a thread, forum post, or unknown channel.
     NotAChannel,
-    /// An update that isn't its author's edit, such as a link's preview
-    /// arriving or a pin.
+    /// `MESSAGE_UPDATE` without an `edited_timestamp` (e.g., link embed unfurl or pin).
     NotEdited,
 }
 
-/// Why `message` isn't one to enter, wherever it is: Max's own, or not
-/// said by anyone.
+/// Checks whether `message` should be skipped regardless of channel (bot's own
+/// messages or non-conversational message types).
 #[must_use]
 pub fn unsaid(message: &Message, me: Id<UserMarker>) -> Option<Skipped> {
     if message.author.id == me {
@@ -57,11 +56,12 @@ pub fn unsaid(message: &Message, me: Id<UserMarker>) -> Option<Skipped> {
     }
 }
 
-/// A message said in a chat Max is in, as an `Inbound`.
+/// Converts a Discord message into an [`Inbound`] event.
 ///
 /// # Errors
 ///
-/// Why it isn't one to enter.
+/// Returns [`Skipped`] if the message is from the bot, not a regular/reply
+/// message, or in an unsupported channel/thread.
 pub fn inbound(
     message: &Message,
     me: Id<UserMarker>,
@@ -181,15 +181,14 @@ pub fn inbound(
     })
 }
 
-/// The author's role in the server: its owner; an admin, by a role with
-/// the Administrator permission; or a member.
+/// Resolves the message author's role in `guild` (owner, administrator, or member).
 fn role(guild: &Guild, message: &Message) -> Role {
     let roles = message.member.iter().flat_map(|member| &member.roles);
     role_of(guild, message.author.id, roles)
 }
 
-/// Whether `user`, with `roles`, owns the server, administers it, or
-/// neither.
+/// Resolves whether `user` with `roles` is the guild owner, an administrator,
+/// or a regular member.
 fn role_of<'a>(
     guild: &Guild,
     user: Id<UserMarker>,
@@ -205,14 +204,14 @@ fn role_of<'a>(
     if admin { Role::Admin } else { Role::Member }
 }
 
-/// A reaction to a message, or its taking back (`removed`), as an
-/// `Inbound` whose event names the message and whose node is the emoji: a
-/// Unicode one as text, a server's own as a face. Discord says who took
-/// one back but not their name, which is left empty for the timeline's.
+/// Converts a Discord reaction add or remove event into an [`Inbound`] event
+/// with [`InEvent::React`]. Unicode emoji become text nodes; custom guild
+/// emoji become [`Node::Emote`]. Removal events omit member info, leaving
+/// `sender.name` empty so the ledger preserves the existing name.
 ///
 /// # Errors
 ///
-/// Why it isn't one to enter.
+/// Returns [`Skipped`] if the reaction is from the bot or in an unsupported channel.
 pub fn reaction(
     reaction: &GatewayReaction,
     removed: bool,
@@ -291,15 +290,15 @@ pub fn reaction(
     })
 }
 
-/// An edited message as it reads now: an `Inbound` whose event names the
-/// message and whose nodes are what it says. Discord sends a message
-/// again whenever anything of it changes; only its author's edit moves
-/// its edit time, which makes the edit's own id, so an update that
-/// changes nothing else is the edit it was.
+/// Converts a Discord `MESSAGE_UPDATE` into an [`Inbound`] edit event
+/// ([`InEvent::Edit`]). Uses `<message_id>@<edited_micros>` as the native ID
+/// so subsequent non-edit updates (such as link embed unfurls) deduplicate
+/// against the same edit.
 ///
 /// # Errors
 ///
-/// Why it isn't one to enter.
+/// Returns [`Skipped::NotEdited`] if `edited_timestamp` is absent, or any
+/// [`Skipped`] variant returned by [`inbound`].
 pub fn edit(
     message: &Message,
     me: Id<UserMarker>,
@@ -318,12 +317,12 @@ pub fn edit(
     Ok(inbound)
 }
 
-/// A deleted message, as an `Inbound` whose event names it. Discord
-/// doesn't say who deleted it.
+/// Converts a Discord `MESSAGE_DELETE` into an [`Inbound`] unsend event
+/// ([`InEvent::Unsend`]). Discord does not identify who deleted the message.
 ///
 /// # Errors
 ///
-/// Why it isn't one to enter.
+/// Returns [`Skipped::NotAChannel`] if the channel is a thread or unknown.
 pub fn deleted(
     message: Id<MessageMarker>,
     channel: Id<ChannelMarker>,
@@ -372,8 +371,8 @@ pub fn deleted(
     })
 }
 
-/// What a reply shows of the message it quotes: its text, without
-/// mentions or emoji, and its files' names.
+/// Extracts plain text (stripping mentions and custom emoji) and attachment
+/// filenames from a referenced message.
 fn shown(quoted: &Message) -> Quote {
     let text: String = tokens(&quoted.content)
         .into_iter()
@@ -393,19 +392,20 @@ fn shown(quoted: &Message) -> Quote {
     }
 }
 
-/// What a message's content is read with.
+/// Context used while parsing Discord message content into [`InNode`]s.
 struct View<'a> {
     me: Id<UserMarker>,
     guild: Option<Id<GuildMarker>>,
     guilds: &'a Guilds,
     offset: FixedOffset,
-    /// False inside forwarded snapshots so a forwarded `@Max` doesn't wake Max.
+    /// `false` inside forwarded snapshots so a forwarded `@Max` does not wake Max.
     allow_mention_me: bool,
 }
 
 impl View<'_> {
-    /// Content as nodes. `everyone` is whether its @everyone or @here
-    /// mentions everyone: someone without the right writes it as text.
+    /// Parses Discord content markup into [`InNode`]s. `everyone` reflects
+    /// Discord's `mention_everyone` flag so unauthorized `@everyone`/`@here`
+    /// strings stay literal text.
     fn content(&self, content: &str, mentions: &[Mention], everyone: bool) -> Vec<InNode> {
         let mut nodes = Vec::new();
         for token in tokens(content) {
@@ -459,8 +459,8 @@ impl View<'_> {
         }
     }
 
-    /// A role's mention. Max's own role, which Discord offers among the
-    /// names when someone types @ and Max's name, is a mention of Max.
+    /// Resolves a role mention. Mentions of the bot's own managed role are
+    /// treated as mentioning Max (since Discord's `@` autocomplete offers it).
     fn role(&self, id: Id<RoleMarker>) -> InNode {
         let role = self.guild.and_then(|guild| {
             let found = self
@@ -488,7 +488,7 @@ impl View<'_> {
     }
 }
 
-/// `piece` with its @everyone and @here as mentions of everyone.
+/// Splits `@everyone` and `@here` tokens out of `piece` as [`MentionTarget::All`] nodes.
 fn everyone_in(mut piece: &str, nodes: &mut Vec<InNode>) {
     while let Some((at, word)) = ["@everyone", "@here"]
         .into_iter()
@@ -513,36 +513,36 @@ fn text(text: &str) -> InNode {
     InNode::Node(Node::Text { text: text.into() })
 }
 
-/// A piece of Discord's markup.
+/// Token produced by scanning Discord message markup.
 #[derive(Debug, PartialEq, Eq)]
 enum Token {
     Text(String),
-    /// Inside a fenced code block or inline code span: left literal.
+    /// Fenced code block or inline code span preserved verbatim.
     Code(String),
-    /// `<@id>` or `<@!id>`.
+    /// User mention (`<@id>` or `<@!id>`).
     User(Id<UserMarker>),
-    /// `<@&id>`.
+    /// Role mention (`<@&id>`).
     Role(Id<RoleMarker>),
-    /// `<#id>`.
+    /// Channel mention (`<#id>`).
     Channel(Id<ChannelMarker>),
-    /// `<:name:id>`, or `<a:name:id>` animated.
+    /// Custom emoji (`<:name:id>` or animated `<a:name:id>`).
     Emoji {
         id: u64,
         name: String,
         animated: bool,
     },
-    /// `<t:unix>` or `<t:unix:style>`.
+    /// Discord timestamp (`<t:unix>` or `<t:unix:style>`).
     Timestamp {
         at: DateTime<Utc>,
         style: Option<char>,
     },
 }
 
-/// Content as Discord's markup reads: mentions, custom emoji and timestamps
-/// outside code. Discord's code is a run of backticks up to the next run as
-/// long, a code block's three on one line or across lines alike; a run that
-/// nothing closes is text. A backslash outside code takes the character
-/// after it out of the markup: `\<@id>` is text, and pings nobody.
+/// Tokenizes Discord message markup into plain text, literal code spans, and
+/// structured tags (mentions, custom emoji, timestamps). Backtick runs match
+/// an equal-length closing run (matching Discord's code-block rules); unclosed
+/// runs remain plain text. Backslash escapes outside code suppress markup
+/// (e.g., `\<@id>` stays literal text).
 fn tokens(content: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut plain = String::new();
@@ -595,8 +595,8 @@ fn flush_plain(plain: &mut String, tokens: &mut Vec<Token>) {
     }
 }
 
-/// Where code opened by `ticks` backticks ends, after the run that closes
-/// it, looking from `from`.
+/// Finds the byte index immediately after the closing run of `ticks` backticks
+/// starting from `from`.
 fn code_end(bytes: &[u8], from: usize, ticks: usize) -> Option<usize> {
     let mut at = from;
     while at < bytes.len() {
@@ -609,7 +609,8 @@ fn code_end(bytes: &[u8], from: usize, ticks: usize) -> Option<usize> {
     None
 }
 
-/// What is between `<` and `>`, if it is a mention, emoji or timestamp.
+/// Parses the interior of a `<…>` angle-bracket tag into a mention, custom
+/// emoji, or timestamp token.
 fn tag(inner: &str) -> Option<Token> {
     let id = |digits: &str| -> Option<Id<GenericMarker>> {
         let id: u64 = digits.parse().ok()?;
@@ -680,7 +681,8 @@ fn attachment(attachment: &Attachment) -> InNode {
     })
 }
 
-/// A sticker, as its picture; a Lottie animation by its name alone.
+/// Converts a Discord sticker into a [`Node::Media`] (with a CDN URL for
+/// raster/GIF formats, or metadata-only for Lottie animations).
 fn sticker(sticker: &MessageSticker) -> InNode {
     let (extension, mime) = match sticker.format_type {
         StickerFormatType::Gif => (Some("gif"), "image/gif"),
@@ -705,9 +707,9 @@ fn sticker(sticker: &MessageSticker) -> InNode {
     })
 }
 
-/// A bot's or a webhook's embed: a card for its header/description, plus
-/// its fields as text so structured alerts and bot replies aren't truncated
-/// or dropped. A link's preview isn't entered: the link is in the text.
+/// Appends a rich embed (e.g., bot/webhook card) as a [`Node::Card`] plus
+/// formatted field lines. Ignores non-rich embeds (such as link previews,
+/// whose URLs are already in the message text).
 fn push_embed(nodes: &mut Vec<InNode>, embed: &Embed) {
     if embed.kind != "rich" {
         return;
@@ -752,7 +754,7 @@ fn push_embed(nodes: &mut Vec<InNode>, embed: &Embed) {
     }
 }
 
-/// A Discord poll as a readable text block.
+/// Formats a Discord poll into a readable text [`InNode`].
 fn poll_node(poll: &Poll) -> Option<InNode> {
     let question = poll.question.text.as_deref()?.trim();
     if question.is_empty() {

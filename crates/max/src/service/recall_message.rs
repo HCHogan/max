@@ -1,10 +1,8 @@
-//! `recall_message`: takes back a message of the chat, through the actor
-//! and the platform's sender. See "Group management" in
-//! docs/design/platforms.md.
+//! `recall_message` tool: recalls a chat message through the conversation
+//! actor and platform adapter. See `docs/design/platforms.md`.
 //!
-//! What would be refused anyway is refused here, with the reason, and
-//! leaves no row: by Max's rules, and by the platform's, which its adapter
-//! checks (`Adapter::recallable`).
+//! Enforces Max's rules and platform recallability (`Adapter::recallable`)
+//! upfront so invalid requests fail without writing a ledger row.
 
 use chrono::Utc;
 use max_core::ids::MessageId;
@@ -85,7 +83,7 @@ async fn recall(context: &Context, id: i64) -> Result<(), Failure> {
     if row.endpoint != place.endpoint {
         return refused("it was said in the chat this one goes on from, and can't be recalled");
     }
-    // Max's, still on its way out, counts from now.
+    // Messages still in flight have no native timestamp yet; fall back to now.
     let native = ledger::native(&mut conn, target, row.endpoint).await?;
     drop(conn);
     let sent = native.map_or_else(Utc::now, |(_, at)| at);

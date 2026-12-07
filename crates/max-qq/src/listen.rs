@@ -1,7 +1,8 @@
-//! QQ's gateway as Max's intake. Messages go to the conversation table;
-//! when Max stops, the session is saved to resume after the restart, so
-//! QQ replays what was said in between. See "Connection" in
-//! docs/design/qq.md.
+//! QQ WebSocket gateway intake loop.
+//!
+//! Forwards parsed messages to the conversation table and persists the gateway
+//! session on shutdown so the next startup can resume and replay missed events.
+//! See `docs/design/platforms.md`.
 
 use chrono::Utc;
 use color_eyre::eyre::Result;
@@ -17,12 +18,13 @@ use tracing::{info, warn};
 use super::inbound::inbound;
 use max::inbound::Inbound;
 
-/// Until `stop`, or until QQ closes the gateway for good.
+/// Runs the QQ gateway loop until `stop` is cancelled or QQ terminates the
+/// connection permanently.
 ///
 /// # Errors
 ///
-/// When QQ closes the gateway for good, or the session can't be read or
-/// saved.
+/// Returns an error if QQ closes the gateway permanently or if loading/saving
+/// the gateway session in Postgres fails.
 pub async fn listen(
     client: &qqbot::Client,
     pool: &PgPool,
@@ -54,7 +56,7 @@ pub async fn listen(
             }
         }
     };
-    // What the dropped connection received is in the channel still.
+    // Drain any events already buffered in the channel before the gateway stopped.
     while let Ok(mut dispatch) = received.try_recv() {
         forward(&mut dispatch, table);
     }

@@ -1,6 +1,8 @@
-//! Committing rows to the timeline: what someone sent, and what Max says.
-//! One transaction each, resolving accounts, quotes and mentions on the
-//! way in; the actor moves its head only once a row is committed.
+//! Ledger ingestion for inbound chat messages, timeline events, and outbound
+//! messages sent by Max's account.
+//!
+//! Each write runs in a single database transaction, resolving accounts, quotes,
+//! and mentions on write; the actor advances its `head` only after commit.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,19 +23,19 @@ use super::Place;
 use crate::command::{self, Command};
 use crate::inbound::{InEvent, InNode, Inbound, Person, Quote};
 
-/// Why a row is addressed to Max.
+/// Reason an inbound message directly addresses Max.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direct {
-    /// It @-mentions Max.
+    /// Explicitly `@`-mentions Max.
     MentionsMe,
-    /// It replies to something Max said.
+    /// Replies to one of Max's messages.
     RepliesToMe,
-    /// Anything in a private chat.
+    /// Any message in a direct (1:1) chat.
     Private,
 }
 
 impl Direct {
-    /// How its line is marked for the model.
+    /// Returns the prompt render mark for this direct address kind.
     #[must_use]
     pub fn mark(self) -> Mark {
         match self {
@@ -44,28 +46,27 @@ impl Direct {
     }
 }
 
-/// A row someone sent, as committed, with what the actor routes on.
+/// Committed inbound message together with routing metadata for the actor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Committed {
     pub message: Arc<Message>,
-    /// Whose account sent it, and the person behind it.
+    /// Resolved sender account and principal.
     pub sender: Account,
     pub command: Option<Command>,
-    /// Why it is addressed to Max, if it is.
+    /// How the message directly addresses Max, if at all.
     pub direct: Option<Direct>,
 }
 
-/// How many of the conversation's latest rows a quote is looked for in by
-/// what the platform showed of it. On 2026-11-08, 99% of the quotes QQ
-/// gave a known id went back fewer than 540 rows.
+/// Maximum number of recent rows scanned when resolving a quote by fallback
+/// filename or text match (covers >99% of QQ quote distances).
 const QUOTE_SEARCH: i64 = 1000;
 
-/// Commits a message someone sent: its sender's account, its nodes with
-/// mentions and its quote resolved, and its row.
+/// Commits an inbound message in a single transaction, resolving the sender's
+/// account, mention targets, and quoted message reference.
 ///
 /// # Errors
 ///
-/// If a query fails.
+/// Returns an error if any database query or transaction commit fails.
 pub async fn inbound(
     conn: &mut PgConnection,
     place: &Place,
@@ -73,7 +74,7 @@ pub async fn inbound(
     now: DateTime<Utc>,
     offset: FixedOffset,
 ) -> sqlx::Result<Committed> {
-    // Before its nodes go into the row.
+    // Extract plain text and mention state before consuming `inbound.nodes`.
     let text = inbound.plain_text();
     let mentions_me = inbound.mentions_me();
     let command = command::in_text(inbound.chat.kind, mentions_me, &text);
@@ -148,8 +149,8 @@ pub async fn inbound(
             at: inbound.at,
             content,
             turn: None,
-            // Only rows of Max's account say who said them; the payload
-            // stays in the ledger, as a read gives it.
+            // `raw` attribution metadata is only populated for Max's own rows;
+            // the full inbound payload remains persisted in the ledger.
             raw: serde_json::Value::Null,
         }),
         sender,
@@ -158,14 +159,15 @@ pub async fn inbound(
     })
 }
 
-/// Commits what someone did to an earlier row, `event`: a reaction or its
-/// taking back, an edit, a retraction, or the use of a control on it. None if the row isn't one of
-/// this timeline's, as for a message from before Max was there, or the
-/// timeline has the event already.
+/// Commits a timeline event targeting an existing row (reaction, edit, unsend,
+/// or component interaction).
+///
+/// Returns `Ok(None)` if the target row does not belong to this conversation or
+/// if the event was already recorded.
 ///
 /// # Errors
 ///
-/// If a query fails.
+/// Returns an error if any database query or transaction commit fails.
 pub async fn event(
     conn: &mut PgConnection,
     place: &Place,
@@ -181,9 +183,8 @@ pub async fn event(
     let Some(target) = ledger::by_native_id(conn, place.endpoint, target).await? else {
         return Ok(None);
     };
-    // An edit has an id of its own, by which the platform may say it twice,
-    // as a resumed session replays it. A reaction has none, and one taken
-    // back and given again is two rows.
+    // Deduplicate edits by native ID (replayed on session resume). Reactions have
+    // no unique ID and toggling a reaction off and on produces separate rows.
     let native_id = matches!(event, InEvent::Edit { .. }).then_some(inbound.native_id.as_str());
     if let Some(id) = native_id
         && ledger::by_native_id(conn, place.endpoint, id)
@@ -196,10 +197,9 @@ pub async fn event(
     let mut people = BTreeMap::from([(place.me.identity, place.me.principal)]);
     let (sender, content) = match event {
         InEvent::Unsend { .. } => {
-            // The platform doesn't say who deleted it: it is shown as its
-            // author's. A row is taken back once: what Max took back
-            // itself has its row already, and one of Max's that someone
-            // else deleted gets its row here.
+            // Platforms do not identify who deleted a message, so attribute the
+            // unsend to the original author. Deduplicate so Max's own recalls
+            // are not recorded twice while third-party deletes of Max's rows are.
             let Some(row) = ledger::row(&mut tx, place.conversation, target).await? else {
                 return Ok(None);
             };
@@ -207,8 +207,8 @@ pub async fn event(
             if ledger::unsent(&mut tx, target).await? {
                 return Ok(None);
             }
-            // One of the messages a long row of Max's went out as isn't
-            // the row: the rest of it is still in the chat.
+            // Ignore deletion of a single chunk when a multi-part delivery of
+            // Max's message still has remaining parts in the chat.
             if sender.identity == place.me.identity
                 && !ledger::delivery_parts(&mut tx, target, place.endpoint)
                     .await?
@@ -280,9 +280,8 @@ pub async fn event(
     })))
 }
 
-/// The account of whoever did something to an earlier row, and their
-/// name and role as of then. A platform that doesn't say who took a
-/// reaction back gives no name: the one they last spoke here with.
+/// Resolves the actor for an inbound timeline event, falling back to the
+/// endpoint roster when the platform omits the user's name (e.g., reaction removal).
 async fn someone(
     conn: &mut PgConnection,
     place: &Place,
@@ -306,8 +305,8 @@ async fn someone(
     })
 }
 
-/// Inbound nodes with their mentions tied to accounts, which go into
-/// `people`.
+/// Converts inbound nodes into ledger [`Node`]s, resolving user mentions to
+/// [`IdentityId`]s and recording them in `people`.
 async fn resolved(
     conn: &mut PgConnection,
     place: &Place,
@@ -336,12 +335,11 @@ fn mention(identity: IdentityId, display: String) -> Node {
     }
 }
 
-/// The row a quote points at: by its quote id, or by its platform id
-/// where the platform quotes by that, as Discord does; or else by what the
-/// platform showed of it among the conversation's latest rows, the newest
-/// first: by a file's name, then by its text. QQ quotes about half of
-/// everyone's messages by an id other than the one it gave with them
-/// (2026-11-08), and Max's by one other than the send gave back.
+/// Resolves a platform [`Quote`] to a ledger [`MessageId`].
+///
+/// Checks quote ID and native ID first (e.g., Discord), then falls back to
+/// matching filenames or normalized text against the latest [`QUOTE_SEARCH`]
+/// rows because QQ frequently quotes messages with mismatched IDs.
 async fn quoted(
     conn: &mut PgConnection,
     place: &Place,
@@ -375,9 +373,8 @@ async fn quoted(
         .map(|(id, _)| id))
 }
 
-/// Text without what is in brackets, whitespace, or the `⏎` our rendering
-/// writes for a line break: what a platform's rendering of a message and
-/// ours have in common.
+/// Normalizes message text for fallback quote matching by stripping bracketed
+/// tags, whitespace, and rendered line-break markers (`⏎`).
 fn words(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut depth = 0u32;
@@ -392,21 +389,21 @@ fn words(text: &str) -> String {
     out
 }
 
-/// Who said a row of Max's account that Max didn't, under
-/// [`SAID_BY`](ledger::SAID_BY): [`PROGRAM`], [`HOST`], [`WAKE`] or
-/// [`VM`]. Max's own rows have none.
+/// Attribution tag stored under [`SAID_BY`](ledger::SAID_BY) for rows written
+/// under Max's account by non-model sources ([`PROGRAM`], [`HOST`], [`WAKE`],
+/// [`VM`], [`FAILED`]). Absent for normal model turn output.
 pub use max_core::render::PROGRAM;
-/// The host said it: a command's answer, or a notice.
+/// Host-generated message (slash-command reply or system notice).
 pub const HOST: &str = "host";
-/// Something in the VM woke Max with it.
+/// Internal wake row triggered by `maxx wake` from a guest VM.
 pub const WAKE: &str = "wake";
-/// The VM service told Max of its VM.
+/// Internal wake row emitted by the VM service.
 pub const VM: &str = "vm";
-/// A turn failed with nobody's message to answer with the error.
+/// Internal failure row recorded when a non-direct turn fails.
 pub const FAILED: &str = "failed";
 
-/// The status level of a program's structured notice (`maxx say --level`):
-/// coloured accent bar on Discord, lightweight icon on QQ.
+/// Severity level for structured program notices (`maxx say --level`), rendered
+/// as a colored accent bar on Discord and a lightweight icon on QQ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
@@ -423,17 +420,14 @@ max_core::names!(Level, "level", {
     Error => "error",
 });
 
-/// Who says a row of Max's account.
+/// Originating source of a row written under Max's account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum By {
-    /// Max: a segment of a turn's output, or a tool's.
+    /// Model turn output segment or built-in tool output.
     Max,
-    /// A tool called from the group's VM: a program Max keeps there, or
-    /// a turn's own. Which tool, for a row that recorded it; quiet when
-    /// the chat isn't to be notified of it, where the platform can do
-    /// that; the unit that called, as the guest names it, which the
-    /// chat is shown, none for a turn's own call; optional status `level`
-    /// and `title` for structured notices.
+    /// Tool invoked from the conversation's VM (either a turn's program or a
+    /// resident guest unit), with optional tool name, quiet flag, guest unit
+    /// attribution, structured notice `level`/`title`, and Discord components.
     Program {
         via: Option<Via>,
         quiet: bool,
@@ -442,31 +436,28 @@ pub enum By {
         title: Option<String>,
         components: Option<Vec<serde_json::Value>>,
     },
-    /// maxx itself: a command's answer, or a notice that a trigger went
-    /// unanswered. Max didn't write it, and mustn't take it for its own.
+    /// Host process output (command replies or unanswered-trigger error notices),
+    /// kept distinct from Max's own model prose.
     Host,
-    /// Something in the group's VM, with `maxx wake`: a row Max is
-    /// shown, in the turn it wakes and in later ones, and that is never
-    /// sent to the chat.
+    /// Guest `maxx wake` row shown to the woken turn and subsequent turns, never
+    /// delivered to the chat.
     Wake,
-    /// The VM service, about the group's VM: a row as a wake's is.
+    /// VM service status notice, stored and shown like [`By::Wake`].
     Vm,
-    /// maxx, of a turn that failed with no direct trigger to answer: the
-    /// error and what the turn didn't get to. Max is shown it in later
-    /// turns; it is never sent, and wakes nobody.
+    /// Internal failure summary for a turn with no direct user trigger to reply
+    /// to; shown to later turns without sending to chat or waking.
     Failed,
 }
 
 impl By {
-    /// Whether what it says goes to the chat. What woke Max doesn't, nor
-    /// a failure only Max is told of.
+    /// Returns `true` if rows from this source are delivered to the chat platform.
     #[must_use]
     pub fn sends(&self) -> bool {
         !matches!(self, Self::Wake | Self::Vm | Self::Failed)
     }
 }
 
-/// Who said `message`, a row of Max's account.
+/// Extracts the [`By`] attribution metadata from a row sent by Max's account.
 #[must_use]
 pub fn by(message: &Message) -> By {
     match message.raw.get(ledger::SAID_BY).and_then(|by| by.as_str()) {
@@ -505,13 +496,14 @@ pub fn by(message: &Message) -> By {
     }
 }
 
-/// What Max's account says, `by` whom. A quote of something that isn't a
-/// message on this timeline is dropped, and so is a picture Max may not
-/// send; None if nothing is left.
+/// Commits an outbound draft under Max's account attributed to `by`.
+///
+/// Drops invalid quote targets and disallowed pictures; returns `Ok(None)` if
+/// no sendable content remains.
 ///
 /// # Errors
 ///
-/// If a query fails.
+/// Returns an error if any database query or transaction commit fails.
 pub async fn said(
     conn: &mut PgConnection,
     place: &Place,
@@ -524,7 +516,7 @@ pub async fn said(
     let mut tx = conn.begin().await?;
     let mut draft = draft;
     if let Some(target) = draft.reply_to {
-        // A row that woke Max is no message of the chat's either.
+        // Internal rows (wakes, VM notices, failures) are not quotable chat messages.
         let row = ledger::row(&mut tx, place.conversation, target).await?;
         let quotable = row.is_some_and(|row| {
             matches!(row.message.content, Content::Message { .. }) && self::by(&row.message).sends()
@@ -536,9 +528,9 @@ pub async fn said(
     }
     let mut people = BTreeMap::new();
     let mut nodes = Vec::with_capacity(draft.nodes.len());
-    // The pictures' files, in order.
+    // Ordered SHA-256 digests of attached media blobs to link after insert.
     let mut files = Vec::new();
-    // The options its question offers, which its `raw` keeps.
+    // Interactive quick-reply options persisted in the row's `raw` metadata.
     let mut ask = None;
     for node in draft.nodes {
         match node {
@@ -561,7 +553,7 @@ pub async fn said(
                     files.push(stored.sha256);
                 }
             }
-            // An act of its own, which the actor takes out first.
+            // Reactions are extracted and committed separately by the actor before `said`.
             DraftNode::React { .. } => {}
             DraftNode::Ask { options } => ask = Some(options),
             DraftNode::Made {
@@ -615,7 +607,7 @@ pub async fn said(
             }
         }
     }
-    // Options written after a blank line are a row of their own.
+    // Allow standalone `Ask` option blocks without accompanying text nodes.
     if nodes.is_empty() && ask.is_none() {
         return Ok(None);
     }
@@ -650,7 +642,7 @@ pub async fn said(
     Ok(Some(message))
 }
 
-/// What a row of Max's account keeps in `raw` of who said it.
+/// Serializes `by` attribution metadata into the `raw` JSON column value.
 fn raw(by: By) -> serde_json::Value {
     match by {
         By::Max => serde_json::Value::Null,
@@ -690,12 +682,13 @@ fn raw(by: By) -> serde_json::Value {
     }
 }
 
-/// Max reacts to a message of this timeline with `emoji`, `by` whom: a
-/// react row. None if `target` is no message here.
+/// Commits a reaction row from Max's account targeting `target` with `emoji`.
+///
+/// Returns `Ok(None)` if `target` is not a chat message in this conversation.
 ///
 /// # Errors
 ///
-/// If a query fails.
+/// Returns an error if any database query fails.
 #[expect(
     clippy::too_many_arguments,
     reason = "the row's parts, each from the caller"
@@ -728,8 +721,8 @@ pub async fn react(
         offset,
     }
     .content(&content);
-    // Who made it is the reaction's too; the level, the title and the
-    // components are of the message it was written in.
+    // Preserve tool/unit attribution on the reaction row, but strip message-only
+    // presentation fields (`level`, `title`, `components`).
     let by = match by {
         By::Program {
             via, quiet, unit, ..
@@ -747,15 +740,15 @@ pub async fn react(
     Ok(Some(message))
 }
 
-/// Max changes a message of its own on this timeline to `draft`, `by`
-/// whom: an edit row, whose `raw` keeps, for a message sent as
-/// components, its new components. What an edit can't change, the files
-/// and the options it offers, `draft` doesn't have. None if `target` is
-/// no message of Max's account here.
+/// Commits an edit row modifying `target` (one of Max's messages in this
+/// conversation) with `draft`, storing updated Discord components in `raw`.
+///
+/// Non-editable draft nodes (files, options) are ignored. Returns `Ok(None)` if
+/// `target` is not an editable message sent by Max in this conversation.
 ///
 /// # Errors
 ///
-/// If a query fails.
+/// Returns an error if any database query or transaction commit fails.
 pub async fn edited(
     conn: &mut PgConnection,
     place: &Place,
@@ -798,12 +791,13 @@ pub async fn edited(
     Ok(Some(message))
 }
 
-/// Max takes back a message of this timeline: an unsend row. None if
-/// `target` is no message here.
+/// Commits an unsend row recalling `target` in this conversation.
+///
+/// Returns `Ok(None)` if `target` is not a message in this conversation.
 ///
 /// # Errors
 ///
-/// If a query fails.
+/// Returns an error if any database query fails.
 pub async fn unsend(
     conn: &mut PgConnection,
     place: &Place,
@@ -828,7 +822,7 @@ pub async fn unsend(
     Ok(Some(message))
 }
 
-/// Commits a row in Max's name.
+/// Inserts a ledger row authored by Max's bot account.
 async fn mine(
     conn: &mut PgConnection,
     place: &Place,
@@ -872,8 +866,9 @@ async fn mine(
     })
 }
 
-/// A row's picture that Max may send again: any of this conversation's,
-/// and the stickers of all of them. A picture stays in its conversation.
+/// Validates and loads a stored media blob that Max is allowed to re-send:
+/// images are restricted to their originating conversation, while stickers may
+/// be reused across conversations.
 async fn sendable(
     conn: &mut PgConnection,
     place: &Place,
@@ -897,8 +892,8 @@ async fn sendable(
     Ok(None)
 }
 
-/// A person Max mentions, by the account they last spoke from here; one
-/// who never spoke here is named in text.
+/// Resolves a principal mention to their most recent speaking account on this
+/// endpoint, falling back to plain `@name` text if they have never spoken here.
 async fn mentioned(
     conn: &mut PgConnection,
     place: &Place,

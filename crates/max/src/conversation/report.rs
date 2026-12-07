@@ -1,6 +1,5 @@
-//! A task's one event to its actor: the result when it ends, or, from
-//! `Drop`, when the task is aborted or panics, a fallback, so the actor
-//! never waits for a task that is gone.
+//! Drop guard ensuring an I/O task always delivers exactly one completion event
+//! to its actor mailbox, sending a fallback event if the task is aborted or panics.
 
 use tokio::sync::mpsc::UnboundedSender;
 

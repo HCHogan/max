@@ -1,7 +1,7 @@
-# `maxx units apply`: makes the units in /work/.max/systemd the ones the
-# guest runs, so that what Max keeps running outlives the VM.
-# max-units.service runs it at every boot, and Max runs it after changing
-# the directory. See "Resident programs" in docs/design/jobs.md.
+# `maxx units apply`: reconciles `/work/.max/systemd` with `/run/systemd/system`
+# so resident services and timers persist across VM restarts. Run at boot by
+# `max-units.service` and manually after editing units. See
+# docs/design/vm-and-jobs.md.
 #
 # New and changed files are copied to /run/systemd/system, services with a
 # drop-in that puts them in max-units.slice; those with an [Install]

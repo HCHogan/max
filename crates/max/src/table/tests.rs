@@ -1,5 +1,5 @@
-//! The table against the real database, with actors that answer commands
-//! and a sender that only queues. Time is real, as in the actor's tests.
+//! Integration tests for [`Table`] against PostgreSQL with real-time clocks
+//! and a channel-recording outbound sink.
 
 use std::collections::BTreeSet;
 
@@ -25,8 +25,7 @@ struct Setup {
 }
 
 impl Setup {
-    /// Max on QQ, owned by the person who writes from the private chat
-    /// `c2c:OWNER`.
+    /// Initializes a QQ table owned by the user in direct chat `c2c:OWNER`.
     async fn new(pool: PgPool) -> Self {
         let mut conn = pool.acquire().await.unwrap();
         let account = platform::account(&mut conn, Platform::Qq, "BOT", "maxx")
@@ -38,7 +37,7 @@ impl Setup {
         drop(conn);
         let script = Arc::new(Script::default());
         let (shared, outbound) = shared(&pool, &script, 300, BTreeSet::from([owner.principal]));
-        // No VM has anything for a conversation here.
+        // No VM signals are sent in these tests.
         let (_, signals_rx) = mpsc::unbounded_channel();
         let me = Me {
             account,
@@ -66,7 +65,7 @@ impl Setup {
         self.inbound.as_ref().unwrap().send(inbound).unwrap();
     }
 
-    /// The next thing Max says: where, and its text.
+    /// Awaits the next outbound message and returns `(chat_native_id, text)`.
     async fn said(&mut self) -> (String, String) {
         let outgoing = tokio::time::timeout(PATIENCE, self.outbound.recv())
             .await
@@ -85,7 +84,7 @@ impl Setup {
         (outgoing.place.native_id.clone(), text)
     }
 
-    /// Asks for a code in the owner's private chat.
+    /// Sends `command` from the owner's DM and extracts the 10-digit code from the reply.
     async fn code(&mut self, n: u32, command: &str) -> String {
         self.send(private(n, command));
         let (chat, said) = self.said().await;
@@ -113,7 +112,7 @@ impl Setup {
     }
 }
 
-/// The owner writes to Max in private.
+/// Builds an inbound DM from the owner.
 fn private(n: u32, said: &str) -> Inbound {
     let mut inbound = from_xiaoming(n, vec![text(said)]);
     inbound.chat = Chat {
@@ -129,8 +128,8 @@ fn private(n: u32, said: &str) -> Inbound {
     inbound
 }
 
-/// The owner says something to Max in the group, where QQ knows them by
-/// another openid.
+/// Builds an inbound group message from the owner @-mentioning Max (QQ assigns
+/// a distinct per-group openid).
 fn owner_in_group(n: u32, said: &str) -> Inbound {
     let me = InNode::MentionMe {
         display: "maxx".into(),
@@ -150,14 +149,14 @@ async fn a_group_is_served_once_bound(pool: PgPool) {
     s.send(from_xiaoming(0, vec![text("有人吗")]));
     let code = s.code(1, "/bind").await;
     s.send(owner_in_group(2, "/bind 0000000000"));
-    // Not to Max: another bot's, perhaps.
+    // Group `/bind` without an @-mention is ignored (may target another bot).
     let mut bare = owner_in_group(5, &format!("/bind {code}"));
     bare.nodes.remove(0);
     s.send(bare);
     s.send(owner_in_group(3, &format!("/bind {code}")));
     let bound = ("group:GROUP1".to_owned(), command::answer("bound"));
     assert_eq!(s.said().await, bound);
-    // Only an owner may run /bind: the account here is the owner's now.
+    // `/bind` requires owner rank; the group account is now merged into the owner principal.
     s.send(owner_in_group(4, &format!("/bind {code}")));
     assert_eq!(
         s.said().await.1,

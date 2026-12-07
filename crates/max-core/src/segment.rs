@@ -1,38 +1,25 @@
-//! The segmenter: the only place where model text becomes messages, for
-//! replies and progress narration alike. A sender with a copy of its own
-//! of "turn text into messages" ends up leaking a raw `[split]` or
-//! `[reply#id]` into the group. The rules are here in short; what each is
-//! for is under "How replies are written" in docs/design/ledger.md.
+//! Converts streamed or complete model output into outbound [`Draft`] messages.
 //!
-//! Text is cut into chunks, one message each, at blank lines and at
-//! `[split]`, never inside a code fence or an inline code span, where a
-//! placeholder is Max showing what one looks like; a picture's handle is a
-//! chunk of its own, as QQ sends a picture on its own. The cuts depend
-//! only on the text, not on how it arrived: streamed in any pieces, it
-//! gives the same chunks as all at once.
+//! All reply and progress text flows through this module so directives like
+//! `[split]` and `[reply#id]` never leak raw into chat. See
+//! `docs/design/storage-and-context.md`.
 //!
-//! Once a line is a Markdown heading, the reply has turned into a document
-//! and is sent by sections: a heading starts a message, and blank lines no
-//! longer cut, so a section goes out whole, as QQ renders it. A thematic
-//! break (`---`) cuts wherever it is and is never sent. A line that starts
-//! with a quote, `[reply#id]`, starts a message, and ends the document: Max
-//! is back to chatting. A quote with nothing after it in its message, as
-//! on a line of its own or before a break, quotes the next message, unless
-//! that starts with a quote of its own; with no next message, it goes.
+//! Segmentation rules:
+//! - Splits into separate messages at blank lines and `[split]`, never inside
+//!   fenced code blocks or inline code spans. Media handles (`[image#id.n]`,
+//!   `[sticker#id.n]`) are isolated into their own messages. Chunk boundaries
+//!   are invariant to how the input is streamed.
+//! - Once a Markdown heading appears, document mode begins: headings start new
+//!   messages and blank lines no longer split. Thematic breaks (`---`) split
+//!   and are omitted.
+//! - A leading `[reply#id]` starts a new message and exits document mode. A
+//!   standalone `[reply#id]` attaches to the next message (unless that message
+//!   already has its own reply target) and is dropped if nothing follows.
+//! - `<think>...</think>` spans (and unclosed trailing `<think>` blocks) are
+//!   stripped outside code fences and inline code spans.
 //!
-//! A message can start in the middle of a line: after `[split]` or a
-//! picture's handle, what follows is judged as a line of its own, and on a
-//! line that starts with a quote, which QQ shows as a reply, what follows
-//! the quote is what is a fence, a heading or a break.
-//!
-//! `<think>` spans are dropped before anything else, including everything
-//! after an unclosed one: some relays put reasoning in the text. A
-//! `<think>` in a fence or an inline code span is Max showing the tag, and
-//! stays.
-//!
-//! The chunker and the placeholders it looks for are in `chunk`, written
-//! so that Aeneas can translate them to Lean, where `verify/` proves what
-//! they do.
+//! Low-level chunking lives in `chunk`, written in the Rust subset translated
+//! by Aeneas and formally verified in Lean under `verify/`.
 
 mod chunk;
 mod parse;
@@ -43,31 +30,31 @@ use crate::ids::{MessageId, PrincipalId};
 use crate::message::{Draft, DraftNode};
 use crate::render;
 
-/// One message's worth of model output.
+/// A single parsed outbound message produced by [`Segmenter`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
-    /// The chunk as the model wrote it. When a model call is cut off, the
-    /// sources of the segments that went out are what Max said.
+    /// Raw chunk text emitted by the model; concatenated across sent segments
+    /// to record partial output when a stream is interrupted.
     pub source: String,
-    /// The message it says.
+    /// Structured outbound message draft.
     pub draft: Draft,
-    /// Markers in it whose id isn't one, `[reply#]` or `[mention#${id}]`:
-    /// outside code, where they would be placeholders, they are text, and
-    /// go out as written.
+    /// Placeholder-like tokens with missing or non-numeric IDs (such as
+    /// `[reply#]` or `[mention#${id}]`) found outside code; left as literal
+    /// text and reported for diagnostics.
     pub unfilled: Vec<String>,
 }
 
-/// Streamed model text in, messages to say out.
+/// Streaming converter from model text deltas to outbound [`Segment`]s.
 #[derive(Debug)]
 pub struct Segmenter {
     chunker: Chunker,
-    /// The people in the roster the model was shown. A handle outside it is
-    /// made up and doesn't become a real mention.
+    /// Principals present in the model's roster; unknown IDs do not become
+    /// real mentions.
     known: BTreeSet<PrincipalId>,
 }
 
 impl Segmenter {
-    /// A segmenter for a model shown `known` in its roster.
+    /// Creates a segmenter using `known` as the valid mention roster.
     #[must_use]
     pub fn new(known: BTreeSet<PrincipalId>) -> Self {
         Self {
@@ -76,13 +63,14 @@ impl Segmenter {
         }
     }
 
-    /// Feeds more of the model's text; returns the messages it completed.
+    /// Feeds the next text delta and returns any completed segments.
     pub fn push(&mut self, delta: &str) -> Vec<Segment> {
         let chunks = self.chunker.push(delta);
         self.parse(chunks)
     }
 
-    /// The end of the text; returns the messages that remained.
+    /// Flushes remaining buffered text at end-of-stream and returns any final
+    /// segments.
     #[must_use]
     pub fn finish(mut self) -> Vec<Segment> {
         let chunks = std::mem::take(&mut self.chunker).finish();
@@ -104,10 +92,11 @@ impl Segmenter {
     }
 }
 
-/// A program's notice (`maxx say --level` / `--title`), as messages: its
-/// paragraphs, breaks and headings stay in one, which is cut only where it
-/// says `[split]`, outside code; a picture's handle is a message of its
-/// own, as in a reply.
+/// Segments a structured program notice (`maxx say --level` / `--title`).
+///
+/// Preserves paragraphs, horizontal rules, and headings in a single card,
+/// splitting only on `[split]` outside code and isolating media handles into
+/// standalone messages.
 #[must_use]
 pub fn card(text: &str, known: &BTreeSet<PrincipalId>) -> Vec<Segment> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -128,8 +117,8 @@ pub fn card(text: &str, known: &BTreeSet<PrincipalId>) -> Vec<Segment> {
     segments
 }
 
-/// The bytes of `text` that are code: a fence's lines, its own two
-/// among them, and the inline code spans of every other line.
+/// Returns byte ranges of `text` covered by fenced code blocks or inline code
+/// spans.
 fn code(text: &str) -> Vec<(usize, usize)> {
     let mut code = Vec::new();
     let mut line_start = 0;
@@ -157,7 +146,7 @@ fn outside(code: &[(usize, usize)], at: usize) -> bool {
     code.iter().all(|&(open, close)| at < open || close <= at)
 }
 
-/// `text` cut at each `[split]` outside a fence and its lines' code spans.
+/// Splits `text` on `[split]` directives occurring outside code blocks/spans.
 fn split_marks(text: &str) -> Vec<&str> {
     const MARK: &str = "[split]";
     let code = code(text);
@@ -173,9 +162,8 @@ fn split_marks(text: &str) -> Vec<&str> {
     pieces
 }
 
-/// The people a text names with a whole `[mention#N]` outside code, in
-/// order: for text a platform shows that isn't cut into messages here,
-/// such as a component's. In code, a marker is shown as written.
+/// Extracts complete `[mention#N]` placeholders outside code blocks/spans
+/// (used for unsegmented platform content such as Discord components).
 #[must_use]
 pub fn mentions(text: &str) -> Vec<render::Mention> {
     let code = code(text);
@@ -184,8 +172,8 @@ pub fn mentions(text: &str) -> Vec<render::Mention> {
         .collect()
 }
 
-/// A draft as messages: each picture one of its own, the text between
-/// them one each, its quote on the first.
+/// Splits a draft so each [`DraftNode::Picture`] becomes its own message,
+/// keeping the reply target on the first emitted draft.
 fn apart(draft: Draft) -> Vec<Draft> {
     fn close(
         nodes: &mut Vec<DraftNode>,
@@ -215,8 +203,8 @@ fn apart(draft: Draft) -> Vec<Draft> {
     drafts
 }
 
-/// Whether `text` from the model, whole, says anything: whether a
-/// [`Segmenter`] with `known` for its roster would make a message of it.
+/// Returns `true` if running [`Segmenter`] over `text` with `known` yields at
+/// least one outbound message or reaction.
 #[must_use]
 pub fn speaks(text: &str, known: &BTreeSet<PrincipalId>) -> bool {
     let mut chunker = Chunker::default();
@@ -227,20 +215,20 @@ pub fn speaks(text: &str, known: &BTreeSet<PrincipalId>) -> bool {
         .any(|chunk| parse::parse(chunk, known).is_some())
 }
 
-/// Cuts streamed text into chunks: `chunk::Chunker`, over `str`.
+/// UTF-8 string wrapper around `chunk::Chunker`.
 #[derive(Debug, Default)]
 pub struct Chunker(chunk::Chunker);
 
 impl Chunker {
-    /// Feeds more text; returns the chunks it completed.
+    /// Feeds a text delta and returns any completed chunks.
     pub fn push(&mut self, delta: &str) -> Vec<String> {
         let mut out = Vec::new();
         self.0.push(delta.as_bytes(), &mut out);
         texts(out)
     }
 
-    /// The end of the text; returns the remaining chunks. An unclosed fence
-    /// runs to the end, so it comes out as one chunk.
+    /// Flushes remaining buffered text as final chunks (an unclosed code fence
+    /// is emitted intact as one chunk).
     #[must_use]
     pub fn finish(mut self) -> Vec<String> {
         let mut out = Vec::new();
@@ -249,8 +237,8 @@ impl Chunker {
     }
 }
 
-/// Chunks of UTF-8 are UTF-8, which `verify/` proves, so the lossy
-/// conversion loses nothing: it is there instead of a panic.
+/// Converts raw chunk bytes to UTF-8 strings. Lean proofs under `verify/`
+/// guarantee valid UTF-8 preservation; lossy fallback avoids a panic path.
 fn texts(chunks: Vec<Vec<u8>>) -> Vec<String> {
     chunks
         .into_iter()
@@ -295,8 +283,8 @@ mod tests {
                 "[reply#8] 丙"
             ]
         );
-        // Without a document, a quote still starts a message, but only at
-        // the start of a line, and only a real one.
+        // Outside document mode, a valid reply marker at line start begins a
+        // new message.
         assert_eq!(chunks("一\n[reply#3] 二"), ["一", "[reply#3] 二"]);
         assert_eq!(chunks("一\n好[reply#3] 二"), ["一\n好[reply#3] 二"]);
         assert_eq!(chunks("一\n[reply#] 二"), ["一\n[reply#] 二"]);
@@ -337,7 +325,8 @@ mod tests {
         assert_eq!(chunks("答案\n\n<think>没想完\n\n还在想"), ["答案"]);
     }
 
-    /// Streaming in any two pieces gives the same chunks as all at once.
+    /// Verifies that arbitrary streaming split boundaries yield the same chunks
+    /// as feeding the entire input at once.
     #[test]
     fn streaming_is_invisible() {
         let text = "<think>想\n\n想</think>开头\n\n```py\nx = 1\n\ny = 2\n```\n中间[split]后面[sticker#4.0: 狗]\n\n\n结尾\n---\n## 一\n\n甲\n\n### 二\n乙\n\n[reply#9] 回来\n\n聊天";

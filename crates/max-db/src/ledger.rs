@@ -1,4 +1,4 @@
-//! The ledger: timeline rows and what became of what Max sent.
+//! Ledger queries for timeline rows, outbound delivery state, and ask cards.
 
 use std::borrow::Cow;
 
@@ -12,54 +12,53 @@ use crate::captions;
 use crate::platform::role;
 use crate::{json, named, text, unknown};
 
-/// A row to commit.
+/// Parameters for inserting a new ledger row.
 #[derive(Clone, Debug)]
 pub struct NewMessage<'a> {
     pub conversation: ConversationId,
-    /// The chat it came in at, or goes out to.
+    /// Source or destination platform endpoint.
     pub endpoint: EndpointId,
-    /// Who said it, as they are now.
+    /// Sender snapshot at send time.
     pub sender: &'a Sender,
-    /// The platform's id for an inbound row; None for what Max says.
+    /// Platform message ID for inbound rows, or `None` for Max-authored rows.
     pub native_id: Option<&'a str>,
-    /// The id the platform quotes it by, where that differs: QQ's msg_idx.
+    /// Separate platform quote reference ID, where applicable (such as QQ `msg_idx`).
     pub quote_id: Option<&'a str>,
-    /// When the platform says it was sent.
+    /// Platform-reported send timestamp.
     pub sent_at: DateTime<Utc>,
-    /// When max took it.
+    /// Host ingest timestamp.
     pub received_at: DateTime<Utc>,
-    /// A command, which the actor runs; only for `Content::Message`.
+    /// Marks a slash command handled by the actor (valid only with `Content::Message`).
     pub command: bool,
-    /// What it says, or what it does to an earlier row.
+    /// Message content or event targeting an earlier row.
     pub content: &'a Content,
-    /// The platform's payload, kept as it came.
+    /// Raw platform payload or host metadata JSON.
     pub raw: &'a serde_json::Value,
-    /// The rendered text, for search.
+    /// Pre-rendered single-line text for full-text search.
     pub text: &'a str,
-    /// For what Max says: the turn that says it.
+    /// Turn that produced this message, if authored by Max.
     pub turn: Option<TurnId>,
 }
 
-/// A stored row, with what the reader needs besides the message.
+/// A ledger row paired with its endpoint, command flag, and delivery status.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub message: Message,
-    /// The chat it came in at, or went out to.
+    /// Endpoint the row arrived on or was sent to.
     pub endpoint: EndpointId,
     pub command: bool,
-    /// For what Max sent to the row's endpoint: what became of it, once
-    /// known.
+    /// Delivery outcome for outbound rows sent to `endpoint`, if recorded.
     pub delivery: Option<Delivery>,
 }
 
-/// What became of a row Max sent.
+/// Outbound delivery outcome for a Max-authored message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
-    /// The platform took it.
+    /// Accepted by the platform.
     Sent,
-    /// The platform refused it, or it never got there.
+    /// Rejected by the platform or failed in transport.
     Failed,
-    /// Max crashed before hearing back.
+    /// Process crashed before receiving confirmation from the platform.
     Unknown,
 }
 
@@ -69,16 +68,14 @@ max_core::names!(Delivery, "delivery status", {
     Unknown => "unknown",
 });
 
-// `SAID_BY`, `TOOL`, `UNIT`, `LEVEL`, `TITLE` and `ASK` are all that's read
-// back of a row's `raw`: the rest is the platform's payload, kept for the
-// record. A row read back has what its line shows and what an edit needs to
-// keep its form: who said it, with the tool, the unit, the level and the
-// title, and the options it offers. `QUIET` and `COMPONENTS` are for the
-// sender, which has the row as it was committed. The keys are max-core's,
-// which renders the rows.
+// Only `SAID_BY`, `TOOL`, `UNIT`, `LEVEL`, `TITLE`, and `ASK` are projected
+// back out of `raw` on read (the full platform payload stays in Postgres for
+// archival/re-normalization). `QUIET` and `COMPONENTS` are consumed only at
+// send time from the freshly committed row. Constants are re-exported from
+// `max_core::render`.
 pub use max_core::render::{ASK, COMPONENTS, LEVEL, QUIET, SAID_BY, TITLE, TOOL, UNIT};
 
-/// The columns a `Content` spreads over.
+/// Relational column decomposition of a [`Content`] variant.
 struct Columns<'a> {
     kind: &'static str,
     event: Option<&'static str>,
@@ -115,7 +112,7 @@ fn columns(content: &Content, command: bool) -> Columns<'_> {
             nodes,
             removed,
         } => event(if *removed { "unreact" } else { "react" }, *target, nodes),
-        // The values are text nodes, one each.
+        // Store selected menu values as individual text nodes.
         Content::Use {
             target,
             control,
@@ -135,7 +132,7 @@ fn columns(content: &Content, command: bool) -> Columns<'_> {
     }
 }
 
-/// Whether `content` has a medium that came without a description.
+/// Returns `true` if `content` contains any media node without a description.
 fn undescribed(content: &Content) -> bool {
     match content {
         Content::Message { nodes, .. } | Content::Edit { nodes, .. } => nodes
@@ -187,7 +184,7 @@ fn content(
     })
 }
 
-/// Commits a row to the timeline: its id.
+/// Inserts a new row into the timeline and returns its assigned [`MessageId`].
 pub async fn insert(conn: &mut PgConnection, new: &NewMessage<'_>) -> sqlx::Result<MessageId> {
     let columns = columns(new.content, new.command);
     let nodes = json(serde_json::to_value(&*columns.nodes))?;
@@ -228,7 +225,7 @@ pub async fn insert(conn: &mut PgConnection, new: &NewMessage<'_>) -> sqlx::Resu
     Ok(MessageId::new(id))
 }
 
-/// The last row of the conversation's timeline.
+/// Returns the latest [`MessageId`] in `conversation`, if any.
 pub async fn head(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -269,8 +266,7 @@ struct Raw {
 impl Raw {
     fn row(self) -> sqlx::Result<Row> {
         let delivery = self.delivery.as_deref().map(named).transpose()?;
-        // A row of Max's account's: someone else's `raw` is their
-        // platform's.
+        // Only trust `ask` on Max/host/program rows; other rows carry raw platform JSON.
         let mine = self.said_by.is_some() || self.turn_id.is_some();
         let mut raw = match self.said_by {
             None => serde_json::Value::Null,
@@ -321,7 +317,7 @@ impl Raw {
     }
 }
 
-/// Rows after `after` up to `upto`, in timeline order.
+/// Returns rows in `conversation` with ID in `(after, upto]`, in ascending order.
 pub async fn rows(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -356,8 +352,8 @@ pub async fn rows(
     Ok(rows)
 }
 
-/// Up to `limit` rows before `before`, in timeline order: the context the
-/// classifier reads.
+/// Returns up to `limit` rows strictly before `before`, ordered oldest-first
+/// (used to build context for the intent classifier).
 pub async fn recent(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -394,9 +390,8 @@ pub async fn recent(
     Ok(rows)
 }
 
-/// Gives the media that came without a description what the caption
-/// worker wrote of them, so a row shows it wherever it's read. Rows
-/// without such media, most of them, don't ask.
+/// Backfills missing media descriptions on `rows` from `media_captions`.
+/// Skips the database query when all media nodes already have descriptions.
 async fn captioned(conn: &mut PgConnection, rows: &mut [Row]) -> sqlx::Result<()> {
     let ids: Vec<MessageId> = rows
         .iter()
@@ -421,7 +416,7 @@ async fn captioned(conn: &mut PgConnection, rows: &mut [Row]) -> sqlx::Result<()
         });
         for (ordinal, meta) in (0..).zip(metas) {
             if meta.description.is_none() {
-                // Each row is here once, so each caption is wanted once.
+                // Each row appears once in `rows`, so move the caption string directly.
                 meta.description = captions.remove(&(row.message.id, ordinal));
             }
         }
@@ -429,9 +424,8 @@ async fn captioned(conn: &mut PgConnection, rows: &mut [Row]) -> sqlx::Result<()
     Ok(())
 }
 
-/// The latest `limit` messages of a conversation, newest first, by id and
-/// rendered text: where a quote is looked for by its text when its quote
-/// id is unknown.
+/// Returns up to `limit` recent non-event messages (`(id, text)`, newest first)
+/// for fallback quote matching by text when a platform quote ID is missing.
 pub async fn latest_texts(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -452,10 +446,9 @@ pub async fn latest_texts(
         .collect())
 }
 
-/// The newest of a conversation's latest `limit` messages with a medium
-/// of this file name: where a quote of a picture is looked for when its
-/// quote id is unknown. QQ names a picture by a hash of it, so a picture
-/// posted twice is found where it was posted last.
+/// Finds the newest message within the latest `limit` non-event rows that
+/// contains a media node with filename `name` (used as a fallback when matching
+/// quoted images without a quote ID).
 pub async fn by_file_name(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -482,7 +475,7 @@ pub async fn by_file_name(
     Ok(id.map(MessageId::new))
 }
 
-/// One row, if it is on this conversation's timeline.
+/// Fetches a single row by `id` if it belongs to `conversation`.
 pub async fn row(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -492,8 +485,7 @@ pub async fn row(
     Ok(rows(conn, conversation, Some(previous), id).await?.pop())
 }
 
-/// The rows of `ids` that are on this conversation's timeline, in
-/// timeline order.
+/// Fetches the subset of `ids` belonging to `conversation`, ordered ascending.
 pub async fn picked(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -527,9 +519,8 @@ pub async fn picked(
     Ok(rows)
 }
 
-/// The ids of up to `before` rows before `id`, `id` itself and up to
-/// `after` rows after it, in timeline order. `id` is among them only if it
-/// is on this conversation's timeline.
+/// Returns up to `before` row IDs before `id`, `id` itself (if present in
+/// `conversation`), and up to `after` row IDs after `id`, ordered ascending.
 pub async fn around(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -557,7 +548,7 @@ pub async fn around(
     Ok(ids.into_iter().map(MessageId::new).collect())
 }
 
-/// The first row of the conversation sent at or after `at`.
+/// Returns the earliest row ID in `conversation` with `sent_at >= at`.
 pub async fn first_since(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -574,10 +565,9 @@ pub async fn first_since(
     Ok(id.map(MessageId::new))
 }
 
-/// Up to `limit` ids of the conversation's rows from `from` and before
-/// `until`, and if `sender` is given, those whose sender's name,
-/// lowercased, is like it: the first of them, or with `newest` the last,
-/// newest first.
+/// Returns up to `limit` row IDs in `conversation` within `[from, until)`,
+/// optionally filtered by a lowercase SQL `LIKE` pattern on `sender_name`.
+/// Orders descending when `newest` is `true`, otherwise ascending.
 pub async fn stretch(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -621,8 +611,8 @@ pub async fn stretch(
     Ok(ids.into_iter().map(MessageId::new).collect())
 }
 
-/// The row a platform id names in this endpoint: someone's message, or
-/// one Max sent (any of its parts).
+/// Looks up a ledger row on `endpoint` by platform `native_id` across inbound
+/// messages, outbound deliveries, and multi-part delivery parts.
 pub async fn by_native_id(
     conn: &mut PgConnection,
     endpoint: EndpointId,
@@ -645,8 +635,8 @@ pub async fn by_native_id(
     Ok(id.map(MessageId::new))
 }
 
-/// The row a quote id names in this endpoint: someone's message by its
-/// own, or one Max sent by the one the platform gave back.
+/// Looks up a ledger row on `endpoint` by platform `quote_id` across inbound
+/// messages and outbound deliveries.
 pub async fn by_quote_id(
     conn: &mut PgConnection,
     endpoint: EndpointId,
@@ -667,9 +657,8 @@ pub async fn by_quote_id(
     Ok(id.map(MessageId::new))
 }
 
-/// A row's platform id in an endpoint, and since when it has been on the
-/// platform: someone's message by the id it came with, one Max sent by the
-/// id the platform gave back. None if it never got there, or not yet.
+/// Returns a row's platform `native_id` and platform timestamp on `endpoint`
+/// (from either `messages` or `deliveries`), or `None` if not delivered.
 pub async fn native(
     conn: &mut PgConnection,
     message: MessageId,
@@ -692,8 +681,7 @@ pub async fn native(
     Ok(found.map(|found| (found.native_id, found.at)))
 }
 
-/// Whether a row was taken back, or is being: an unsend of it that didn't
-/// fail.
+/// Returns `true` if `message` has a non-failed unsend event targeting it.
 pub async fn unsent(conn: &mut PgConnection, message: MessageId) -> sqlx::Result<bool> {
     let unsent = sqlx::query_scalar!(
         r#"
@@ -710,7 +698,7 @@ pub async fn unsent(conn: &mut PgConnection, message: MessageId) -> sqlx::Result
     Ok(unsent)
 }
 
-/// How to quote a row in its endpoint, if the platform gave a way.
+/// Returns the platform quote identifier for `message`, if available.
 pub async fn quote_id(conn: &mut PgConnection, message: MessageId) -> sqlx::Result<Option<String>> {
     let id = sqlx::query_scalar!(
         r#"
@@ -726,28 +714,28 @@ pub async fn quote_id(conn: &mut PgConnection, message: MessageId) -> sqlx::Resu
     Ok(id.flatten())
 }
 
-/// What the platform said when Max sent a row.
+/// Result of attempting to send a ledger row to a platform endpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sent<'a> {
-    /// The platform took it.
+    /// Delivered and assigned a platform message ID.
     Delivered {
-        /// The platform's id for it.
+        /// Platform-assigned message ID.
         native_id: &'a str,
-        /// For quoting it, where the platform has a separate id.
+        /// Optional separate quote ID returned by the platform.
         quote_id: Option<&'a str>,
     },
-    /// Done, such as an unsend, which has no platform id of its own.
+    /// Action succeeded with no platform message ID (for example, an unsend).
     Done,
-    /// The platform refused it, or it never got there.
+    /// Platform rejected the message or transport failed.
     Failed {
-        /// What the platform or the sender said of it.
+        /// Error description from the platform or sender.
         error: &'a str,
     },
-    /// Whether the platform took it isn't known: its answer was lost.
+    /// Outcome unknown (for example, lost response or process crash).
     Unknown,
 }
 
-/// Records what became of a row Max sent to `endpoint`.
+/// Inserts a delivery outcome row for `message` on `endpoint`.
 pub async fn record_delivery(
     conn: &mut PgConnection,
     message: MessageId,
@@ -780,8 +768,8 @@ pub async fn record_delivery(
     Ok(())
 }
 
-/// Records the extra platform ids of a row that went out in more than one
-/// message, in order (after the first id recorded on `deliveries`).
+/// Records additional platform message IDs (ordinals `1..`) for a row split
+/// across multiple platform messages (part `0` lives in `deliveries`).
 pub async fn record_delivery_parts(
     conn: &mut PgConnection,
     message: MessageId,
@@ -806,12 +794,12 @@ pub async fn record_delivery_parts(
     Ok(())
 }
 
-/// Forgets the parts of `message` from the `kept`-th on, which an edit
-/// deleted: the first is part 0, on `deliveries`.
+/// Deletes `delivery_parts` for `message` with `ordinal >= kept` after an edit
+/// shrinks a multi-part message (part `0` remains on `deliveries`).
 ///
 /// # Errors
 ///
-/// If the query fails.
+/// Returns an error if the database query fails.
 pub async fn drop_delivery_parts(
     conn: &mut PgConnection,
     message: MessageId,
@@ -830,8 +818,8 @@ pub async fn drop_delivery_parts(
     Ok(())
 }
 
-/// The extra platform ids of a row that went out in more than one message,
-/// in order.
+/// Returns the extra platform message IDs (ordinals `1..`) for a multi-part
+/// delivery, in order.
 pub async fn delivery_parts(
     conn: &mut PgConnection,
     message: MessageId,
@@ -848,9 +836,9 @@ pub async fn delivery_parts(
     .await
 }
 
-/// At a sender's start: what Max committed on the platform's endpoints
-/// and never heard back about is marked unknown, not sent again. A row
-/// that woke Max was never for the platform.
+/// Marks unconfirmed outbound rows on `platform` as [`Delivery::Unknown`] on
+/// startup so they are not re-sent. Excludes internal notices (`wake`, `vm`,
+/// `failed`) that are never sent to platforms.
 pub async fn mark_unknown(
     conn: &mut PgConnection,
     platform: Platform,
@@ -876,21 +864,20 @@ pub async fn mark_unknown(
     Ok(done.rows_affected())
 }
 
-/// A question of Max's that offers options, as a platform shows it.
+/// Interactive `[ask: ...]` message metadata needed to render or update platform
+/// choice controls.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AskCard {
     pub message: MessageId,
     pub options: Vec<String>,
-    /// The platform's id of the message that shows the options: the last
-    /// part, of a row that went out in several.
+    /// Platform ID of the message hosting the options (the last part if split).
     pub native_id: String,
-    /// The platform's id of its answer, the first row of someone else's
-    /// that quotes it.
+    /// Platform ID of the first reply from another user quoting this card, if any.
     pub answer: Option<String>,
 }
 
-/// Row `message` on `endpoint`, if it is a question that offers options
-/// and went out.
+/// Fetches an [`AskCard`] for `message` on `endpoint` if it defines valid
+/// `[ask: ...]` options and has been delivered.
 pub async fn ask_card(
     conn: &mut PgConnection,
     endpoint: EndpointId,
@@ -929,8 +916,7 @@ pub async fn ask_card(
     }))
 }
 
-/// The question on `endpoint` that went out as platform message
-/// `native_id`, if it offers options.
+/// Fetches an [`AskCard`] on `endpoint` by platform `native_id`.
 pub async fn ask_card_by_native(
     conn: &mut PgConnection,
     endpoint: EndpointId,

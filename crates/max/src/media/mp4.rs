@@ -1,8 +1,8 @@
-//! The length of an MP4, by its movie header, for `tools.video`: the host
-//! never decodes a video, the VM's ffmpeg made it (video.js).
+//! MP4 duration inspection from the `moov`/`mvhd` header for `tools.video`.
+//! The host never decodes video; transcoding runs via `ffmpeg` inside the VM (`video.js`).
 
-/// The length in seconds of the MP4 in `bytes`, by its movie header: one
-/// that starts with `ftyp` and has `moov/mvhd`.
+/// Returns the duration in seconds of an MP4 buffer starting with `ftyp` and
+/// containing a `moov`/`mvhd` box, or `None` if invalid.
 #[must_use]
 pub fn length(bytes: &[u8]) -> Option<f64> {
     let (kind, _) = Boxes(bytes).next()?;
@@ -15,7 +15,8 @@ pub fn length(bytes: &[u8]) -> Option<f64> {
         let field = mvhd.get(at..at + width)?;
         Some(field.iter().fold(0u64, |n, byte| n << 8 | u64::from(*byte)))
     };
-    // After the version and flags: two times, the time scale, the length.
+    // Layout after 1-byte version and 3-byte flags: creation/modification
+    // times, timescale, and duration (32-bit in v0, 64-bit in v1).
     let (scale, units) = match mvhd.first()? {
         0 => (number(12, 4)?, number(16, 4)?),
         1 => (number(20, 4)?, number(24, 8)?),
@@ -24,7 +25,7 @@ pub fn length(bytes: &[u8]) -> Option<f64> {
     (scale > 0).then(|| units as f64 / scale as f64)
 }
 
-/// One level of an MP4's boxes: each one's type and contents.
+/// Iterator over top-level ISO BMFF boxes, yielding `(fourcc, payload)`.
 struct Boxes<'a>(&'a [u8]);
 
 impl<'a> Iterator for Boxes<'a> {
@@ -34,9 +35,9 @@ impl<'a> Iterator for Boxes<'a> {
         let size = u32::from_be_bytes(self.0.get(..4)?.try_into().ok()?);
         let kind: [u8; 4] = self.0.get(4..8)?.try_into().ok()?;
         let (header, size) = match size {
-            // To the end.
+            // Size 0 extends to EOF.
             0 => (8, self.0.len()),
-            // A 64-bit size after the type.
+            // Size 1 uses a 64-bit extended size immediately after the type.
             1 => {
                 let large = u64::from_be_bytes(self.0.get(8..16)?.try_into().ok()?);
                 (16, usize::try_from(large).ok()?)

@@ -1,5 +1,5 @@
-//! The tool call task: one per call in `Step::RunTools`, in the core's `io`
-//! scope. It ends with exactly one `ToolDone`.
+//! Tool call task spawned per call in `Step::RunTools` inside the core's `io`
+//! scope; always delivers a single `Event::ToolDone` back to the actor.
 
 use max_core::item::ToolOutput;
 use max_core::tools::Call;

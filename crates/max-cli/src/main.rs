@@ -1,7 +1,9 @@
-//! `max run` serves; `max check-config` checks a configuration file's
-//! structure without reading its secrets, which the NixOS module does when
-//! it builds the file; `max vm-check` boots a VM and tries what Max does
-//! in one: see `vm_check`.
+//! CLI entry point for Max.
+//!
+//! - `max run`: starts the bot server.
+//! - `max check-config`: validates a configuration file's schema without
+//!   reading secret files (used by the NixOS module at build time).
+//! - `max vm-check`: boots a VM and runs end-to-end tool checks (see `vm_check`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::IsTerminal;
@@ -43,19 +45,18 @@ mod vm_check;
 
 use self::vm_check::vm_check;
 
-// Stopping, in order, within systemd's TimeoutStopSec of 75 seconds: at
-// the worst 5 for intake, 30 for the conversations, 20 for the senders
-// and 10 for the runtime, the two in the middle with the 5 their scopes
-// wait past the grace given to what is in them.
-/// The platforms stop listening, as their gateways save their sessions.
+// Ordered shutdown budget within systemd's 75s TimeoutStopSec:
+// 5s intake + 30s conversations + 20s senders + 10s runtime shutdown.
+// The middle two stages include a 5s outer scope buffer beyond their inner grace periods.
+/// Grace period for platform gateways to stop listening and save session state.
 const INTAKE_GRACE: Duration = Duration::from_secs(5);
-/// A conversation's core may go on this long, then is interrupted;
+/// Grace period for an in-flight conversation turn before interrupting it.
 const STOP_GRACE: Duration = Duration::from_secs(20);
-/// the table waits a little longer for every conversation.
+/// Grace period for the conversation table to stop all active conversations.
 const CONVERSATIONS_GRACE: Duration = Duration::from_secs(25);
-/// The platforms' senders send and record what conversations said.
+/// Grace period for platform senders to flush and record queued outbound messages.
 const DRAIN: Duration = Duration::from_secs(15);
-/// Tasks still running when the runtime shuts down.
+/// Timeout for remaining blocking tasks during Tokio runtime shutdown.
 const SHUTDOWN: Duration = Duration::from_secs(10);
 
 #[derive(Parser)]
@@ -88,7 +89,7 @@ struct Args {
 }
 
 fn main() -> Result<()> {
-    // journald keeps the colours' escape codes as they are.
+    // Disable ANSI color codes when stderr is not a TTY (e.g., journald).
     let theme = if std::io::stderr().is_terminal() {
         Theme::dark()
     } else {
@@ -109,14 +110,12 @@ fn run(path: &Path) -> Result<()> {
         .enable_all()
         .build()?;
     let served = runtime.block_on(serve(config, platforms));
-    // Dropping the runtime would wait on blocking tasks for as long as
-    // they take.
+    // Use shutdown_timeout instead of drop so hung blocking tasks cannot stall exit indefinitely.
     runtime.shutdown_timeout(SHUTDOWN);
     served
 }
 
-/// The platforms' sections of the configuration, as their adapters read
-/// them.
+/// Deserialized per-platform configuration sections.
 #[derive(Debug, Default)]
 struct Platforms {
     qq: Option<max_qq::Config>,
@@ -131,8 +130,8 @@ impl Platforms {
     }
 }
 
-/// The configuration file, read and checked, with each platform's section
-/// read by its adapter; without reading the secrets it names.
+/// Loads and validates the configuration file and its platform sections
+/// without reading referenced secret files.
 fn load(path: &Path) -> Result<(Config, Platforms)> {
     let config = Config::load(path)?;
     let mut platforms = Platforms::default();
@@ -153,7 +152,7 @@ fn logging(level: config::Level) {
     let logs = tracing_subscriber::fmt()
         .with_max_level(level)
         .with_ansi(std::io::stdout().is_terminal());
-    // journald stamps each line itself.
+    // Omit timestamps under journald, which prepends its own.
     if journal {
         logs.without_time().init();
     } else {
@@ -174,21 +173,22 @@ async fn serve(config: Config, platforms: Platforms) -> Result<()> {
     running.stop().await
 }
 
-/// Max as it runs: what `start` started, for `stop` to end in order.
+/// Live handles for a running server, owned so [`Running::stop`] can shut
+/// them down in dependency order.
 struct Running {
     pool: PgPool,
-    /// What every conversation shares; the sender drains once it is gone.
+    /// Shared conversation state; dropping it closes outbound channels so senders drain.
     shared: Arc<Shared>,
     intake: Scope,
     conversations: Scope,
     senders: Scope,
     workers: Scope,
     services: Scope,
-    /// Set when an adapter stops for good: Max stops too, and fails.
+    /// Cancelled if any platform adapter terminates permanently, triggering server exit with an error.
     failed: CancellationToken,
 }
 
-/// The database, migrated, with the turns a crash left running closed.
+/// Connects to Postgres, runs migrations, and closes any turns left unfinished by a prior crash.
 async fn database(url: &str) -> Result<PgPool> {
     let pool = PgPool::connect(url)
         .await
@@ -202,16 +202,15 @@ async fn database(url: &str) -> Result<PgPool> {
     Ok(pool)
 }
 
-/// What the derived-data workers leave for the rest to use.
+/// Handles exposed by the derived-data background workers.
 struct Derived {
-    /// Where each committed row goes, for the workers that take rows.
+    /// Broadcast channel for committed rows consumed by derived-data workers.
     rows: Rows,
     pictures: Option<Arc<Pictures>>,
 }
 
-/// Starts the derived-data workers the configuration has the means for:
-/// with a media directory the downloads and, with a model for them, the
-/// captions.
+/// Starts configured derived-data workers: media downloads when a media
+/// directory is set, and image captioning when a caption model is configured.
 async fn derived(
     config: &Config,
     pool: &PgPool,
@@ -264,7 +263,7 @@ async fn derived(
     Ok(Derived { rows, pictures })
 }
 
-/// Starts everything, in the order each needs the one before.
+/// Initializes all subsystems in dependency order and spawns background tasks.
 async fn start(config: Config, on: Platforms) -> Result<Running> {
     let models = Arc::new(Models::new(&config.llm)?);
     let pool = database(&config.database.url).await?;
@@ -288,11 +287,9 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
     };
     let mut services = Scope::new();
     let vm_dir = config.vm.as_ref().map(|vm| vm.dir.clone());
-    // What the VMs have for the conversations, such as a wake.
+    // Channel for VM-originated signals (tool calls, wakes, subscriptions) to conversations.
     let (signals, signals_rx) = mpsc::unbounded_channel();
-    // What the VMs call besides Max's tools: the APIs the host keeps the
-    // keys of, and the models, the background agents' own and any other
-    // one is run on.
+    // Host-proxied external APIs and LLM upstreams exposed to guest VMs and background agents.
     let apis = Arc::new(service::api::Apis::load(&config.api)?);
     let agents = models.job().transpose()?.map(Arc::new);
     if agents.is_none() {
@@ -312,7 +309,7 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
             None
         }
     };
-    // The pictures Max sends come from the content store.
+    // Outbound media attachments are read from the content store.
     let store = pictures
         .as_ref()
         .map(|pictures| Arc::clone(&pictures.store));
@@ -408,25 +405,24 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
 }
 
 impl Running {
-    /// Stops what `start` started, in the order of "Shutdown order" in
-    /// docs/architecture.md; an error if an adapter had stopped for good.
+    /// Shuts down all subsystems in order (see `docs/architecture.md`).
+    /// Returns an error if any platform adapter disconnected permanently.
     async fn stop(self) -> Result<()> {
-        // First, no more is taken from the VMs: what they ask from here on
-        // waits at the socket for the next max.
+        // Stop accepting new VM requests first; subsequent guest calls block on the socket until restart.
         if let Some(vms) = &self.shared.vms {
             vms.stop_listening();
         }
         self.intake.close(INTAKE_GRACE).await;
-        // With intake closed, the table stops every conversation.
+        // Closing intake causes the conversation table to stop all active conversations.
         self.conversations
             .close(CONVERSATIONS_GRACE + Duration::from_secs(5))
             .await;
-        // The sender drains once every handle to it is gone.
+        // Drop shared state to close outbound channel senders so platform senders can drain.
         drop(self.shared);
         self.senders.close(DRAIN + Duration::from_secs(5)).await;
-        // What they were doing is redone on the next start, or given up.
+        // Abort derived-data workers; unfinished work is retried or dropped on next startup.
         self.workers.close(Duration::ZERO).await;
-        // The VMs stay, and what runs in them: the next max attaches to them.
+        // Leave guest VMs and their jobs running so the next Max process reattaches to them.
         self.services.close(Duration::ZERO).await;
         self.pool.close().await;
         if self.failed.is_cancelled() {
@@ -436,8 +432,7 @@ impl Running {
     }
 }
 
-/// The people behind the owners file's accounts, who may run every
-/// command.
+/// Resolves configured owner accounts to principal IDs with full command privileges.
 async fn owners(pool: &PgPool, config: &Config, on: &[Platform]) -> Result<BTreeSet<PrincipalId>> {
     let mut conn = pool.acquire().await?;
     let mut owners = BTreeSet::new();
@@ -446,7 +441,7 @@ async fn owners(pool: &PgPool, config: &Config, on: &[Platform]) -> Result<BTree
         native_id,
     } in config.owners(on)?
     {
-        // A name until they first write.
+        // Placeholder display name until the owner first sends a message.
         let account = platform::account(&mut conn, platform, &native_id, "主人").await?;
         owners.insert(account.principal);
     }

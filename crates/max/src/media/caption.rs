@@ -1,6 +1,8 @@
-//! The caption worker: says in words what each new picture or sticker
-//! shows, once per file. Rows show it where their node came without a
-//! description, and the sticker library searches it. See "Media".
+//! Image and sticker captioning worker.
+//!
+//! Generates a single text caption per unique file hash (`sha256`). Captions
+//! appear in rendered history when original images are unavailable and are
+//! indexed by the sticker library. See `docs/design/platforms.md`.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -25,18 +27,17 @@ use crate::llm::Chosen;
 use crate::scope::Scope;
 use crate::worker::Busy;
 
-/// How long one call to the model may take.
+/// Timeout for a single captioning model call.
 const CALL: Duration = Duration::from_secs(120);
-/// Pictures captioned at a time.
+/// Maximum concurrent captioning requests.
 const AT_ONCE: usize = 2;
-/// How long to wait before the second try. After it, the picture gets an
-/// empty caption and isn't tried again.
+/// Backoff before the single retry. If the retry also fails, an empty caption
+/// is stored to prevent repeated attempts.
 const RETRY: Duration = Duration::from_secs(60);
 
-/// How far back the scan at the start looks: what came in while the
-/// worker was down. Older pictures stay without.
+/// Lookback window for the startup backfill scan of uncaptioned media.
 const SCAN: TimeDelta = TimeDelta::days(14);
-/// The most of a caption that is kept, in characters.
+/// Maximum length of a stored caption, in characters.
 const MOST: usize = 300;
 
 const IMAGE: &str = "你在给群聊记录里的图片写简介，给之后读记录、看不到原图的人用。看图写一到两句中文：\
@@ -48,27 +49,26 @@ const STICKER: &str = "你在给群聊里的表情包写简介，用来在表情
 （比如嘲讽、幸灾乐祸、无语、赞同、开心、贴贴、催促）。直接写简介，不要开场白，也不要加引号。\
 这张图要是不适合拿来当表情包发（真人生活照、带个人信息的聊天截图、普通照片），在简介前面加上“SKIP：”。";
 
-/// The caption worker: what it needs.
+/// Dependencies for the media captioning worker.
 #[derive(Debug)]
 pub struct Captioner {
     pub pool: PgPool,
-    /// The model that reads the pictures.
+    /// Vision-capable model used for captioning.
     pub chosen: Chosen,
-    /// Where it reads a picture for the model.
+    /// Media loader used to read image bytes for model requests.
     pub pictures: Arc<Pictures>,
 }
 
-/// A file to caption, and a row's medium that has it: what the model is
-/// shown.
+/// Image or sticker queued for captioning.
 #[derive(Clone)]
 pub struct Picture {
-    /// A row's medium that has the file.
+    /// Reference to a message media entry containing this blob.
     pub image: Image,
-    /// The file.
+    /// Content hash identifying the file.
     pub sha256: Sha256,
 }
 
-// A file is captioned once, whichever row brought it.
+// Deduplicate by content hash regardless of which message carried the file.
 impl PartialEq for Picture {
     fn eq(&self, other: &Self) -> bool {
         self.sha256 == other.sha256
@@ -84,15 +84,15 @@ impl fmt::Debug for Picture {
 }
 
 impl Captioner {
-    /// Until `stop`: each picture the download worker stores, and at the
-    /// start those of the last two weeks that have no caption. Captions
-    /// still being written then are dropped; the next start's scan finds
-    /// them.
+    /// Runs the captioning loop until `stop` is cancelled or `stored` closes.
+    ///
+    /// Performs a startup scan over the last 14 days for uncaptioned media,
+    /// then captions newly stored pictures as they arrive. In-flight tasks are
+    /// aborted on shutdown and retried on the next startup scan.
     pub async fn run(self, mut stored: UnboundedReceiver<Picture>, stop: CancellationToken) {
         let captioner = Arc::new(self);
         let slots = Arc::new(Semaphore::new(AT_ONCE));
-        // The files being captioned: a sticker sent again meanwhile isn't
-        // shown to the model twice.
+        // Deduplicate in-flight hashes so repeated stickers are not captioned concurrently.
         let busy = Busy::default();
         let mut captioning = Scope::new();
         let mut start = |picture: Picture| {
@@ -139,9 +139,9 @@ impl Captioner {
             .collect())
     }
 
-    /// Captions `picture`'s file if it has none: the model gets two
-    /// tries, `retry` apart, and after the second failure the file gets
-    /// an empty caption. A slot is held only while the model is asked.
+    /// Captions `picture` if not already captioned, retrying once after
+    /// `retry` before recording an empty caption. Releases the concurrency
+    /// semaphore between attempts.
     async fn tries(&self, picture: &Picture, slots: &Semaphore, retry: Duration) -> Result<()> {
         let Some(kind) = Kind::of(picture.image.kind) else {
             return Ok(());
@@ -183,8 +183,7 @@ impl Captioner {
         Ok(())
     }
 
-    /// What the model says the picture shows, and whether a sticker isn't
-    /// one to send.
+    /// Calls the captioning model and returns `(caption_text, skip_flag)`.
     async fn caption(&self, picture: &Picture, kind: Kind) -> Result<(String, bool)> {
         let (system, lead) = match kind {
             Kind::Image => (IMAGE, "这张图："),
@@ -226,8 +225,8 @@ impl Captioner {
     }
 }
 
-/// The caption in what the model wrote: on one line, without quotes, at
-/// most [`MOST`] characters; and whether a sticker's began with SKIP.
+/// Normalizes model output into a single-line, unquoted caption truncated to
+/// [`MOST`] characters, and extracts any leading `SKIP` marker for stickers.
 fn parse(said: &str, kind: Kind) -> Result<(String, bool)> {
     let mut text = said.trim();
     let mut skip = false;

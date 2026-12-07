@@ -1,11 +1,10 @@
-# A group's VM: a NixOS guest that cloud-hypervisor boots straight into its
-# kernel. max has systemd start it, with a command line of its own making
-# (see "Starting a VM" in docs/design/vm.md); this module only builds the
-# system, and the flake hands max its kernel, initrd and command line.
+# NixOS microVM guest image booted directly into its kernel by cloud-hypervisor.
+# Host systemd launches each VM with a per-conversation kernel command line
+# (see docs/design/vm-and-jobs.md); this module builds the guest system only.
 #
-# Commands run as root; the VM boundary is the isolation, so the guest has a
-# writable Nix store and its own daemon. / is a tmpfs; /work and the store's
-# upper layer persist in the group's directory on the host.
+# Commands run as root inside the VM boundary with a writable Nix store overlay
+# and local nix-daemon. `/` is tmpfs; `/work` and the store upper layer persist
+# on the host.
 #
 # What differs between groups' VMs comes on the kernel command line, which
 # max appends to: the address (max.ip, max.gateway), the resolvers
@@ -302,13 +301,10 @@ in
     };
   };
 
-  # Max's own units, in /work/.max/systemd: installed at every boot, and by
-  # `maxx units apply` when Max changes them. They run in max-units.slice, which
-  # yields to commands and can't take all the memory. max.units=off on the
-  # command line leaves them out, for a VM they keep from coming up. See
-  # "Resident programs" in docs/design/jobs.md. It needs /tmp, which
-  # systemd-tmpfiles-setup makes again in the real root: sysinit.target,
-  # reached in the initrd already, doesn't wait for that.
+  # Resident units from /work/.max/systemd, installed at boot and via
+  # `maxx units apply`. Runs in max-units.slice (lower CPU/IO weight, 50% RAM
+  # cap). Disabled when `max.units=off` is on the kernel cmdline. See
+  # docs/design/vm-and-jobs.md. Requires `/tmp` from systemd-tmpfiles-setup.
   systemd.services.max-units = {
     wantedBy = [ "multi-user.target" ];
     after = [
@@ -367,12 +363,10 @@ in
     enable = true;
     openFirewall = false;
     settings = {
-      # Root has no password, and sshd takes the empty one ("none"
-      # authentication): what reaches sshd at all is only what reaches
-      # the VM's vsock port 22, which is max, and another VM's ssh that
-      # max lets through along a link (see "Entering another
-      # conversation's VM" in docs/design/vm.md). On the host, only root
-      # and max's user can open the VM's socket.
+      # Root uses empty-password ("none") auth because sshd listens only on
+      # vsock port 22, which is reachable solely by max and authorized cross-VM
+      # links (see docs/design/vm-and-jobs.md). On the host, only root and the
+      # max service user can open the VM socket.
       PermitRootLogin = "yes";
       PasswordAuthentication = true;
       PermitEmptyPasswords = true;

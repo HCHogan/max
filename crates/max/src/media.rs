@@ -1,4 +1,4 @@
-//! Media: the content store, and the workers that fill it. See "Media".
+//! Media content store and ingestion/captioning workers. See `docs/design/platforms.md`.
 
 pub mod caption;
 pub mod download;

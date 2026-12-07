@@ -40,10 +40,8 @@ fn result(id: &str, texts: &[&str]) -> Arc<Item> {
     ))
 }
 
-/// A turn's calls, in its run as the core keeps them, read back as text:
-/// the arguments a line each, the result's text, and a call that never
-/// got a result or wasn't JSON as it was written. A search finds them by
-/// either.
+/// Verifies that tool calls persisted via `turns::finish` extract into
+/// searchable plain text (handling missing results and malformed JSON arguments).
 #[sqlx::test]
 async fn a_runs_tool_calls_read_back_as_text(pool: PgPool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
@@ -128,7 +126,7 @@ async fn a_runs_tool_calls_read_back_as_text(pool: PgPool) -> sqlx::Result<()> {
     let found = matching(&mut conn, &query).await?;
     assert_eq!(found, [(second.clone(), vec![0]), (first.clone(), vec![1])]);
 
-    // The latest, the newest first, in the stretch asked for.
+    // Returns latest calls newest-first within the requested message range.
     let all = latest(&mut conn, conversation, None, None, 10).await?;
     assert_eq!(all, [second.clone(), first]);
     assert_eq!(
@@ -143,9 +141,8 @@ async fn a_runs_tool_calls_read_back_as_text(pool: PgPool) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// A NUL in a call's output, which Postgres can't hold, is kept as U+FFFD;
-/// arguments that escape one, `\u0000`, which jsonb refuses, are kept as
-/// the model wrote them.
+/// Verifies that NUL bytes in tool output and error strings are replaced with
+/// U+FFFD, while JSON-escaped `\u0000` in raw argument strings is preserved.
 #[sqlx::test]
 async fn a_nul_in_a_call_is_kept_as_a_replacement_character(pool: PgPool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;

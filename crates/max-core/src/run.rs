@@ -1,10 +1,8 @@
-//! The core: a sans-I/O state machine that decides what a turn does next.
-//! Every method is synchronous and one complete transition; nothing here
-//! awaits, spawns, reads the clock or touches the network.
+//! Sans-I/O core state machine driving a single conversation turn.
 //!
-//! It keeps what the model is shown: the base context, and the transcript
-//! after it. That is also what a run leaves behind, its [`RunRecord`]; the
-//! inputs that led there aren't kept, and nothing rebuilds a run from them.
+//! Every transition is synchronous and pure: no async, spawning, clocks, or
+//! network I/O. The core tracks the immutable base context plus the growing
+//! turn transcript, which is also persisted directly as [`RunRecord`].
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -17,21 +15,20 @@ use crate::item::{Item, ItemKind, ModelOutput, ModelTag, ToolOutput};
 use crate::segment;
 use crate::tools::{self, Call, TOOLS, ToolSpec};
 
-/// What a run is allowed: fixed for the turn.
+/// Immutable model and token limits for a turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSpec {
-    /// The model, and the protocol it is called in.
+    /// Target model and wire protocol.
     pub model: ModelTag,
-    /// The model's context window, C.
+    /// Model context window size (`C`).
     pub window: u32,
-    /// The model's output limit; reserves C / 8 when it has none.
+    /// Configured maximum output tokens; defaults to `C / 8` reserve when `None`.
     pub max_output: Option<u32>,
 }
 
 impl RunSpec {
-    /// How big transcript and waiting inputs may grow before the core gives
-    /// up: the window minus output, a 5% margin and the base context,
-    /// and never more than half the window.
+    /// Computes the maximum growth allowed for transcript plus pending inputs
+    /// above `base`: `window - max_output - 5% - base`, capped at `window / 2`.
     #[must_use]
     pub fn limit(&self, base: u32) -> u32 {
         let c = self.window;
@@ -42,210 +39,207 @@ impl RunSpec {
     }
 }
 
-/// Projected once before the core starts, then fixed. The first inputs are
-/// already rendered in it. Its items are shared, as the transcript's are,
-/// with every request that shows them.
+/// Immutable base context projected once before a core starts.
+///
+/// Includes the initial triggering inputs. Items are `Arc`-shared across
+/// requests alongside transcript items.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Context {
-    /// The system prompt and the blocks after it.
+    /// System prompt followed by tail and volatile context blocks.
     pub items: Vec<Arc<Item>>,
-    /// The people its roster shows; see [`Segmenter`].
+    /// Principals listed in the initial roster; see [`crate::segment::Segmenter`].
     pub roster: BTreeSet<PrincipalId>,
 }
 
-/// What comes in besides the model's output and the tools' results.
-/// Neither is a trigger by itself: they wait for the next model call.
+/// External events fed into an active core (besides model outputs and tool
+/// results). Buffered until the next model call.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Input {
-    /// New rows on the timeline.
+    /// New timeline rows observed while the turn is active.
     Messages {
         ids: Vec<MessageId>,
-        /// The rows as the model is shown them.
+        /// Rendered message block for the model.
         item: Item,
-        /// People the core hasn't seen yet; `item` carries their roster
-        /// lines. Once the model sees them, it can mention them.
+        /// Newly encountered principals whose roster lines are included in `item`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         people: Vec<PrincipalId>,
     },
-    /// A wake makes a model call due.
+    /// Wake signal scheduling a model call.
     Wake(Wake),
 }
 
-/// intent woke the core.
+/// Wake signal emitted by [`crate::intent::Intent`] or a VM program.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Wake {
-    /// The rows it is about.
+    /// Ledger rows associated with this wake.
     pub ids: Vec<MessageId>,
     pub reason: Reason,
-    /// What the model is shown, such as `[判定：在追问]`. None for a
-    /// direct trigger, whose rows are marked already.
+    /// Optional rendered annotation (such as `[判定：在追问]`); `None` for
+    /// direct triggers whose message rows are already annotated.
     pub item: Option<Item>,
 }
 
-/// Why a run failed.
+/// Cause of a failed turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FailReason {
-    /// The model call failed.
+    /// Model request failed.
     Model {
-        /// What it said, with its causes.
+        /// Formatted error chain.
         error: String,
     },
-    /// The core grew past its limit, or its first inputs alone are over
-    /// it.
+    /// Transcript and pending inputs exceeded the context budget, or the base
+    /// context alone left no remaining headroom.
     ContextExhausted,
 }
 
-/// How a run ended.
+/// Terminal outcome of a turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Outcome {
-    /// Something it wrote went out.
+    /// The model emitted at least one outbound message or reaction.
     Answered,
-    /// It ended having said nothing.
+    /// The turn finished without sending anything.
     Silent,
-    /// It was stopped: `/kill`, or Max shutting down.
+    /// Stopped explicitly (`/kill`) or by process shutdown.
     Interrupted,
-    /// It gave up.
+    /// Aborted due to an unrecoverable error.
     Failed { reason: FailReason },
-    /// Running when the process crashed.
+    /// Left unfinished when the host process crashed.
     Lost,
 }
 
-/// What the actor is to do next for a run.
+/// Next action returned by [`Run::next_step`] for the conversation actor.
 #[derive(Debug)]
 pub enum Step {
-    /// The request is complete; nothing changes it afterwards.
+    /// Dispatch a fully constructed model request.
     CallModel(Request),
-    /// Run these calls, parsed already.
+    /// Execute a batch of validated tool calls.
     RunTools(Vec<Call>),
-    /// Nothing to do until something arrives. Whether to wait or end is the
-    /// actor's call.
+    /// Nothing due right now; the actor decides whether to wait or end the turn.
     Idle,
 }
 
-/// A model call, whole.
+/// Complete model request snapshot for a single LLM call.
 #[derive(Debug)]
 pub struct Request {
     pub model: ModelTag,
-    /// The base context and the transcript.
+    /// Base context items followed by transcript items.
     pub items: Vec<Arc<Item>>,
-    /// The tools it may call.
+    /// Static tool declarations exposed to the model.
     pub tools: &'static [ToolSpec],
     pub max_output: Option<u32>,
-    /// For the segmenter in the model call.
+    /// Known principals passed to the streaming segmenter.
     pub roster: BTreeSet<PrincipalId>,
 }
 
-/// A call that doesn't fit the core's state. Nothing changes.
+/// Error returned when a transition is invalid for the core's current phase.
+/// Rejected calls leave state unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Rejected {
-    /// The run was interrupted or failed.
+    /// The run has already been interrupted or failed.
     #[error("the run has ended")]
     Ended,
-    /// A model's output came with no call in flight.
+    /// A model callback arrived while no model call is in flight.
     #[error("no model call is in flight")]
     NoModelCall,
-    /// A result came for a call the run doesn't wait for.
+    /// A tool result arrived for a call ID not currently awaited.
     #[error("no such tool call is in flight")]
     UnknownCall,
 }
 
-/// What a run leaves behind: what the model was shown and what it said.
-/// Each model call's request was the base and the transcript up to that
-/// call's output.
+/// Borrowed snapshot of a turn persisted to the database.
+///
+/// Each model request in the turn consisted of `base` plus the prefix of
+/// `transcript` up to that call's output.
 #[derive(Debug, Serialize)]
 pub struct RunRecord<'a> {
-    /// What the run was allowed.
+    /// Turn specification.
     pub spec: &'a RunSpec,
-    /// What it started from.
+    /// Immutable base context.
     pub base: &'a Context,
-    /// What was said and done after.
+    /// Transcript items produced during the turn.
     pub transcript: &'a [Arc<Item>],
 }
 
-/// Tokens counted for a result the core writes itself. They are short, and
-/// the core has no tokenizer.
+/// Fixed token estimate for core-synthesized error/cancellation tool results
+/// (the core itself has no tokenizer).
 const SYNTHESIZED_TOKENS: u32 = 50;
 
-/// What the model is shown before its next call once the run is near its
-/// limit. Without it, a run over the limit ended with a line saying it
-/// couldn't read it all, and what its tools had found was lost: the next
-/// core sees only what was said in the group.
+/// One-time wrap-up reminder injected before the next model call once the turn
+/// nears its context limit, giving the model a chance to summarize its work
+/// before hard termination.
 const WARNING: &str = "[maxx 提醒] 这一轮的上下文快用完了，再调几次工具就会被强行停下，什么都来不及说。现在就收尾：在群里说清楚做到哪了、查到了什么、还剩什么没做；下一轮看不到这一轮的工具结果，只看得到群里说过的话。剩下的活要接着做，就交给后台 agent，把已经知道的写进任务里；除此之外别再调工具。";
 
 const WARNING_TOKENS: u32 = 150;
 
-/// A turn's state machine: see the module.
+/// Turn state machine; see module documentation.
 #[derive(Clone, Debug)]
 pub struct Run {
     spec: RunSpec,
     base: Context,
     base_tokens: u32,
     transcript: Vec<Arc<Item>>,
-    /// Inputs since the last model call; the next one shows them.
+    /// Inputs queued since the last model call; flushed into the next request.
     pending: Vec<Input>,
     phase: Phase,
     round: u32,
-    /// The provider's count for the last request and its output. A
-    /// provider that doesn't count leaves the one before.
+    /// Latest provider-reported token count (`input + output`) and the
+    /// transcript length it covers; preserved if a later call omits usage.
     measured: Option<Measured>,
-    /// The wakes the model hasn't finished with, the first ones included:
-    /// see [`Run::unhandled`].
+    /// Wakes not yet completed by a tool-free model output; see [`Run::unhandled`].
     unhandled: Vec<Wake>,
-    /// The base roster and everyone a later input brought a roster line
-    /// for: whom the model can mention at its next call.
+    /// Union of the base roster and principals introduced by subsequent inputs.
     roster: BTreeSet<PrincipalId>,
-    /// The model has been shown [`WARNING`]. Until then, a run over its
-    /// limit isn't at it: it gets the call that shows the warning.
+    /// Whether [`WARNING`] has been injected. Hard limit enforcement waits
+    /// until the model has had one call after seeing the warning.
     warned: bool,
 }
 
-/// What a provider counted: a request and its output.
+/// Provider-reported token measurement covering a prefix of the transcript.
 #[derive(Clone, Copy, Debug)]
 struct Measured {
     tokens: u32,
-    /// How many of the transcript's items the count covers.
+    /// Number of transcript items included in `tokens`.
     covered: usize,
 }
 
-/// How full a run's context is.
+/// Current context usage and effective token budget for a turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fill {
-    /// Its tokens now.
+    /// Current estimated or measured token count.
     pub tokens: u32,
-    /// How many it may grow to.
+    /// Hard token budget (`base_tokens + spec.limit(base_tokens)`).
     pub limit: u32,
 }
 
-/// Counts of tokens, added up. A provider says what it likes of its
-/// usage: a sum past what a `u32` holds stays there, and the run is over
-/// its limit.
+/// Saturating sum of token counts so pathological provider usage numbers clamp
+/// to `u32::MAX` (triggering context-limit handling) rather than overflowing.
 fn total(tokens: impl IntoIterator<Item = u32>) -> u32 {
     tokens.into_iter().fold(0, u32::saturating_add)
 }
 
-/// Where the run is. Each phase holds what only it has.
+/// Internal lifecycle phase of a [`Run`].
 #[derive(Clone, Debug)]
 enum Phase {
-    /// A model call is next: at the start, after the tool results, after
-    /// a cut-off call or a malformed tool call, and when a trigger comes.
+    /// Ready to issue a model request (start of turn, after tool results,
+    /// after truncation/malformed calls, or upon receiving a wake).
     ModelDue,
     Calling,
-    /// The well-formed calls from the last model output, not started yet.
+    /// Validated tool calls from the latest model output awaiting dispatch.
     ToolsDue(Vec<Call>),
-    /// A tool batch in flight: the calls without a result, never none.
+    /// Non-empty set of in-flight tool call IDs awaiting results.
     Running(Vec<CallId>),
-    /// Nothing in flight and nothing due: ending the run now loses nothing.
+    /// Idle with no in-flight work; safe to terminate cleanly.
     Waiting,
     Interrupted,
     Failed(FailReason),
 }
 
 impl Run {
-    /// `first` is already rendered in `base`; its wakes are the run's
-    /// first to handle.
+    /// Creates a new turn. `first` must already be rendered into `base`; any
+    /// [`Input::Wake`] entries in `first` seed the initial unhandled wake list.
     #[must_use]
     pub fn new(spec: RunSpec, base: Context, first: Vec<Input>) -> Self {
         let base_tokens = total(base.items.iter().map(|item| item.tokens));
@@ -272,15 +266,13 @@ impl Run {
         }
     }
 
-    /// A model call or tool batch is in flight. The actor asks for the next
-    /// step only when this is false.
+    /// Returns `true` if a model call or tool batch is currently in flight.
     #[must_use]
     pub fn is_busy(&self) -> bool {
         matches!(self.phase, Phase::Calling | Phase::Running(_))
     }
 
-    /// What to do next. Starting a model call or a batch of tools changes the
-    /// phase with it.
+    /// Advances the state machine and returns the next action for the actor.
     pub fn next_step(&mut self) -> Step {
         match std::mem::replace(&mut self.phase, Phase::Waiting) {
             Phase::ToolsDue(calls) => {
@@ -297,7 +289,7 @@ impl Run {
                 self.phase = Phase::Calling;
                 Step::CallModel(Request {
                     model: self.spec.model.clone(),
-                    // Shared: each call copies pointers, not the context.
+                    // Clone `Arc` handles rather than deep-copying context items.
                     items: self
                         .base
                         .items
@@ -317,18 +309,17 @@ impl Run {
         }
     }
 
-    /// The model's output joins the transcript. Its well-formed calls are
-    /// due next, and a malformed one gets an error result here.
+    /// Appends a completed model response to the transcript, queues any valid
+    /// tool calls, and synthesizes error results for malformed tool calls.
     ///
     /// # Errors
     ///
-    /// [`Rejected::Ended`] once the run has ended, and
-    /// [`Rejected::NoModelCall`] when no model call is in flight. Nothing
-    /// changes then.
+    /// Returns [`Rejected::Ended`] if the run has ended, or
+    /// [`Rejected::NoModelCall`] if no model call is in flight.
     pub fn model_output(&mut self, out: ModelOutput) -> Result<(), Rejected> {
         self.calling()?;
-        // No request is empty: a count of nothing is no count, and taking it
-        // would drop everything before it from the size.
+        // Ignore zero input usage (no real request is empty) so an unmeasured
+        // response does not zero out prior accounting.
         if out.usage.input > 0 {
             self.measured = Some(Measured {
                 tokens: out.usage.input.saturating_add(out.usage.output),
@@ -349,9 +340,8 @@ impl Run {
             ItemKind::Assistant { text } => self.speaks(text),
             _ => false,
         });
-        // Warned, the model has wound up once it speaks: the wakes it has
-        // seen are answered as far as this run goes, though it may still
-        // hand the rest to a tool.
+        // Once warned, speaking counts as wrapping up seen wakes even if the
+        // model also delegates remaining work to a background tool call.
         if spoke && self.warned {
             self.handle_seen();
         }
@@ -365,8 +355,8 @@ impl Run {
         } else if malformed {
             Phase::ModelDue
         } else {
-            // The model is through with every wake it saw. One that came
-            // during the call it hasn't seen: that one has the next call.
+            // Mark all seen wakes as handled; wakes that arrived during this
+            // call remain pending and trigger another round.
             self.handle_seen();
             if self.trigger_pending() {
                 Phase::ModelDue
@@ -377,13 +367,13 @@ impl Run {
         Ok(())
     }
 
-    /// Takes back the model call in flight, which hasn't said anything: the
-    /// next step calls the model again, with what came since shown too.
+    /// Cancels an in-flight model call that produced no output and schedules a
+    /// fresh call that includes any newly arrived inputs.
     ///
     /// # Errors
     ///
-    /// [`Rejected::Ended`] once the run has ended, and
-    /// [`Rejected::NoModelCall`] when no model call is in flight.
+    /// Returns [`Rejected::Ended`] if the run has ended, or
+    /// [`Rejected::NoModelCall`] if no model call is in flight.
     pub fn retract(&mut self) -> Result<(), Rejected> {
         self.calling()?;
         self.round = self.round.saturating_sub(1);
@@ -391,12 +381,13 @@ impl Run {
         Ok(())
     }
 
-    /// The model call was cut off; `text` had already been said.
+    /// Records partial assistant text from an interrupted model stream and
+    /// schedules a follow-up model call.
     ///
     /// # Errors
     ///
-    /// [`Rejected::Ended`] once the run has ended, and
-    /// [`Rejected::NoModelCall`] when no model call is in flight.
+    /// Returns [`Rejected::Ended`] if the run has ended, or
+    /// [`Rejected::NoModelCall`] if no model call is in flight.
     pub fn partial_output(&mut self, text: String, tokens: u32) -> Result<(), Rejected> {
         self.calling()?;
         if !text.is_empty() {
@@ -406,12 +397,12 @@ impl Run {
         Ok(())
     }
 
-    /// A tool's result.
+    /// Records the output of an in-flight tool call.
     ///
     /// # Errors
     ///
-    /// [`Rejected::Ended`] once the run has ended, and
-    /// [`Rejected::UnknownCall`] for a call the run doesn't wait for.
+    /// Returns [`Rejected::Ended`] if the run has ended, or
+    /// [`Rejected::UnknownCall`] if `call` is not currently awaiting a result.
     pub fn tool_result(&mut self, call: CallId, output: ToolOutput) -> Result<(), Rejected> {
         self.open()?;
         let Phase::Running(open) = &mut self.phase else {
@@ -429,12 +420,12 @@ impl Run {
         Ok(())
     }
 
-    /// New rows or a wake, at any time. The core decides when they take
-    /// effect: after the tool batch in flight, before the next model call.
+    /// Enqueues new messages or a wake signal to be folded into the next model
+    /// call (after any in-flight tool batch finishes).
     ///
     /// # Errors
     ///
-    /// [`Rejected::Ended`] once the run has ended.
+    /// Returns [`Rejected::Ended`] if the run has ended.
     pub fn input(&mut self, input: Input) -> Result<(), Rejected> {
         self.open()?;
         match &input {
@@ -450,44 +441,43 @@ impl Run {
         Ok(())
     }
 
-    /// Ends the run as interrupted: the calls in flight get a result that
-    /// says so.
+    /// Terminates the run as interrupted and synthesizes cancellation results
+    /// for any open tool calls.
     ///
     /// # Errors
     ///
-    /// [`Rejected::Ended`] if it has ended already.
+    /// Returns [`Rejected::Ended`] if the run has already ended.
     pub fn interrupt(&mut self) -> Result<(), Rejected> {
         self.end(Phase::Interrupted)
     }
 
-    /// Ends the run as failed, for `reason`.
+    /// Terminates the run as failed with `reason`.
     ///
     /// # Errors
     ///
-    /// [`Rejected::Ended`] if it has ended already.
+    /// Returns [`Rejected::Ended`] if the run has already ended.
     pub fn fail(&mut self, reason: FailReason) -> Result<(), Rejected> {
         self.end(Phase::Failed(reason))
     }
 
-    /// Transcript and waiting inputs are over the limit and the model has
-    /// been warned, or the first inputs alone leave no room. The actor ends
-    /// the run there.
+    /// Returns `true` if the base context leaves no headroom, or if the model
+    /// has already been warned and total size exceeds the hard limit.
     #[must_use]
     pub fn at_limit(&self) -> bool {
         let limit = self.spec.limit(self.base_tokens);
         limit == 0 || (self.warned && self.size() > self.base_tokens.saturating_add(limit))
     }
 
-    /// Transcript and waiting inputs are past nine tenths of the limit: the
-    /// model is warned at its next call, and the actor ends a run that has
-    /// nothing to do, so that the next trigger starts afresh.
+    /// Returns `true` once transcript plus pending inputs exceed 90% of the
+    /// growth budget, triggering the wrap-up warning on the next call or ending
+    /// an idle turn so the next trigger starts fresh.
     #[must_use]
     pub fn near_limit(&self) -> bool {
         let limit = self.spec.limit(self.base_tokens);
         self.size() > self.base_tokens.saturating_add(limit / 10 * 9)
     }
 
-    /// How full the context is: what `at_limit` compares.
+    /// Returns current token fill and hard limit used by [`Self::at_limit`].
     #[must_use]
     pub fn fill(&self) -> Fill {
         Fill {
@@ -498,20 +488,20 @@ impl Run {
         }
     }
 
-    /// Whether the model has been warned that the run is near its limit.
+    /// Returns `true` if the near-limit wrap-up warning has already been
+    /// injected into the transcript.
     #[must_use]
     pub fn is_warned(&self) -> bool {
         self.warned
     }
 
-    /// The wakes the model hasn't finished with: seen by a model call that
-    /// didn't reach an output without tool calls, or not seen yet.
+    /// Returns wakes that have not yet been resolved by a tool-free model output.
     #[must_use]
     pub fn unhandled(&self) -> &[Wake] {
         &self.unhandled
     }
 
-    /// For a run that has ended or is idle.
+    /// Computes the turn [`Outcome`] for an ended or idle run.
     #[must_use]
     pub fn outcome(&self) -> Outcome {
         match &self.phase {
@@ -524,27 +514,26 @@ impl Run {
         }
     }
 
-    /// The core is waiting for nothing and has nothing to do: ending it now
-    /// loses nothing.
+    /// Returns `true` when nothing is in flight or due and ending loses no work.
     #[must_use]
     pub fn is_idle(&self) -> bool {
         matches!(self.phase, Phase::Waiting)
     }
 
-    /// How many model calls it has made.
+    /// Returns the number of model calls issued so far.
     #[must_use]
     pub fn round(&self) -> u32 {
         self.round
     }
 
-    /// Everyone the run has a roster line for, in its base or an input:
-    /// a later input needn't bring theirs again.
+    /// Returns all principals already covered by roster lines in this run so
+    /// subsequent inputs avoid duplicating them.
     #[must_use]
     pub fn roster(&self) -> &BTreeSet<PrincipalId> {
         &self.roster
     }
 
-    /// What the run leaves behind, borrowed from it.
+    /// Returns a borrowed [`RunRecord`] snapshot for persistence.
     #[must_use]
     pub fn record(&self) -> RunRecord<'_> {
         RunRecord {
@@ -554,7 +543,7 @@ impl Run {
         }
     }
 
-    /// Ok while the run hasn't ended.
+    /// Returns `Ok(())` while the run has not terminated.
     fn open(&self) -> Result<(), Rejected> {
         match self.phase {
             Phase::Interrupted | Phase::Failed(_) => Err(Rejected::Ended),
@@ -570,7 +559,8 @@ impl Run {
         }
     }
 
-    /// The open calls get a result here; the run takes no more.
+    /// Transitions to a terminal phase and synthesizes cancellation results for
+    /// all open tool calls.
     fn end(&mut self, ended: Phase) -> Result<(), Rejected> {
         self.open()?;
         let open: Vec<CallId> = match std::mem::replace(&mut self.phase, ended) {
@@ -584,7 +574,7 @@ impl Run {
         Ok(())
     }
 
-    /// Puts the waiting inputs into the transcript as one `[新消息]` block.
+    /// Flushes queued inputs into the transcript as a single `[新消息]` item.
     fn show_pending(&mut self) {
         let items: Vec<&Item> = self
             .pending
@@ -626,8 +616,8 @@ impl Run {
         self.transcript.push(Arc::new(item));
     }
 
-    /// The wakes the model has seen are handled: those still waiting for
-    /// a model call to show them are what is left.
+    /// Drops wakes already shown to the model, retaining only wakes still
+    /// buffered in `pending`.
     fn handle_seen(&mut self) {
         let pending = &self.pending;
         self.unhandled.retain(|wake| {
@@ -643,8 +633,8 @@ impl Run {
             .any(|input| matches!(input, Input::Wake(_)))
     }
 
-    /// The provider's last count plus everything after it, waiting inputs
-    /// included; before the first call, the estimates alone.
+    /// Estimates total tokens as the latest provider measurement plus estimates
+    /// for subsequent transcript items and pending inputs.
     fn size(&self) -> u32 {
         let Measured {
             tokens: measured,
@@ -662,7 +652,8 @@ impl Run {
         total([measured].into_iter().chain(after).chain(pending))
     }
 
-    /// Whether anything the model wrote went out.
+    /// Returns `true` if any assistant output in the transcript produces
+    /// outbound chat messages or reactions.
     fn said(&self) -> bool {
         self.transcript.iter().any(|item| match &item.kind {
             ItemKind::Assistant { text } => self.speaks(text),
@@ -670,8 +661,8 @@ impl Run {
         })
     }
 
-    /// Whether `text` from the model goes out: the segmenter turns it into
-    /// a message or a reaction.
+    /// Returns `true` if the segmenter extracts at least one outbound message
+    /// or reaction from `text`.
     fn speaks(&self, text: &str) -> bool {
         segment::speaks(text, &self.roster)
     }

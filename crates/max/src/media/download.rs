@@ -1,5 +1,8 @@
-//! The download worker: each medium a message brings with an address, into
-//! the content store and `message_media`. See docs/design/media.md.
+//! Media download worker.
+//!
+//! Fetches remote media URLs referenced by committed ledger rows, writes them
+//! into the content-addressed store, prepares model-ready image copies, and
+//! records metadata in `message_media`. See `docs/design/platforms.md`.
 
 use std::fmt;
 use std::sync::Arc;
@@ -29,17 +32,15 @@ use crate::scope::Scope;
 use crate::worker::Row;
 use max_core::limits::KEPT_FILE_BYTES;
 
-/// How far back a scan looks. QQ's addresses expire: the Haskell version
-/// tried hundreds of dead ones again on every restart (9f27fa7).
+/// Lookback window for the startup backfill scan. Kept short because platform
+/// media URLs (such as QQ's) expire quickly.
 const SCAN: Duration = Duration::from_secs(3600);
 
-/// Downloads at a time.
+/// Maximum concurrent downloads.
 const AT_ONCE: usize = 4;
-/// How long to wait before each retry of a download that may go through
-/// next time; the HTTP client's own timeout limits each try. The first
-/// two fall within the 10 seconds a model call waits for a new picture;
-/// the rest outlast a way out that is down for a minute or more, and what
-/// comes then is in the next model call.
+/// Backoff delays before retrying transient download failures. The first two
+/// retries fall within the 10-second wait window of an active model call; the
+/// later retries handle longer upstream outages for subsequent turns.
 const RETRIES: [Duration; 4] = [
     Duration::from_secs(1),
     Duration::from_secs(4),
@@ -47,14 +48,14 @@ const RETRIES: [Duration; 4] = [
     Duration::from_secs(300),
 ];
 
-/// What a download got: a picture whole, or anything else stored.
+/// Downloaded payload: buffered bytes for images (to decode/resize) or a
+/// streamed content-store object for all other media.
 enum Got {
     Picture(Vec<u8>),
     Stored { sha256: Sha256, size: u64 },
 }
 
-/// Why a try at a download failed: the download, which may not go better
-/// next time, or the store.
+/// Failure category for a single download attempt.
 enum Failed {
     Fetch(fetch::Error),
     Store(std::io::Error),
@@ -72,28 +73,27 @@ impl From<std::io::Error> for Failed {
     }
 }
 
-/// The download worker: what it needs.
+/// Dependencies for the media download worker.
 #[derive(Debug)]
 pub struct Download {
     pub pool: PgPool,
     pub http: Client,
-    /// Where what it fetches is kept.
+    /// Content-addressed blob store.
     pub store: Arc<Store>,
-    /// Where each picture goes on to once stored, when there is a
-    /// caption worker.
+    /// Optional channel forwarding stored images/stickers to the caption worker.
     pub captions: Option<UnboundedSender<Picture>>,
 }
 
-/// The `ordinal`-th medium of a message. The logs show only that: QQ's
-/// addresses carry a key.
+/// Remote media attachment to download. `Debug` logs only `<message>.<ordinal>`
+/// because platform URLs (e.g., QQ) contain auth tokens.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Medium {
     pub message: MessageId,
-    /// Which of the message's media it is.
+    /// Zero-based media index within the message.
     pub ordinal: u16,
-    /// What it was sent as.
+    /// Declared media kind.
     pub kind: MediaKind,
-    /// Where the platform has it.
+    /// Remote download URL.
     pub url: String,
 }
 
@@ -104,9 +104,11 @@ impl fmt::Debug for Medium {
 }
 
 impl Download {
-    /// Until `stop`: the media that rows bring, and at the start those
-    /// the last hour's rows left behind. Downloads still running then are
-    /// dropped; the next start's scan finds them.
+    /// Runs the download loop until `stop` is cancelled or `rows` closes.
+    ///
+    /// Scans the last hour for pending media at startup, then downloads
+    /// attachments from incoming rows. In-flight downloads are aborted on
+    /// shutdown and recovered by the next startup scan.
     pub async fn run(self, mut rows: UnboundedReceiver<Row>, stop: CancellationToken) {
         let download = Arc::new(self);
         let slots = Arc::new(Semaphore::new(AT_ONCE));
@@ -132,9 +134,8 @@ impl Download {
         downloads.close(Duration::ZERO).await;
     }
 
-    /// Downloads `medium`, again after a failure that may not happen next
-    /// time, and gives up after the last retry. A slot is held only while
-    /// trying.
+    /// Downloads `medium`, retrying transient failures according to [`RETRIES`].
+    /// Holds a concurrency permit only while an attempt is active.
     async fn tries(&self, medium: &Medium, slots: &Semaphore) {
         let mut retries = RETRIES.iter();
         loop {
@@ -157,9 +158,9 @@ impl Download {
         }
     }
 
-    /// Downloads `url`. Its first bytes tell a picture, which is read
-    /// whole to be prepared; anything else, a video or a file of up to
-    /// 64 MiB, goes into the store as it comes.
+    /// Streams `url` up to [`KEPT_FILE_BYTES`]. Sniffs the first [`SNIFF`]
+    /// bytes: supported images are buffered in memory for preparation, while
+    /// all other files (up to 64 MiB) stream directly to the content store.
     async fn receive(&self, url: &str) -> Result<(Got, Option<String>), Failed> {
         let (mut body, mime) = fetch::open(&self.http, url, KEPT_FILE_BYTES).await?;
         let mut head = Vec::new();
@@ -202,8 +203,8 @@ impl Download {
             .collect())
     }
 
-    /// One try at `medium`, in one transaction; nothing if it's there
-    /// already. An error is one another try might not get.
+    /// Executes a single download attempt for `medium`, skipping it if already
+    /// recorded. Returns `Err` only for retryable failures.
     async fn download(&self, medium: &Medium) -> Result<()> {
         let mut conn = self.pool.acquire().await?;
         let done = downloaded(&mut conn, medium.message).await?;
@@ -214,8 +215,7 @@ impl Download {
         let (got, mime) = match self.receive(&medium.url).await {
             Ok(received) => received,
             Err(Failed::Fetch(error)) if error.is_retryable() => return Err(eyre!("{error}")),
-            // An address that expired, a file too large, or an address that
-            // isn't public: another try won't do better.
+            // Permanent failure (expired URL, oversized file, or non-public IP): do not retry.
             Err(Failed::Fetch(error)) => {
                 warn!(unit = ?medium, "gave up a download: {error}");
                 return Ok(());
@@ -271,7 +271,7 @@ impl Download {
     }
 }
 
-/// The media of a row that came with an address.
+/// Extracts all remote media attachments from a committed row.
 fn media(row: &Row) -> Vec<Medium> {
     let message = row.message.id;
     let nodes = match &row.message.content {

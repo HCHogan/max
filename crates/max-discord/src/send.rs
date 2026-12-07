@@ -1,14 +1,15 @@
-//! Discord's sender: the only writer of `deliveries` for Discord. What a
-//! conversation says goes out in the order it was committed, one chat at a
-//! time and chats side by side; see "Outbound" in docs/design/discord.md.
+//! Outbound Discord delivery worker and sole writer to `deliveries` for Discord.
 //!
-//! A row goes as Discord's Markdown, in as many messages as its length
-//! needs, the first quoting what the row replies to and carrying what it
-//! attaches. Each message has a nonce Discord enforces, so one whose answer
-//! was lost is sent once more: Discord gives back the first if it took it.
-//! Twilight's client keeps to Discord's rate limits. An unsend deletes
-//! what its row went out or came in as, a reaction is put on it, and an
-//! edit changes what a row of Max's went out as in place.
+//! Dispatches committed rows strictly in order per chat while running distinct
+//! chats concurrently. See `docs/design/platforms.md`.
+//!
+//! Text messages are converted to Discord Markdown and split across multiple
+//! messages when they exceed Discord's length limit; the first part carries
+//! the reply reference and any attachment. Every create request sets an
+//! enforced nonce so ambiguous transport errors can be safely retried once
+//! without duplicating messages. Rate limits are handled by Twilight's HTTP
+//! client. Unsend rows delete all delivered parts, react rows add Unicode
+//! reactions, and edit rows update existing parts in place.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -42,11 +43,12 @@ use max::conversation::{Outgoing, Place, Refused};
 use max::media::store::Store;
 use max::scope::Scope;
 
-/// Discord's answer, some time later.
+/// Boxed future returned by [`Api`] methods.
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
 
-/// Sends and deletes messages. Discord's client in service; a recorder in
-/// tests.
+/// Transport abstraction for Discord message creation, deletion, reactions,
+/// and edits (implemented by `twilight_http::Client` in production and a mock
+/// in tests).
 pub trait Api: Send + Sync + 'static {
     fn create<'a>(
         &'a self,
@@ -58,14 +60,14 @@ pub trait Api: Send + Sync + 'static {
         channel: Id<ChannelMarker>,
         message: Id<MessageMarker>,
     ) -> Answer<'a, ()>;
-    /// Max's reaction, a Unicode emoji, to `message`.
+    /// Adds a Unicode emoji reaction to `message`.
     fn react<'a>(
         &'a self,
         channel: Id<ChannelMarker>,
         message: Id<MessageMarker>,
         emoji: &'a str,
     ) -> Answer<'a, ()>;
-    /// Changes `message`, one of Max's, in place.
+    /// Updates a bot-authored `message` in place.
     fn update<'a>(
         &'a self,
         channel: Id<ChannelMarker>,
@@ -74,32 +76,31 @@ pub trait Api: Send + Sync + 'static {
     ) -> Answer<'a, ()>;
 }
 
-/// What went wrong with a request.
+/// Categorized error from a Discord REST request.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    /// Discord answered no.
+    /// Discord returned a non-2xx HTTP response.
     #[error("Discord refused ({status}): {code} {message}")]
     Refused {
         status: u16,
-        /// Discord's JSON error code, 0 where it gave none.
+        /// Discord JSON error code, or `0` if none was provided.
         code: u64,
         message: String,
     },
-    /// The request may have reached Discord, and its answer didn't come
-    /// back whole.
+    /// Transport or response-decoding error; Discord may have processed the request.
     #[error("Discord's answer was lost: {0}")]
     Lost(String),
-    /// It never left.
+    /// Local failure before sending the request to Discord.
     #[error("it never reached Discord: {0}")]
     Unsent(String),
 }
 
-/// A message to create, as Discord's `payload_json` has it.
+/// JSON payload (`payload_json`) and raw file bytes for creating a Discord message.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Create {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub content: String,
-    /// A Components V2 layout, with `IS_COMPONENTS_V2` and no content.
+    /// Components V2 layout payload (sent with `IS_COMPONENTS_V2` and empty `content`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<Value>,
     pub nonce: String,
@@ -107,18 +108,19 @@ pub struct Create {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_reference: Option<Reference>,
     pub allowed_mentions: AllowedMentions,
-    /// `IS_VOICE_MESSAGE` for a voice message, which has no text.
+    /// Discord message flags bitmask (e.g., `IS_VOICE_MESSAGE`, `IS_COMPONENTS_V2`,
+    /// `SUPPRESS_NOTIFICATIONS`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flags: Option<u32>,
-    /// What `files` are called, by their index there.
+    /// Attachment metadata descriptors matching `files` by index.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
     #[serde(skip)]
     pub files: Vec<Vec<u8>>,
 }
 
-/// A change to a message of Max's, as Discord's `payload_json` has it:
-/// what is None stays as it is, its files among them.
+/// JSON payload (`payload_json`) for editing a bot message in place.
+/// `None` fields (and existing attachments) are preserved unchanged by Discord.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Update {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -131,12 +133,12 @@ pub struct Update {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Reference {
     pub message_id: String,
-    /// Sent anyway if the quoted message is gone.
+    /// When `false`, Discord sends the message normally even if the target was deleted.
     pub fail_if_not_exists: bool,
 }
 
-/// Whom the message pings: only those it mentions, and everyone only
-/// where it mentions everyone.
+/// Explicit mention allowlist restricting pings to referenced users (and
+/// `@everyone` only when explicitly present).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AllowedMentions {
     pub parse: Vec<&'static str>,
@@ -148,19 +150,19 @@ pub struct AllowedMentions {
 pub struct Attachment {
     pub id: u64,
     pub filename: String,
-    /// A voice message's.
+    /// Duration in seconds for Discord voice messages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_secs: Option<f64>,
-    /// A voice message's.
+    /// Base64 waveform for Discord voice messages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waveform: Option<String>,
 }
 
-/// Discord's flag for a message that is a voice message.
+/// Discord message flag marking an Ogg Opus attachment as a voice message.
 const IS_VOICE_MESSAGE: u32 = 1 << 13;
-/// Discord's flag for a message that notifies nobody, as `@silent` sends.
+/// Discord message flag suppressing push/desktop notifications (`@silent`).
 const SUPPRESS_NOTIFICATIONS: u32 = 1 << 12;
-/// Discord's flag for a Components V2 layout message, which has no `content`.
+/// Discord message flag enabling Components V2 layout (forbids top-level `content`).
 const IS_COMPONENTS_V2: u32 = 1 << 15;
 
 impl Api for twilight_http::Client {
@@ -238,7 +240,7 @@ impl Api for twilight_http::Client {
     }
 }
 
-/// Twilight's error as the sender tells them apart.
+/// Classifies a `twilight_http::Error` into [`Error`].
 pub(crate) fn error(error: &twilight_http::Error) -> Error {
     use twilight_http::api_error::ApiError;
     use twilight_http::error::ErrorType;
@@ -262,24 +264,23 @@ pub(crate) fn error(error: &twilight_http::Error) -> Error {
     }
 }
 
-/// Discord's code for a permission the bot lacks.
+/// Discord JSON error code for missing channel/guild permissions.
 pub(crate) const MISSING_PERMISSIONS: u64 = 50_013;
-/// Discord's code for a message that isn't there.
+/// Discord JSON error code for a non-existent or already-deleted message.
 const UNKNOWN_MESSAGE: u64 = 10_008;
 
-/// Discord's limit on user ids in `allowed_mentions.users`.
+/// Maximum user IDs allowed by Discord in `allowed_mentions.users`.
 const MAX_MENTIONED_USERS: usize = 100;
 
 struct Shared {
     api: Arc<dyn Api>,
     pool: PgPool,
-    /// Where the pictures, voice messages and files Max sends are, if
-    /// anywhere.
+    /// Content store backing outbound media uploads, if configured.
     store: Option<Arc<Store>>,
 }
 
-/// Until every conversation's sender handle is gone, then until what was
-/// queued is sent or `drain` runs out.
+/// Runs the Discord outbound dispatcher until `outbound` closes, then waits up
+/// to `drain` for per-chat workers to finish queued deliveries.
 pub async fn run(
     api: Arc<dyn Api>,
     pool: PgPool,
@@ -314,12 +315,12 @@ async fn worker(shared: Arc<Shared>, mut queue: UnboundedReceiver<Outgoing>) {
     }
 }
 
-/// Why a row didn't go out, or may not have.
+/// Reason a Discord delivery did not complete cleanly.
 #[derive(Debug)]
 enum Unsent {
-    /// Discord said no, or it never reached Discord.
+    /// Discord explicitly rejected the request or it failed before transmission.
     Refused(String),
-    /// Discord's answer was lost: it may have gone out.
+    /// Transport/decode failure after transmission; delivery status is uncertain.
     Unknown(String),
 }
 
@@ -343,17 +344,16 @@ impl From<Error> for Unsent {
     }
 }
 
-/// What became of delivering one row.
+/// Delivery outcome for a single ledger row.
 enum Outcome {
-    /// One Discord message or more went out; `rest` are the parts after
-    /// the first.
+    /// One or more Discord messages were created (`rest` holds overflow part IDs).
     Sent {
         first: Id<MessageMarker>,
         rest: Vec<String>,
     },
-    /// Done, with no message id of its own (delete, react).
+    /// Completed without creating a new message ID (delete, react, edit).
     Done,
-    /// Nothing went out.
+    /// Failed before any Discord message was created.
     Failed(Unsent),
 }
 
@@ -435,7 +435,7 @@ impl Shared {
         Ok(())
     }
 
-    /// A row Max says, as one Discord message or more.
+    /// Renders and sends a ledger row as one or more Discord messages.
     async fn message(&self, chat: Chat, place: &Place, message: &Row) -> sqlx::Result<Outcome> {
         let by = ingest::by(message);
         if let By::Program {
@@ -463,8 +463,8 @@ impl Shared {
             .and_then(|(_, bytes)| voice::voice(bytes));
         let mut bodies = bodies(&by, &lowered, voice.is_some());
         let mut messages = Vec::new();
-        // The file goes with the first message; a voice message has no text,
-        // so what the row says follows it.
+        // Attach files to the first message; Discord forbids text on voice messages,
+        // so any accompanying text is sent in follow-up messages.
         if let Some((attached, bytes)) = file {
             let (filename, body) = match &voice {
                 Some(_) => ("voice-message.ogg".to_owned(), Piece::default()),
@@ -489,9 +489,8 @@ impl Shared {
             });
         }
         messages.extend(bodies);
-        // A question's controls go under its last message; a voice
-        // message takes none, and a row of the options alone has none, so
-        // then they go in a message of their own.
+        // Attach `[ask]` controls to the last non-voice message, or emit a
+        // standalone component message when none is available.
         if let Some(options) = max_core::render::ask_options(&message.raw) {
             let rows = crate::commands::interactive::ask_components(message.id, &options, None);
             let rows = rows.iter().filter_map(|row| serde_json::to_value(row).ok());
@@ -550,9 +549,8 @@ impl Shared {
                     if sent.is_empty() {
                         return Ok(Outcome::Failed(Unsent::from(error)));
                     }
-                    // The row was said, in the parts that went out: they are
-                    // its delivery, which reactions, replies and recalls
-                    // find. The rest are only in the log.
+                    // Record the parts that succeeded so replies, reactions, and
+                    // recalls still resolve to this row; log the partial failure.
                     warn!(message = %message.id, sent = sent.len(), total, "a row went out in part");
                     break;
                 }
@@ -590,7 +588,7 @@ impl Shared {
                     meta,
                 } = node
                 {
-                    // By the name a component's `attachment://` has.
+                    // Preserve the exact filename referenced by `attachment://` URLs in components.
                     let name = meta.name.clone().unwrap_or_else(|| {
                         format!("{}.{}", meta.kind, extension(meta.mime.as_deref()))
                     });
@@ -652,9 +650,8 @@ impl Shared {
         }
     }
 
-    /// A program's components as Discord takes them: its mentions
-    /// Discord's, and the unit that said it in small grey type above
-    /// them; whom they mention.
+    /// Resolves `[mention#id]` placeholders in `components`, prepends unit
+    /// attribution subtext if present, and returns allowed user IDs.
     async fn prepared(
         &self,
         endpoint: EndpointId,
@@ -673,12 +670,10 @@ impl Shared {
         Ok(users)
     }
 
-    /// Changes `target`, a row of Max's, in place to what the edit row
-    /// `edit` says, `nodes` or, for a row sent as components, the
-    /// components in its `raw`: each message it went out as becomes the
-    /// part the new words take there, and those they don't need are
-    /// deleted. Its files stay. Words that need more messages than it went
-    /// out as aren't made to fit.
+    /// Edits a bot-authored `target` row in place using `nodes` (or `raw`
+    /// components for `send_components` rows). Updates existing Discord parts
+    /// in order and deletes surplus parts while keeping attachments; rejects
+    /// edits that require more Discord messages than originally sent.
     async fn edit(
         &self,
         chat: Chat,
@@ -767,8 +762,7 @@ impl Shared {
                 return Ok(Err(Unsent::from(error)));
             }
         }
-        // What the row is now: the parts it keeps, the rest forgotten as
-        // each goes.
+        // Delete surplus trailing parts in reverse order and drop them from the ledger.
         for (ordinal, part) in parts.iter().enumerate().skip(updates.len()).rev() {
             match self.api.delete(chat.channel(), *part).await {
                 Ok(())
@@ -831,8 +825,8 @@ impl Shared {
         Ok(users)
     }
 
-    /// Creates a message, and once more if Discord's answer is lost: the
-    /// nonce has Discord give back the first if it took it.
+    /// Creates a Discord message, retrying once on [`Error::Lost`] using the
+    /// same enforced nonce so Discord deduplicates if the first attempt succeeded.
     async fn create(
         &self,
         channel: Id<ChannelMarker>,
@@ -847,8 +841,7 @@ impl Shared {
         }
     }
 
-    /// Deletes `target` as it went out or came in at `endpoint`, with the
-    /// rest of what it went out as.
+    /// Deletes `target` and all of its split delivery parts at `endpoint`.
     async fn delete(
         &self,
         chat: Chat,
@@ -866,8 +859,7 @@ impl Shared {
         };
         match self.api.delete(chat.channel(), id).await {
             Ok(()) => {}
-            // Someone deleted the first of its messages: the rest are
-            // still to go.
+            // Continue deleting remaining parts even if the first was already deleted.
             Err(Error::Refused {
                 code: UNKNOWN_MESSAGE,
                 ..
@@ -893,8 +885,8 @@ impl Shared {
         Ok(Ok(()))
     }
 
-    /// Puts Max's reaction on `target` as it went out or came in: on the
-    /// first of the messages a row of Max's went out as.
+    /// Adds Max's Unicode emoji reaction to `target` (targeting the first
+    /// delivered Discord message when `target` was split).
     async fn react(
         &self,
         chat: Chat,
@@ -1010,7 +1002,7 @@ impl Shared {
     }
 }
 
-/// Why Discord didn't delete a message, for whoever asked.
+/// Formats a user-facing [`Unsent`] error for a failed Discord message deletion.
 fn not_deleted(error: Error) -> Unsent {
     match error {
         Error::Refused {
@@ -1030,8 +1022,7 @@ fn not_deleted(error: Error) -> Unsent {
     }
 }
 
-/// A file name's extension for a MIME type, so that Discord shows a
-/// picture as one.
+/// Maps a MIME type to a file extension so Discord renders images/media inline.
 fn extension(mime: Option<&str>) -> &'static str {
     match mime {
         Some("image/png") => "png",
@@ -1046,30 +1037,31 @@ fn extension(mime: Option<&str>) -> &'static str {
     }
 }
 
-/// A row of Max's for Discord.
+/// Outbound message lowered into Discord wire primitives.
 #[derive(Default)]
 struct Lowered {
-    /// As Max's Markdown, with Discord's mentions in it.
+    /// Markdown text with Discord `<@id>` mentions and custom emoji tags.
     text: String,
-    /// The id of the message it replies to, where Discord has it.
+    /// Native Discord message ID to reply to, if known.
     reply: Option<String>,
-    /// Whom it mentions, by their user ids.
+    /// Deduplicated Discord user IDs for `allowed_mentions.users`.
     users: Vec<String>,
-    /// Whether it mentions everyone.
+    /// Whether `@everyone` pings are enabled.
     everyone: bool,
-    /// The picture, voice message or file it sends, if any: one a message.
+    /// Single media attachment for this row, if any.
     attached: Option<Attached>,
 }
 
-/// What a row of Max's says, `by` whom, lowered for Discord, as the
-/// messages it goes out as, before its file and its controls: after a
-/// voice message, when `voice`.
+/// Converts lowered row text into one or more [`Piece`] payloads, wrapping
+/// structured program notices in Components V2 containers and splitting long
+/// messages to fit Discord's character limits. `voice` suppresses a standalone
+/// unit-attribution header when a voice message has no body text.
 fn bodies(by: &By, lowered: &Lowered, voice: bool) -> Vec<Piece> {
     let text = markdown::discord(lowered.text.trim());
     match by {
-        // A program's notice (`maxx say --level` / `--title`): a container
-        // with its level's colour down its side, the title heading the
-        // first, the unit under the last.
+        // Structured program notice (`maxx say --level` / `--title`): render as
+        // a Components V2 container with accent color, title on the first part,
+        // and unit attribution footer on the last part.
         By::Program {
             unit, level, title, ..
         } if (level.is_some() || title.is_some()) && (!text.is_empty() || title.is_some()) => {
@@ -1108,8 +1100,8 @@ fn bodies(by: &By, lowered: &Lowered, voice: bool) -> Vec<Piece> {
                 .collect()
         }
         by => {
-            // Which unit of the VM's said it: a line in small grey type,
-            // but not alone after a voice message.
+            // Prefix program messages with subtext unit attribution, except when
+            // sending a voice message with no body text.
             let text = match by {
                 By::Program {
                     unit: Some(unit), ..
@@ -1134,7 +1126,7 @@ fn bodies(by: &By, lowered: &Lowered, voice: bool) -> Vec<Piece> {
     }
 }
 
-/// Fixed accent colours for structured notice levels on Discord.
+/// Fixed RGB accent colors for structured notice levels on Discord.
 fn level_color(level: Level) -> u32 {
     match level {
         Level::Info => 0x3B_82_F6,
@@ -1144,49 +1136,49 @@ fn level_color(level: Level) -> u32 {
     }
 }
 
-/// One Discord message of a row's.
+/// Single outbound Discord message before final Components V2 layout.
 #[derive(Default)]
 struct Piece {
-    /// Its text.
+    /// Standard Markdown body text.
     content: String,
-    /// What it lays out in Components V2: a card's container, a question's
-    /// controls.
+    /// Components V2 items (notice container, `[ask]` controls).
     components: Vec<Value>,
     file: Option<Filed>,
     voice: bool,
 }
 
-/// A file a message attaches.
+/// Prepared attachment bytes and display hints.
 struct Filed {
     attachment: Attachment,
     bytes: Vec<u8>,
-    /// Shown as a picture.
+    /// Render as a `MediaGallery` image rather than a generic `File` component in V2.
     picture: bool,
     spoiler: bool,
 }
 
-/// A message as Discord takes it.
+/// Finalized wire fields ready to populate [`Create`] or [`Update`].
 struct Laid {
     content: String,
     components: Vec<Value>,
     attachments: Vec<Attachment>,
     files: Vec<Vec<u8>>,
     voice: bool,
-    /// With `IS_COMPONENTS_V2`.
+    /// Whether `IS_COMPONENTS_V2` must be set.
     v2: bool,
 }
 
-/// Discord's component types the sender lays out.
+/// Discord Components V2 component type IDs emitted by the sender.
 const TEXT_DISPLAY: u64 = 10;
 const MEDIA_GALLERY: u64 = 12;
 const FILE: u64 = 13;
 const CONTAINER: u64 = 17;
 
 impl Piece {
-    /// A message of text and a file as it is; one with components as a
-    /// Components V2 layout, which holds no text of its own: its text
-    /// first, then its file (V2 shows no file a component doesn't), then
-    /// its components.
+    /// Finalizes the piece for Discord. Plain messages keep top-level `content`
+    /// and attachments; messages with components use a Components V2 layout
+    /// (moving `content` into a `TextDisplay` and wrapping any file in a
+    /// `MediaGallery` or `File` component, since V2 ignores raw `content` and
+    /// unreferenced attachments).
     fn laid_out(self) -> Laid {
         let shown = self.file.as_ref().map(|filed| {
             let media = json!({ "url": format!("attachment://{}", filed.attachment.filename) });
@@ -1231,15 +1223,15 @@ impl Piece {
 struct Attached {
     sha256: Sha256,
     name: String,
-    /// Sent as a voice message, where it is Ogg Opus.
+    /// Candidate for Discord voice message format if the bytes are Ogg Opus.
     audio: bool,
-    /// Shown as a picture.
+    /// Render as an inline image rather than a generic file attachment.
     picture: bool,
     spoiler: bool,
 }
 
-/// How a `[mention#id]` inside a Components V2 `TextDisplay` resolves for
-/// Discord.
+/// Resolved representation for a `[mention#id]` marker inside a Components V2
+/// `TextDisplay` node.
 enum ResolvedMention {
     User(String),
     Name(String),

@@ -1,17 +1,14 @@
-//! What one chunk does. Every placeholder is `[word#id]`, optionally with a
-//! `: description` and a `(attributes)` group glued on, the way the model
-//! sees them in history (`[mention#12: 小明]`). Only the id is trusted; the
-//! rest is consumed so that an echoed display form acts instead of leaking.
-//! Max writes quotes, mentions, pictures (`[sticker#7405.0]`, a chunk of
-//! its own) and reactions (`[react#7405: 👍]`); forms that are only for
-//! reading (`[face: 吃瓜]`, `[unsend#7405]`, `[unreact#7405: 👍]`,
-//! `[video#7405.0]`, a forward's `[reply: 早]`) are dropped when echoed,
-//! and so is
-//! a copied row header. Anything else that doesn't parse stays text, and a
-//! marker among it whose id isn't one, `[reply#${id}]`, is noted, for a
-//! program whose variable wasn't filled in. Code fences and inline code
-//! spans are left alone: a placeholder there is Max showing what one looks
-//! like.
+//! Parses a single text chunk into an outbound [`Draft`].
+//!
+//! Actionable placeholders use `[word#id]` with optional `: description` and
+//! `(attributes)` suffixes (matching history rendering); only the ID is trusted
+//! while suffixes are consumed to prevent leakage. Supported outbound
+//! directives are replies, mentions, image/sticker handles, reactions, and
+//! `[ask: ...]`. Display-only forms (`[face: ...]`, `[unsend#id]`,
+//! `[unreact#id: ...]`, `[video#id.n]`, forward `[reply: ...]`), copied row
+//! headers, and hallucinated bracketed tool calls are stripped. Code fences and
+//! inline code spans are preserved verbatim. Unfilled markers with invalid IDs
+//! (such as `[reply#${id}]`) remain literal text and are returned for logging.
 
 use std::collections::BTreeSet;
 
@@ -20,11 +17,11 @@ use crate::ids::{MessageId, PrincipalId};
 use crate::message::{Draft, DraftNode};
 use crate::render;
 
-/// The kinds of placeholder whose id Max fills in.
+/// Placeholder prefixes that expect a numeric ID.
 const MARKERS: [&str; 4] = ["reply", "mention", "sticker", "image"];
 
-/// The message one chunk of model output says, if any, and the markers in
-/// it whose id isn't one, which it has as text.
+/// Parses one chunk into an outbound [`Draft`] and any unfilled marker strings.
+/// Returns `None` if the chunk produces no outbound nodes (for example, `[silence]`).
 pub(super) fn parse(chunk: &str, known: &BTreeSet<PrincipalId>) -> Option<(Draft, Vec<String>)> {
     let mut parsed = Parsed::default();
     let mut in_fence = false;
@@ -32,8 +29,8 @@ pub(super) fn parse(chunk: &str, known: &BTreeSet<PrincipalId>) -> Option<(Draft
         if i > 0 {
             parsed.text("\n");
         }
-        // QQ shows a quote that starts the chunk as a reply, and what
-        // follows it as the start of the text: a fence there opens.
+        // Strip a leading `[reply#id]` before fence detection so a code fence
+        // immediately following the reply marker still opens cleanly.
         let line = if i == 0 { parsed.quote(line) } else { line };
         if chunk::is_fence(line.as_bytes()) {
             in_fence = !in_fence;
@@ -48,7 +45,7 @@ pub(super) fn parse(chunk: &str, known: &BTreeSet<PrincipalId>) -> Option<(Draft
     parsed.finish()
 }
 
-/// History shows a line break inside a row as ` ⏎ `, and models copy it.
+/// Restores echoed ` ⏎ ` line-break symbols from history rendering back to `\n`.
 fn restore_breaks(line: &str) -> String {
     let pieces: Vec<&str> = line.split('⏎').collect();
     let last = pieces.len() - 1;
@@ -71,9 +68,9 @@ fn restore_breaks(line: &str) -> String {
     trimmed.join("\n")
 }
 
-/// The line without a row header, `[HH:MM 名字 #id]: `, copied from history.
+/// Strips a copied timeline header (`[HH:MM <name> #<id>]: `) from line start.
 fn without_header(line: &str) -> &str {
-    // At the end of a chunk when a picture follows it.
+    // Also match a bare trailing `]:` when a media chunk split immediately after it.
     let Some(close) = line
         .find("]: ")
         .or_else(|| line.strip_suffix("]:").map(str::len))
@@ -113,8 +110,7 @@ impl Parsed {
         self.placeholders(&line[at..], known);
     }
 
-    /// The line without the quote it starts with, if any, which the
-    /// message replies to.
+    /// Strips and records a leading `[reply#id]` marker from `line`, if present.
     fn quote<'a>(&mut self, line: &'a str) -> &'a str {
         let at = line.len() - line.trim_start().len();
         match chunk::placeholder(line.as_bytes(), at) {
@@ -201,9 +197,9 @@ impl Parsed {
     }
 }
 
-/// The marker `s` starts with, to its `]`, if it is a kind that carries an
-/// id but isn't a placeholder: its id is missing or no number, as when a
-/// program's variable wasn't filled in.
+/// Extracts an unparsed marker (`[<word>#...]`) whose word is in [`MARKERS`],
+/// indicating a missing or non-numeric ID (for example, an uninterpolated
+/// template variable).
 fn unfilled(s: &str) -> Option<&str> {
     let (word, _) = s.strip_prefix('[')?.split_once('#')?;
     let end = s.find(']')?;
@@ -212,23 +208,23 @@ fn unfilled(s: &str) -> Option<&str> {
 
 enum Token<'a> {
     Reply(MessageId),
-    /// With the name, if the model wrote `[mention#12: 名字]`.
+    /// Mention with optional fallback name from `[mention#12: <name>]`.
     Mention(PrincipalId, Option<&'a str>),
-    /// A picture's or a sticker's handle.
+    /// Image or sticker handle (`[image#id.n]` / `[sticker#id.n]`).
     Picture(MessageId, u16),
-    /// A reaction to a row, with its emoji.
+    /// Outbound reaction (`[react#id: <emoji>]`).
     React(MessageId, &'a str),
-    /// The options a question offers, `[ask: A | B | C]`.
+    /// Choice options (`[ask: A | B | C]`).
     Ask(Vec<String>),
-    /// `[silence]`, or `[silence:名字]`, which used to react with a face.
+    /// `[silence]` or legacy `[silence:<face>]`.
     Silence,
-    /// A form that is only for reading.
+    /// Display-only placeholder stripped from outbound text.
     Display,
-    /// A tool call written as text, such as `[find_stickers query="无语"]`.
+    /// Hallucinated bracketed tool call (for example, `[find_stickers query="无语"]`).
     ToolCall,
 }
 
-/// The token `s` starts with, and its length in bytes.
+/// Parses a leading directive token from `s` and returns its byte length.
 fn token(s: &str) -> Option<(Token<'_>, usize)> {
     if s.starts_with("[silence]") {
         return Some((Token::Silence, "[silence]".len()));
@@ -262,8 +258,7 @@ fn placeholder(s: &str) -> Option<(Token<'_>, usize)> {
     Some((token, p.len))
 }
 
-/// `[react#id: emoji]`, a reaction Max gives the row `id`; without an
-/// emoji it is only for reading.
+/// Parses `[react#id: emoji]`; forms without an emoji are display-only.
 fn reaction(s: &str) -> Option<(Token<'_>, usize)> {
     const OPEN: &str = "[react#";
     if !s.starts_with(OPEN) {
@@ -280,8 +275,8 @@ fn reaction(s: &str) -> Option<(Token<'_>, usize)> {
     (!emoji.is_empty()).then(|| (Token::React(MessageId::new(id), emoji), close + 1))
 }
 
-/// `[ask: A | B | C]`, the options a question offers, split at `|` or a
-/// fullwidth `｜`; with fewer than two it is text.
+/// Parses `[ask: A | B | C]` split on ASCII `|` or fullwidth `｜`; fewer than
+/// two options leave it as literal text.
 fn ask(s: &str) -> Option<(Token<'_>, usize)> {
     const OPEN: &str = "[ask:";
     let rest = s.strip_prefix(OPEN)?;
@@ -290,9 +285,8 @@ fn ask(s: &str) -> Option<(Token<'_>, usize)> {
     Some((Token::Ask(options), OPEN.len() + close + 1))
 }
 
-/// An event placeholder or an id-less form; see `render`. Pokes are no
-/// longer rendered, but a model may still write one, as old summaries
-/// showed them.
+/// Matches display-only event placeholders or ID-less forms (see [`render`]).
+/// Retains `"poke"` so legacy history patterns echoed by models are stripped.
 fn display(s: &str) -> Option<usize> {
     const EVENTS: &[&str] = &["edit", "unsend", "react", "unreact", "poke"];
     const BARE: &[&str] = &[
@@ -309,15 +303,14 @@ fn display(s: &str) -> Option<usize> {
         let (_, end) = chunk::closer(bytes, at + 1 + id_len)?;
         EVENTS.contains(&word).then_some(end)
     } else {
-        // With a group glued on it is a Markdown link Max wrote,
-        // `[file](https://…)`: no row shows an id-less form so.
+        // Do not strip Markdown links such as `[file](https://...)` since
+        // ID-less display forms never carry a parenthesized attribute suffix.
         let (close, end) = chunk::closer(bytes, at)?;
         (BARE.contains(&word) && end == close + 1).then_some(end)
     }
 }
 
-/// `[identifier<space>…]` with a `=` or a quote inside: no placeholder or
-/// prose looks like that.
+/// Matches hallucinated bracketed tool calls (`[ident ...=...]` or quoted args).
 fn tool_call(s: &str) -> Option<usize> {
     let body = s.strip_prefix('[')?;
     let name = body
@@ -339,7 +332,7 @@ mod tests {
         parse(chunk, &[PrincipalId::new(12)].into()).map(|(draft, _)| draft)
     }
 
-    /// The markers in `chunk` whose id isn't one.
+    /// Returns unfilled marker strings found in `chunk`.
     fn unfilled_in(chunk: &str) -> Vec<String> {
         parse(chunk, &[PrincipalId::new(12)].into())
             .map(|(_, unfilled)| unfilled)
@@ -392,8 +385,8 @@ mod tests {
         );
     }
 
-    /// A reaction with its emoji acts, wherever it is; one without, or one
-    /// taken back, is only for reading; in code it is text.
+    /// Reactions with an emoji emit `DraftNode::React`; bare `[react#id]` and
+    /// `[unreact#id: ...]` are stripped, and inline code is preserved verbatim.
     #[test]
     fn reactions_act() {
         let react = |id, emoji: &str| DraftNode::React {
@@ -414,8 +407,8 @@ mod tests {
         );
     }
 
-    /// An id-less form is dropped when echoed; a Markdown link whose label
-    /// is such a word is Max's own, and stays.
+    /// ID-less display placeholders are stripped, while Markdown links whose
+    /// label matches a placeholder word are preserved.
     #[test]
     fn a_link_labelled_as_a_display_form_stays() {
         assert_eq!(say("好 [image: 一只猫] 的").nodes, vec![text("好  的")]);
@@ -466,7 +459,7 @@ mod tests {
                 }
             ]
         );
-        // One option is text, and so are options in code.
+        // Fewer than two options, or options inside code spans, remain literal text.
         assert_eq!(
             say("只有一个 [ask: 仅一项]").nodes,
             vec![text("只有一个 [ask: 仅一项]")]

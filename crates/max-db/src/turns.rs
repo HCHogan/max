@@ -1,5 +1,8 @@
-//! Turn records: started, then an outcome with the run as it ends.
-//! Append only; a turn without an outcome is running.
+//! Append-only turn lifecycle records (`turns` and `turn_outcomes`).
+//!
+//! A turn starts with a row in `turns` and finishes with a single row in
+//! `turn_outcomes`; rows without an outcome represent in-progress (or crashed)
+//! turns.
 
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, MessageId, TurnId};
@@ -8,15 +11,15 @@ use sqlx::PgConnection;
 
 use crate::{json, text, unknown};
 
-/// A turn as it starts.
+/// Identifiers returned when inserting a new turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Started {
     pub turn: TurnId,
-    /// t#N, counted per conversation.
+    /// Per-conversation monotonic turn ordinal (`t#N`).
     pub ordinal: i32,
 }
 
-/// A trigger starts a core: the turn's first record.
+/// Inserts a new turn record when a trigger starts a core.
 pub async fn start(
     conn: &mut PgConnection,
     conversation: ConversationId,
@@ -45,8 +48,8 @@ pub async fn start(
     })
 }
 
-/// A turn ends: its outcome, and its run, whose tool calls go into
-/// `tool_calls` as text in the same statement (see [`crate::tool_calls`]).
+/// Persists a turn's terminal outcome and [`RunRecord`], extracting its tool
+/// calls into `tool_calls` in the same SQL statement (see [`crate::tool_calls`]).
 pub async fn finish(
     conn: &mut PgConnection,
     turn: TurnId,
@@ -57,8 +60,8 @@ pub async fn finish(
     insert(conn, turn, Some(run), outcome, at).await
 }
 
-/// An outcome without a run, for the start of the process: a turn that
-/// was running in a crash.
+/// Records an outcome without a [`RunRecord`] (used on startup to close turns
+/// left unfinished by a crash).
 pub async fn close(
     conn: &mut PgConnection,
     turn: TurnId,
@@ -109,7 +112,7 @@ async fn insert(
     Ok(())
 }
 
-/// How `turn` ended, if it has.
+/// Fetches the recorded [`Outcome`] for `turn`, or `None` if still unfinished.
 pub async fn outcome(conn: &mut PgConnection, turn: TurnId) -> sqlx::Result<Option<Outcome>> {
     let Some(row) = sqlx::query!(
         "select outcome, failure, error from turn_outcomes where turn_id = $1",
@@ -134,8 +137,8 @@ pub async fn outcome(conn: &mut PgConnection, turn: TurnId) -> sqlx::Result<Opti
     }))
 }
 
-/// Turns without an outcome, in `conversation` or in any: running, or
-/// left running by an actor or a process that stopped on an error.
+/// Lists turns lacking a `turn_outcomes` row (optionally scoped to
+/// `conversation`), ordered ascending by ID.
 pub async fn unfinished(
     conn: &mut PgConnection,
     conversation: Option<ConversationId>,
@@ -152,26 +155,26 @@ pub async fn unfinished(
     Ok(ids.into_iter().map(TurnId::new).collect())
 }
 
-/// Where a turn's tail ended: its snapshot position, and the first row it
-/// woke for. Its base showed the rows it woke for apart from the tail.
+/// Boundary metadata for a prior turn's context tail, used to align cacheable
+/// tail chunks across turns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TailEnd {
-    /// Its snapshot position: the last row of its tail.
+    /// Snapshot watermark: last ledger row included in the turn's tail.
     pub from: MessageId,
-    /// The first row it woke for, if it woke for one.
+    /// Earliest message ID referenced by the turn's wake triggers, if any.
     pub woken: Option<MessageId>,
 }
 
-/// The tail ends of the conversation's turns whose snapshots are after
-/// `after` and up to `upto`, oldest first.
+/// Returns [`TailEnd`] records for turns in `conversation` with `from_id` in
+/// `(after, upto]`, ordered oldest first.
 pub async fn tail_ends(
     conn: &mut PgConnection,
     conversation: ConversationId,
     after: Option<MessageId>,
     upto: MessageId,
 ) -> sqlx::Result<Vec<TailEnd>> {
-    // The earliest id any of a turn's wakes is about, read in place: the
-    // trigger's rendered inputs aren't needed for it.
+    // Extract the minimum wake message ID directly in SQL to avoid fetching
+    // full trigger payloads.
     let rows = sqlx::query!(
         r#"select t.from_id,
                   (select min(woke.id::bigint)

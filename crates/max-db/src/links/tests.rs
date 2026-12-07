@@ -12,7 +12,7 @@ async fn an_edge_runs_one_way(pool: PgPool) -> sqlx::Result<()> {
     assert!(link(&mut conn, here, there, at(0)).await?);
     assert!(linked(&mut conn, here, there).await?);
     assert!(!linked(&mut conn, there, here).await?);
-    // Made once: a second `/link` changes nothing.
+    // Idempotent: linking an existing edge is a no-op.
     assert!(!link(&mut conn, here, there, at(1)).await?);
 
     let peer = |conversation| Peer {

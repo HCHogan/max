@@ -1,10 +1,9 @@
-//! `mute_member`: mutes someone in the group, or lifts it, as one of its
-//! admins. See "Group management" in docs/design/platforms.md.
+//! `mute_member` tool: mutes or unmutes a group member via the platform
+//! adapter. See `docs/design/platforms.md`.
 //!
-//! Max's own rules are checked here: there is no muting in a private
-//! chat, nor of Max, nor of someone who hasn't spoken in the group. The
-//! platform's adapter checks its own, and does it. A mute leaves no row;
-//! the log has it.
+//! Rejects private chats, self-mutes, and unknown speakers before delegating
+//! platform-specific checks and execution to the adapter. Mutes are logged
+//! rather than recorded as ledger rows.
 
 use chrono::{TimeDelta, Utc};
 use max_core::ids::PrincipalId;
@@ -54,9 +53,8 @@ impl Tool for MuteMember {
 }
 
 async fn mute(context: &Context, Args { member, seconds }: Args) -> Result<Muted, Failure> {
-    // A mute goes to the platform from here, not through the
-    // conversation's actor, which then couldn't refuse it once Max is
-    // stopped: it is asked.
+    // Ask the conversation actor before calling the adapter directly so
+    // `/stop` can block autonomous moderation actions.
     if let Some(conversation) = context.poster.as_ref() {
         let allowed = conversation.act_alone().await;
         allowed.map_err(|why| Failure::new("refused", why.to_string()))?;

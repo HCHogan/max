@@ -1,6 +1,8 @@
-//! The actor against the real database, a scripted model and a sender
-//! that only records. Time is real: a paused clock would jump ahead while
-//! the actor waits on Postgres. Waits are short and bounded.
+//! Integration tests for the conversation actor against a real Postgres
+//! database, a scripted model, and a recording outbound channel.
+//!
+//! Uses real time (paused tokio clocks would auto-advance while awaiting
+//! Postgres); all timeouts are short and bounded.
 
 use std::time::Duration;
 
@@ -34,14 +36,14 @@ impl Harness {
         Self::start(pool, idle_window_secs, false, Settings::default()).await
     }
 
-    /// Without proactive replies: chatter starts no classifier call that
-    /// races the core's calls for the script's answers.
+    /// Starts the harness with proactive replies disabled so background chatter
+    /// does not spawn classifier calls that race with scripted core responses.
     async fn unprompted(pool: PgPool, idle_window_secs: u64) -> Self {
         Self::start(pool, idle_window_secs, false, unprompted()).await
     }
 
-    /// In a group that has set `settings`, with 小明 as Max's owner if
-    /// `xiaoming_owns`.
+    /// Starts the harness in a group with `settings`, optionally making `小明`
+    /// a bot owner when `xiaoming_owns` is `true`.
     async fn start(
         pool: PgPool,
         idle_window_secs: u64,
@@ -89,12 +91,12 @@ impl Harness {
         self.mailbox.send(Event::Inbound(inbound)).unwrap();
     }
 
-    /// Asks as a tool called from the group's VM does.
+    /// Returns a [`Poster`] simulating a tool call from the conversation's VM.
     fn poster(&self) -> Poster {
         Poster::new(self.mailbox.clone(), None)
     }
 
-    /// The next message Max sends, and its text.
+    /// Receives the next outbound message and returns it along with its concatenated text.
     async fn said(&mut self) -> (Message, String) {
         let outgoing = tokio::time::timeout(PATIENCE, self.outbound.recv())
             .await
@@ -144,7 +146,7 @@ impl Harness {
             .unwrap()
     }
 
-    /// The last item of the n-th request: what was new to the model.
+    /// Returns the last user item of the `n`-th scripted model request.
     fn request_tail(&self, n: usize) -> String {
         let requests = self.script.requests.lock().unwrap();
         match &requests[n].items.last().unwrap().kind {
@@ -154,7 +156,7 @@ impl Harness {
     }
 }
 
-/// The settings of a conversation with `/proactive off`.
+/// Conversation settings with `/proactive off`.
 fn unprompted() -> Settings {
     Settings {
         proactive: false,
@@ -162,7 +164,7 @@ fn unprompted() -> Settings {
     }
 }
 
-/// An @ of Max, which a command in a group needs.
+/// Mention node addressing Max (required for group commands).
 fn me() -> InNode {
     InNode::MentionMe {
         display: "maxx".into(),
@@ -199,8 +201,8 @@ async fn an_at_wakes_a_core_that_answers(pool: PgPool) {
     assert_eq!(calls, 1);
 }
 
-/// A conversation whose `/model` chose a model the configuration no
-/// longer has is answered on the default one, and `/status` says so.
+/// Verifies that a conversation whose saved `/model` was removed from config
+/// falls back to the default model and reports the fallback in `/status`.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_model_that_is_gone_gives_way_to_the_default(pool: PgPool) {
     let settings = Settings {
@@ -253,7 +255,7 @@ async fn chatter_alone_wakes_nobody(pool: PgPool) {
     h.send(from_xiaoming(0, vec![text("今天好热")]));
     h.send(from_xiaoming(0, vec![text("今天好热")]));
     h.send(from_xiaohong(1, vec![text("是啊")]));
-    // The classifier says no to the first, then to what came meanwhile.
+    // Classifier rejects the first message, then rejects the message that arrived in flight.
     let deadline = Instant::now() + PATIENCE;
     while h.script.calls() < 2 {
         assert!(Instant::now() < deadline, "too few classifier calls");
@@ -330,9 +332,8 @@ async fn what_a_tool_takes_back_reaches_the_running_core(pool: PgPool) {
     assert_eq!(h.script.calls(), 2);
 }
 
-/// A program's edit of what Max said is a row of Max's for the sender,
-/// which a running core is shown with the next trigger; one of someone
-/// else's message is refused, and leaves no row.
+/// Verifies that a VM program edit of Max's message emits an edit row visible
+/// to the running core, while editing another user's message is refused.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn what_a_program_edits_reaches_the_running_core(pool: PgPool) {
     let mut h = Harness::unprompted(pool, 300).await;
@@ -406,7 +407,7 @@ async fn what_a_program_says_reaches_the_running_core(pool: PgPool) {
     let (said, _) = h.said().await;
     h.send(at_max(2, " 第二句"));
     assert_eq!(h.said().await.1, "看到了");
-    // Shown with the next trigger: it starts no model call by itself.
+    // Delivered to the core on the next trigger; posting alone does not start a model call.
     let tail = h.request_tail(1);
     let line = format!(" #{} sent by maxx say]: CI 全绿\n", said.id);
     assert!(tail.contains(&line), "{tail}");
@@ -416,7 +417,7 @@ async fn what_a_program_says_reaches_the_running_core(pool: PgPool) {
     assert_eq!(h.turns().await.len(), 1, "one core took both");
 }
 
-/// Until the model has been called `n` times.
+/// Waits until the scripted model has recorded at least `n` calls.
 async fn calls_reach(h: &Harness, n: usize) {
     let deadline = Instant::now() + PATIENCE;
     while h.script.calls() < n {
@@ -520,16 +521,15 @@ async fn kill_stops_the_core_quietly(pool: PgPool) {
     assert!(h.outbound.try_recv().is_err(), "/kill isn't answered");
 }
 
-/// What wakes Max from outside the chat is a row nobody is sent: the
-/// core it starts is shown it, and so is a later one, before what Max
-/// said to it.
+/// Verifies that a program wake commits an unsent timeline row visible to both
+/// the woken core and subsequent turns (ordered before Max's reply).
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_wake_is_a_row_later_cores_read(pool: PgPool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.script.push(Answer::says("CI 挂了，我去看看"));
     let woke = h.poster().wake("CI 挂了".into()).await;
     assert_eq!(woke, Ok("woke Max".to_owned()));
-    // The first thing sent is Max's answer: the wake's row wasn't.
+    // First outbound message is Max's reply; the wake row itself is never sent.
     let (answer, said) = h.said().await;
     assert_eq!(said, "CI 挂了，我去看看");
     let row: i64 = h
@@ -562,9 +562,8 @@ async fn a_wake_is_a_row_later_cores_read(pool: PgPool) {
     h.stop().await;
 }
 
-/// A turn a program started fails with nobody's message to answer: the
-/// chat is sent nothing, and the next turn is shown the error and the
-/// wake it left.
+/// Verifies that a failed program-woken turn (with no direct user trigger)
+/// sends nothing to the chat and records an internal failure row for future turns.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_failed_wake_is_told_to_later_turns(pool: PgPool) {
     let mut h = Harness::unprompted(pool, 300).await;
@@ -575,7 +574,7 @@ async fn a_failed_wake_is_told_to_later_turns(pool: PgPool) {
     let woke = h.poster().wake("agent 做完了".into()).await;
     assert_eq!(woke, Ok("woke Max".to_owned()));
     let deadline = Instant::now() + PATIENCE;
-    // The turn's outcome is written first, the row that tells of it after.
+    // Wait for both the turn outcome and the subsequent failure row to commit.
     let told = "select count(*) from messages where raw->>'said_by' = 'failed'";
     while h.turns().await[0].1.is_none() || h.count(told).await == 0 {
         assert!(Instant::now() < deadline, "the core didn't end");
@@ -590,7 +589,7 @@ async fn a_failed_wake_is_told_to_later_turns(pool: PgPool) {
 
     h.script.push(Answer::says("刚才没接上，我看看"));
     h.send(at_max(1, " 好了吗"));
-    // The first thing sent is the next turn's answer.
+    // First outbound message is the next turn's reply.
     assert_eq!(h.said().await.1, "刚才没接上，我看看");
     let line = format!(
         " 出错 #{failed}]: error: model request failed: the provider answered 400: nope（这一轮停在这里，没处理完的：#{wake}）\n"
@@ -607,7 +606,7 @@ async fn a_failed_wake_is_told_to_later_turns(pool: PgPool) {
     h.stop().await;
 }
 
-/// A post that waits to hear how it went.
+/// Builds a [`Post`] paired with its delivery receipt receiver.
 fn post(act: Act) -> (Post, oneshot::Receiver<Result<MessageId, Refused>>) {
     let (receipt, sent) = oneshot::channel();
     let post = Post {
@@ -652,7 +651,7 @@ async fn a_program_says_things_marked_as_its_own(pool: PgPool) {
         where raw->>'said_by' = 'program' and raw->>'unit' = 'nightly.service'";
     assert_eq!(h.count(marked).await, 2);
 
-    // Max sees them as said with maxx say, by the unit that called.
+    // Model sees the rows attributed to `maxx say` and the calling guest unit.
     h.script.push(Answer::says("嗯"));
     h.send(from_xiaoming(0, vec![me(), text(" 刚才谁说的")]));
     h.said().await;
@@ -669,10 +668,9 @@ async fn a_program_says_things_marked_as_its_own(pool: PgPool) {
     h.stop().await;
 }
 
-/// A reaction is a row of its own, which starts nothing; one taken back,
-/// which the platform names nobody for, shows the name its sender last
-/// spoke with; one to a message the timeline doesn't have is dropped.
-/// Max's own, written in its answer, is a row sent before its words.
+/// Verifies reaction ingestion and emission: reactions commit without waking,
+/// removals with an empty sender name fall back to the sender's last known name,
+/// unknown targets are dropped, and model inline reactions emit before text.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn reactions_are_rows_that_start_nothing(pool: PgPool) {
     let mut h = Harness::unprompted(pool, 300).await;
@@ -689,7 +687,7 @@ async fn reactions_are_rows_that_start_nothing(pool: PgPool) {
     h.send(react("MSG0", false, "小红"));
     h.send(react("MSG0", true, ""));
     h.send(react("MSG404", false, "小红"));
-    // Max reacts as it answers: a row of its own, sent first.
+    // Inline model reaction emits as its own row before the reply text.
     h.script.push(Answer::says("[react#1: 🙌] 去"));
     h.send(at_max(1, " 去吗"));
     let reacted = tokio::time::timeout(PATIENCE, h.outbound.recv())
@@ -723,9 +721,8 @@ async fn reactions_are_rows_that_start_nothing(pool: PgPool) {
     h.stop().await;
 }
 
-/// A control used is a row of its own, which starts nothing, and reads
-/// back from the ledger as it was entered; one on a message the timeline
-/// doesn't have is dropped.
+/// Verifies that component interaction (`Use`) events commit without waking,
+/// round-trip cleanly through the ledger, and drop unknown targets.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn uses_are_rows_that_start_nothing(pool: PgPool) {
     let mut h = Harness::unprompted(pool, 300).await;
@@ -786,10 +783,9 @@ async fn uses_are_rows_that_start_nothing(pool: PgPool) {
     h.stop().await;
 }
 
-/// An edit and a deletion are rows of their own, which start nothing, and
-/// each is entered once however often the platform says it; a deletion,
-/// which the platform names nobody for, is shown as its author's, one of
-/// what Max said too.
+/// Verifies that edit and delete events commit without waking, deduplicate
+/// replayed deliveries, and attribute deletes (including of Max's messages) to
+/// the original author.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn edits_and_deletions_are_rows_that_start_nothing(pool: PgPool) {
     let mut h = Harness::unprompted(pool, 300).await;
@@ -835,8 +831,7 @@ async fn edits_and_deletions_are_rows_that_start_nothing(pool: PgPool) {
     let events = "select count(*) from messages where event in ('edit', 'unsend')";
     assert_eq!(h.count(events).await, 2);
     assert_eq!(h.turns().await.len(), 1);
-    // An admin deletes what Max said: the platform's id of it is its
-    // delivery's, which the sender records.
+    // Admin deletes Max's message; platform identifies it via the recorded delivery ID.
     let delivered = "insert into deliveries (message_id, endpoint_id, status, native_id, at) \
                      select id, endpoint_id, 'sent', 'BOT1', now() from messages where id = $1";
     sqlx::query(delivered)
@@ -862,12 +857,12 @@ async fn edits_and_deletions_are_rows_that_start_nothing(pool: PgPool) {
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
-    // 小明 owns Max here, and no classifier call races the core's.
+    // `小明` is a bot owner here; disable proactive mode to avoid classifier races.
     let mut h = Harness::start(pool, 300, true, unprompted()).await;
     h.script.push(Answer::Hangs);
     h.send(at_max(0, " 写篇长文"));
     calls_reach(&h, 1).await;
-    // 小红 is an admin.
+    // `小红` is a group admin.
     h.send(from_xiaohong(1, vec![me(), text("/stop")]));
     assert_eq!(
         h.said().await.1,
@@ -875,15 +870,14 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
     );
     assert_eq!(h.turns().await[0].1, Some(Outcome::Interrupted));
 
-    // An @ is recorded, but wakes nobody; commands are still answered.
+    // Direct mentions are recorded without waking; commands still execute.
     h.send(at_max(2, " 在吗"));
     h.send(from_xiaohong(3, vec![me(), text("/stop")]));
     assert_eq!(h.said().await.1, command::answer("already stopped"));
     h.send(from_xiaohong(4, vec![me(), text("/status")]));
     let status = h.said().await.1;
     assert!(status.contains("**state**: stopped"), "{status}");
-    // The programs can't post, wake Max, mute or ask another
-    // conversation; they can still read.
+    // VM programs cannot post, wake, or mute while stopped; read operations remain allowed.
     let draft = Draft {
         reply_to: None,
         nodes: vec![DraftNode::Text {
@@ -920,7 +914,7 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
     assert_eq!(muted.await.unwrap().unwrap_err(), refused);
     assert_eq!(h.turns().await.len(), 1);
 
-    // 小明 is Max's owner here.
+    // `小明` is a bot owner and can run `/start`.
     h.send(from_xiaoming(5, vec![me(), text("/start")]));
     assert_eq!(h.said().await.1, command::answer("resumed"));
     h.send(from_xiaoming(6, vec![me(), text("/start")]));
@@ -934,8 +928,7 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
     assert_eq!(h.count(stopped).await, 0);
 }
 
-/// What goes on after `/stop` and as Max shuts down: by what an event
-/// would do, not by which event it is.
+/// Verifies that stop/shutdown refusals depend solely on [`Does`] side-effect flags.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn one_rule_says_what_is_refused(pool: PgPool) {
     let mut conn = pool.acquire().await.unwrap();
@@ -951,13 +944,12 @@ async fn one_rule_says_what_is_refused(pool: PgPool) {
     let refused = |actor: &Conversation| kinds.map(|does| actor.refuses(does));
     let (stopped, stopping) = (Some(Refusal::Stopped), Some(Refusal::Stopping));
 
-    // Whatever calls from the VM, with or without a turn running, is
-    // refused nothing.
+    // Normal operation: all event classes are allowed.
     assert_eq!(refused(&actor), [None; 4]);
-    // After /stop, what has Max say or do something.
+    // Under `/stop`: actions are refused; read-only and non-acting runs are allowed.
     actor.settings.stopped = true;
     assert_eq!(refused(&actor), [None, stopped, None, stopped]);
-    // As Max shuts down, what starts work.
+    // During shutdown: starting new work is refused; in-flight actions finish.
     actor.settings.stopped = false;
     actor.stopping = Some(Instant::now());
     assert_eq!(refused(&actor), [None, None, stopping, stopping]);

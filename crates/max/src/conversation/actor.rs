@@ -1,6 +1,8 @@
-//! The actor's loop: commit, route, and drive the core. It awaits only the
-//! database; model calls run as tasks in the core's `io` scope and come
-//! back as events.
+//! Conversation actor event loop: commits ledger rows, routes events, and drives
+//! the core run loop.
+//!
+//! The loop awaits only database I/O; model and tool calls run asynchronously in
+//! the core's `io` scope and deliver results back as mailbox events.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -41,16 +43,17 @@ use crate::tokens;
 use crate::vm::Vms;
 use crate::worker::Rows;
 
-/// How many rows a program following the timeline may fall behind by;
-/// further behind, it starts again from the database.
+/// Maximum number of timeline rows a subscriber may lag behind before
+/// re-syncing from the database.
 const SUBSCRIBED_ROWS: usize = 256;
-/// The most of a reason a failure line shows: a provider's error page
-/// runs to kilobytes.
+/// Maximum character count included from an error reason in failure notices
+/// (provider error pages can be kilobytes long).
 const REASON_CHARS: usize = 2000;
 
-/// What an event would have the conversation do, as far as stopping
-/// goes: whether it has Max say or do something, which `/stop` forbids,
-/// and whether it starts work, which Max shutting down forbids.
+/// Classification of an event's side effects under `/stop` and shutdown rules.
+///
+/// - `acts`: emits user-visible output or actions (disallowed under `/stop`).
+/// - `starts`: initiates new work (disallowed during process shutdown).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Does {
     acts: bool,
@@ -58,14 +61,14 @@ pub(super) struct Does {
 }
 
 impl Does {
-    /// Reads something, or changes a setting.
+    /// Read-only query or setting update.
     pub(super) const LOOKS: Self = Self::new(false, false);
-    /// Has Max say or do something as part of what already runs.
+    /// Performs an action as part of already-running work.
     pub(super) const ACTS: Self = Self::new(true, false);
-    /// Starts work that says and does nothing by itself: a program's call
-    /// of a tool, which is refused in its turn if it would act.
+    /// Starts work that does not directly act (for example, a VM program tool
+    /// call, whose own action is checked separately).
     pub(super) const RUNS: Self = Self::new(false, true);
-    /// Starts something Max is to act on: a wake.
+    /// Starts new work that acts in the conversation (for example, a wake).
     pub(super) const STARTS: Self = Self::new(true, true);
 
     const fn new(acts: bool, starts: bool) -> Self {
@@ -73,76 +76,73 @@ impl Does {
     }
 }
 
-/// What every conversation's actor shares.
+/// Dependencies shared across all conversation actors.
 #[derive(Debug)]
 pub struct Shared {
-    /// The database, and what the tools reach.
+    /// Database pool and shared tool services.
     pub services: Arc<service::Services>,
     pub models: Arc<Models>,
-    /// To each platform's sender: what the conversations say.
+    /// Per-platform outbound message channels.
     pub outbound: HashMap<Platform, UnboundedSender<Outgoing>>,
-    /// How long a core may go on when Max stops, before it is interrupted.
+    /// Grace period given to an active core during shutdown before aborting it.
     pub stop_grace: Duration,
-    /// Max's owners, who may run every command.
+    /// Bot owners permitted to run all commands.
     pub owners: BTreeSet<PrincipalId>,
-    /// The codes of `/bind`.
+    /// Active `/bind` codes.
     pub binds: Arc<Binds>,
-    /// The codes of `/link`: each is for the conversation whose Max is to
-    /// enter another's VM.
+    /// Active `/link` codes mapping to the source conversation requesting VM access.
     pub links: Arc<Codes<ConversationId>>,
-    /// The derived-data workers, which hear of every committed row.
+    /// Broadcast handle notifying derived-data workers of every committed row.
     pub rows: Rows,
-    /// None when no VMs are configured: the tools say so.
+    /// VM manager, or `None` when VMs are disabled in configuration.
     pub vms: Option<Vms>,
-    /// The VMs' directory, which holds each conversation's /work and so
-    /// its memory file; None when no VMs are configured.
+    /// Base VM directory containing per-conversation `/work` directories (and
+    /// memory files), or `None` when VMs are disabled.
     pub vm_dir: Option<PathBuf>,
-    /// Where model calls find their pictures; None when no media
-    /// directory is configured, and none are sent.
+    /// Image store used when preparing model requests, or `None` when media
+    /// storage is disabled.
     pub pictures: Option<Arc<Pictures>>,
-    /// When Max started, for `/status`.
+    /// Process start timestamp reported by `/status`.
     pub started: Instant,
-    /// The configuration file's defaults of the limits a conversation
-    /// may set for itself.
+    /// Configured default values for per-conversation limit overrides.
     pub limits: Limits,
 }
 
-/// Something Max said, committed, for the platform's sender.
+/// Committed outbound message queued for a platform adapter's sender.
 #[derive(Debug)]
 pub struct Outgoing {
-    /// Where it goes.
+    /// Target conversation endpoint.
     pub place: Arc<Place>,
     pub message: Arc<Message>,
-    /// Told once it is sent or failed, for a `Post` that waits.
+    /// Optional receipt notified on delivery completion or failure for awaiting `Post`s.
     pub receipt: Option<Receipt>,
 }
 
-/// A conversation's actor: its state, and the loop that is its one
-/// writer. See the module.
+/// Per-conversation actor owning its state and single-writer event loop.
 pub struct Conversation {
     shared: Arc<Shared>,
     place: Arc<Place>,
     settings: Settings,
-    /// The last row of the timeline, once there is one.
+    /// Latest committed row in the timeline, if any.
     head: Option<MessageId>,
-    /// Everything up to here has been in a model request.
+    /// Highest message ID already included in a model request.
     seen: Option<MessageId>,
     core: Option<Active>,
     intent: Intent,
-    /// The classifier, and the calls of the programs in the group's VM.
+    /// Background task scope for the intent classifier and VM program tool calls.
     side: Scope,
     stopping: Option<Instant>,
     next_task: u64,
     mailbox: UnboundedSender<Event>,
-    /// Who addressed Max in the last [`FOLLOW_UP`], and when they last did.
+    /// Users who directly addressed Max within the follow-up window and their
+    /// most recent address timestamp.
     addressed: HashMap<IdentityId, Instant>,
-    /// The wakes from the group's programs lately, and the held ones.
+    /// Recent wake rate-limiting state and held wakes from VM programs.
     woken: woken::Woken,
-    /// Every row committed, for the programs following the timeline.
+    /// Broadcast channel delivering committed rows to timeline subscribers.
     subscribers: broadcast::Sender<Arc<Message>>,
 }
 
-/// By its conversation and where its timeline has come to.
 impl fmt::Debug for Conversation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Conversation")
@@ -160,38 +160,39 @@ struct Active {
     chosen: Chosen,
     io: Scope,
     live: HashSet<TaskId>,
-    /// What its model calls have said, and the one in flight.
+    /// Output segments emitted by this core and state of any in-flight model call.
     voice: Voice,
-    /// The snapshot position: the base context is projected from the
-    /// rows up to here; later ones are fed, with their pictures.
+    /// Snapshot boundary: rows up to `from` form the base context; subsequent
+    /// rows are fed incrementally with their images.
     from: MessageId,
-    /// When the last row the core saw was sent, for date lines; at first,
-    /// when the core started.
+    /// Timestamp of the last row observed by the core (used to insert date
+    /// separators); initialized when the core starts.
     last_at: Option<DateTime<Utc>>,
     idle_since: Instant,
     started: Instant,
-    /// Whether Max has said something since the core was last idle.
+    /// Whether Max has emitted at least one message since the core last went idle.
     spoke: bool,
-    /// What shows the chat that Max is writing, while it does.
+    /// Handle for the active typing-indicator task, if any.
     typing: Option<AbortHandle>,
 }
 
 enum End {
     Kill(String),
     Failed(FailReason),
-    /// Idle: its window ran out, or Max is stopping.
+    /// Core ended cleanly after its idle window expired or on shutdown.
     Idle,
-    /// Max is stopping and the core wasn't done within the grace.
+    /// Shutdown grace period expired before the core finished.
     Stopped,
 }
 
 impl Conversation {
-    /// The actor of the conversation at `place`, as the ledger and its
-    /// settings have it; `mailbox` is its own, for the tasks it starts.
+    /// Loads a conversation actor for `place` from the ledger and saved settings.
+    ///
+    /// `mailbox` is the sender end of this actor's own mailbox, passed to spawned tasks.
     ///
     /// # Errors
     ///
-    /// If the database can't be read.
+    /// Returns an error if reading the timeline head or settings from the database fails.
     pub async fn new(
         shared: Arc<Shared>,
         place: Arc<Place>,
@@ -220,13 +221,12 @@ impl Conversation {
         })
     }
 
-    /// Until `Event::Stop` and the core is done with; or until an error,
-    /// when it gives up.
+    /// Runs the actor loop until `Event::Stop` drains the core or a fatal error occurs.
     ///
     /// # Errors
     ///
-    /// What the actor gave up on, a failed query for the most part: its
-    /// turns are closed as lost before it returns.
+    /// Returns the fatal error (typically a database failure). Any unfinished
+    /// turns are marked as lost before returning.
     pub async fn run(mut self, mut mailbox: UnboundedReceiver<Event>) -> Result<()> {
         self.learn_title();
         let served = self.serve(&mut mailbox).await;
@@ -236,11 +236,11 @@ impl Conversation {
         served
     }
 
-    /// Asks the platform what this chat is called, and keeps the answer
-    /// as the conversation's title, by which other conversations name this
-    /// one. Once as the actor starts, so a group renamed is known by its
-    /// new name after Max restarts. In a task of its own: the actor waits
-    /// only on the database. Without an answer the title stays as it was.
+    /// Queries the platform adapter once on startup for the chat's current title
+    /// and persists it so peer conversations can reference this chat by name.
+    ///
+    /// Runs in a background task to avoid blocking the actor loop on network I/O;
+    /// if the lookup fails or returns `None`, the stored title is left unchanged.
     fn learn_title(&mut self) {
         let Some(adapter) = self.shared.services.platforms.get(&self.place.platform) else {
             return;
@@ -283,11 +283,9 @@ impl Conversation {
         }
     }
 
-    /// After an error: the core is stopped, and the conversation's
-    /// unfinished turns end lost, as in a crash, so they don't look
-    /// running. A line says so, with the error, if the database lets it.
-    /// The next message starts the conversation again. What runs in the
-    /// group's VM runs on: it isn't the actor's.
+    /// Tears down the active core after a fatal error and marks unfinished turns
+    /// as lost (mirroring crash recovery). Posts an error notice if the database
+    /// is reachable. VM processes are left running because they outlive the actor.
     async fn give_up(&mut self, error: &Report) {
         let core = self.core.take();
         let why = causes::chain(&**error);
@@ -406,8 +404,8 @@ impl Conversation {
         }
     }
 
-    /// A row is committed: it is the head, and the workers and the
-    /// programs following the timeline hear of it.
+    /// Records a newly committed row as `head` and notifies derived-data workers
+    /// and active timeline subscribers.
     fn committed(&mut self, message: &Arc<Message>) {
         self.head = Some(message.id);
         self.shared.rows.send(&self.place, message);
@@ -416,7 +414,8 @@ impl Conversation {
         }
     }
 
-    /// Whether `task` was the current core's, which no longer waits for it.
+    /// Removes `task` from the active core's live task set, returning `true` if
+    /// it belonged to the current core.
     fn finished(&mut self, task: TaskId) -> bool {
         self.core
             .as_mut()
@@ -433,11 +432,10 @@ impl Conversation {
         if let Some(event) = inbound.event.take() {
             return self.event(inbound, event).await;
         }
-        // A group bound to an old conversation goes on from its history.
+        // A group bound to an existing conversation continues its history.
         let continued = self.head.is_some();
         let mut conn = self.shared.services.pool.acquire().await?;
-        // A platform may say a message twice, as QQ does when it replays
-        // a resumed session.
+        // Deduplicate replayed deliveries (for example, QQ gateway session resumes).
         let known = ledger::by_native_id(&mut conn, self.place.endpoint, &inbound.native_id);
         if let Some(id) = known.await? {
             debug!(%id, native_id = inbound.native_id, "dropped a message already committed");
@@ -464,8 +462,8 @@ impl Conversation {
         if bound {
             self.bound(continued).await?;
         } else {
-            // A command too: the core is shown it, as it is shown the
-            // answer, though only the actor acts on it.
+            // Commands are also fed to the active core alongside their replies,
+            // though only the actor executes them.
             let mark = committed
                 .direct
                 .map_or(Mark::None, super::ingest::Direct::mark);
@@ -475,8 +473,8 @@ impl Conversation {
                 None => self.follow_up(&committed).await?,
             }
         }
-        // Stopped, intent doesn't see it: no classifier call, and no wake.
-        // It is in the next core's tail all the same.
+        // When stopped, bypass intent classification and wakes; the row remains
+        // in the ledger for future context.
         if self.settings.stopped {
             return Ok(());
         }
@@ -488,8 +486,8 @@ impl Conversation {
         self.decide(decisions).await
     }
 
-    /// What someone did to an earlier row, such as a reaction: a row the
-    /// chat sees and a running core is fed, which starts nothing.
+    /// Commits a non-message timeline event (such as a reaction) and feeds it to
+    /// any running core without triggering wakes.
     async fn event(&mut self, inbound: Inbound, event: InEvent) -> Result<()> {
         let mut conn = self.shared.services.pool.acquire().await?;
         let (now, offset) = (Utc::now(), self.shared.services.offset);
@@ -503,7 +501,7 @@ impl Conversation {
         self.feed(&[(&message, Mark::None)]).await
     }
 
-    /// Rows from the timeline for a running core.
+    /// Projects and feeds newly committed timeline rows into the running core.
     async fn feed(&mut self, rows: &[(&Message, Mark)]) -> Result<()> {
         let Some(active) = self.core.as_mut() else {
             return Ok(());
@@ -519,8 +517,8 @@ impl Conversation {
             self.shared.services.offset,
         )
         .await?;
-        // A picture they quote from before the core started was likely
-        // shown only by its caption: it comes after them.
+        // Attach images from quoted messages committed before the core snapshot
+        // (`from`), since earlier messages were likely projected as captions only.
         let mut quoted = Vec::new();
         for id in rows
             .iter()
@@ -556,7 +554,7 @@ impl Conversation {
                         continue;
                     }
                     let item = match &reason {
-                        // Only the model reads why it was woken: no row.
+                        // Synthetic classifier note visible only to the model, not written to the ledger.
                         Reason::Judged { note } => {
                             let text = format!("[判定：{note}]");
                             let tokens = tokens::count(&text);
@@ -613,12 +611,12 @@ impl Conversation {
         Ok(())
     }
 
-    /// Whether the conversation refuses what an event asks: the one place
-    /// that says what goes on after `/stop` and as Max shuts down. What
-    /// asks is something in the VM, and which of the things there, a
-    /// turn's program or another, the host doesn't know: a turn killed
-    /// while its program runs may see one more thing said, in the moment
-    /// before the program's unit is stopped.
+    /// Checks whether an event with side effects `does` is refused under `/stop`
+    /// or process shutdown.
+    ///
+    /// Note that the host cannot distinguish whether an incoming VM tool call
+    /// belongs to a turn's program or a background unit, so a killed turn may
+    /// still emit one final message before its guest unit is stopped.
     pub(super) fn refuses(&self, does: Does) -> Option<Refusal> {
         if does.acts && self.settings.stopped {
             return Some(Refusal::Stopped);
@@ -627,9 +625,8 @@ impl Conversation {
     }
 }
 
-/// What the host says when something fails, like a log, in a text code
-/// block: `error: what: reason`, the reason as it came on one line, cut
-/// when long.
+/// Formats a single-line host error notice (`error: <what>: <reason>`), collapsing
+/// whitespace and truncating long reasons to [`REASON_CHARS`].
 fn failure(what: &str, reason: &str) -> String {
     let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut line = format!("error: {what}: ");

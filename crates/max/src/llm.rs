@@ -1,7 +1,6 @@
-//! The models Max can call, built from `[llm]`: a client per provider, the
-//! models under it, and the selections. A [`Chosen`] model is all a call
-//! needs; the conversation actor picks one when a core starts, and keeps it
-//! for the turn.
+//! Configured LLM providers, clients, and model selections built from `[llm]`.
+//! The conversation actor resolves a [`Chosen`] model when a core starts and
+//! reuses it for the duration of the turn.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -21,9 +20,10 @@ use tracing::warn;
 
 use crate::config::{self, ModelRef};
 
-/// Starts a model call. A provider's client in service; a script in tests.
+/// Transport interface for executing a model call (`max_llm::Client` in
+/// production, scripted fake in tests).
 pub trait Caller: Send + Sync {
-    /// Sends `request` and waits for the response to begin.
+    /// Sends `request` and awaits the start of the response stream.
     fn call<'a>(
         &'a self,
         request: &'a Request,
@@ -43,13 +43,13 @@ impl Caller for max_llm::Client {
     }
 }
 
-/// The configured models, and a client for each provider.
+/// Registry of configured models and per-provider clients.
 pub struct Models {
     llm: config::Llm,
     callers: BTreeMap<String, Arc<dyn Caller>>,
 }
 
-/// By the providers it has clients for.
+/// Formats only the configured provider names.
 impl fmt::Debug for Models {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Models")
@@ -58,29 +58,29 @@ impl fmt::Debug for Models {
     }
 }
 
-/// A model and how to call it, for one turn or one classification.
+/// Resolved model configuration and client for a single turn or classification call.
 #[derive(Clone)]
 pub struct Chosen {
-    /// Its provider's name in the configuration.
+    /// Provider name from configuration.
     pub provider: String,
-    /// The protocol, and the id sent to the API.
+    /// Protocol and API model ID.
     pub tag: ModelTag,
-    /// Its context window, in tokens.
+    /// Context window size in tokens.
     pub window: u32,
     pub max_output: Option<u32>,
-    /// Whether it watches videos.
+    /// Whether the model supports video inputs.
     pub video: bool,
-    /// The effort among them.
+    /// Request options (including reasoning effort and caching settings).
     pub options: Options,
-    /// Attempts after the first, while nothing has been said.
+    /// Retry count after initial attempt for retryable errors before any output is emitted.
     pub retries: u32,
-    /// How long a core on this model waits idle before it ends.
+    /// Core idle timeout for this model.
     pub idle_window: Duration,
-    /// Its provider's client.
+    /// Provider client.
     pub caller: Arc<dyn Caller>,
 }
 
-/// Without its caller.
+/// Omits `caller` from debug output.
 impl fmt::Debug for Chosen {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Chosen")
@@ -91,29 +91,29 @@ impl fmt::Debug for Chosen {
     }
 }
 
-/// Where a model call from a VM goes. The service to its VM forwards it there
-/// with the provider's key, which never enters the VM.
+/// Upstream provider target for LLM calls proxied from a VM. The host service
+/// injects credentials so API keys never enter the guest.
 #[derive(Clone)]
 pub struct Upstream {
-    /// The provider's name in the configuration.
+    /// Provider name from configuration.
     pub provider: String,
     pub protocol: Protocol,
-    /// Its API, up to and including `/v1`.
+    /// Provider API base URL including `/v1`.
     pub base_url: String,
-    /// Its key, which the host adds to the call.
+    /// API key injected by the host on forwarded requests.
     pub api_key: Option<String>,
-    /// Headers every request to it carries.
+    /// Static headers attached to every request.
     pub headers: Vec<(String, String)>,
-    /// The id sent to the API.
+    /// Model ID sent to the upstream API.
     pub model: String,
-    /// Its context window, in tokens.
+    /// Context window size in tokens.
     pub window: u32,
     pub max_output: Option<u32>,
-    /// How long the provider may keep quiet, before its answer or within it.
+    /// Stream idle timeout before first byte and between chunks.
     pub idle: Duration,
 }
 
-/// Without the key, and the headers, which may carry one.
+/// Omits `api_key` and `headers` to avoid logging secrets.
 impl fmt::Debug for Upstream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Upstream")
@@ -126,30 +126,28 @@ impl fmt::Debug for Upstream {
 }
 
 impl Upstream {
-    /// `provider/model`, as the configuration names it, and as a call
-    /// from a VM does.
+    /// Returns the `provider/model` identifier used in configuration and VM requests.
     #[must_use]
     pub fn reference(&self) -> String {
         format!("{}/{}", self.provider, self.model)
     }
 }
 
-/// The models what runs in a VM may call: every configured one, and the
-/// one background agents run on unless they are run on another.
+/// Configured upstream models available to VM background agents, plus the
+/// default `llm.job` model.
 #[derive(Clone, Debug)]
 pub struct Upstreams {
-    /// The agents' own, `llm.job`, and how hard it is asked to think.
+    /// Default model for background agents (`llm.job`).
     pub default: Arc<Upstream>,
-    /// How hard the agents' own model is asked to think.
+    /// Reasoning effort for the default agent model.
     pub effort: Option<String>,
-    /// Each by its `provider/model`, the agents' own among them.
+    /// All VM-accessible models keyed by `provider/model`, including `default`.
     pub all: BTreeMap<String, Arc<Upstream>>,
 }
 
 impl Upstreams {
-    /// The model a call names: the agents' own for no name, and for one
-    /// that isn't configured, so that a program which knows nothing of
-    /// the names here can call a model all the same.
+    /// Looks up a model by `provider/model` name, falling back to `default`
+    /// when omitted or unknown so VM programs need not know host model names.
     #[must_use]
     pub fn named(&self, name: Option<&str>) -> &Arc<Upstream> {
         name.and_then(|name| self.all.get(name))
@@ -158,27 +156,26 @@ impl Upstreams {
 }
 
 impl Chosen {
-    /// `provider/model`, as `/model` takes it.
+    /// Returns the `provider/model` identifier accepted by `/model`.
     #[must_use]
     pub fn reference(&self) -> String {
         format!("{}/{}", self.provider, self.tag.model)
     }
 
-    /// For `conversation`'s turns: their calls name it as their session,
-    /// `max-<id>`, so that a gateway keeps them on one cache. Without one,
-    /// agy-proxy makes up a new session for every call.
+    /// Binds calls to a `max-<id>` session identifier so gateways (such as
+    /// `agy-proxy`) reuse the same prompt cache across turns.
     #[must_use]
     pub fn in_conversation(mut self, conversation: ConversationId) -> Self {
         self.options.session = Some(format!("max-{conversation}"));
         self
     }
 
-    /// A whole answer, for work outside a turn: what the model wrote, its
-    /// usage recorded as `purpose`'s. Given up after `limit`; not retried.
+    /// Runs a single non-streaming completion outside a turn, recording token
+    /// usage under `purpose`. Fails after `limit` without retrying.
     ///
     /// # Errors
     ///
-    /// If the call fails, or gives no answer within `limit`.
+    /// Returns an error if the model call fails or times out after `limit`.
     pub async fn complete(
         &self,
         pool: &PgPool,
@@ -208,7 +205,7 @@ impl Chosen {
             .collect())
     }
 
-    /// A call of this model's, for `llm_usage`.
+    /// Builds a `llm_usage` row for a call made with this model.
     #[must_use]
     pub fn usage(
         &self,
@@ -233,11 +230,12 @@ impl Chosen {
 }
 
 impl Models {
-    /// Reads each provider's key and makes its client.
+    /// Reads each provider's API key and constructs its HTTP client.
     ///
     /// # Errors
     ///
-    /// If a provider's key can't be read, or its client can't be made.
+    /// Returns an error if a provider API key cannot be read or client
+    /// initialization fails.
     pub fn new(llm: &config::Llm) -> Result<Self> {
         Self::with_callers(llm, |name, provider| {
             let client = max_llm::Client::new(max_llm::Endpoint {
@@ -255,12 +253,12 @@ impl Models {
         })
     }
 
-    /// As [`Models::new`], with `caller` making each provider's client: a
-    /// script's, in tests.
+    /// Like [`Models::new`], using `caller` to construct each provider's
+    /// client (used for test scripts).
     ///
     /// # Errors
     ///
-    /// What `caller` fails with.
+    /// Returns any error produced by `caller`.
     pub fn with_callers(
         llm: &config::Llm,
         caller: impl Fn(&str, &config::Provider) -> Result<Arc<dyn Caller>>,
@@ -276,13 +274,13 @@ impl Models {
         })
     }
 
-    /// What a turn uses: the conversation's choices where it made them,
-    /// the defaults elsewhere.
+    /// Resolves the model for a turn, applying conversation overrides over
+    /// configured defaults.
     ///
     /// # Errors
     ///
-    /// If the conversation's choice isn't `provider/model`, or names no
-    /// configured model.
+    /// Returns an error if `model` is not a valid `provider/model` reference
+    /// or is not configured.
     pub fn turn(&self, model: Option<&str>, effort: Option<&str>) -> Result<Chosen> {
         let default = &self.llm.default;
         let effort = effort.or(default.effort.as_deref());
@@ -292,14 +290,13 @@ impl Models {
         }
     }
 
-    /// What a conversation's next turn runs on: as [`Models::turn`], and
-    /// on the default model where the conversation's own is no longer
-    /// configured, with the choice that is gone. A model taken out of
-    /// the configuration then leaves no conversation unanswered.
+    /// Like [`Models::turn`], falling back to the default model if a
+    /// conversation's override was removed from configuration (returning the
+    /// stale reference so the caller can warn without blocking replies).
     ///
     /// # Errors
     ///
-    /// If the default names no configured model.
+    /// Returns an error if the default model is not configured.
     pub fn turn_or_default<'a>(
         &self,
         model: Option<&'a str>,
@@ -312,26 +309,25 @@ impl Models {
         }
     }
 
-    /// The classifier's model.
+    /// Resolves the intent classifier model (`llm.intent`).
     ///
     /// # Errors
     ///
-    /// If `llm.intent` names no configured model.
+    /// Returns an error if `llm.intent` references an unknown model.
     pub fn intent(&self) -> Result<Chosen> {
         let intent = &self.llm.intent;
         self.chosen(&intent.model, intent.effort.as_deref())
     }
 
-    /// The caption worker's model, when one is configured.
+    /// Resolves the media captioning model (`llm.caption`), if configured.
     #[must_use]
     pub fn caption(&self) -> Option<Result<Chosen>> {
         let caption = self.llm.caption.as_ref()?;
         Some(self.chosen(&caption.model, caption.effort.as_deref()))
     }
 
-    /// Where model calls from the VMs go, when background agents have a
-    /// model: to any configured one, and to theirs unless another is
-    /// named. Reads the providers' keys.
+    /// Builds VM upstream targets for background agents (`llm.job`), if
+    /// configured, reading provider API keys.
     #[must_use]
     pub fn job(&self) -> Option<Result<Upstreams>> {
         let job = self.llm.job.as_ref()?;
@@ -341,8 +337,7 @@ impl Models {
     fn upstreams(&self, job: &config::Selection) -> Result<Upstreams> {
         let mut all = BTreeMap::new();
         for (name, provider) in &self.llm.providers {
-            // fx in the guest is given connections of these two only
-            // (nix/fx.sh).
+            // Guest fx only supports Responses and Chat protocols (see nix/fx.sh).
             if provider.protocol == config::ProtocolName::Messages {
                 continue;
             }
@@ -376,16 +371,15 @@ impl Models {
         })
     }
 
-    /// The list price of `provider`'s `model`, as `llm_usage` names them,
-    /// if it is configured and has one.
+    /// Returns the configured pricing for `(provider, model)` as recorded in
+    /// `llm_usage`, if available.
     #[must_use]
     pub fn price(&self, provider: &str, model: &str) -> Option<config::Price> {
         self.llm.providers.get(provider)?.models.get(model)?.price
     }
 
-    /// How long a core on `model` waits idle before it ends: its
-    /// provider's window, or the default model's when it is None or no
-    /// longer configured.
+    /// Returns the core idle window for `model`, falling back to `llm.default`
+    /// and then [`config::IDLE_WINDOW_SECS`].
     #[must_use]
     pub fn idle_window(&self, model: Option<&str>) -> Duration {
         let window = |reference: &ModelRef| {
@@ -399,14 +393,13 @@ impl Models {
         Duration::from_secs(secs)
     }
 
-    /// What turns use where a conversation chose no model of its own:
-    /// `llm.default`.
+    /// Returns the default turn model (`llm.default`).
     #[must_use]
     pub fn default_model(&self) -> &ModelRef {
         &self.llm.default.model
     }
 
-    /// Every `provider/model`, for `/model` to list.
+    /// Returns all configured `provider/model` identifiers for `/model list`.
     #[must_use]
     pub fn references(&self) -> Vec<String> {
         self.llm
@@ -421,12 +414,11 @@ impl Models {
             .collect()
     }
 
-    /// The model `reference` names, as `/model` and a conversation's
-    /// setting have it.
+    /// Resolves a `provider/model` string and optional reasoning effort.
     ///
     /// # Errors
     ///
-    /// If `reference` isn't `provider/model`, or names no configured model.
+    /// Returns an error if `reference` is malformed or not configured.
     pub fn choose(&self, reference: &str, effort: Option<&str>) -> Result<Chosen> {
         self.chosen(&reference.parse()?, effort)
     }
@@ -457,9 +449,8 @@ impl Models {
     }
 }
 
-/// Records a model call's usage. What the call gave is used whether or
-/// not its record goes in: one that doesn't is logged and let be, for a
-/// turn and work outside a turn alike.
+/// Records LLM token usage in the database, logging and ignoring storage
+/// errors so completed calls are not discarded.
 pub async fn record(pool: &PgPool, call: &usage::Call<'_>) {
     let recorded = async {
         let mut conn = pool.acquire().await?;
@@ -472,7 +463,7 @@ pub async fn record(pool: &PgPool, call: &usage::Call<'_>) {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    //! A provider that answers from a script, in the Chat protocol.
+    //! Scripted Chat-protocol mock provider for tests.
 
     use std::collections::VecDeque;
     use std::sync::Mutex;
@@ -481,17 +472,17 @@ pub(crate) mod testing {
 
     use super::*;
 
-    /// One scripted answer.
+    /// Scripted model response.
     pub(crate) enum Answer {
-        /// The model writes this, in these pieces.
+        /// Emits the given text chunks and completes normally.
         Says(Vec<String>),
-        /// The model writes this, then the stream ends unfinished.
+        /// Emits the given text chunks and terminates the stream prematurely.
         Breaks(Vec<String>),
-        /// The model calls a tool: its name and arguments.
+        /// Emits a single tool call with `(name, arguments)`.
         Calls(String, String),
-        /// The call fails before anything streams.
+        /// Fails before streaming begins.
         Fails(max_llm::Error),
-        /// The response never starts.
+        /// Never resolves.
         Hangs,
     }
 
@@ -501,8 +492,8 @@ pub(crate) mod testing {
         }
     }
 
-    /// Answers calls in order and keeps the requests it was sent, and
-    /// the handles of the pictures each came with.
+    /// Mock [`Caller`] that replays queued [`Answer`]s in order and records
+    /// all incoming requests.
     #[derive(Default)]
     pub(crate) struct Script {
         answers: Mutex<VecDeque<Answer>>,
@@ -554,8 +545,8 @@ pub(crate) mod testing {
         }
     }
 
-    /// A Chat completion stream that writes `pieces` one chunk each, and
-    /// finishes if `complete`.
+    /// Builds a Chat Completions SSE payload streaming `pieces`, appending a
+    /// stop chunk and `[DONE]` when `complete` is true.
     pub(crate) fn chat_stream(pieces: &[String], complete: bool) -> Vec<u8> {
         let mut out = String::new();
         let chunk = |delta: serde_json::Value, finish: Option<&str>, usage| {
@@ -576,7 +567,7 @@ pub(crate) mod testing {
         out.into_bytes()
     }
 
-    /// A Chat completion stream that calls one tool.
+    /// Builds a Chat Completions SSE payload emitting a single tool call.
     pub(crate) fn tool_call_stream(name: &str, arguments: &str) -> Vec<u8> {
         let call = json!({"tool_calls": [{
             "index": 0, "id": "call_1", "type": "function",
@@ -595,7 +586,8 @@ pub(crate) mod testing {
         out.into_bytes()
     }
 
-    /// `[llm]` with one Chat provider, `test`, and two models.
+    /// Returns a test `[llm]` configuration with one Chat provider (`test`)
+    /// and three models.
     pub(crate) fn config() -> config::Llm {
         let text = r#"
             default = { model = "test/big", effort = "high" }

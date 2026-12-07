@@ -1,5 +1,7 @@
-//! The classifier's prompt and its answer. The classify task reads the
-//! ledger and renders the lines; everything here is text in, text out.
+//! Prompt formatting and response parsing for the intent classifier.
+//!
+//! Pure text transformation; the classify task handles ledger reads and
+//! rendering.
 
 use std::collections::BTreeMap;
 
@@ -9,13 +11,14 @@ use super::Verdict;
 use crate::ids::PrincipalId;
 use crate::render::mentions;
 
-/// A longer reason is cut: it goes into the core's input as the
-/// `[判定 …]` line.
+/// Maximum length (in Unicode scalar values) kept from the classifier's reason
+/// before injecting it into the core's `[判定 …]` line.
 pub const NOTE_CHARS: usize = 40;
 
-/// The classifier's system prompt: the two cases that wake Max, each with
-/// examples, and examples of the rest. It says what maxx can do and nothing
-/// of its persona, which a small model reads as a reason to join in.
+/// Classifier system prompt defining the two trigger conditions with examples.
+///
+/// Describes capabilities only (without persona) so the small model is not
+/// biased toward chiming in unnecessarily.
 pub const SYSTEM: &str = "你是群聊成员「maxx」的触发判定器。maxx 是群里的 AI，以前叫 Max，群友叫它 max、maxx、鲨鱼都是在叫它。它能搜网页、查资料、算东西、写代码和跑代码、看图。
 
 给你一段群聊上下文和几条新消息。每行的格式是 [时间 名字 #编号]: 内容，“@名字”是在叫那个人，[reply#编号] 是在回复那条消息。@maxx 的和回复 maxx 的消息已经直接交给它了，到你这里的都是没 @ 它、也没回复它的消息。
@@ -44,9 +47,10 @@ pub const SYSTEM: &str = "你是群聊成员「maxx」的触发判定器。maxx 
 先看新消息是对谁说的、要什么，再下结论。只输出一行 JSON：
 {\"reason\": \"对谁说的、要什么，不超过20字\", \"trigger\": true/false}";
 
-/// `[mention#N]` as `@名字`: a small model reads who is spoken to from the
-/// name, where the core has a roster to look it up in. Max's name is in
-/// `names` like anyone's; someone missing is `@某人`.
+/// Replaces `[mention#N]` placeholders with `@<name>` using `names`.
+///
+/// The small classifier model has no roster block, so mentions are resolved
+/// inline; unknown principals fall back to `@某人`.
 pub fn named(text: &str, names: &BTreeMap<PrincipalId, String>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
@@ -63,7 +67,8 @@ pub fn named(text: &str, names: &BTreeMap<PrincipalId, String>) -> String {
     out
 }
 
-/// `context` and `new` are rendered lines, oldest first.
+/// Formats the classifier user prompt from rendered `context` and `new`
+/// message blocks (oldest first).
 #[must_use]
 pub fn user(context: &str, new: &str) -> String {
     let or_none = |text: &str| {
@@ -87,8 +92,8 @@ struct Raw {
     reason: Option<String>,
 }
 
-/// The first `{` through the last `}`, so fences and prose around the
-/// object don't matter.
+/// Parses a [`Verdict`] from the substring spanning the first `{` to the last
+/// `}`, ignoring surrounding markdown fences or prose.
 #[must_use]
 pub fn parse(text: &str) -> Option<Verdict> {
     let start = text.find('{')?;

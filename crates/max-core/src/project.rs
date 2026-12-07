@@ -1,13 +1,12 @@
-//! Projection: what a new core sees before its first input. The
-//! conversation actor reads the rows, renders them with this, and hands
-//! the result to the core as its base context, which never changes
-//! afterwards.
+//! Context projection for a newly started core.
 //!
-//! Blocks go from the least to the most changeable, so a request shares
-//! the longest prefix with the one before: the system prompt, the raw
-//! tail, then the volatile block (time, roster, memory, quoted rows, the
-//! first inputs). Only a cut of the tail changes the first two. What is
-//! older than the tail, Max searches and reads with its tools.
+//! The conversation actor loads ledger rows, renders them with this module, and
+//! supplies the result as the core's immutable base context.
+//!
+//! Blocks are ordered from least to most volatile to maximize prompt cache
+//! prefix sharing: system prompt, raw message tail, then the volatile block
+//! (current time, roster, memory, quoted rows, and initial inputs). Older
+//! history beyond the tail is accessed on demand via tools.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -22,20 +21,20 @@ use crate::message::{Content, MediaKind, Message, Node, Role};
 use crate::render::{mentions, moment};
 use crate::run::Context;
 
-/// Token budgets for the blocks, from the model's window `C`.
+/// Token budgets derived from the model's context window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budgets {
-    /// The tail grows to this before it is cut, back to `tail_low` or a
-    /// little more.
+    /// High watermark at which the tail is trimmed back toward `tail_low`.
     pub tail_high: u32,
-    /// Where a cut leaves the tail.
+    /// Low watermark target after trimming the tail.
     pub tail_low: u32,
-    /// One message, notice or tool result; longer ones show an excerpt.
+    /// Maximum tokens for a single message, notice, or tool result before
+    /// truncation to an excerpt.
     pub single: u32,
 }
 
 impl Budgets {
-    /// The budgets of a model with this window.
+    /// Computes budgets for a model with the given context `window` size.
     #[must_use]
     pub fn for_window(window: u32) -> Self {
         let tail_high = (window / 8).min(64_000);
@@ -47,12 +46,12 @@ impl Budgets {
     }
 }
 
-/// Where the tail starts, given each row's tokens from the tail's mark
-/// on: at the mark, until the rows pass the high watermark; then whole
-/// stretches are dropped at once, leaving the low watermark or a little
-/// more, and the caller moves the mark there. The cut points are counted
-/// from the mark, not from the end, so the start stays put while rows
-/// arrive, until the next stretch is due.
+/// Computes the starting index of the context tail from per-row token counts.
+///
+/// The start stays at index `0` until total tokens exceed `budgets.tail_high`,
+/// then advances in whole `(tail_high - tail_low)` strides measured from the
+/// current mark rather than the end. This keeps the prefix stable across
+/// incoming messages until the next trim stride is reached.
 #[must_use]
 pub fn tail_start(tokens: &[u32], budgets: &Budgets) -> usize {
     let limit = u64::from(budgets.tail_high);
@@ -72,7 +71,7 @@ pub fn tail_start(tokens: &[u32], budgets: &Budgets) -> usize {
     tokens.len()
 }
 
-/// `[mention#12] 小明（管理员）`.
+/// Formats a roster entry such as `[mention#12] 小明（管理员）`.
 #[must_use]
 pub fn roster_line(principal: PrincipalId, name: &str, role: Option<Role>, is_max: bool) -> String {
     let name = name.replace(['\n', '\r'], " ");
@@ -85,36 +84,33 @@ pub fn roster_line(principal: PrincipalId, name: &str, role: Option<Role>, is_ma
     format!("[mention#{principal}] {name}{note}")
 }
 
-/// The people a text names with `[mention#N]`, such as in what Max says.
+/// Extracts all principals referenced via `[mention#N]` in `text`.
 #[must_use]
 pub fn mentioned(text: &str) -> BTreeSet<PrincipalId> {
     mentions(text).map(|mention| mention.principal).collect()
 }
 
-/// The volatile block: what changes from one core to the next.
+/// Per-core volatile context block appended after the cached tail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Volatile {
-    /// The time, for the clock line.
+    /// Current UTC timestamp rendered on the clock line.
     pub now: DateTime<Utc>,
-    /// Roster lines, one per person in the context.
+    /// Formatted roster lines, one per participant appearing in context.
     pub roster: Vec<String>,
-    /// The conversations whose VMs Max here may enter, a line each:
-    /// `c#9 名字`.
+    /// Conversations whose VMs this conversation may SSH into (`c#9 <name>`).
     pub enterable: Vec<String>,
-    /// The conversations whose Max may enter the VM here.
+    /// Conversations allowed to SSH into this conversation's VM.
     pub enterers: Vec<String>,
-    /// Max's memory file, as [`memory`] shows it; empty without one.
+    /// Rendered contents of the memory file from [`memory`], or empty if absent.
     pub memory: String,
-    /// Rendered rows the context refers to but doesn't show, such as the
-    /// target of a reply from before the tail.
+    /// Rendered messages referenced by replies but outside the current tail.
     pub quoted: String,
-    /// The first inputs, rendered: trigger rows with their marks, and
-    /// judged lines.
+    /// Initial triggering inputs rendered with trigger markers and classifier notes.
     pub first: String,
 }
 
 impl Volatile {
-    /// The block as the model reads it, its clock in local time.
+    /// Renders the volatile block with timestamps formatted in `offset`.
     #[must_use]
     pub fn render(&self, offset: FixedOffset) -> String {
         let mut out = now_line(self.now, offset);
@@ -149,21 +145,22 @@ impl Volatile {
     }
 }
 
-/// How the conversations Max may enter are entered, said with them, as
-/// few conversations have any: the system prompt only names the block.
+/// Inline instructions included with the `[能进的会话]` block when present.
+/// Kept out of the system prompt because most conversations have no linked VMs.
 const ENTERABLE: &str = "这些会话的 VM 你能进：比如 ssh c9.max 就是以 root 登进 c#9 的 VM 的 /work，scp 同理。在那边跑的 maxx 是那边的：ssh c9.max maxx history 查的是那边的聊天记录，maxx say 说到那边的聊天里，maxx wake 叫醒那边的 Max、给它看一段话。那边的 Max 看到的只是记录里一行 max-wake，是谁叫的、要它做什么都写在这段话里；它没有办法回话给你，要看结果就自己再过去看";
 
-/// What the conversations that may enter Max's VM can do there.
+/// Inline explanation included with the `[能进来的会话]` block when present.
 const ENTERERS: &str = "这些会话的 Max 能 ssh 进你这个 VM：它们在这里跑的 maxx 就是你的，你记录里的 max-wake 也可能是它们叫的";
 
-/// Max's memory: a file in its VM that it writes itself, shown to every
-/// core. See "Memory" in docs/design/context.md.
+/// Path to Max's persistent per-conversation memory file inside the guest VM.
+/// See `docs/design/storage-and-context.md`.
 pub const MEMORY_FILE: &str = "/work/.max/memory.md";
 
-/// The memory file as a core is shown it: whole, with a note of how full
-/// it is once it nears [`MEMORY_TOKENS`] tokens; past that, the lines that fit
-/// and a note that the rest wasn't loaded. Claude Code treats its MEMORY.md the
-/// same way.
+/// Formats the memory file for injection into context within [`MEMORY_TOKENS`].
+///
+/// Includes the full file below 80% capacity, appends a warning between 80%
+/// and 100%, and truncates on line boundaries with a truncation notice above
+/// the limit.
 pub fn memory(text: &str, count: impl Fn(&str) -> u32) -> String {
     let text = text.trim_end();
     let total = count(text);
@@ -187,26 +184,25 @@ pub fn memory(text: &str, count: impl Fn(&str) -> u32) -> String {
     format!("{shown}（记忆超过上限，约 {total}/{MEMORY_TOKENS} token，从这里往后没加载。）")
 }
 
-/// `[现在] 2026-10-29 周四 12:10`, on its own line.
+/// Formats the current-time header line (for example, `[现在] 2026-10-29 周四 12:10`).
 #[must_use]
 pub fn now_line(now: DateTime<Utc>, offset: FixedOffset) -> String {
     format!("[现在] {}\n", moment(now, offset))
 }
 
-/// What a picture is reckoned to cost until the provider says: about what
-/// Claude, Gemini and GPT charge for one 1568 pixels on its long side.
+/// Estimated token cost per image attachment before provider usage is reported
+/// (roughly matching Claude, Gemini, and GPT pricing for a 1568px long-edge image).
 pub const PICTURE_TOKENS: u32 = 1200;
 
-/// What a second of video is reckoned to cost until the provider says:
-/// Gemini through cliproxy counted 87 for a frame a second with its sound
-/// (2026-11-03).
+/// Estimated token cost per second of 1 fps video with audio before provider
+/// usage is reported.
 pub const VIDEO_TOKENS_PER_SECOND: u32 = 100;
 
-/// Shows the model the pictures and stickers among `messages` with
-/// `item`, each after the line of its row. Those without a reference to
-/// download are left out. A turn keeps every picture it was shown, so its
-/// requests only grow and stay cached; the next turn's tail has their
-/// captions instead.
+/// Attaches image and sticker references from `messages` to a user `item`.
+///
+/// Skips attachments without a stored/remote reference. Images attached during
+/// a turn remain in the transcript so prompt prefixes stay append-only and
+/// cacheable; subsequent turns rely on captions in the tail instead.
 pub fn attach<'m>(item: &mut Item, messages: impl IntoIterator<Item = &'m Message>) {
     let ItemKind::User { images, .. } = &mut item.kind else {
         return;
@@ -216,7 +212,7 @@ pub fn attach<'m>(item: &mut Item, messages: impl IntoIterator<Item = &'m Messag
             Content::Message { nodes, .. } | Content::Edit { nodes, .. } => nodes,
             Content::Unsend { .. } | Content::React { .. } | Content::Use { .. } => continue,
         };
-        // Ordinals count every medium, as handles do.
+        // Ordinals count all media nodes to match handle numbering.
         let media = nodes.iter().filter_map(|node| match node {
             Node::Media { media, meta } => Some((media.is_some(), meta.kind)),
             _ => None,
@@ -234,9 +230,8 @@ pub fn attach<'m>(item: &mut Item, messages: impl IntoIterator<Item = &'m Messag
     }
 }
 
-/// The base context: the system prompt, then each non-empty block as its
-/// own item, in this order: the tail's pieces (see [`pieces`]) and the
-/// volatile block. `count` is `max`'s token estimate.
+/// Builds a [`Context`] from the system prompt followed by each non-empty text
+/// block (tail segments, then the volatile block), estimating tokens via `count`.
 pub fn context(
     system: String,
     blocks: impl IntoIterator<Item = String>,

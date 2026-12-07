@@ -1,5 +1,5 @@
-//! Max's tools, which programs in a group's VM call through max's
-//! service; see "The guest's calls". Each declares itself as a [`tool::Tool`].
+//! Host-side Max tools exposed to VM programs over the guest HTTP service.
+//! Each tool implements [`tool::Tool`]. See `docs/design/tools.md`.
 
 mod chat_file;
 mod config;
@@ -45,23 +45,23 @@ use crate::conversation::{Place, Poster};
 use crate::media::store::Store;
 use crate::search::Search;
 
-/// What the tools reach, the same for every call, built once in main; an
-/// `Option` is None when the configuration has none of it.
+/// Shared host dependencies constructed once at startup. Optional services are
+/// `None` when not configured.
 #[derive(Clone)]
 pub struct Services {
-    /// The database.
+    /// PostgreSQL connection pool.
     pub pool: PgPool,
-    /// Local time's offset, for the clocks the tools show.
+    /// Local timezone offset used when formatting timestamps for tools.
     pub offset: FixedOffset,
-    /// For `web_search`.
+    /// Web search client backing `web_search`.
     pub search: Option<Arc<Search>>,
-    /// The content store, for pictures and files sent.
+    /// Content-addressed media store for sent images, files, and voice notes.
     pub store: Option<Arc<Store>>,
-    /// The platforms Max is on, for what a tool asks of one.
+    /// Registered chat platform adapters.
     pub platforms: Adapters,
 }
 
-/// By what there is of each: a platform's adapter says nothing of itself.
+/// Formats `Services` using configured platform keys (adapters do not implement `Debug`).
 impl fmt::Debug for Services {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Services")
@@ -73,31 +73,29 @@ impl fmt::Debug for Services {
     }
 }
 
-/// Where a call comes from: the conversation whose VM made it. Every
-/// call from a VM has every tool, whatever made it there: a turn's
-/// program, a background command, an agent or a unit of Max's own. Max
-/// decides what its programs do (2026-11-05), and the host doesn't tell
-/// them apart (2026-11-12).
+/// Execution context for a tool call originating from a conversation's VM.
+/// Every caller inside a VM (turn code, background jobs, subagents, resident
+/// units) has uniform access to all tools.
 #[derive(Debug)]
 pub struct Context {
-    /// The database, and what the tools reach.
+    /// Shared host services (database, media store, adapters, search).
     pub services: Arc<Services>,
-    /// The conversation's place.
+    /// Target conversation metadata and platform location.
     pub place: Arc<Place>,
-    /// The most tokens a page of text holds: the model's cap on one item.
+    /// Per-page token budget matching the active model's item cap.
     pub page_tokens: u32,
-    /// The host's side of the VM's /work.
+    /// Host path to the conversation VM's `/work` directory.
     pub work: Option<PathBuf>,
-    /// A call's wall clock: the conversation's, when the call started.
+    /// Per-call wall-clock timeout in effect when the call started.
     pub call_time: Duration,
-    /// Says and asks things in the conversation. None for `vm-check`,
-    /// and some tests: nobody to say anything for.
+    /// Handle for posting or mutating messages in the conversation; `None` in
+    /// `vm-check` and isolated unit tests.
     pub poster: Option<Poster>,
 }
 
 #[cfg(test)]
 impl Services {
-    /// Only the database, at UTC+8.
+    /// Minimal `Services` with only a database pool and UTC+8 offset.
     #[must_use]
     pub fn bare(pool: PgPool) -> Self {
         Self {
@@ -112,8 +110,7 @@ impl Services {
 
 #[cfg(test)]
 impl Context {
-    /// A check's in `place`: pages of 2000 tokens, no /work, and nobody
-    /// to say anything for.
+    /// Test context for `place` with 2000-token pages, no `/work`, and no poster.
     #[must_use]
     pub fn check(services: Services, place: Arc<Place>) -> Self {
         Self {
@@ -127,19 +124,18 @@ impl Context {
     }
 }
 
-/// A call that failed, as the program sees it.
+/// Structured tool error returned to the calling program.
 #[derive(Debug)]
 pub struct Failure {
-    /// What kind of failure, for a program to tell them apart by.
+    /// Stable machine-readable error code.
     pub code: &'static str,
-    /// What went wrong, in words.
+    /// Human-readable error message returned to the caller.
     pub message: String,
-    /// What a failure of max's own came of. The program isn't told: it
-    /// is for the log.
+    /// Underlying database error logged internally and omitted from caller responses.
     cause: Option<sqlx::Error>,
 }
 
-/// As the program sees them: the same code and message.
+/// Compares caller-visible `code` and `message` only.
 impl PartialEq for Failure {
     fn eq(&self, other: &Self) -> bool {
         (self.code, &self.message) == (other.code, &other.message)
@@ -149,7 +145,7 @@ impl PartialEq for Failure {
 impl Eq for Failure {}
 
 impl Failure {
-    /// A failure a program is told of.
+    /// Creates a caller-visible failure with no internal cause.
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -158,16 +154,14 @@ impl Failure {
         }
     }
 
-    /// Logs what the failure came of, if it is one of max's own, where
-    /// what ran `tool` is done with it.
+    /// Logs the internal database error cause, if present.
     pub(crate) fn log(&self, tool: &str) {
         if let Some(error) = &self.cause {
             warn!(tool, %error, "a Max tool's query failed");
         }
     }
 
-    /// Max stopped with the call in its hands: in the middle of it, or,
-    /// seldom, in the moment before it would have begun it.
+    /// Failure returned when Max shuts down while a call is pending or in flight.
     #[must_use]
     pub fn closed() -> Self {
         Self::new("closed", "Max stopped before it was done")
@@ -183,13 +177,12 @@ impl From<sqlx::Error> for Failure {
     }
 }
 
-/// Runs the Max tool `name` for a call from a VM, within the context's
-/// call time.
+/// Dispatches Max tool `name` with `args`, enforcing `context.call_time`.
 ///
 /// # Errors
 ///
-/// The tool's [`Failure`]; `unknown_tool` for a name no tool has, and
-/// `timeout` once the context's call time has run out.
+/// Returns the tool's [`Failure`], `unknown_tool` if `name` is not registered,
+/// or `timeout` if execution exceeds `context.call_time`.
 pub async fn call(name: &str, context: &Context, args: Value) -> Result<Value, Failure> {
     let Some(tool) = tool::find(name) else {
         return Err(unknown(name));
@@ -203,7 +196,7 @@ pub async fn call(name: &str, context: &Context, args: Value) -> Result<Value, F
     done
 }
 
-/// What a caller is told of a name nothing answers to.
+/// Builds an `unknown_tool` failure for an unregistered tool name.
 fn unknown(name: &str) -> Failure {
     Failure::new("unknown_tool", format!("there is no tool named {name}"))
 }
@@ -221,7 +214,7 @@ fn arguments<T: DeserializeOwned>(tool: &str, args: Value) -> Result<T, Failure>
     })
 }
 
-/// What stands in for the conversations' actors, where a test has none.
+/// Test helpers substituting for conversation actors and the VM Unix socket.
 #[cfg(test)]
 pub(crate) mod testing {
     use axum::extract::ConnectInfo;
@@ -235,9 +228,8 @@ pub(crate) mod testing {
     use crate::conversation::Signal;
     use crate::scope::Scope;
 
-    /// Serves `app` on `listener` until `stop`, every request as one
-    /// from the VM of `conversation`: over TCP, which Node's fetch
-    /// reaches, where the VMs' own socket says whose each is.
+    /// Serves `app` on TCP `listener` until `stop`, attributing every request
+    /// to `conversation` so local Node `fetch` tests do not need a Unix socket.
     pub(crate) async fn serve(
         conversation: ConversationId,
         listener: TcpListener,
@@ -249,8 +241,8 @@ pub(crate) mod testing {
         let _ = served.with_graceful_shutdown(stop.cancelled_owned()).await;
     }
 
-    /// Where a service's calls go, each run in `context` by a task of
-    /// `scope`, as its conversation's actor would run it.
+    /// Spawns a test dispatcher in `scope` that executes incoming `Signal::Call`
+    /// requests directly against `context`.
     pub(crate) fn answering(scope: &mut Scope, context: Context) -> UnboundedSender<Signal> {
         let (calls, mut called) = unbounded_channel();
         scope.spawn(move |_| async move {

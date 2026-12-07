@@ -40,13 +40,13 @@ fn the_tail_is_cut_in_whole_stretches() {
     };
     let rows = |n| vec![10; n];
     assert_eq!(tail_start(&rows(10), &budgets), 0);
-    // Over 100: drop 50, leaving the low watermark and a bit.
+    // Exceeding 100 drops a 50-token stride, landing near the low watermark.
     assert_eq!(tail_start(&rows(11), &budgets), 5);
-    // The start stays put as rows arrive...
+    // Start index remains stable as additional rows arrive...
     assert_eq!(tail_start(&rows(15), &budgets), 5);
-    // ...until the tail is over 100 again.
+    // ...until total tokens exceed 100 again.
     assert_eq!(tail_start(&rows(16), &budgets), 10);
-    // Far over, as before the first cut: the low watermark or more.
+    // Far above the high watermark, trims down to at least the low watermark.
     assert_eq!(tail_start(&rows(1_000), &budgets), 990);
     assert_eq!(tail_start(&[1_000], &budgets), 1);
 }
@@ -72,8 +72,7 @@ fn the_base_context() {
         volatile,
         "[现在] 2026-10-28 周三 14:05\n\n[上下文里的人]\n[mention#12] 小明\n\n[记忆]\n# 记忆\n- 群友叫你小鲨鲨（2026-08-28 #3）\n\n[新消息]\n[14:04 小明 #9 @你]: 在吗\n"
     );
-    // Whose VMs Max here may enter, and who may enter its own, after
-    // the people.
+    // Enterable and enterer VM link blocks appear immediately after the roster.
     assert_eq!(
         linked.render(china()),
         volatile.replace(
