@@ -355,6 +355,16 @@ impl<P: People> Render<'_, P> {
                     None => format!("[{word}#{target}]"),
                 }
             }
+            Content::Use {
+                target,
+                control,
+                values,
+            } if values.is_empty() => format!("[use#{target}: {control}]"),
+            Content::Use {
+                target,
+                control,
+                values,
+            } => format!("[use#{target}: {control} = {}]", values.join(", ")),
         };
         text.trim().replace("\r\n", "\n").replace('\n', " ⏎ ")
     }
@@ -677,11 +687,33 @@ mod tests {
                     target: MessageId::new(103),
                 },
             ),
+            message(
+                106,
+                (28, 4, 32),
+                "小明",
+                Content::Use {
+                    target: MessageId::new(100),
+                    control: "vote:yes".into(),
+                    values: Vec::new(),
+                },
+            ),
+            message(
+                107,
+                (28, 4, 32),
+                "小明",
+                Content::Use {
+                    target: MessageId::new(100),
+                    control: "toppings".into(),
+                    values: vec!["cheese".into(), "ham".into()],
+                },
+            ),
         ];
         let marks = [
             Mark::None,
             Mark::MentionsYou,
             Mark::NotSent,
+            Mark::None,
+            Mark::None,
             Mark::None,
             Mark::None,
             Mark::None,

@@ -123,6 +123,17 @@ pub enum Content {
         /// Whether it was taken back.
         removed: bool,
     },
+    /// Someone used a control on an earlier message: a button pressed, or
+    /// an option picked.
+    Use {
+        /// The row the control is on.
+        target: MessageId,
+        /// The control's id, as whoever sent the row named it.
+        control: String,
+        /// What they chose with it, if anything: a menu's picked values,
+        /// in order.
+        values: Vec<String>,
+    },
 }
 
 /// A piece of what a message says.

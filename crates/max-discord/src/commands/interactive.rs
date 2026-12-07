@@ -29,6 +29,9 @@ const MAX_OPTION_TEXT: usize = 100;
 /// Discord's limit on a modal text input's length.
 pub(super) const MAX_MODAL_TEXT: usize = 4000;
 
+/// What Max's own controls' ids start with; any other is a program's
+/// (`send_components`), whose use is a row of its own.
+pub(super) const OURS: &str = "max:";
 pub(super) const MODEL: &str = "max:model";
 pub(super) const EFFORT_PREFIX: &str = "max:effort:";
 pub(super) const PROACTIVE_PREFIX: &str = "max:proactive:";

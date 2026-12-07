@@ -667,6 +667,69 @@ async fn reactions_are_rows_that_start_nothing(pool: PgPool) {
     h.stop().await;
 }
 
+/// A control used is a row of its own, which starts nothing, and reads
+/// back from the ledger as it was entered; one on a message the timeline
+/// doesn't have is dropped.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn uses_are_rows_that_start_nothing(pool: PgPool) {
+    let mut h = Harness::unprompted(pool, 300).await;
+    h.send(from_xiaoming(0, vec![text("今晚吃什么")]));
+    let used = |target: &str, control: &str, values: &[&str]| {
+        let mut inbound = from_xiaohong(9, Vec::new());
+        inbound.native_id = String::new();
+        inbound.event = Some(InEvent::Use {
+            target: target.into(),
+            control: control.into(),
+            values: values.iter().map(|&value| value.to_owned()).collect(),
+        });
+        inbound
+    };
+    h.send(used("MSG0", "vote:yes", &[]));
+    h.send(used("MSG0", "toppings", &["cheese", "ham, more"]));
+    h.send(used("MSG404", "vote:yes", &[]));
+    h.script.push(Answer::says("好"));
+    h.send(at_max(1, " 选好了吗"));
+    assert_eq!(h.said().await.1, "好");
+    let shown: String = h.script.requests.lock().unwrap()[0]
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(shown.contains(" 小红 #2]: [use#1: vote:yes]"), "{shown}");
+    assert!(
+        shown.contains(" 小红 #3]: [use#1: toppings = cheese, ham, more]"),
+        "{shown}"
+    );
+    assert_eq!(h.turns().await.len(), 1);
+    let (conversation, id): (i64, i64) = sqlx::query_as(
+        "select conversation_id, id from messages where event = 'use' order by id desc limit 1",
+    )
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    let mut conn = h.pool.acquire().await.unwrap();
+    let row = max_db::ledger::row(
+        &mut conn,
+        ConversationId::new(conversation),
+        MessageId::new(id),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        row.message.content,
+        Content::Use {
+            target: MessageId::new(1),
+            control: "toppings".into(),
+            values: vec!["cheese".into(), "ham, more".into()],
+        }
+    );
+    h.stop().await;
+}
+
 /// An edit and a deletion are rows of their own, which start nothing, and
 /// each is entered once however often the platform says it; a deletion,
 /// which the platform names nobody for, is shown as its author's, one of

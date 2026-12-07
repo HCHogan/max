@@ -389,7 +389,7 @@ pub(crate) async fn people<'m>(
         identities.insert(message.sender.identity);
         let nodes = match &message.content {
             Content::Message { nodes, .. } | Content::Edit { nodes, .. } => &nodes[..],
-            Content::Unsend { .. } | Content::React { .. } => &[],
+            Content::Unsend { .. } | Content::React { .. } | Content::Use { .. } => &[],
         };
         for node in nodes {
             if let Node::Mention {

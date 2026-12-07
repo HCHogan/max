@@ -143,7 +143,8 @@ pub const BROWSER_MANUAL: &str = "浏览器的其他用法：
 /// The manual for sending raw Discord Components V2 messages.
 pub const COMPONENTS_MANUAL: &str = r####"Discord Components V2（仅 Discord 会话可用）：
   - 调用方式：run_code 里 await tools.send_components({ components, files?, reply_to?, quiet? })，shell 或常驻脚本里 maxx send-components '{...}'（长 JSON 可用 stdin）。返回 { message } 为发出的 #编号；Discord 拒收时会直接返回原生报错。
-  - 硬限制：整条消息最多 40 个组件（含嵌套），所有 TextDisplay 正文总计最多 4000 字；不允许任何带 custom_id 的交互组件（选单/普通按钮请用 [ask: 选项A | 选项B]），仅允许 style: 5 的跳转链接按钮。
+  - 硬限制：整条消息最多 40 个组件（含嵌套），所有 TextDisplay 正文总计最多 4000 字；文本输入框（type 4）和 Label（type 18）只能放在弹窗里，这里不能用。
+  - 可点的控件（普通按钮、选单）：custom_id 由你起，同一条消息里不重复，1–100 字，不能以 max: 开头（那是 Max 自己的）。有人点了，聊天记录里多一行 [use#消息编号: custom_id]，选单带上选中的值：[use#45: toppings = cheese, ham]；这一行不会叫醒你，Discord 那边也不会有任何变化。所以要有个常驻脚本用 maxx events 跟着聊天，看到 use 行（--full 时 row.content.type 是 "use"，有 control 和 values）自己回应，比如 maxx say；想让你自己来回应，就在脚本里 maxx wake。只是让人选一个答案、由你来回答的，用 [ask: 选项A | 选项B] 就行。
   - 提及与附件：TextDisplay.content 里写 [mention#编号] 会转成真实 @ 提醒（不会误触发 @everyone）；files 传 /work 下的本地路径（最多 10 个，文件名不可重复，只能是英文字母、数字和 . _ -），组件里用 "attachment://<文件名>" 引用。
 
 常用组件 type：
@@ -154,7 +155,12 @@ pub const COMPONENTS_MANUAL: &str = r####"Discord Components V2（仅 Discord �
   - 11 Thumbnail:    { type: 11, media: { url: "https://... 或 attachment://..." }, description?: "...", spoiler?: false }
   - 12 MediaGallery: { type: 12, items: [{ media: { url: "..." }, description?: "...", spoiler?: false }] }  // 1-10 张
   - 13 File:         { type: 13, file: { url: "attachment://report.pdf" }, spoiler?: false }
-  - 1  ActionRow:    { type: 1, components: [{ type: 2, style: 5, label: "查看", url: "https://..." }] }     // 仅链接按钮，1-5 个
+  - 1  ActionRow:    { type: 1, components: [/* 1-5 个按钮，或 1 个选单 */] }
+  - 2  Button:       { type: 2, style: 5, label: "查看", url: "https://..." }          // 跳转链接
+                     { type: 2, style: 1, label: "赞成", custom_id: "vote:yes" }      // style 1 蓝 / 2 灰 / 3 绿 / 4 红
+  - 3  StringSelect: { type: 3, custom_id: "toppings", placeholder?: "...", min_values?: 1, max_values?: 1,
+                       options: [{ label: "芝士", value: "cheese", description?: "..." }] }   // 最多 25 项
+  - 5/6/7/8 选人 / 选身份组 / 选人或身份组 / 选频道：{ type: 5, custom_id: "who" }，值是 Discord 的 id
 
 示例 1（带左侧色条、真分割线与右侧跳转按钮的卡片）：
 {
@@ -167,7 +173,10 @@ pub const COMPONENTS_MANUAL: &str = r####"Discord Components V2（仅 Discord �
         "type": 9,
         "components": [{ "type": 10, "content": "**项目 A**\n新增 3 个提交" }],
         "accessory": { "type": 2, "style": 5, "label": "打开", "url": "https://example.com" }
-      }
+      },
+      { "type": 1, "components": [
+        { "type": 2, "style": 3, "label": "看过了", "custom_id": "brief:read" }
+      ]}
     ]
   }]
 }

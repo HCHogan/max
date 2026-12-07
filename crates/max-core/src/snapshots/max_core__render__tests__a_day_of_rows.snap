@@ -1,6 +1,6 @@
 ---
 source: crates/max-core/src/render.rs
-expression: "render(&people).lines(rows.iter().zip(marks), None)"
+expression: "render.joined(&lines, None)"
 ---
 --- 2026-10-27 周二 ---
 [23:50 小明 #100]: 晚安
@@ -11,3 +11,5 @@ expression: "render(&people).lines(rows.iter().zip(marks), None)"
 [12:30 小明 #103]: [image#103.0: 一只猫][sticker#103.1][card: 哔哩哔哩 | 简介 | https://b23.tv/x][forward: 3 条][语音消息]
 [12:31 小明 #104]: [edit#103] 改了
 [12:31 小明 #105]: [unsend#103]
+[12:32 小明 #106]: [use#100: vote:yes]
+[12:32 小明 #107]: [use#100: toppings = cheese, ham]

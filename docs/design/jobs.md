@@ -511,8 +511,9 @@ caps, is in
   takes; `by` is `max` or `program`, absent for members (a row that woke
   Max isn't the chat's, and isn't given); `text` is what
   follows the colon in a `history` line (`Render::body`), never cut. Commands,
-  edits (`[edit#…]`) and retractions (`[unsend#…]`) are included, as in
-  `history`. With `--full` (`tools.events({full: true})`, `?full=1`) each line
+  edits (`[edit#…]`), retractions (`[unsend#…]`) and the uses of a program's
+  controls (`[use#…]`, see [Controls](ledger.md#controls)) are included, as
+  in `history`. With `--full` (`tools.events({full: true})`, `?full=1`) each line
   also has `row` and `people`, as `rows` gives them (below), read from the
   ledger as the line is written; it triples a line's length, so it is asked
   for.

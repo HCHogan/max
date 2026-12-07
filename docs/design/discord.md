@@ -229,9 +229,11 @@ roles after.
   (`TURN = false`, named only in Discord's platform notes; `maxx help
   components` holds the component reference) that sends a raw Discord
   Components V2 JSON array with `IS_COMPONENTS_V2` (`1 << 15`), omitting
-  `content` and `embeds`. Interactive controls (`custom_id`, non-link
-  buttons, select menus, text inputs) are rejected; display components and
-  link buttons (`style: 5`) pass through. Optional `/work` paths in `files`
+  `content` and `embeds`. Buttons and select menus may carry a
+  `custom_id` of the caller's (see [Controls](#controls)): 1 to 100
+  characters, none twice in a message, and none starting with `max:`,
+  which is the adapter's for Max's own controls; text inputs and labels,
+  which only a modal holds, are refused. Optional `/work` paths in `files`
   (up to 10, unique filenames of ASCII letters, digits, `.`, `_` and `-`,
   since Discord renames any other and the reference then finds nothing)
   are stored and attached for `attachment://` references, whole
@@ -241,8 +243,9 @@ roles after.
   and a resident unit prepends a `-# from <unit>` `TextDisplay`. The raw
   array is kept in `raw["components_v2"]`, while extracted text, link
   labels/URLs, image descriptions and attached files are stored in the
-  row's nodes so search and later turns read them. Other platforms refuse
-  the call.
+  row's nodes so search and later turns read them, a control as `[button
+  <id>: <label>]` or `[select <id>: <label>=<value>, …]`. Other platforms
+  refuse the call.
 - **Quiet**: a program's row said with `quiet` (see
   [Resident programs](jobs.md#resident-programs)) goes with the flag
   `SUPPRESS_NOTIFICATIONS` (`1 << 12`): it shows, and notifies nobody.
@@ -358,6 +361,21 @@ someone other than Max that quotes it (`ledger::ask_card`), and a click
 on an answered question is told so, alone. Between an answer and its row
 reaching the ledger, the adapter remembers the last 64 questions it
 answered, so a second click or reply doesn't answer again.
+
+## Controls
+
+A button or select menu that a program put on a message with
+`send_components` is the program's to answer. When someone uses one,
+the adapter answers Discord at once with `DEFERRED_UPDATE_MESSAGE`,
+which changes nothing on screen (Discord wants an answer in 3 seconds,
+and a program in a VM, which may be booting, can't promise it), and
+enters a use row (see [Controls](ledger.md#controls)): its sender whoever
+used it, with their role from the interaction's permissions, its target
+the message, its control the `custom_id` and its values a menu's picked
+values. The row is entered even when Discord didn't take the answer: the
+control was used all the same. What the program does about it, through
+`maxx events`, is its own. A control whose id starts with `max:` is one of
+Max's own (a question's, a command's) and is answered as above.
 
 ## Group management
 

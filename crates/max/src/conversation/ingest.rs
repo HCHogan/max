@@ -159,7 +159,7 @@ pub async fn inbound(
 }
 
 /// Commits what someone did to an earlier row, `event`: a reaction or its
-/// taking back, an edit, or a retraction. None if the row isn't one of
+/// taking back, an edit, a retraction, or the use of a control on it. None if the row isn't one of
 /// this timeline's, as for a message from before Max was there, or the
 /// timeline has the event already.
 ///
@@ -174,8 +174,10 @@ pub async fn event(
     now: DateTime<Utc>,
     offset: FixedOffset,
 ) -> sqlx::Result<Option<Arc<Message>>> {
-    let (InEvent::React { target, .. } | InEvent::Edit { target } | InEvent::Unsend { target }) =
-        &event;
+    let (InEvent::React { target, .. }
+    | InEvent::Edit { target }
+    | InEvent::Unsend { target }
+    | InEvent::Use { target, .. }) = &event;
     let Some(target) = ledger::by_native_id(conn, place.endpoint, target).await? else {
         return Ok(None);
     };
@@ -230,6 +232,17 @@ pub async fn event(
             let sender = someone(&mut tx, place, inbound.sender, &mut people).await?;
             let nodes = resolved(&mut tx, place, inbound.nodes, &mut people).await?;
             (sender, Content::Edit { target, nodes })
+        }
+        InEvent::Use {
+            control, values, ..
+        } => {
+            let sender = someone(&mut tx, place, inbound.sender, &mut people).await?;
+            let content = Content::Use {
+                target,
+                control,
+                values,
+            };
+            (sender, content)
         }
     };
     let rendered = Render {

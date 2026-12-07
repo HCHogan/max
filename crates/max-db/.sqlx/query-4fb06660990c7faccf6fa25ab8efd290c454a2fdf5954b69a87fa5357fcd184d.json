@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,\n               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,\n               m.nodes as \"nodes: Json<Vec<Node>>\", m.raw ->> 'said_by' as said_by,\n               m.raw ->> 'tool' as tool,\n               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,\n               m.turn_id,\n               d.status as \"delivery?\"\n        from messages m\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.conversation_id = $1 and m.id = any($2)\n        order by m.id\n        ",
+  "query": "\n        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,\n               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,\n               m.nodes as \"nodes: Json<Vec<Node>>\", m.raw ->> 'said_by' as said_by,\n               m.raw ->> 'tool' as tool,\n               m.raw ->> 'unit' as unit, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,\n               m.turn_id,\n               d.status as \"delivery?\"\n        from messages m\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.conversation_id = $1 and m.id < $2\n        order by m.id desc\n        limit $3\n        ",
   "describe": {
     "columns": [
       {
@@ -126,6 +126,17 @@
       },
       {
         "ordinal": 11,
+        "name": "control",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "control"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
         "name": "nodes: Json<Vec<Node>>",
         "type_info": "Jsonb",
         "origin": {
@@ -136,37 +147,37 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "said_by",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "tool",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "unit",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "title",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "ask",
         "type_info": "Jsonb",
         "origin": "Expression"
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "turn_id",
         "type_info": "Int8",
         "origin": {
@@ -177,7 +188,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "delivery?",
         "type_info": "Text",
         "origin": {
@@ -191,7 +202,8 @@
     "parameters": {
       "Left": [
         "Int8",
-        "Int8Array"
+        "Int8",
+        "Int8"
       ]
     },
     "nullable": [
@@ -206,6 +218,7 @@
       true,
       true,
       true,
+      true,
       false,
       null,
       null,
@@ -213,8 +226,8 @@
       null,
       null,
       true,
-      true
+      false
     ]
   },
-  "hash": "cd4fd20a7aacddf2f522559ea90527baaceec89f0992ee09972f31ef951e403d"
+  "hash": "4fb06660990c7faccf6fa25ab8efd290c454a2fdf5954b69a87fa5357fcd184d"
 }

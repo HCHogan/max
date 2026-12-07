@@ -44,6 +44,13 @@ pub enum InEvent {
     /// The message whose platform id is `target` deleted, by whom the
     /// platform doesn't say.
     Unsend { target: String },
+    /// A control on the message whose platform id is `target` used: its
+    /// id, as Max's account named it, and the values picked with it.
+    Use {
+        target: String,
+        control: String,
+        values: Vec<String>,
+    },
 }
 
 /// A group or a private chat, by the adapter's endpoint id, such as

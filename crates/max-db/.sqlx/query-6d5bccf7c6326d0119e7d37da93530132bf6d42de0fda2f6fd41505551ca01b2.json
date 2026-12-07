@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        insert into messages (\n            conversation_id, endpoint_id, sender_identity_id, sender_name, sender_role,\n            native_id, quote_id, sent_at, received_at, kind, event, reply_to_id, target_id,\n            nodes, raw, text, turn_id\n        ) values (\n            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17\n        )\n        returning id\n        ",
+  "query": "\n        insert into messages (\n            conversation_id, endpoint_id, sender_identity_id, sender_name, sender_role,\n            native_id, quote_id, sent_at, received_at, kind, event, reply_to_id, target_id,\n            control, nodes, raw, text, turn_id\n        ) values (\n            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18\n        )\n        returning id\n        ",
   "describe": {
     "columns": [
       {
@@ -30,6 +30,7 @@
         "Text",
         "Int8",
         "Int8",
+        "Text",
         "Jsonb",
         "Jsonb",
         "Text",
@@ -40,5 +41,5 @@
       false
     ]
   },
-  "hash": "cca0212c86ee1c87a47eef6f29d5c425cca1d0e88bf298b13527f700732ade95"
+  "hash": "6d5bccf7c6326d0119e7d37da93530132bf6d42de0fda2f6fd41505551ca01b2"
 }

@@ -71,6 +71,21 @@ back, what Max took back itself among them, takes no second. The message's
 own row is left as it was. Either starts nothing, as a reaction doesn't,
 and one on a message the timeline doesn't have is dropped.
 
+### Controls
+
+Someone using a control on one of Max's account's messages, where the
+platform has them (Discord's buttons and menus, whose ids a program
+chose; see [Discord](discord.md#controls)), is an event row whose target
+is the message, whose `control` column is the control's id and whose nodes
+are the values picked, a text node each. It reads `[use#45: vote:yes]`, or
+`[use#45: toppings = cheese, ham]` with values, under the name of whoever
+used it. The row is all the platform's answer to them is: a program that
+follows the chat (`maxx events`) answers by changing its message or
+saying more. It starts nothing, as a reaction doesn't, and one on a
+message the timeline doesn't have is dropped. The controls of Max's own
+features (a question's options, a command's pickers) aren't uses: what
+they do is entered as what someone said.
+
 What wakes Max from outside the chat is a row too, though nobody said it
 there: the words of a `maxx wake`, a background command's or an agent's
 end among them, and what the VM service tells Max of its VM. The row is
@@ -497,7 +512,7 @@ read and migrations undoing one another.
 |  | `principals`, `identities` | People, and their accounts on each platform. Each actor creates them as it enters messages; see [Identity](identity.md) |
 |  | `conversation_settings` | Mutable: `model`, `effort`, `persona`, `proactive`, `stopped` (`/stop`), `cleared_upto` (`/clear`) and `overrides` (what `/config` set; see [Settings a conversation sets](config.md#settings-a-conversation-sets)) |
 |  | `links` | Which conversation's Max may enter which other's VM: from, to, time. `/link` adds a row and `/unlink` deletes it; see [Entering another conversation's VM](vm.md#entering-another-conversations-vm) |
-| Ledger | `messages` | Conversation, endpoint, `sender_identity_id` with snapshots of the sender's name and role, `native_id`, `sent_at`, `received_at`, kind (chat, command, event), `reply_to`, `nodes`, `raw`, and `text` (rendered, for search, with a trigram index on `lower(text)`; see [Recall](context.md#recall)). What Max's model said carries `turn_id`. Retractions, edits and reactions are rows of kind `event`, whose `event` column says which (`edit`, `unsend`, `react`, `unreact`), with `target_id` and a text fallback; an edit's new content and a reaction are in `nodes`. Only the actor writes it |
+| Ledger | `messages` | Conversation, endpoint, `sender_identity_id` with snapshots of the sender's name and role, `native_id`, `sent_at`, `received_at`, kind (chat, command, event), `reply_to`, `nodes`, `raw`, and `text` (rendered, for search, with a trigram index on `lower(text)`; see [Recall](context.md#recall)). What Max's model said carries `turn_id`. Retractions, edits and reactions are rows of kind `event`, whose `event` column says which (`edit`, `unsend`, `react`, `unreact`, `use`), with `target_id` and a text fallback; an edit's new content, a reaction and a use's values are in `nodes`, a use's control in `control`. Only the actor writes it |
 |  | `deliveries` | Outbound receipts: message, endpoint, platform id or error, status (sent, failed, unknown), time. Only the sender writes it, appending |
 |  | `delivery_parts` | Extra platform message ids (ordinal 1..N) when a single row went out in multiple messages, so replies, reactions and recalls cover every part |
 | Media | `media` | By sha256: MIME type, size, width and height, when first seen, and the sha256 of the version for the model. The kind is in the message's node, since the same bytes may be a picture in one message and a sticker in another. See [Media](media.md) |

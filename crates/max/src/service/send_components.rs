@@ -29,6 +29,11 @@ const MAX_COMPONENTS: u32 = 40;
 const MAX_FILES: u32 = 10;
 /// Guard against pathologically deep JSON nesting.
 const MAX_DEPTH: usize = 16;
+/// Discord's limit on a control's `custom_id`.
+const MAX_CUSTOM_ID: usize = 100;
+/// The prefix of the controls of Max's own features (questions, command
+/// pickers), which the Discord adapter answers itself.
+const RESERVED: &str = "max:";
 
 pub(super) struct SendComponents;
 
@@ -37,7 +42,7 @@ pub(super) struct SendComponents;
 pub(super) struct Args {
     #[schemars(
         length(min = 1, max = MAX_COMPONENTS),
-        description = "raw Discord Components V2 JSON array (Container, TextDisplay, Section, Separator, MediaGallery, File, or ActionRow with style 5 link buttons; no custom_id interactive controls)"
+        description = "raw Discord Components V2 JSON array (Container, TextDisplay, Section, Separator, MediaGallery, File, ActionRow with buttons or a select menu); a control's custom_id is yours, not starting with max:, and its use comes back as a [use#id: custom_id] row"
     )]
     components: Vec<Value>,
     #[schemars(
@@ -62,7 +67,7 @@ pub(super) struct Sent {
 
 impl Tool for SendComponents {
     const NAME: &'static str = "send_components";
-    const DESCRIPTION: &'static str = "Sends a Discord Components V2 message (rich layout card, sections, separators, link buttons, media gallery); Discord only.";
+    const DESCRIPTION: &'static str = "Sends a Discord Components V2 message (rich layout card, sections, separators, buttons, select menus, media gallery); Discord only.";
     const TURN: bool = false;
 
     type Args = Args;
@@ -207,9 +212,10 @@ async fn send(
     Ok(Sent { message: id.get() })
 }
 
-/// Rejects malformed top-level values, pathological nesting, and any
-/// interactive component (`custom_id`, non-link button, select menu, text
-/// input). Structural Discord validation is left to Discord itself.
+/// Rejects malformed top-level values, pathological nesting, what goes
+/// only in a modal (text inputs, labels), and `custom_id`s Discord
+/// wouldn't take or the adapter keeps for Max's own controls. Structural
+/// Discord validation is left to Discord itself.
 fn validate(components: &[Value]) -> Result<(), Failure> {
     if components.is_empty() || components.len() > MAX_COMPONENTS as usize {
         return Err(Failure::new(
@@ -224,12 +230,19 @@ fn validate(components: &[Value]) -> Result<(), Failure> {
                 "each entry in components must be a JSON object",
             ));
         }
-        check_value(component, 0)?;
+    }
+    let mut ids = HashSet::new();
+    for component in components {
+        check_value(component, 0, &mut ids)?;
     }
     Ok(())
 }
 
-fn check_value(value: &Value, depth: usize) -> Result<(), Failure> {
+fn check_value<'a>(
+    value: &'a Value,
+    depth: usize,
+    ids: &mut HashSet<&'a str>,
+) -> Result<(), Failure> {
     if depth > MAX_DEPTH {
         return Err(Failure::new(
             "bad_components",
@@ -238,40 +251,47 @@ fn check_value(value: &Value, depth: usize) -> Result<(), Failure> {
     }
     match value {
         Value::Object(map) => {
-            if map.contains_key("custom_id") {
-                return Err(forbidden_interactive());
+            // TextInput and Label: a modal's, which a message can't hold.
+            if let Some(4 | 18) = map.get("type").and_then(Value::as_u64) {
+                return Err(Failure::new(
+                    "bad_components",
+                    "text inputs and labels go only in a modal, which send_components can't open",
+                ));
             }
-            if let Some(kind) = map.get("type").and_then(Value::as_u64) {
-                match kind {
-                    // Button: only style 5 (Link) is allowed.
-                    2 if map.get("style").and_then(Value::as_u64) != Some(5) => {
-                        return Err(forbidden_interactive());
-                    }
-                    // StringSelect, TextInput, UserSelect, RoleSelect, MentionableSelect, ChannelSelect.
-                    3..=8 => return Err(forbidden_interactive()),
-                    _ => {}
+            if let Some(id) = map.get("custom_id") {
+                let id = id.as_str().unwrap_or_default();
+                if id.is_empty() || id.chars().count() > MAX_CUSTOM_ID {
+                    return Err(Failure::new(
+                        "bad_components",
+                        format!("a custom_id is a string of 1 to {MAX_CUSTOM_ID} characters"),
+                    ));
+                }
+                if id.starts_with(RESERVED) {
+                    return Err(Failure::new(
+                        "bad_components",
+                        format!("custom_ids starting with {RESERVED} are Max's own"),
+                    ));
+                }
+                if !ids.insert(id) {
+                    return Err(Failure::new(
+                        "bad_components",
+                        format!("custom_id {id} is used twice in the message"),
+                    ));
                 }
             }
             for child in map.values() {
-                check_value(child, depth + 1)?;
+                check_value(child, depth + 1, ids)?;
             }
             Ok(())
         }
         Value::Array(items) => {
             for item in items {
-                check_value(item, depth + 1)?;
+                check_value(item, depth + 1, ids)?;
             }
             Ok(())
         }
         _ => Ok(()),
     }
-}
-
-fn forbidden_interactive() -> Failure {
-    Failure::new(
-        "forbidden_component",
-        "interactive components (custom_id, non-link buttons, selects) aren't allowed in send_components; use [ask: A | B] for choices, or style 5 link buttons with url",
-    )
 }
 
 /// Extracts readable text from a Components V2 tree for the ledger's
@@ -299,24 +319,43 @@ fn collect_summary(value: &Value, out: &mut Vec<String>) {
                 }
             }
         }
-        // Link Button
+        // Button: a link's label and URL, a control's id and label.
         Some(2) => {
-            let label = map
-                .get("label")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let url = map
-                .get("url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            match (label, url) {
-                (Some(label), Some(url)) => out.push(format!("[{label}]({url})")),
-                (None, Some(url)) => out.push(url.to_owned()),
-                (Some(label), None) => out.push(label.to_owned()),
-                (None, None) => {}
+            let label = trimmed(map, "label");
+            match (label, trimmed(map, "url"), trimmed(map, "custom_id")) {
+                (_, _, Some(id)) => out.push(match label {
+                    Some(label) => format!("[button {id}: {label}]"),
+                    None => format!("[button {id}]"),
+                }),
+                (Some(label), Some(url), None) => out.push(format!("[{label}]({url})")),
+                (None, Some(url), None) => out.push(url.to_owned()),
+                (Some(label), None, None) => out.push(label.to_owned()),
+                (None, None, None) => {}
             }
+        }
+        // A string select: its id, and its options' labels and values.
+        Some(3) => {
+            let id = trimmed(map, "custom_id").unwrap_or_default();
+            let options: Vec<String> = map
+                .get("options")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|option| {
+                    let option = option.as_object()?;
+                    let value = trimmed(option, "value")?;
+                    Some(match trimmed(option, "label") {
+                        Some(label) if label != value => format!("{label}={value}"),
+                        _ => value.to_owned(),
+                    })
+                })
+                .collect();
+            out.push(format!("[select {id}: {}]", options.join(", ")));
+        }
+        // The other selects pick people, roles or channels.
+        Some(5..=8) => {
+            let id = trimmed(map, "custom_id").unwrap_or_default();
+            out.push(format!("[select {id}]"));
         }
         // Thumbnail
         Some(11) => {
@@ -356,6 +395,13 @@ fn collect_summary(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+fn trimmed<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+    map.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 /// Splits `text` into `DraftNode::Text` and `DraftNode::Mention` for whole
 /// `[mention#N]` markers of people in `known`, those in code left as
 /// written (`segment::mentions`).
@@ -389,25 +435,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_interactive_components_and_custom_ids() {
+    fn rejects_max_s_ids_repeated_ids_and_modal_inputs() {
         let cases = [
             json!([{ "type": 1, "components": [{ "type": 2, "style": 1, "label": "Click", "custom_id": "max:ask:1:0" }] }]),
-            json!([{ "type": 1, "components": [{ "type": 2, "style": 1, "label": "Click" }] }]),
-            json!([{ "type": 1, "components": [{ "type": 3, "options": [] }] }]),
-            json!([{
-                "type": 17,
-                "components": [{
-                    "type": 9,
-                    "components": [{ "type": 10, "content": "hi" }],
-                    "accessory": { "type": 2, "style": 2, "label": "No", "custom_id": "x" }
-                }]
-            }]),
+            json!([{ "type": 1, "components": [
+                { "type": 2, "style": 1, "label": "A", "custom_id": "x" },
+                { "type": 2, "style": 2, "label": "B", "custom_id": "x" }
+            ] }]),
+            json!([{ "type": 1, "components": [{ "type": 2, "style": 1, "label": "Click", "custom_id": "" }] }]),
+            json!([{ "type": 1, "components": [{ "type": 4, "custom_id": "t", "style": 1 }] }]),
+            json!([{ "type": 18, "label": "L", "component": { "type": 4, "custom_id": "t" } }]),
         ];
         for case in cases {
             let list = case.as_array().unwrap();
             let err = validate(list).unwrap_err();
-            assert_eq!(err.code, "forbidden_component");
+            assert_eq!(err.code, "bad_components", "{case}");
         }
+    }
+
+    #[test]
+    fn controls_are_summarised_by_their_ids() {
+        let components = vec![json!({
+            "type": 17,
+            "components": [
+                { "type": 10, "content": "投票" },
+                { "type": 1, "components": [
+                    { "type": 2, "style": 3, "label": "赞成", "custom_id": "vote:yes" },
+                    { "type": 2, "style": 4, "custom_id": "vote:no" }
+                ] },
+                { "type": 1, "components": [{
+                    "type": 3, "custom_id": "toppings",
+                    "options": [{ "label": "芝士", "value": "cheese" }, { "label": "ham", "value": "ham" }]
+                }] }
+            ]
+        })];
+        validate(&components).unwrap();
+        assert_eq!(
+            extract_summary(&components),
+            "投票\n[button vote:yes: 赞成]\n[button vote:no]\n[select toppings: 芝士=cheese, ham]"
+        );
     }
 
     #[test]

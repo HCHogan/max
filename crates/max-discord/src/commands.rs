@@ -48,7 +48,7 @@ use crate::Chat;
 use crate::guilds::Guilds;
 use crate::markdown::LIMIT as MESSAGE_LIMIT;
 use max::command::{Arg, ArgKind, EFFORTS, SPECS, Spec, Suggestions};
-use max::inbound::{Chat as InChat, InNode, Inbound, Person, Quote};
+use max::inbound::{Chat as InChat, InEvent, InNode, Inbound, Person, Quote};
 
 /// How many questions [`Commands::answering`] keeps: one falls out long
 /// after its answer is in the ledger.
@@ -332,6 +332,9 @@ impl Commands {
         let Some(place) = self.resolve_place(interaction, guilds, false).await? else {
             return Ok(());
         };
+        if !data.custom_id.starts_with(interactive::OURS) {
+            return self.used(interaction, data, &place, table).await;
+        }
         if let Some(ask) = interactive::parse_ask_id(&data.custom_id) {
             return Box::pin(self.ask_component(interaction, ask, data, &place, table)).await;
         }
@@ -409,6 +412,40 @@ impl Commands {
             table,
         )
         .await
+    }
+
+    /// A control on a message a program sent, its id the program's: a use
+    /// row, and an acknowledgement that changes nothing Discord shows. The
+    /// program that follows the chat answers, if any does, by changing the
+    /// message or saying more; Discord gives it 3 seconds, too few for it.
+    /// The row is entered even if Discord didn't take the acknowledgement,
+    /// as the control was used all the same.
+    async fn used(
+        &self,
+        interaction: &Interaction,
+        data: &MessageComponentInteractionData,
+        place: &ResolvedPlace,
+        table: &UnboundedSender<Inbound>,
+    ) -> Result<()> {
+        let acknowledged = InteractionResponse {
+            kind: InteractionResponseType::DeferredUpdateMessage,
+            data: None,
+        };
+        let answered = self.respond(interaction, &acknowledged).await;
+        if let (Some(message), Some(mut used)) = (
+            &interaction.message,
+            by(interaction, place.chat, place.owner),
+        ) {
+            used.event = Some(InEvent::Use {
+                target: message.id.to_string(),
+                control: data.custom_id.clone(),
+                values: data.values.clone(),
+            });
+            used.raw = serde_json::to_value(data).unwrap_or_default();
+            info!(control = data.custom_id, "a control used");
+            let _ = table.send(used);
+        }
+        answered
     }
 
     /// A submitted `/persona` or `/config` modal, which enters the changed
@@ -928,6 +965,16 @@ fn entered(
     shown: &Message,
     nodes: Vec<InNode>,
 ) -> Option<Inbound> {
+    let mut entered = by(interaction, chat, owner)?;
+    entered.native_id = shown.id.to_string();
+    entered.nodes = nodes;
+    entered.raw = serde_json::to_value(shown).unwrap_or_default();
+    Some(entered)
+}
+
+/// An empty row of whoever used `interaction`, now: in a server, with
+/// their role there.
+fn by(interaction: &Interaction, chat: Chat, owner: Option<Id<UserMarker>>) -> Option<Inbound> {
     let user = interaction.author()?;
     let (kind, role) = match owner {
         Some(owner) => {
@@ -953,7 +1000,7 @@ fn entered(
             native_id: chat.native_id(),
             kind,
         },
-        native_id: shown.id.to_string(),
+        native_id: String::new(),
         quote_id: None,
         sender: Person {
             native_user_id: user.id.to_string(),
@@ -962,8 +1009,8 @@ fn entered(
         },
         at: Utc::now(),
         quote: None,
-        nodes,
-        raw: serde_json::to_value(shown).unwrap_or_default(),
+        nodes: Vec::new(),
+        raw: Value::Null,
         event: None,
     })
 }

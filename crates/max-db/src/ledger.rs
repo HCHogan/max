@@ -1,5 +1,7 @@
 //! The ledger: timeline rows and what became of what Max sent.
 
+use std::borrow::Cow;
+
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, EndpointId, IdentityId, MessageId, TurnId};
 use max_core::message::{Content, Message, Node, Platform, Role, Sender};
@@ -81,36 +83,54 @@ struct Columns<'a> {
     event: Option<&'static str>,
     reply_to: Option<i64>,
     target: Option<i64>,
-    nodes: &'a [Node],
+    control: Option<&'a str>,
+    nodes: Cow<'a, [Node]>,
 }
 
 fn columns(content: &Content, command: bool) -> Columns<'_> {
-    let event = |event, target: Option<MessageId>, nodes| Columns {
-        kind: "event",
-        event: Some(event),
-        reply_to: None,
-        target: target.map(MessageId::get),
-        nodes,
-    };
+    fn event<'a>(event: &'static str, target: MessageId, nodes: &'a [Node]) -> Columns<'a> {
+        Columns {
+            kind: "event",
+            event: Some(event),
+            reply_to: None,
+            target: Some(target.get()),
+            control: None,
+            nodes: Cow::Borrowed(nodes),
+        }
+    }
     match content {
         Content::Message { reply_to, nodes } => Columns {
             kind: if command { "command" } else { "chat" },
             event: None,
             reply_to: reply_to.map(MessageId::get),
             target: None,
-            nodes,
+            control: None,
+            nodes: Cow::Borrowed(nodes),
         },
-        Content::Edit { target, nodes } => event("edit", Some(*target), nodes),
-        Content::Unsend { target } => event("unsend", Some(*target), &[]),
+        Content::Edit { target, nodes } => event("edit", *target, nodes),
+        Content::Unsend { target } => event("unsend", *target, &[]),
         Content::React {
             target,
             nodes,
             removed,
-        } => event(
-            if *removed { "unreact" } else { "react" },
-            Some(*target),
-            nodes,
-        ),
+        } => event(if *removed { "unreact" } else { "react" }, *target, nodes),
+        // The values are text nodes, one each.
+        Content::Use {
+            target,
+            control,
+            values,
+        } => Columns {
+            control: Some(control),
+            nodes: Cow::Owned(
+                values
+                    .iter()
+                    .map(|value| Node::Text {
+                        text: value.clone(),
+                    })
+                    .collect(),
+            ),
+            ..event("use", *target, &[])
+        },
     }
 }
 
@@ -120,7 +140,7 @@ fn undescribed(content: &Content) -> bool {
         Content::Message { nodes, .. } | Content::Edit { nodes, .. } => nodes
             .iter()
             .any(|node| matches!(node, Node::Media { meta, .. } if meta.description.is_none())),
-        Content::Unsend { .. } | Content::React { .. } => false,
+        Content::Unsend { .. } | Content::React { .. } | Content::Use { .. } => false,
     }
 }
 
@@ -128,6 +148,7 @@ fn content(
     event: Option<&str>,
     reply_to: Option<i64>,
     target: Option<i64>,
+    control: Option<String>,
     nodes: Vec<Node>,
 ) -> sqlx::Result<Content> {
     let target = || {
@@ -150,6 +171,17 @@ fn content(
             nodes,
             removed: word == "unreact",
         },
+        Some("use") => Content::Use {
+            target: target()?,
+            control: control.ok_or_else(|| unknown("control", "none"))?,
+            values: nodes
+                .into_iter()
+                .filter_map(|node| match node {
+                    Node::Text { text } => Some(text),
+                    _ => None,
+                })
+                .collect(),
+        },
         Some(other) => return Err(unknown("event", other)),
     })
 }
@@ -157,7 +189,7 @@ fn content(
 /// Commits a row to the timeline: its id.
 pub async fn insert(conn: &mut PgConnection, new: &NewMessage<'_>) -> sqlx::Result<MessageId> {
     let columns = columns(new.content, new.command);
-    let nodes = json(serde_json::to_value(columns.nodes))?;
+    let nodes = json(serde_json::to_value(&*columns.nodes))?;
     let raw = json(serde_json::to_value(new.raw))?;
     let (sender_name, rendered) = (text(&new.sender.name), text(new.text));
     let id = sqlx::query_scalar!(
@@ -165,9 +197,9 @@ pub async fn insert(conn: &mut PgConnection, new: &NewMessage<'_>) -> sqlx::Resu
         insert into messages (
             conversation_id, endpoint_id, sender_identity_id, sender_name, sender_role,
             native_id, quote_id, sent_at, received_at, kind, event, reply_to_id, target_id,
-            nodes, raw, text, turn_id
+            control, nodes, raw, text, turn_id
         ) values (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
         )
         returning id
         "#,
@@ -184,6 +216,7 @@ pub async fn insert(conn: &mut PgConnection, new: &NewMessage<'_>) -> sqlx::Resu
         columns.event,
         columns.reply_to,
         columns.target,
+        columns.control,
         nodes,
         raw,
         &*rendered,
@@ -220,6 +253,7 @@ struct Raw {
     event: Option<String>,
     reply_to_id: Option<i64>,
     target_id: Option<i64>,
+    control: Option<String>,
     nodes: Json<Vec<Node>>,
     said_by: Option<String>,
     tool: Option<String>,
@@ -269,6 +303,7 @@ impl Raw {
                     self.event.as_deref(),
                     self.reply_to_id,
                     self.target_id,
+                    self.control,
                     self.nodes.0,
                 )?,
                 turn: self.turn_id.map(TurnId::new),
@@ -292,7 +327,7 @@ pub async fn rows(
         Raw,
         r#"
         select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,
-               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,
+               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,
                m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
                m.raw ->> 'tool' as tool,
                m.raw ->> 'unit' as unit, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
@@ -328,7 +363,7 @@ pub async fn recent(
         Raw,
         r#"
         select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,
-               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,
+               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,
                m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
                m.raw ->> 'tool' as tool,
                m.raw ->> 'unit' as unit, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
@@ -373,7 +408,7 @@ async fn captioned(conn: &mut PgConnection, rows: &mut [Row]) -> sqlx::Result<()
     for row in rows {
         let nodes = match &mut row.message.content {
             Content::Message { nodes, .. } | Content::Edit { nodes, .. } => nodes,
-            Content::Unsend { .. } | Content::React { .. } => continue,
+            Content::Unsend { .. } | Content::React { .. } | Content::Use { .. } => continue,
         };
         let metas = nodes.iter_mut().filter_map(|node| match node {
             Node::Media { meta, .. } => Some(meta),
@@ -464,7 +499,7 @@ pub async fn picked(
         Raw,
         r#"
         select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,
-               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id,
+               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,
                m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
                m.raw ->> 'tool' as tool,
                m.raw ->> 'unit' as unit, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
