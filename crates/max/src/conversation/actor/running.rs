@@ -8,7 +8,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use color_eyre::eyre::{Result, eyre};
 use max_core::intent::Reason;
-use max_core::item::{ModelOutput, Timing};
+use max_core::item::{ModelOutput, Timing, Usage};
 use max_core::limits::MEMORY_FILE_BYTES;
 use max_core::message::{Draft, DraftNode};
 use max_core::project::MEMORY_FILE;
@@ -214,6 +214,24 @@ impl Conversation {
         );
         llm::record(&self.shared.services.pool, &call).await;
         Ok(())
+    }
+
+    /// Records the usage of model attempts that ended in no output for the
+    /// run, so `/status` counts what they cost.
+    pub(super) async fn record_billed(&self, billed: Vec<Usage>) {
+        let Some(active) = self.core.as_ref() else {
+            return;
+        };
+        for used in billed {
+            let call = active.chosen.usage(
+                usage::Purpose::Turn,
+                Some(self.place.conversation),
+                Some(active.turn),
+                used,
+                None,
+            );
+            llm::record(&self.shared.services.pool, &call).await;
+        }
     }
 
     pub(super) async fn end(&mut self, how: End) -> Result<()> {

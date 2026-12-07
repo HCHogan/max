@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use max_core::item::{ModelOutput, Timing};
+use max_core::item::{ItemKind, ModelOutput, Timing};
 use max_core::run::Request;
 use max_core::segment::Segmenter;
 use tokio::sync::mpsc::UnboundedSender;
@@ -34,28 +34,45 @@ pub async fn call(
     let report = Report::new(mailbox.clone(), move || Event::ModelDone {
         task,
         out: Err(ModelFailed::Lost),
+        billed: Vec::new(),
     });
     let pictures = match pictures {
         Some(pictures) => pictures.read(&request).await,
         None => max_llm::Pictures::default(),
     };
     let mut attempt = 0;
+    let mut billed = Vec::new();
     let out = loop {
         let mut said = false;
-        match once(&chosen, &request, &pictures, task, &mailbox, &mut said).await {
-            Ok(out) => break Ok(out),
-            // Never retry after emitting output, or already-sent segments would duplicate.
-            Err(error) if !said && error.is_retryable() && attempt < chosen.retries => {
-                let wait = backoff(attempt);
-                let error = causes::chain(&error);
-                warn!(%task, model = %chosen.reference(), error, ?wait, "retrying the model call");
-                tokio::time::sleep(wait).await;
-                attempt += 1;
+        let failed = match once(&chosen, &request, &pictures, task, &mailbox, &mut said).await {
+            Ok((out, timing)) if !is_empty(&out) => break Ok((out, timing)),
+            Ok((out, _)) => {
+                billed.push(out.usage);
+                ModelFailed::Empty
             }
-            Err(error) => break Err(error.into()),
+            Err(error) => ModelFailed::Call(error),
+        };
+        // Never retry after emitting output, or already-sent segments would duplicate.
+        if !said && failed.is_retryable() && attempt < chosen.retries {
+            let wait = backoff(attempt);
+            let error = causes::chain(&failed);
+            warn!(%task, model = %chosen.reference(), error, ?wait, "retrying the model call");
+            tokio::time::sleep(wait).await;
+            attempt += 1;
+        } else {
+            break Err(failed);
         }
     };
-    report.send(Event::ModelDone { task, out });
+    report.send(Event::ModelDone { task, out, billed });
+}
+
+/// Whether `out` has neither visible text nor a tool call.
+fn is_empty(out: &ModelOutput) -> bool {
+    !out.items.iter().any(|item| match &item.kind {
+        ItemKind::Assistant { text } => !text.trim().is_empty(),
+        ItemKind::ToolCall(_) => true,
+        _ => false,
+    })
 }
 
 async fn once(

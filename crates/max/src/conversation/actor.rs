@@ -345,7 +345,8 @@ impl Conversation {
                 }
                 Ok(())
             }
-            Event::ModelDone { task, out } => {
+            Event::ModelDone { task, out, billed } => {
+                self.record_billed(billed).await;
                 if !self.finished(task) {
                     debug!(%task, "dropped a stale ModelDone");
                     return Ok(());

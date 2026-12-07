@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use max_core::ids::{CallId, ConversationId, EndpointId, MessageId};
 use max_core::intent::{BatchId, Verdict};
-use max_core::item::{ModelOutput, Timing, ToolOutput};
+use max_core::item::{ModelOutput, Timing, ToolOutput, Usage};
 use max_core::limits::Setting;
 use max_core::message::{Draft, Message, Platform};
 use max_core::render::Via;
@@ -53,6 +53,9 @@ pub enum Event {
         task: TaskId,
         /// Model output and call timing, or failure reason.
         out: Result<(ModelOutput, Timing), ModelFailed>,
+        /// Usage of attempts that were billed but are not `out`: empty
+        /// replies, retried or given up on.
+        billed: Vec<Usage>,
     },
     /// Completion of a tool call.
     ToolDone {
@@ -97,9 +100,25 @@ pub enum ModelFailed {
     /// Underlying `max-llm` error from the final attempt.
     #[error(transparent)]
     Call(#[from] max_llm::Error),
+    /// The model replied with neither text nor a tool call. A deliberate
+    /// silence is the text `[silence]`, so an empty reply is a failure.
+    #[error("the model's reply was empty")]
+    Empty,
     /// Task was aborted or panicked before reporting a result.
     #[error("model request aborted unexpectedly")]
     Lost,
+}
+
+impl ModelFailed {
+    /// Whether the same request might succeed if sent again.
+    #[must_use]
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Call(error) => error.is_retryable(),
+            Self::Empty => true,
+            Self::Lost => false,
+        }
+    }
 }
 
 /// Signals routed to a conversation actor by [`ConversationId`] through the

@@ -32,7 +32,7 @@ async fn run(script: &Arc<Script>) -> (Vec<String>, Result<(), String>) {
                 };
                 said.push(text.clone());
             }
-            Event::ModelDone { task, out } => {
+            Event::ModelDone { task, out, .. } => {
                 assert_eq!(task, TaskId::new(1));
                 assert!(rx.try_recv().is_err(), "an event after ModelDone");
                 let out = out.map(|_| ()).map_err(|error| error.to_string());
@@ -68,6 +68,27 @@ async fn retried_while_nothing_is_said() {
     let (said, out) = run(&script).await;
     assert!(said.is_empty());
     assert!(out.unwrap_err().contains("503"));
+    assert_eq!(script.calls(), 3, "the first try and two retries");
+}
+
+/// An empty reply (no text, no tool call) is not a silence: it is retried
+/// like a failed call, and fails the call once the retries are spent.
+#[tokio::test(start_paused = true)]
+async fn an_empty_reply_is_retried_then_fails() {
+    let script = Arc::new(Script::default());
+    script.push(Answer::Says(Vec::new()));
+    script.push(Answer::says("  \n"));
+    script.push(Answer::says("好了"));
+    let (said, out) = run(&script).await;
+    assert_eq!((said, out), (vec!["好了".to_owned()], Ok(())));
+
+    let script = Arc::new(Script::default());
+    for _ in 0..3 {
+        script.push(Answer::Says(Vec::new()));
+    }
+    let (said, out) = run(&script).await;
+    assert!(said.is_empty());
+    assert_eq!(out, Err("the model's reply was empty".to_owned()));
     assert_eq!(script.calls(), 3, "the first try and two retries");
 }
 

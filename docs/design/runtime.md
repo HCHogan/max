@@ -60,6 +60,7 @@ Each active conversation runs one actor task that owns the conversation's timeli
 The model call task (`conversation/model.rs`) streams deltas through `max-core`'s Lean-verified `Segmenter`. Each completed segment is sent immediately as `Event::Said`, committed to PostgreSQL, and handed to the platform sender while the stream continues.
 
 - Retryable model errors retry with exponential backoff (**1s, 2s, 4s, 8s**, up to provider `retries`) **only while no `Said` segment has been emitted**. Once anything has been spoken, errors fail immediately and the actor saves spoken text via `partial_output` to avoid duplicate messages.
+- An empty reply (neither visible text nor a tool call) is retried the same way and fails the turn once retries run out (`the model's reply was empty`): a deliberate silence is the text `[silence]`, so an empty reply is never read as one. A call that stopped early (output limit, refusal, filter) is not retried and fails the turn. The usage of billed attempts that did not become the call's output is still written to `llm_usage`.
 - Seeing a `run_code` or `shell` tool call in the stream triggers eager VM boot in the background.
 
 ### Follow-Up Call Restart (`follow_up.rs`)
