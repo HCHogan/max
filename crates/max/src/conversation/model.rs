@@ -51,7 +51,11 @@ pub async fn call(
                 billed.push(out.usage);
                 ModelFailed::Empty
             }
-            Err(error) => ModelFailed::Call(error),
+            Err(error) => {
+                // A call that stopped early (output limit, refusal) is billed.
+                billed.extend(error.usage().map(max_llm::usage));
+                ModelFailed::Call(error)
+            }
         };
         // Never retry after emitting output, or already-sent segments would duplicate.
         if !said && failed.is_retryable() && attempt < chosen.retries {

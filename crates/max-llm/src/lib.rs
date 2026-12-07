@@ -79,13 +79,7 @@ impl Pictures {
 /// Converts an `avouch::Output` into a [`ModelOutput`], tagging items with
 /// `model` and distributing provider output tokens across items.
 fn output(output: avouch::Output, model: &ModelTag) -> ModelOutput {
-    let usage = Usage {
-        input: output.usage.input,
-        cached: output.usage.cache_read,
-        written: output.usage.cache_write.unwrap_or(0),
-        output: output.usage.output,
-        reasoning: output.usage.reasoning.unwrap_or(0),
-    };
+    let usage = usage(output.usage);
     let mut items: Vec<Item> = output
         .items
         .into_iter()
@@ -113,6 +107,19 @@ fn output(output: avouch::Output, model: &ModelTag) -> ModelOutput {
         .collect();
     share_tokens(&mut items, &usage);
     ModelOutput { items, usage }
+}
+
+/// Converts provider usage into `max-core`'s terms; also for the usage an
+/// [`Error`] carries.
+#[must_use]
+pub fn usage(usage: avouch::Usage) -> Usage {
+    Usage {
+        input: usage.input,
+        cached: usage.cache_read,
+        written: usage.cache_write.unwrap_or(0),
+        output: usage.output,
+        reasoning: usage.reasoning.unwrap_or(0),
+    }
 }
 
 /// Distributes provider-reported output tokens across emitted items
