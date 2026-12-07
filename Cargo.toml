@@ -31,7 +31,7 @@ qqbot = { git = "https://github.com/HCHogan/qqbot", rev = "443b3f40a211aa7bab0fb
 # The model protocols, Responses, Chat and Messages, and the client that
 # streams them: max-llm lowers the core's requests to it. Our own, on
 # crates.io; its releases reach the lock as anyone's do, after seven days.
-avouch = "0.2"
+avouch = "0.3"
 
 # Discord's gateway and REST API, and its types: max-discord, Discord's
 # adapter, is on them. Twilight's crates are each one part; the cache and
