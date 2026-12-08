@@ -135,6 +135,7 @@ impl Discord {
             "这个会话在 Discord 上。Discord 的支持和限制：\n  \
             - 消息按 Discord 的 Markdown 显示：标题支持到三级（###），不支持表格和 LaTeX。\n  \
             - 剧透遮罩：文字用 ||内容|| 折叠；图片或文件在 send_image / send_file 传 spoiler: true 加遮罩。\n  \
+            - 文件名：发图片、文件、语音时，文件名只能用英文字母、数字和 . - _，有中文、空格或括号时用 name 参数另起一个英文名。\n  \
             - 时间戳：写 <t:unix秒:f> 或 <t:unix秒:R> 会按每个人的本地时区显示具体时间或实时倒计时。\n  \
             - 表情回应：写 [react#消息编号: 👍] 给那条消息点上 Unicode emoji，可以单独写，也可以和正文写在一起。别人点的回应显示成 [react#编号: 👍]，撤掉的显示成 [unreact#编号: 👍]。\n  \
             - 撤回（recall_message）：多久以前的都能撤；别人的，要你在这个频道有“管理消息”权限才能撤。\n  \

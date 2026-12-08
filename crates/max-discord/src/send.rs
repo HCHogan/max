@@ -260,6 +260,12 @@ pub(crate) fn error(error: &twilight_http::Error) -> Error {
         | ErrorType::RequestCanceled
         | ErrorType::RequestError
         | ErrorType::RequestTimedOut => Error::Lost(error.to_string()),
+        // twilight's own message says only that some field is invalid; the
+        // source names the field, which the model needs to fix the call.
+        ErrorType::Validation => Error::Unsent(match std::error::Error::source(error) {
+            Some(source) => format!("{error}: {source}"),
+            None => error.to_string(),
+        }),
         _ => Error::Unsent(error.to_string()),
     }
 }
