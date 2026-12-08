@@ -17,13 +17,13 @@ web_search(args: { query: string; limit?: number }): Promise<{ results: { title:
 file(args: { handle: string }): Promise<{ path: string; name: string | null; size: number }>;
 
 /** Sends an image under /work (PNG/JPEG/GIF/WebP, max 10 MiB, no symlinks) to this chat with optional caption. For images/stickers already in records, write the handle directly in your reply instead. */
-send_image(args: { path: string; caption?: string; spoiler?: boolean }): Promise<{ handle: string }>;
+send_image(args: { path: string; caption?: string; spoiler?: boolean; reply_to?: number; quiet?: boolean }): Promise<{ handle: string }>;
 
 /** Sends a file under /work (max 200 MiB, non-empty, no symlinks) as a downloadable attachment; name defaults to the filename. Queues upload asynchronously (images for inline display should use send_image). */
-send_file(args: { path: string; name?: string; spoiler?: boolean }): Promise<{ handle: string }>;
+send_file(args: { path: string; name?: string; spoiler?: boolean; reply_to?: number; quiet?: boolean }): Promise<{ handle: string }>;
 
 /** Sends an audio file under /work (max 16 MiB, no symlinks; MP3/WAV/Ogg or converted by ffmpeg) as a voice message; records keep [audio#…] without transcript. */
-send_voice(args: { path: string }): Promise<{ handle: string }>;
+send_voice(args: { path: string; reply_to?: number; quiet?: boolean }): Promise<{ handle: string }>;
 
 /** Recalls message #id (your own, or others' in a group if admin; platform limits apply). Multi-segment replies are recalled one message at a time. */
 recall_message(args: { id: number }): Promise<{ recalled: number }>;

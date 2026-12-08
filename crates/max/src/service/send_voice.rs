@@ -2,6 +2,7 @@
 //! a voice message. See `docs/design/platforms.md`.
 
 use chrono::Utc;
+use max_core::ids::MessageId;
 use max_core::limits::SENT_VOICE_BYTES;
 use max_core::message::{Draft, DraftNode};
 use max_core::render::Via;
@@ -25,6 +26,15 @@ pub(super) struct Args {
         description = "a path under /work; a relative one is from /work"
     )]
     path: String,
+    #[schemars(
+        range(min = 1),
+        description = "the number of a message in this chat to reply to: 123 for #123"
+    )]
+    reply_to: Option<i64>,
+    #[schemars(
+        description = "true: the chat isn't notified of it, where the platform can do that (Discord); elsewhere it goes as any message"
+    )]
+    quiet: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -52,7 +62,14 @@ impl Tool for SendVoice {
     }
 }
 
-async fn send(context: &Context, Args { path }: Args) -> Result<Sent, Failure> {
+async fn send(
+    context: &Context,
+    Args {
+        path,
+        reply_to,
+        quiet,
+    }: Args,
+) -> Result<Sent, Failure> {
     let (Some(work), Some(store), Some(poster)) = (
         &context.work,
         &context.services.store,
@@ -82,11 +99,11 @@ async fn send(context: &Context, Args { path }: Args) -> Result<Sent, Failure> {
     media::remember(&mut conn, &blob, Utc::now()).await?;
     drop(conn);
     let draft = Draft {
-        reply_to: None,
+        reply_to: reply_to.map(MessageId::new),
         nodes: vec![DraftNode::Voice { sha256, size }],
     };
     let id = poster
-        .queue(draft, Via::SendVoice)
+        .queue(draft, Via::SendVoice, quiet.unwrap_or(false))
         .await
         .map_err(|error| Failure::new("not_sent", format!("not sent: {error}")))?;
     Ok(Sent {

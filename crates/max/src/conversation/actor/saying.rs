@@ -43,10 +43,15 @@ impl Conversation {
                 };
                 self.say(draft, None, by, receipt).await?;
             }
-            Act::Queue { draft, via, unit } => {
+            Act::Queue {
+                draft,
+                via,
+                quiet,
+                unit,
+            } => {
                 let by = By::Program {
                     via: Some(via),
-                    quiet: false,
+                    quiet,
                     unit,
                     level: None,
                     title: None,

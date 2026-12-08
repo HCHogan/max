@@ -87,7 +87,7 @@ Max can install persistent `.service` and `.timer` units by writing regular file
 
 ### Program Tools, Event Stream, and `/stop` Rules
 
-- **Tools**: Programs and resident units can call all host tools plus `say`, `wake`, `rows`, and `events` (only `show`/`video` fail outside a turn call). `say` supports the full reply segmenter, `--quiet` (Discord silent flag), and `--level`/`--title` structured cards. Calls from units pass `x-max-unit` for attribution (`-# from <unit>` on Discord, `(from <unit>)` on QQ, `sent by maxx <tool> (<unit>)` in the ledger); turn calls omit it.
+- **Tools**: Programs and resident units can call all host tools plus `say`, `wake`, `rows`, and `events` (only `show`/`video` fail outside a turn call). `say` supports the full reply segmenter (reactions included: `[react#id: emoji]`), `--quiet` (Discord silent flag), and `--level`/`--title` structured cards. Calls from units pass `x-max-unit` for attribution (`-# from <unit>` on Discord, `(from <unit>)` on QQ, `sent by maxx <tool> (<unit>)` in the ledger); turn calls omit it.
 - **Event stream (`GET /events`, `maxx events`)**: Subscribes to the actor's `broadcast(256)` channel with strict DB-to-stream handoff (no gaps or duplicates). `?after=<id>` backfills up to 1,000 rows before streaming NDJSON with a 30s heartbeat; `maxx events` auto-reconnects after 90s silence (1–30s backoff). `tools.rows` / `maxx rows` fetches paginated raw ledger rows (up to 1,000).
 - **Stop / shutdown refusals**: Under `/stop`, the actor refuses outbound actions (`say`, media sends, edits, recalls, mutes, `wake`) and drops VM notices while still permitting reads (`history`, `web_search`, `/api`, `maxx events`). `max-notify@` retries every minute so completed job reports land once `/start` runs.
 

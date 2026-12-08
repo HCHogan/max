@@ -27,7 +27,7 @@ pub(super) struct Say;
 pub(super) struct SayArgs {
     #[schemars(
         length(min = 1, max = LONGEST),
-        description = "what to say, written as your own replies are: [reply#id], [mention#id], [sticker#id.n], [image#id.n], [split], and a blank line between messages"
+        description = "what to say, written as your own replies are: [reply#id], [mention#id], [sticker#id.n], [image#id.n], [react#id: emoji], [split], and a blank line between messages"
     )]
     text: String,
     #[schemars(

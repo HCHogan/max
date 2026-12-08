@@ -292,9 +292,11 @@ pub enum Act {
     },
     /// Commit and enqueue a draft, resolving the receipt as soon as the row is
     /// committed rather than waiting for upload/delivery (used for large files).
+    /// `quiet` suppresses push notifications where the platform supports it.
     Queue {
         draft: Draft,
         via: Via,
+        quiet: bool,
         unit: Option<String>,
     },
     /// Recall an earlier message from this conversation's timeline.
@@ -389,15 +391,17 @@ impl Poster {
     }
 
     /// Submits `draft` attributed to tool `via` and waits only until the row is
-    /// committed to the ledger, not until platform delivery finishes.
+    /// committed to the ledger, not until platform delivery finishes; `quiet`
+    /// as in [`SayOptions`].
     ///
     /// # Errors
     ///
     /// Returns [`Refused`] if the actor is gone or stopped, or if the draft is empty.
-    pub async fn queue(&self, draft: Draft, via: Via) -> Result<MessageId, Refused> {
+    pub async fn queue(&self, draft: Draft, via: Via, quiet: bool) -> Result<MessageId, Refused> {
         self.act(Act::Queue {
             draft,
             via,
+            quiet,
             unit: self.unit.clone(),
         })?
         .sent()

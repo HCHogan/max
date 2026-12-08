@@ -5,6 +5,7 @@ use std::fs::File;
 use std::path::Path;
 
 use chrono::Utc;
+use max_core::ids::MessageId;
 use max_core::limits::SENT_FILE_BYTES;
 use max_core::message::{Draft, DraftNode, Sha256};
 use max_core::render::Via;
@@ -42,6 +43,15 @@ pub(super) struct Args {
         description = "true: hide behind a spoiler mask where the platform supports it (Discord); ignored elsewhere"
     )]
     spoiler: Option<bool>,
+    #[schemars(
+        range(min = 1),
+        description = "the number of a message in this chat to reply to: 123 for #123"
+    )]
+    reply_to: Option<i64>,
+    #[schemars(
+        description = "true: the chat isn't notified of it, where the platform can do that (Discord); elsewhere it goes as any message"
+    )]
+    quiet: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -74,6 +84,8 @@ async fn send(
         path,
         name,
         spoiler,
+        reply_to,
+        quiet,
     }: Args,
 ) -> Result<Sent, Failure> {
     let (Some(work), Some(store), Some(poster)) = (
@@ -110,7 +122,7 @@ async fn send(
     media::remember(&mut conn, &blob, Utc::now()).await?;
     drop(conn);
     let draft = Draft {
-        reply_to: None,
+        reply_to: reply_to.map(MessageId::new),
         nodes: vec![DraftNode::File {
             sha256,
             name,
@@ -119,7 +131,7 @@ async fn send(
         }],
     };
     let id = poster
-        .queue(draft, Via::SendFile)
+        .queue(draft, Via::SendFile, quiet.unwrap_or(false))
         .await
         .map_err(|error| Failure::new("not_sent", format!("not sent: {error}")))?;
     Ok(Sent {

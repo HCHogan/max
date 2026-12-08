@@ -88,9 +88,9 @@ Media flows through a content-addressed store under `<media.dir>/objects/<sha256
 | Operation | Limits & Delivery Behavior |
 | --- | --- |
 | Inline `[sticker#id.idx]` / `[image#id.idx]` | Split by segmenter into its own message; permits current chat's images/stickers and any chat's stickers. |
-| `send_image` | PNG/JPEG/GIF/WebP from `/work`, ≤ **10 MiB** (`PICTURE_BYTES`), caption ≤ 4,000 chars; waits for delivery. |
-| `send_file` | Non-empty file from `/work`, ≤ **200 MiB** (`SENT_FILE_BYTES`), streamed 1 MiB/chunk; queued asynchronously (`Act::Queue`). |
-| `send_voice` | Non-empty audio from `/work`, ≤ **16 MiB** (`SENT_VOICE_BYTES`); queued asynchronously (`Act::Queue`). |
+| `send_image` | PNG/JPEG/GIF/WebP from `/work`, ≤ **10 MiB** (`PICTURE_BYTES`), caption ≤ 4,000 chars; optional `reply_to` and `quiet`; waits for delivery. |
+| `send_file` | Non-empty file from `/work`, ≤ **200 MiB** (`SENT_FILE_BYTES`), streamed 1 MiB/chunk; optional `reply_to` and `quiet`; queued asynchronously (`Act::Queue`). |
+| `send_voice` | Non-empty audio from `/work`, ≤ **16 MiB** (`SENT_VOICE_BYTES`); optional `reply_to` and `quiet`; queued asynchronously (`Act::Queue`). |
 | `file` | Copies a downloaded attachment (≤ 64 MiB) from this chat into `/work/chat/`. |
 | `find_stickers` | Trigram search over sticker captions (1–10 results, default 5; up to 8 keywords; excludes `SKIP`). |
 

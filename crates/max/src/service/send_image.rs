@@ -3,6 +3,7 @@
 
 use chrono::Utc;
 use image::ImageFormat;
+use max_core::ids::MessageId;
 use max_core::message::{Draft, DraftNode};
 use max_core::render::Via;
 use max_db::media::{self, Blob};
@@ -14,6 +15,7 @@ use tracing::warn;
 use super::tool::Tool;
 use super::work::{beneath_work, read};
 use super::{Context, Failure, internal};
+use crate::conversation::SayOptions;
 use crate::media::prepare::prepare;
 use max_core::limits::PICTURE_BYTES;
 
@@ -39,6 +41,15 @@ pub(super) struct Args {
         description = "true: hide behind a spoiler mask where the platform supports it (Discord); ignored elsewhere"
     )]
     spoiler: Option<bool>,
+    #[schemars(
+        range(min = 1),
+        description = "the number of a message in this chat to reply to: 123 for #123"
+    )]
+    reply_to: Option<i64>,
+    #[schemars(
+        description = "true: the chat isn't notified of it, where the platform can do that (Discord); elsewhere it goes as any message"
+    )]
+    quiet: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -71,6 +82,8 @@ async fn send(
         path,
         caption,
         spoiler,
+        reply_to,
+        quiet,
     }: Args,
 ) -> Result<Sent, Failure> {
     let (Some(work), Some(store), Some(poster)) = (
@@ -133,13 +146,20 @@ async fn send(
         nodes.push(DraftNode::Text { text: caption });
     }
     let draft = Draft {
-        reply_to: None,
+        reply_to: reply_to.map(MessageId::new),
         nodes,
     };
+    let options = SayOptions {
+        quiet: quiet.unwrap_or(false),
+        ..SayOptions::default()
+    };
+    let not_sent = |error| Failure::new("not_sent", format!("not sent: {error}"));
     let id = poster
-        .post(draft, Via::SendImage)
+        .say(draft, Via::SendImage, options)
+        .map_err(not_sent)?
+        .sent()
         .await
-        .map_err(|error| Failure::new("not_sent", format!("not sent: {error}")))?;
+        .map_err(not_sent)?;
     Ok(Sent {
         handle: format!("image#{id}.0"),
     })
