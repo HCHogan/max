@@ -39,7 +39,7 @@ impl Tool for Help {
     type Output = Manual;
 
     fn guide() -> String {
-        "Returns a detailed manual for topic: units (systemd units, maxx wake/say/events), agent (background fx), or browser (flags, extensions, site CLIs, scripts). CLI: maxx help <topic>."
+        "Returns a detailed manual for topic: units (systemd units, maxx wake/say/events), agent (background fx), browser (flags, extensions, site CLIs, scripts), or components (Discord Components V2 cards; Discord only). CLI: maxx help <topic>."
             .to_owned()
     }
 

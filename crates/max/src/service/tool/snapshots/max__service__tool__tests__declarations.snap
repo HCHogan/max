@@ -37,7 +37,7 @@ find_stickers(args: { query: string; limit?: number }): Promise<{ stickers: { ha
 /** Shows or sets chat settings (omit args to show; 0 resets to default; admins can also use /config). idle_window_secs (60–7200): idle turn timeout, effective immediately. call_time_secs (10–600): per-tool-call timeout, effective next call. */
 config(args: { idle_window_secs?: number; call_time_secs?: number }): Promise<{ idle_window_secs: { value: number; default: number }; call_time_secs: { value: number; default: number } }>;
 
-/** Returns a detailed manual for topic: units (systemd units, maxx wake/say/events), agent (background fx), or browser (flags, extensions, site CLIs, scripts). CLI: maxx help <topic>. */
+/** Returns a detailed manual for topic: units (systemd units, maxx wake/say/events), agent (background fx), browser (flags, extensions, site CLIs, scripts), or components (Discord Components V2 cards; Discord only). CLI: maxx help <topic>. */
 help(args: { topic: string }): Promise<{ text: string }>;
 
 /** Reads a page of the web by its address: a web page's main text as Markdown, a PDF's text, plain text and JSON as they are. text is max characters of it from offset, 12000 from the start by default; length is how long the whole text is, and file where the whole of it is kept, under /work/.max/web/: a read with an offset reads on from there without fetching again. For several pages use Promise.all, and return the parts you need or give a smaller max: run_code shows 16 KiB of a result. A page that needs JavaScript or a login is the browser's. */
