@@ -543,32 +543,19 @@ fn unit_lines(names: &[String], units: &[vm::Unit]) -> Vec<String> {
     if units.is_empty() {
         // VM is off or unreachable: fall back to unit file names found in `/work`.
         let timers = names.iter().filter(|n| n.ends_with(".timer")).count();
-        let services: Vec<&str> = names
+        let services: Vec<String> = names
             .iter()
             .filter(|n| !n.ends_with(".timer") && !has_timer(n))
-            .map(|n| n.strip_suffix(".service").unwrap_or(n))
+            .map(|n| format!("- `{}`", short_unit(n)))
             .collect();
         let mut counts = Vec::new();
         if !services.is_empty() {
-            let word = if services.len() == 1 {
-                "service"
-            } else {
-                "services"
-            };
-            counts.push(format!("{} {word}", services.len()));
+            counts.push(counted(services.len(), "service"));
         }
         if timers > 0 {
-            let word = if timers == 1 { "timer" } else { "timers" };
-            counts.push(format!("{timers} {word}"));
+            counts.push(counted(timers, "timer"));
         }
-        let mut out = vec![format!("**units**: {}", counts.join(" · "))];
-        for name in services.iter().take(UNITS_SHOWN) {
-            out.push(format!("- `{name}`"));
-        }
-        if let Some(more) = services.len().checked_sub(UNITS_SHOWN).filter(|&n| n > 0) {
-            out.push(format!("- and {more} more"));
-        }
-        return out;
+        return units_shown(&counts, services);
     }
 
     // Timer scheduled to fire again.
@@ -610,19 +597,28 @@ fn unit_lines(names: &[String], units: &[vm::Unit]) -> Vec<String> {
         counts.push(format!("{} failed", failed.len()));
     }
     if timers > 0 {
-        let word = if timers == 1 { "timer" } else { "timers" };
-        counts.push(format!("{timers} {word}"));
+        counts.push(counted(timers, "timer"));
     }
     if counts.is_empty() {
-        let word = if other.len() == 1 { "unit" } else { "units" };
-        counts.push(format!("{} {word}", other.len()));
+        counts.push(counted(other.len(), "unit"));
     }
+    let listed = failed.into_iter().chain(running).chain(other).collect();
+    units_shown(&counts, listed)
+}
+
+/// `n` and `word`, plural unless `n` is 1: `1 timer`, `3 timers`.
+fn counted(n: usize, word: &str) -> String {
+    let plural = if n == 1 { "" } else { "s" };
+    format!("{n} {word}{plural}")
+}
+
+/// The `**units**` line of `counts`, then the first [`UNITS_SHOWN`] of
+/// `listed` and how many more there are.
+fn units_shown(counts: &[String], listed: Vec<String>) -> Vec<String> {
+    let more = listed.len().saturating_sub(UNITS_SHOWN);
     let mut out = vec![format!("**units**: {}", counts.join(" · "))];
-    let listed: Vec<String> = failed.into_iter().chain(running).chain(other).collect();
-    for line in listed.iter().take(UNITS_SHOWN) {
-        out.push(line.clone());
-    }
-    if let Some(more) = listed.len().checked_sub(UNITS_SHOWN).filter(|&n| n > 0) {
+    out.extend(listed.into_iter().take(UNITS_SHOWN));
+    if more > 0 {
         out.push(format!("- and {more} more"));
     }
     out
