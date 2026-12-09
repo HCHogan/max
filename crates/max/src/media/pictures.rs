@@ -14,9 +14,9 @@ use max_core::ids::MessageId;
 use max_core::item::{Image, ItemKind, Part};
 use max_core::message::{MediaRef, Sha256};
 use max_core::run::Request;
+use max_db::Db;
 use max_db::media;
 use max_llm::Media;
-use sqlx::PgPool;
 use tokio::fs;
 use tracing::warn;
 
@@ -40,8 +40,8 @@ pub struct Seen {
 /// Loads images and videos from the content store for LLM requests.
 #[derive(Debug)]
 pub struct Pictures {
-    /// Database pool used to map message media ordinals to content hashes.
-    pub pool: PgPool,
+    /// Database used to map message media ordinals to content hashes.
+    pub db: Db,
     /// Content-addressed blob store.
     pub store: Arc<Store>,
 }
@@ -156,7 +156,7 @@ impl Pictures {
             .into_iter()
             .collect();
         loop {
-            let mut conn = self.pool.acquire().await?;
+            let mut conn = self.db.write().await?;
             let rows = media::for_model(&mut conn, &messages).await?;
             drop(conn);
             let now = Utc::now();
@@ -258,7 +258,6 @@ mod tests {
 
     use max_core::ids::CallId;
     use max_core::item::{Item, ModelTag, Protocol, ToolOutput};
-    use sqlx::postgres::PgPoolOptions;
 
     use super::*;
     use crate::media::store;
@@ -272,9 +271,7 @@ mod tests {
         let store = Arc::new(Store::open(&dir).await.unwrap());
         let pictures = Pictures {
             // Never connects: the request has no message images to look up.
-            pool: PgPoolOptions::new()
-                .connect_lazy("postgres://localhost/unused")
-                .unwrap(),
+            db: Db::open("postgres://localhost/unused").unwrap(),
             store: Arc::clone(&store),
         };
         let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();

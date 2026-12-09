@@ -65,7 +65,7 @@ pub async fn listen(
     table: &UnboundedSender<Inbound>,
     stop: CancellationToken,
 ) -> Result<()> {
-    let mut conn = commands.pool.acquire().await?;
+    let mut conn = commands.db.write().await?;
     // Consume (rather than peek) the saved session: if this process crashes
     // without saving a newer session, the next start falls back to REST backfill
     // instead of resuming from a stale sequence and re-ingesting reactions.
@@ -116,13 +116,13 @@ pub async fn listen(
                     let generation = backfill_gen;
                     let mut scope = Scope::new();
                     let client = Arc::clone(&commands.client);
-                    let pool = commands.pool.clone();
+                    let db = commands.db.clone();
                     let guilds = Arc::clone(guilds);
                     let table = table.clone();
                     let done = backfill_done_tx.clone();
                     scope.spawn(move |_| async move {
                         let _done = BackfillDone(done, generation);
-                        backfill(&client, &pool, me, offset, &guilds, &table).await;
+                        backfill(&client, &db, me, offset, &guilds, &table).await;
                     });
                     backfilling = Some((generation, scope));
                 }
@@ -172,7 +172,7 @@ pub async fn listen(
             seq: session.sequence(),
             resume_url: shard.resume_url().map(str::to_owned),
         };
-        let mut conn = commands.pool.acquire().await?;
+        let mut conn = commands.db.write().await?;
         platform::save_gateway_session(&mut conn, Platform::Discord, &saved, Utc::now()).await?;
         info!(
             seq = saved.seq,

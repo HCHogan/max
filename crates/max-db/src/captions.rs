@@ -5,10 +5,10 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use crate::Conn;
 use chrono::{DateTime, Utc};
 use max_core::ids::MessageId;
 use max_core::message::{MediaKind, Node, Sha256, media};
-use sqlx::PgConnection;
 use sqlx::types::Json;
 
 use crate::named;
@@ -58,7 +58,7 @@ pub struct Caption<'a> {
 
 /// Inserts `caption` if no row exists for `caption.sha256`; returns `true` if
 /// inserted.
-pub async fn write(conn: &mut PgConnection, caption: &Caption<'_>) -> sqlx::Result<bool> {
+pub async fn write(conn: &mut Conn, caption: &Caption<'_>) -> sqlx::Result<bool> {
     let written = sqlx::query!(
         "insert into media_captions (sha256, kind, text, skip, model, created_at)
          values ($1, $2, $3, $4, $5, $6)
@@ -76,7 +76,7 @@ pub async fn write(conn: &mut PgConnection, caption: &Caption<'_>) -> sqlx::Resu
 }
 
 /// Returns `true` if `sha256` already has a caption row (including empty rows).
-pub async fn exists(conn: &mut PgConnection, sha256: &Sha256) -> sqlx::Result<bool> {
+pub async fn exists(conn: &mut Conn, sha256: &Sha256) -> sqlx::Result<bool> {
     let found = sqlx::query_scalar!(
         r#"select exists (select 1 from media_captions where sha256 = $1) as "exists!""#,
         sha256.as_str()
@@ -100,10 +100,7 @@ pub struct Uncaptioned {
 /// Lists distinct uncaptioned images/stickers first seen since `since` (used to
 /// catch up after worker downtime), deduplicated by `sha256` using the earliest
 /// referencing message.
-pub async fn uncaptioned(
-    conn: &mut PgConnection,
-    since: DateTime<Utc>,
-) -> sqlx::Result<Vec<Uncaptioned>> {
+pub async fn uncaptioned(conn: &mut Conn, since: DateTime<Utc>) -> sqlx::Result<Vec<Uncaptioned>> {
     let rows = sqlx::query!(
         r#"
         select mm.message_id, mm.ordinal, mm.sha256, m.nodes as "nodes: Json<Vec<Node>>"
@@ -143,7 +140,7 @@ pub async fn uncaptioned(
 
 /// Returns non-empty captions keyed by `(message_id, ordinal)` for `messages`.
 pub async fn of_messages(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     messages: &[MessageId],
 ) -> sqlx::Result<BTreeMap<(MessageId, u16), String>> {
     let ids: Vec<i64> = messages.iter().map(|id| id.get()).collect();

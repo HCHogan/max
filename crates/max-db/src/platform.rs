@@ -7,8 +7,10 @@ use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, EndpointId, IdentityId, MessageId, PrincipalId};
 use max_core::limits::Overrides;
 use max_core::message::{Platform, Role};
+use sqlx::Connection;
 use sqlx::types::Json;
-use sqlx::{Connection, PgConnection};
+
+use crate::Conn;
 
 use crate::{named, unknown};
 
@@ -32,7 +34,7 @@ pub struct Account {
 /// conversations does not contend. New accounts serialize on a per-account
 /// transaction-scoped advisory lock to prevent duplicate principals.
 pub async fn account(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     platform: Platform,
     native_user_id: &str,
     name: &str,
@@ -75,7 +77,7 @@ pub async fn account(
 }
 
 async fn find_account(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     platform: &str,
     native_user_id: &str,
 ) -> sqlx::Result<Option<Account>> {
@@ -98,7 +100,7 @@ async fn find_account(
 
 /// Resolves each identity in `identities` to its post-merge [`PrincipalId`].
 pub async fn principals(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     identities: &[IdentityId],
 ) -> sqlx::Result<BTreeMap<IdentityId, PrincipalId>> {
     let ids: Vec<i64> = identities.iter().map(|identity| identity.get()).collect();
@@ -141,7 +143,7 @@ pub struct Endpoint {
 /// Looks up or creates the endpoint for `(platform, native_id, me)`, creating a
 /// new conversation on first sight under a per-endpoint advisory lock.
 pub async fn endpoint(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     platform: Platform,
     native_id: &str,
     me: IdentityId,
@@ -200,7 +202,7 @@ pub async fn endpoint(
 
 /// Looks up the endpoint for `(platform, native_id, me)` without creating one.
 pub async fn find_endpoint(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     platform: Platform,
     native_id: &str,
     me: IdentityId,
@@ -223,7 +225,7 @@ pub async fn find_endpoint(
 /// Finds the conversation associated with `(platform, native_id)` regardless of
 /// `self_identity_id` (used by `/bind` to locate imported history).
 pub async fn conversation_of(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     platform: Platform,
     native_id: &str,
 ) -> sqlx::Result<Option<ConversationId>> {
@@ -241,7 +243,7 @@ pub async fn conversation_of(
 /// if any. Each conversation has at most one active endpoint per adapter to
 /// prevent concurrent timeline writers.
 pub async fn endpoint_on(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     platform: Platform,
 ) -> sqlx::Result<Option<String>> {
@@ -257,7 +259,7 @@ pub async fn endpoint_on(
 /// Attaches a new endpoint to `conversation`, or creates a new conversation if
 /// `conversation` is `None`.
 pub async fn attach(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: Option<ConversationId>,
     platform: Platform,
     native_id: &str,
@@ -295,7 +297,7 @@ pub async fn attach(
 
 /// Returns whether `conversation` is a group or direct chat.
 pub async fn conversation_kind(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
 ) -> sqlx::Result<ConversationKind> {
     let kind = sqlx::query_scalar!(
@@ -309,7 +311,7 @@ pub async fn conversation_kind(
 
 /// Updates `conversation`'s stored display title (for example, the group name).
 pub async fn set_title(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     title: &str,
 ) -> sqlx::Result<()> {
@@ -325,11 +327,7 @@ pub async fn set_title(
 
 /// Merges principal `merged` into `into`. Queries follow only one hop of
 /// `merged_into`, so `into` must not itself be merged.
-pub async fn merge(
-    conn: &mut PgConnection,
-    merged: PrincipalId,
-    into: PrincipalId,
-) -> sqlx::Result<()> {
+pub async fn merge(conn: &mut Conn, merged: PrincipalId, into: PrincipalId) -> sqlx::Result<()> {
     if merged == into {
         return Ok(());
     }
@@ -344,10 +342,7 @@ pub async fn merge(
 }
 
 /// Returns the platform-native user ID for `identity`.
-pub async fn native_user_id(
-    conn: &mut PgConnection,
-    identity: IdentityId,
-) -> sqlx::Result<Option<String>> {
+pub async fn native_user_id(conn: &mut Conn, identity: IdentityId) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar!(
         "select native_user_id from identities where id = $1",
         identity.get()
@@ -373,7 +368,7 @@ pub struct Speaker {
 /// Returns the most recent [`Speaker`] record for `principal` in `endpoint`,
 /// if they have spoken there.
 pub async fn speaker(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     endpoint: EndpointId,
     principal: PrincipalId,
 ) -> sqlx::Result<Option<Speaker>> {
@@ -419,7 +414,7 @@ pub struct Known {
 /// Fetches [`Known`] roster entries for `people` in `endpoint`, ordered by
 /// principal ID.
 pub async fn roster(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     endpoint: EndpointId,
     people: &[PrincipalId],
 ) -> sqlx::Result<Vec<Known>> {
@@ -472,7 +467,7 @@ pub struct GatewaySession {
 
 /// Reads the saved [`GatewaySession`] for `platform` without removing it.
 pub async fn gateway_session(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     platform: Platform,
 ) -> sqlx::Result<Option<GatewaySession>> {
     let row = sqlx::query!(
@@ -498,7 +493,7 @@ pub async fn gateway_session(
 /// save a clean shutdown cursor) cannot accidentally resume from an older
 /// session and replay already-ingested events.
 pub async fn take_gateway_session(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     platform: Platform,
 ) -> sqlx::Result<Option<GatewaySession>> {
     let row = sqlx::query!(
@@ -521,7 +516,7 @@ pub async fn take_gateway_session(
 
 /// Upserts the gateway resume cursor for `platform`.
 pub async fn save_gateway_session(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     platform: Platform,
     session: &GatewaySession,
     at: DateTime<Utc>,
@@ -552,7 +547,7 @@ pub async fn save_gateway_session(
 /// gateway session. Excludes Max's own rows so outbound program messages sent
 /// during downtime do not advance the backfill cursor past missed user messages.
 pub async fn latest_rows(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     platform: Platform,
 ) -> sqlx::Result<Vec<(String, DateTime<Utc>)>> {
     let rows = sqlx::query!(
@@ -606,10 +601,7 @@ impl Default for Settings {
 }
 
 /// Loads [`Settings`] for `conversation`, returning defaults if no row exists.
-pub async fn settings(
-    conn: &mut PgConnection,
-    conversation: ConversationId,
-) -> sqlx::Result<Settings> {
+pub async fn settings(conn: &mut Conn, conversation: ConversationId) -> sqlx::Result<Settings> {
     let row = sqlx::query!(
         "select model, effort, persona, proactive, cleared_upto, stopped, overrides
          from conversation_settings where conversation_id = $1",
@@ -631,7 +623,7 @@ pub async fn settings(
 
 /// Returns the saved tail watermark (`tail_after`) for `conversation`, if set.
 pub async fn tail_after(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
 ) -> sqlx::Result<Option<MessageId>> {
     let after = sqlx::query_scalar!(
@@ -645,7 +637,7 @@ pub async fn tail_after(
 
 /// Updates the tail watermark (`tail_after`) for `conversation`.
 pub async fn set_tail_after(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     after: MessageId,
 ) -> sqlx::Result<()> {
@@ -661,7 +653,7 @@ pub async fn set_tail_after(
 
 /// Upserts [`Settings`] for `conversation`.
 pub async fn save_settings(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     settings: &Settings,
     at: DateTime<Utc>,

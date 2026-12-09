@@ -8,8 +8,10 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, MessageId};
 use max_core::message::{MediaKind, MediaRef, Node, Sha256, media};
+use sqlx::Connection;
 use sqlx::types::Json;
-use sqlx::{Connection, PgConnection};
+
+use crate::Conn;
 
 use crate::named;
 
@@ -61,7 +63,7 @@ pub struct ForModel {
 /// Atomically records `blob` in `media` (ignoring duplicates) and links it to
 /// `(message, ordinal)` in `message_media`.
 pub async fn record(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     message: MessageId,
     ordinal: u16,
     blob: &Blob,
@@ -74,7 +76,7 @@ pub async fn record(
 }
 
 /// Inserts `blob` into `media` if not already present (for later linking).
-pub async fn remember(conn: &mut PgConnection, blob: &Blob, at: DateTime<Utc>) -> sqlx::Result<()> {
+pub async fn remember(conn: &mut Conn, blob: &Blob, at: DateTime<Utc>) -> sqlx::Result<()> {
     sqlx::query!(
         "insert into media (sha256, mime, size, width, height, model_sha256, first_seen_at)
          values ($1, $2, $3, $4, $5, $6, $7)
@@ -96,7 +98,7 @@ pub async fn remember(conn: &mut PgConnection, blob: &Blob, at: DateTime<Utc>) -
 
 /// Links `(message, ordinal)` to an existing content-store blob `sha256`.
 pub async fn link(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     message: MessageId,
     ordinal: u16,
     sha256: &Sha256,
@@ -132,7 +134,7 @@ pub struct Stored {
 /// Looks up the downloaded `ordinal`-th media attachment of `message` across
 /// all conversations.
 pub async fn stored(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     message: MessageId,
     ordinal: u16,
 ) -> sqlx::Result<Option<Stored>> {
@@ -166,10 +168,7 @@ pub async fn stored(
 }
 
 /// Returns all downloaded `(ordinal, sha256)` pairs for `message`, ordered by ordinal.
-pub async fn downloaded(
-    conn: &mut PgConnection,
-    message: MessageId,
-) -> sqlx::Result<Vec<(u16, Sha256)>> {
+pub async fn downloaded(conn: &mut Conn, message: MessageId) -> sqlx::Result<Vec<(u16, Sha256)>> {
     let rows = sqlx::query!(
         "select ordinal, sha256 from message_media where message_id = $1 order by ordinal",
         message.get()
@@ -186,7 +185,7 @@ pub async fn downloaded(
 
 /// Resolves model-ready image hashes for each existing message in `messages`.
 pub async fn for_model(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     messages: &[MessageId],
 ) -> sqlx::Result<BTreeMap<MessageId, ForModel>> {
     let ids: Vec<i64> = messages.iter().map(|id| id.get()).collect();
@@ -222,7 +221,7 @@ pub async fn for_model(
 
 /// Lists messages received since `since` that still have undownloaded remote
 /// media (used for catch-up after worker downtime).
-pub async fn pending(conn: &mut PgConnection, since: DateTime<Utc>) -> sqlx::Result<Vec<Pending>> {
+pub async fn pending(conn: &mut Conn, since: DateTime<Utc>) -> sqlx::Result<Vec<Pending>> {
     let rows = sqlx::query!(
         r#"
         select m.id, m.nodes as "nodes: Json<Vec<Node>>",

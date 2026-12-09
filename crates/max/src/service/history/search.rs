@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use max_core::ids::MessageId;
 use max_core::render::{Render, moment};
 use max_db::recall::{self, Query};
-use max_db::{PgConnection, ledger, tool_calls};
+use max_db::{Conn, ledger, tool_calls};
 use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::sync::Semaphore;
@@ -78,7 +78,7 @@ pub(super) async fn found(
     let patterns: Vec<String> = terms.iter().map(|term| pattern(term)).collect();
 
     let _slot = SLOTS.acquire().await;
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.read().await?;
     // Search full history regardless of `/clear` cutoffs.
     let query = Query {
         conversation: context.place.conversation,
@@ -106,7 +106,7 @@ pub(super) async fn calls(
     let patterns: Vec<String> = terms.iter().map(|term| pattern(term)).collect();
 
     let _slot = SLOTS.acquire().await;
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.read().await?;
     let query = Query {
         conversation: context.place.conversation,
         patterns: &patterns,
@@ -134,7 +134,7 @@ pub(super) async fn latest_calls(
     limit: Option<usize>,
 ) -> Result<Vec<Hit>, Failure> {
     let limit = limit.unwrap_or(DEFAULT).min(MOST);
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.read().await?;
     let calls = tool_calls::latest(
         &mut conn,
         context.place.conversation,
@@ -172,7 +172,7 @@ fn call_hit(context: &Context, call: tool_calls::Call, words: &[&str], score: f3
 /// Queries matching ledger rows and renders them (including captions) into
 /// [`Hit`] entries.
 async fn row_hits(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     context: &Context,
     query: &Query<'_>,
     terms: &[String],

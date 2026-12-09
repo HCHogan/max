@@ -102,7 +102,7 @@ impl Conversation {
         let from = self
             .head
             .ok_or_else(|| eyre!("a core can't start in a conversation without a row"))?;
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         let (context, inputs) = projection.base(&mut conn, from, vec![wake]).await?;
         let started = turns::start(&mut conn, self.place.conversation, &inputs, from, now).await?;
         drop(conn);
@@ -214,7 +214,7 @@ impl Conversation {
             used,
             Some(timing),
         );
-        llm::record(&self.shared.services.pool, &call).await;
+        llm::record(&self.shared.services.db, &call).await;
         Ok(())
     }
 
@@ -232,7 +232,7 @@ impl Conversation {
                 used,
                 None,
             );
-            llm::record(&self.shared.services.pool, &call).await;
+            llm::record(&self.shared.services.db, &call).await;
         }
     }
 
@@ -261,7 +261,7 @@ impl Conversation {
             warn!(turn = %active.turn, %rejected, "the ending didn't fit");
         }
         let outcome = active.run.outcome();
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         turns::finish(
             &mut conn,
             active.turn,
@@ -320,7 +320,7 @@ impl Conversation {
                 text: format!("{why}（这一轮停在这里，没处理完的：{}）", left.join("、")),
             }],
         };
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         let (now, offset) = (Utc::now(), self.shared.services.offset);
         let said = ingest::said(&mut conn, &self.place, draft, None, By::Failed, now, offset);
         let said = said.await?;

@@ -155,7 +155,7 @@ async fn send(
                 height: None,
                 model_sha256: None,
             };
-            let mut conn = context.services.pool.acquire().await?;
+            let mut conn = context.services.db.write().await?;
             media::remember(&mut conn, &blob, Utc::now()).await?;
             drop(conn);
             nodes.push(DraftNode::File {
@@ -212,7 +212,7 @@ pub(super) async fn summary(
     let known: HashSet<PrincipalId> = if mentioned.is_empty() {
         HashSet::new()
     } else {
-        let mut conn = context.services.pool.acquire().await?;
+        let mut conn = context.services.db.read().await?;
         let rows = platform::roster(&mut conn, context.place.endpoint, &mentioned).await?;
         drop(conn);
         rows.into_iter().map(|known| known.principal).collect()

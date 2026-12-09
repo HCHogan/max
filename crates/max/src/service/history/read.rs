@@ -9,7 +9,7 @@ use max_core::ids::{IdentityId, MessageId, PrincipalId};
 use max_core::message::Message;
 use max_core::project;
 use max_core::render::{Render, moment};
-use max_db::{PgConnection, ledger, tool_calls};
+use max_db::{Conn, ledger, tool_calls};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -82,7 +82,7 @@ pub(super) async fn stretch(
     newest: bool,
     limit: usize,
 ) -> Result<(Read, Option<Next>), Failure> {
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.read().await?;
     let mut ids = ledger::stretch(
         &mut conn,
         context.place.conversation,
@@ -139,7 +139,7 @@ pub(super) async fn call(
     (turn, n): (i32, i32),
     page: Option<usize>,
 ) -> Result<Page, Failure> {
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.read().await?;
     let Some(call) = tool_calls::call(&mut conn, context.place.conversation, turn, n).await? else {
         return Err(Failure::new(
             "not_found",
@@ -166,7 +166,7 @@ fn not_found(id: i64) -> Failure {
 
 /// Renders a single message in full, split evenly into token-bounded pages.
 async fn row(context: &Context, id: i64) -> Result<Read, Failure> {
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.read().await?;
     let Some(row) = ledger::row(&mut conn, context.place.conversation, MessageId::new(id)).await?
     else {
         return Err(not_found(id));
@@ -185,7 +185,7 @@ async fn row(context: &Context, id: i64) -> Result<Read, Failure> {
 
 /// Renders message `id` and up to `(before, after)` surrounding rows.
 async fn rows(context: &Context, id: i64, before: u8, after: u8) -> Result<Read, Failure> {
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.read().await?;
     let ids = ledger::around(
         &mut conn,
         context.place.conversation,
@@ -202,11 +202,7 @@ async fn rows(context: &Context, id: i64, before: u8, after: u8) -> Result<Read,
 
 /// Renders `ids` with date headers and per-line truncation, packing whole
 /// lines into token-bounded pages.
-async fn lines(
-    conn: &mut PgConnection,
-    context: &Context,
-    ids: &[MessageId],
-) -> sqlx::Result<Read> {
+async fn lines(conn: &mut Conn, context: &Context, ids: &[MessageId]) -> sqlx::Result<Read> {
     let rows = ledger::picked(conn, context.place.conversation, ids).await?;
     let people = people(conn, rows.iter().map(|row| &row.message), &context.place).await?;
     let render = Render {
@@ -229,7 +225,7 @@ async fn lines(
 
 /// Builds roster lines for speakers and mentions in `people`, excluding Max.
 async fn roster(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     context: &Context,
     people: &BTreeMap<IdentityId, PrincipalId>,
 ) -> sqlx::Result<Vec<String>> {

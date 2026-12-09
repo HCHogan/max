@@ -75,7 +75,7 @@ impl Conversation {
             By::Vm => Mark::Vm,
             _ => Mark::Wake,
         };
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         let (now, offset) = (Utc::now(), self.shared.services.offset);
         let said = ingest::said(&mut conn, &self.place, draft, None, by, now, offset);
         let said = said.await?;

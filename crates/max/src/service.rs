@@ -35,9 +35,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::FixedOffset;
+use max_db::Db;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sqlx::PgPool;
 use tracing::warn;
 
 use crate::adapter::Adapters;
@@ -49,8 +49,8 @@ use crate::search::Search;
 /// `None` when not configured.
 #[derive(Clone)]
 pub struct Services {
-    /// PostgreSQL connection pool.
-    pub pool: PgPool,
+    /// The database.
+    pub db: Db,
     /// Local timezone offset used when formatting timestamps for tools.
     pub offset: FixedOffset,
     /// Web search client backing `web_search`.
@@ -95,11 +95,11 @@ pub struct Context {
 
 #[cfg(test)]
 impl Services {
-    /// Minimal `Services` with only a database pool and UTC+8 offset.
+    /// Minimal `Services` with only a database and UTC+8 offset.
     #[must_use]
-    pub fn bare(pool: PgPool) -> Self {
+    pub fn bare(db: Db) -> Self {
         Self {
-            pool,
+            db,
             offset: crate::conversation::testing::offset(),
             search: None,
             store: None,

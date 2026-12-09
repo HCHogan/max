@@ -19,7 +19,7 @@ use max_core::message::Message;
 use max_core::project::{self, Budgets};
 use max_core::render::{Mark, Render};
 use max_core::run::Request;
-use max_db::{PgPool, ledger, platform, usage};
+use max_db::{Db, ledger, platform, usage};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::warn;
 
@@ -42,7 +42,7 @@ pub const CONTEXT_LINES: i64 = 15;
 /// Input parameters for a single intent-classification task.
 #[derive(Debug)]
 pub struct Job {
-    pub pool: PgPool,
+    pub db: Db,
     pub place: Arc<Place>,
     /// Classifier model configuration.
     pub chosen: Chosen,
@@ -76,7 +76,7 @@ async fn run(job: &Job) -> Result<Option<Verdict>> {
         return Ok(None);
     };
     let place = &job.place;
-    let mut conn = job.pool.acquire().await?;
+    let mut conn = job.db.read().await?;
     let mut new = Vec::new();
     for id in &job.batch {
         if let Some(row) = ledger::row(&mut conn, place.conversation, *id).await? {
@@ -139,7 +139,7 @@ async fn run(job: &Job) -> Result<Option<Verdict>> {
     let text = job
         .chosen
         .complete(
-            &job.pool,
+            &job.db,
             purpose,
             Some(place.conversation),
             &request,

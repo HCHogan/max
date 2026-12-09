@@ -180,7 +180,7 @@ impl Conversation {
     }
 
     pub(super) async fn save_settings(&mut self) -> Result<()> {
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         platform::save_settings(
             &mut conn,
             self.place.conversation,
@@ -365,7 +365,7 @@ impl Conversation {
 
     /// Aggregates token usage and estimated cost over the last 24h and 7d.
     async fn spent(&self) -> Result<Vec<(&'static str, Spent)>> {
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.read().await?;
         let models = &self.shared.models;
         let mut spent = Vec::new();
         for (key, days) in [("24h", 1), ("7d", 7)] {
@@ -500,7 +500,7 @@ impl Conversation {
                             .to_owned(),
                     );
                 };
-                let mut conn = self.shared.services.pool.acquire().await?;
+                let mut conn = self.shared.services.db.read().await?;
                 let found = platform::conversation_of(&mut conn, was, &native_id).await?;
                 let Some(conversation) = found else {
                     return Ok(format!("error: legacy group {group} not found"));

@@ -81,7 +81,7 @@ impl Does {
 /// Dependencies shared across all conversation actors.
 #[derive(Debug)]
 pub struct Shared {
-    /// Database pool and shared tool services.
+    /// Database and shared tool services.
     pub services: Arc<service::Services>,
     pub models: Arc<Models>,
     /// Per-platform outbound message channels.
@@ -203,7 +203,7 @@ impl Conversation {
         place: Arc<Place>,
         mailbox: UnboundedSender<Event>,
     ) -> Result<Self> {
-        let mut conn = shared.services.pool.acquire().await?;
+        let mut conn = shared.services.db.read().await?;
         let head = ledger::head(&mut conn, place.conversation).await?;
         let settings = platform::settings(&mut conn, place.conversation).await?;
         let mut intent = Intent::new();
@@ -251,14 +251,14 @@ impl Conversation {
             return;
         };
         let (adapter, place) = (Arc::clone(adapter), Arc::clone(&self.place));
-        let pool = self.shared.services.pool.clone();
+        let db = self.shared.services.db.clone();
         let conversation = self.place.conversation;
         self.side.spawn(move |_| async move {
             let learned = async {
                 let Some(title) = adapter.title(&place).await? else {
                     return Ok(());
                 };
-                let mut conn = pool.acquire().await?;
+                let mut conn = db.write().await?;
                 platform::set_title(&mut conn, conversation, &title).await?;
                 Ok::<_, Report>(())
             };
@@ -301,7 +301,7 @@ impl Conversation {
     }
 
     async fn wind_up(&mut self, core: Option<Active>, why: &str) -> Result<()> {
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         for turn in turns::unfinished(&mut conn, Some(self.place.conversation)).await? {
             turns::close(&mut conn, turn, &Outcome::Lost, Utc::now()).await?;
         }
@@ -440,7 +440,7 @@ impl Conversation {
         }
         // A group bound to an existing conversation continues its history.
         let continued = self.head.is_some();
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         // Deduplicate replayed deliveries (for example, QQ gateway session resumes).
         let known = ledger::by_native_id(&mut conn, self.place.endpoint, &inbound.native_id);
         if let Some(id) = known.await? {
@@ -495,7 +495,7 @@ impl Conversation {
     /// Commits a non-message timeline event (such as a reaction) and feeds it to
     /// any running core without triggering wakes.
     async fn event(&mut self, inbound: Inbound, event: InEvent) -> Result<()> {
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         let (now, offset) = (Utc::now(), self.shared.services.offset);
         let committed = ingest::event(&mut conn, &self.place, inbound, event, now, offset).await?;
         drop(conn);
@@ -512,7 +512,7 @@ impl Conversation {
         let Some(active) = self.core.as_mut() else {
             return Ok(());
         };
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.read().await?;
         let mut input = project::follow_up(
             &mut conn,
             &self.place,
@@ -593,7 +593,7 @@ impl Conversation {
 
     fn classify(&mut self, chosen: Chosen, id: BatchId, batch: Vec<MessageId>) {
         let job = classify::Job {
-            pool: self.shared.services.pool.clone(),
+            db: self.shared.services.db.clone(),
             place: Arc::clone(&self.place),
             chosen,
             id,

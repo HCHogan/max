@@ -13,10 +13,11 @@ use max_core::message::{
     Content, Draft, DraftNode, MediaKind, MediaMeta, MediaRef, MentionTarget, Message, Node, Sender,
 };
 use max_core::render::{self, Mark, Render, Via};
+use max_db::Conn;
 use max_db::ledger::{self, NewMessage};
 use max_db::media::{self, Stored};
 use max_db::platform::{self, Account, ConversationKind};
-use sqlx::{Connection, PgConnection};
+use sqlx::Connection;
 use tracing::warn;
 
 use super::Place;
@@ -68,7 +69,7 @@ const QUOTE_SEARCH: i64 = 1000;
 ///
 /// Returns an error if any database query or transaction commit fails.
 pub async fn inbound(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     place: &Place,
     inbound: Inbound,
     now: DateTime<Utc>,
@@ -169,7 +170,7 @@ pub async fn inbound(
 ///
 /// Returns an error if any database query or transaction commit fails.
 pub async fn event(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     place: &Place,
     inbound: Inbound,
     event: InEvent,
@@ -283,7 +284,7 @@ pub async fn event(
 /// Resolves the actor for an inbound timeline event, falling back to the
 /// endpoint roster when the platform omits the user's name (e.g., reaction removal).
 async fn someone(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     place: &Place,
     mut person: Person,
     people: &mut BTreeMap<IdentityId, PrincipalId>,
@@ -308,7 +309,7 @@ async fn someone(
 /// Converts inbound nodes into ledger [`Node`]s, resolving user mentions to
 /// [`IdentityId`]s and recording them in `people`.
 async fn resolved(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     place: &Place,
     nodes: Vec<InNode>,
     people: &mut BTreeMap<IdentityId, PrincipalId>,
@@ -340,11 +341,7 @@ fn mention(identity: IdentityId, display: String) -> Node {
 /// Checks quote ID and native ID first (e.g., Discord), then falls back to
 /// matching filenames or normalized text against the latest [`QUOTE_SEARCH`]
 /// rows because QQ frequently quotes messages with mismatched IDs.
-async fn quoted(
-    conn: &mut PgConnection,
-    place: &Place,
-    quote: &Quote,
-) -> sqlx::Result<Option<MessageId>> {
+async fn quoted(conn: &mut Conn, place: &Place, quote: &Quote) -> sqlx::Result<Option<MessageId>> {
     if let Some(id) = &quote.quote_id {
         if let Some(found) = ledger::by_quote_id(conn, place.endpoint, id).await? {
             return Ok(Some(found));
@@ -505,7 +502,7 @@ pub fn by(message: &Message) -> By {
 ///
 /// Returns an error if any database query or transaction commit fails.
 pub async fn said(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     place: &Place,
     draft: Draft,
     turn: Option<TurnId>,
@@ -694,7 +691,7 @@ fn raw(by: By) -> serde_json::Value {
     reason = "the row's parts, each from the caller"
 )]
 pub async fn react(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     place: &Place,
     target: MessageId,
     emoji: String,
@@ -750,7 +747,7 @@ pub async fn react(
 ///
 /// Returns an error if any database query or transaction commit fails.
 pub async fn edited(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     place: &Place,
     target: MessageId,
     draft: Draft,
@@ -799,7 +796,7 @@ pub async fn edited(
 ///
 /// Returns an error if any database query fails.
 pub async fn unsend(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     place: &Place,
     target: MessageId,
     turn: Option<TurnId>,
@@ -824,7 +821,7 @@ pub async fn unsend(
 
 /// Inserts a ledger row authored by Max's bot account.
 async fn mine(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     place: &Place,
     content: Content,
     rendered: &str,
@@ -870,7 +867,7 @@ async fn mine(
 /// images are restricted to their originating conversation, while stickers may
 /// be reused across conversations.
 async fn sendable(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     place: &Place,
     message: MessageId,
     ordinal: u16,
@@ -895,7 +892,7 @@ async fn sendable(
 /// Resolves a principal mention to their most recent speaking account on this
 /// endpoint, falling back to plain `@name` text if they have never spoken here.
 async fn mentioned(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     place: &Place,
     principal: PrincipalId,
     people: &mut BTreeMap<IdentityId, PrincipalId>,

@@ -35,7 +35,7 @@ use crate::llm::Upstreams;
 use crate::scope::Scope;
 use crate::service;
 use crate::service::api::Apis;
-use max_db::PgPool;
+use max_db::Db;
 
 /// Unit file extensions installed by `maxx units apply`.
 const UNIT_KINDS: [&str; 5] = ["service", "socket", "timer", "path", "target"];
@@ -160,7 +160,7 @@ impl Vms {
     /// Starts the VM service and guest-facing HTTP server in `scope`.
     ///
     /// Guest tool calls and events are routed to `signals`, cross-VM SSH links
-    /// are checked against `pool`, background agent LLM requests use `agents`,
+    /// are checked against `db`, background agent LLM requests use `agents`,
     /// and host-authenticated external HTTP calls use `apis`.
     ///
     /// # Errors
@@ -171,7 +171,7 @@ impl Vms {
         config: config::Vm,
         scope: &mut Scope,
         signals: UnboundedSender<Signal>,
-        pool: PgPool,
+        db: Db,
         agents: Option<Arc<Upstreams>>,
         apis: Arc<Apis>,
     ) -> Result<Self> {
@@ -205,7 +205,7 @@ impl Vms {
         // Cross-VM SSH tunneling (`/connect/{to}`) and its active proxy tasks.
         let (joins, joining) = mpsc::unbounded_channel();
         scope.spawn(move |stop| enter::join(joining, stop));
-        let entering = enter::router(pool, vms.clone(), joins);
+        let entering = enter::router(db, vms.clone(), joins);
         let carried = service::agents(agents)
             .merge(service::api::router(Arc::clone(&vms.apis)))
             .merge(entering);

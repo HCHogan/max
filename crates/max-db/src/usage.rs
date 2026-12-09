@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
+use crate::Conn;
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, TurnId};
 use max_core::item::{Timing, Usage};
-use sqlx::PgConnection;
 
 /// Subsystem that initiated an LLM call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +45,7 @@ pub struct Call<'a> {
     pub at: DateTime<Utc>,
 }
 
-pub async fn record(conn: &mut PgConnection, call: &Call<'_>) -> sqlx::Result<()> {
+pub async fn record(conn: &mut Conn, call: &Call<'_>) -> sqlx::Result<()> {
     let usage = call.usage;
     let timing = call.timing;
     sqlx::query!(
@@ -99,7 +99,7 @@ pub struct Used {
 /// Aggregates token usage for `conversation` since `since`, grouped by
 /// `(provider, model)`.
 pub async fn used(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     since: DateTime<Utc>,
 ) -> sqlx::Result<Vec<Used>> {

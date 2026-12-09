@@ -7,7 +7,9 @@
 
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, MessageId};
-use sqlx::{Connection, PgConnection};
+use sqlx::Connection;
+
+use crate::Conn;
 
 use crate::recall::{Found, Query};
 
@@ -33,10 +35,7 @@ pub struct Call {
 ///
 /// Filters turns by `from_id` within `[query.from, query.until)`. `query.sender`
 /// is ignored because all tool calls are authored by Max.
-pub async fn matching(
-    conn: &mut PgConnection,
-    query: &Query<'_>,
-) -> sqlx::Result<Vec<Found<Call>>> {
+pub async fn matching(conn: &mut Conn, query: &Query<'_>) -> sqlx::Result<Vec<Found<Call>>> {
     let mut tx = conn.begin().await?;
     // Match `recall::messages`: force custom planning per pattern set.
     sqlx::query!("set local plan_cache_mode = force_custom_plan")
@@ -93,7 +92,7 @@ pub async fn matching(
 /// Returns up to `limit` most recent tool calls in `conversation` (newest
 /// first) for turns with `from_id` in `[from, until)`.
 pub async fn latest(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     from: Option<MessageId>,
     until: Option<MessageId>,
@@ -129,7 +128,7 @@ pub async fn latest(
 
 /// Fetches the `n`-th tool call (1-based) of turn `t#<turn>` in `conversation`.
 pub async fn call(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     turn: i32,
     n: i32,

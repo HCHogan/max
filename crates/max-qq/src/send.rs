@@ -26,7 +26,7 @@ use max_core::message::{
 };
 use max_db::ledger::{self, Sent as Delivered};
 use max_db::platform::{self, ConversationKind};
-use max_db::{PgConnection, PgPool};
+use max_db::{Conn, Db};
 use qqbot::api::{Media, Refusal, Uploaded};
 use qqbot::markdown::Markdown;
 use qqbot::message::{Body, Outgoing as Message, Sent};
@@ -78,7 +78,7 @@ const EARLY: Duration = Duration::from_secs(3600);
 
 struct Shared {
     api: Arc<dyn Api>,
-    pool: PgPool,
+    db: Db,
     /// Content store backing outbound media uploads, if configured.
     store: Option<Arc<Store>>,
     /// Sliding-window timestamps of sent proactive messages per rate-limit bucket.
@@ -117,14 +117,14 @@ struct Kept {
 /// `drain` for per-chat workers to finish queued deliveries.
 pub async fn run(
     api: Arc<dyn Api>,
-    pool: PgPool,
+    db: Db,
     store: Option<Arc<Store>>,
     mut outbound: UnboundedReceiver<Outgoing>,
     drain: Duration,
 ) {
     let shared = Arc::new(Shared {
         api,
-        pool,
+        db,
         store,
         sent: Mutex::default(),
         uploads: Mutex::default(),
@@ -186,7 +186,7 @@ impl Shared {
             Err(Unsent::Refused(error)) => Delivered::Failed { error },
             Err(Unsent::Unknown(_)) => Delivered::Unknown,
         };
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.write().await?;
         ledger::record_delivery(
             &mut conn,
             message.id,
@@ -209,7 +209,7 @@ impl Shared {
         message: &Row,
     ) -> sqlx::Result<Result<Sent, Unsent>> {
         // Release the DB connection before performing QQ network I/O.
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         let Lowered {
             mut text,
             quote,
@@ -286,7 +286,7 @@ impl Shared {
         id: MessageId,
         target: MessageId,
     ) -> sqlx::Result<Result<(), Unsent>> {
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         let native = ledger::native(&mut conn, target, endpoint).await?;
         drop(conn);
         let Some((native_id, _)) = native else {
@@ -581,7 +581,7 @@ async fn as_png(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 async fn lower(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     kind: ConversationKind,
     content: &Content,
 ) -> sqlx::Result<Lowered> {

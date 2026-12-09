@@ -1,4 +1,4 @@
-use max_db::PgPool;
+use sqlx::PgPool;
 
 use super::*;
 use crate::conversation::testing::{at, from_xiaoming, group, offset, text};

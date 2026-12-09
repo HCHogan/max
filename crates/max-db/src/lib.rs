@@ -1,7 +1,7 @@
 //! PostgreSQL schema, embedded migrations, `sqlx` queries, and row types.
 //!
-//! Query functions take `&mut PgConnection` so callers control transaction
-//! boundaries (passing `&mut *tx` or a pooled connection). Multi-statement
+//! Query functions take `&mut Conn` so callers control transaction boundaries
+//! (passing `&mut *tx` or a connection from [`Db`]). Multi-statement
 //! helpers open a transaction (or savepoint inside an existing transaction)
 //! when atomicity is required.
 //!
@@ -14,6 +14,7 @@
 )]
 
 pub mod captions;
+mod db;
 pub mod ledger;
 pub mod links;
 pub mod media;
@@ -30,8 +31,8 @@ mod testing;
 use std::borrow::Cow;
 use std::str::FromStr;
 
+pub use db::{Conn, Db, Pooled, Tx};
 use serde_json::Value;
-pub use sqlx::{PgConnection, PgPool};
 
 /// Embedded SQL migrations from `migrations/`.
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();

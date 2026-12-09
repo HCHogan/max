@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use color_eyre::eyre::Result;
 use max_core::message::{Message, Platform};
 use max_db::platform::Speaker;
-use max_db::{PgPool, ledger};
+use max_db::{Db, ledger};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
@@ -116,7 +116,7 @@ pub trait Adapter: Send + Sync + 'static {
 /// # Errors
 ///
 /// Returns an error if the database query fails.
-pub async fn recover(pool: &PgPool, platform: Platform) -> sqlx::Result<u64> {
-    let mut conn = pool.acquire().await?;
+pub async fn recover(db: &Db, platform: Platform) -> sqlx::Result<u64> {
+    let mut conn = db.write().await?;
     ledger::mark_unknown(&mut conn, platform, Utc::now()).await
 }

@@ -12,7 +12,7 @@ mod search;
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use max_core::ids::{ConversationId, MessageId};
-use max_db::{PgConnection, ledger};
+use max_db::{Conn, ledger};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -191,7 +191,7 @@ async fn filters(context: &Context, args: &Args) -> Result<Filters, Failure> {
     let to = args.to.as_deref().map(|text| bound(text, offset));
     let sender = args.who.as_deref().map(search::sender).transpose()?;
     let (from, to) = (from.transpose()?, to.transpose()?);
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.read().await?;
     let conversation = context.place.conversation;
     let from = match from {
         // No messages exist at or after `from`; use `i64::MAX` to yield an empty range.
@@ -268,7 +268,7 @@ fn bound(text: &str, offset: FixedOffset) -> Result<Bound, Failure> {
 /// Returns the first message ID at or after `bound` (using next midnight for
 /// `Bound::Day` when `end` is `true`), or `None` if no matching row exists.
 async fn first(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     bound: Bound,
     end: bool,

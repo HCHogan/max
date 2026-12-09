@@ -17,7 +17,7 @@ use axum::routing::get;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use max_core::ids::ConversationId;
-use max_db::{PgPool, links};
+use max_db::{Db, links};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinSet;
@@ -29,22 +29,22 @@ use crate::service::Calling;
 
 #[derive(Clone)]
 struct Enter {
-    pool: PgPool,
+    db: Db,
     vms: Vms,
     joins: UnboundedSender<Join>,
 }
 
 /// Builds the `/connect/{to}` router, sending upgraded tunnels to `joins`.
-pub(super) fn router(pool: PgPool, vms: Vms, joins: UnboundedSender<Join>) -> Router {
+pub(super) fn router(db: Db, vms: Vms, joins: UnboundedSender<Join>) -> Router {
     Router::new()
         .route("/connect/{to}", get(connect))
-        .with_state(Enter { pool, vms, joins })
+        .with_state(Enter { db, vms, joins })
 }
 
 impl Enter {
     /// Returns whether `from` is linked to `to`.
     async fn linked(&self, from: ConversationId, to: ConversationId) -> sqlx::Result<bool> {
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         links::linked(&mut conn, from, to).await
     }
 }

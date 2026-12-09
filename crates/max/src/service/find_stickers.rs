@@ -57,7 +57,7 @@ impl Tool for FindStickers {
         let terms = keywords::terms(Self::NAME, &query)?;
         let patterns: Vec<String> = terms.iter().map(|term| keywords::pattern(term)).collect();
         let limit = limit.unwrap_or(DEFAULT);
-        let mut conn = context.services.pool.acquire().await?;
+        let mut conn = context.services.db.read().await?;
         let found = stickers::matching(&mut conn, &patterns, limit).await?;
         let stickers = found
             .into_iter()

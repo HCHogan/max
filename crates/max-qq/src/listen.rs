@@ -7,7 +7,7 @@
 use chrono::Utc;
 use color_eyre::eyre::Result;
 use max_core::message::Platform;
-use max_db::PgPool;
+use max_db::Db;
 use max_db::platform::{self, GatewaySession};
 use qqbot::gateway::{GROUP_AND_C2C, Session};
 use qqbot::{Dispatch, Event};
@@ -27,11 +27,11 @@ use max::inbound::Inbound;
 /// the gateway session in Postgres fails.
 pub async fn listen(
     client: &qqbot::Client,
-    pool: &PgPool,
+    db: &Db,
     table: &UnboundedSender<Inbound>,
     stop: CancellationToken,
 ) -> Result<()> {
-    let mut conn = pool.acquire().await?;
+    let mut conn = db.read().await?;
     let saved = platform::gateway_session(&mut conn, Platform::Qq).await?;
     drop(conn);
     let mut session = match saved {
@@ -66,7 +66,7 @@ pub async fn listen(
             seq,
             resume_url: None,
         };
-        let mut conn = pool.acquire().await?;
+        let mut conn = db.write().await?;
         platform::save_gateway_session(&mut conn, Platform::Qq, &saved, Utc::now()).await?;
         info!(seq, "saved the QQ gateway session to resume");
     }

@@ -3,7 +3,9 @@
 //! See `docs/design/storage-and-context.md`.
 
 use max_core::ids::{ConversationId, MessageId};
-use sqlx::{Connection, PgConnection};
+use sqlx::Connection;
+
+use crate::Conn;
 
 /// Search filter parameters for [`messages`].
 #[derive(Clone, Debug)]
@@ -33,10 +35,7 @@ pub type Found<T> = (T, Vec<usize>);
 /// Ordered by distinct matched term count descending, then newest first.
 /// Excludes commands, events, and non-failed unsent messages (matching
 /// [`crate::ledger::unsent`]); does not exclude history hidden by `/clear`.
-pub async fn messages(
-    conn: &mut PgConnection,
-    query: &Query<'_>,
-) -> sqlx::Result<Vec<Found<MessageId>>> {
+pub async fn messages(conn: &mut Conn, query: &Query<'_>) -> sqlx::Result<Vec<Found<MessageId>>> {
     let mut tx = conn.begin().await?;
     // Force custom planning per call: short (<3 char) patterns produce no
     // trigrams and would trigger a full index scan under a cached generic plan.

@@ -15,7 +15,7 @@ use clap::{Parser, Subcommand};
 use color_eyre::config::{HookBuilder, Theme};
 use color_eyre::eyre::{Result, WrapErr, bail};
 use max_core::ids::PrincipalId;
-use max_db::PgPool;
+use max_db::Db;
 use max_db::platform;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
@@ -176,7 +176,7 @@ async fn serve(config: Config, platforms: Platforms) -> Result<()> {
 /// Live handles for a running server, owned so [`Running::stop`] can shut
 /// them down in dependency order.
 struct Running {
-    pool: PgPool,
+    db: Db,
     /// Shared conversation state; dropping it closes outbound channels so senders drain.
     shared: Arc<Shared>,
     intake: Scope,
@@ -189,17 +189,14 @@ struct Running {
 }
 
 /// Connects to Postgres, runs migrations, and closes any turns left unfinished by a prior crash.
-async fn database(url: &str) -> Result<PgPool> {
-    let pool = PgPool::connect(url)
-        .await
-        .wrap_err("failed to connect to database")?;
-    max_db::MIGRATOR
-        .run(&pool)
+async fn database(url: &str) -> Result<Db> {
+    let db = Db::open(url).wrap_err("invalid database URL")?;
+    db.migrate()
         .await
         .wrap_err("failed to run database migrations")?;
     info!("migrations applied");
-    table::close_unfinished(&pool).await?;
-    Ok(pool)
+    table::close_unfinished(&db).await?;
+    Ok(db)
 }
 
 /// Handles exposed by the derived-data background workers.
@@ -213,7 +210,7 @@ struct Derived {
 /// directory is set, and image captioning when a caption model is configured.
 async fn derived(
     config: &Config,
-    pool: &PgPool,
+    db: &Db,
     models: &Models,
     workers: &mut Scope,
 ) -> Result<Derived> {
@@ -226,13 +223,13 @@ async fn derived(
                     .wrap_err("failed to open media store")?,
             );
             let pictures = Arc::new(Pictures {
-                pool: pool.clone(),
+                db: db.clone(),
                 store: Arc::clone(&store),
             });
             let captions = match models.caption().transpose()? {
                 Some(chosen) => {
                     let captioner = Captioner {
-                        pool: pool.clone(),
+                        db: db.clone(),
                         chosen,
                         pictures: Arc::clone(&pictures),
                     };
@@ -246,7 +243,7 @@ async fn derived(
                 }
             };
             let download = Download {
-                pool: pool.clone(),
+                db: db.clone(),
                 http: fetch::client()?,
                 store,
                 captions,
@@ -266,11 +263,11 @@ async fn derived(
 /// Initializes all subsystems in dependency order and spawns background tasks.
 async fn start(config: Config, on: Platforms) -> Result<Running> {
     let models = Arc::new(Models::new(&config.llm)?);
-    let pool = database(&config.database.url).await?;
-    let owners = owners(&pool, &config, &on.platforms()).await?;
+    let db = database(&config.database.url).await?;
+    let owners = owners(&db, &config, &on.platforms()).await?;
 
     let mut workers = Scope::new();
-    let Derived { rows, pictures } = derived(&config, &pool, &models, &mut workers).await?;
+    let Derived { rows, pictures } = derived(&config, &db, &models, &mut workers).await?;
     let search = match &config.search {
         Some(search) => {
             let free = search.free.then_some(search::EXA_FREE);
@@ -300,7 +297,7 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
             vm,
             &mut services,
             signals,
-            pool.clone(),
+            db.clone(),
             agents,
             apis,
         )?),
@@ -315,14 +312,14 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
         .map(|pictures| Arc::clone(&pictures.store));
     let mut platforms = Adapters::new();
     if let Some(qq) = &on.qq {
-        let qq = Qq::connect(qq, pool.clone(), store.clone());
+        let qq = Qq::connect(qq, db.clone(), store.clone());
         let qq = qq.await.wrap_err("failed to verify QQ credentials")?;
         platforms.insert(qq.platform(), Arc::new(qq));
     }
     if let Some(discord) = &on.discord {
         let discord = Discord::connect(
             discord,
-            pool.clone(),
+            db.clone(),
             store.clone(),
             models.references(),
             models.default_model().to_string(),
@@ -332,7 +329,7 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
         platforms.insert(discord.platform(), Arc::new(discord));
     }
     let tools = Arc::new(service::Services {
-        pool: pool.clone(),
+        db: db.clone(),
         offset: config.utc_offset,
         search,
         store,
@@ -367,13 +364,13 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
     let failed = CancellationToken::new();
     for (platform, adapter) in platforms {
         let bot = adapter.me();
-        let mut conn = pool.acquire().await?;
+        let mut conn = db.write().await?;
         let account = platform::account(&mut conn, platform, &bot.id, &bot.name).await?;
         drop(conn);
         info!(%platform, bot = %bot.name, "on a platform");
         let name = bot.name.clone();
         me.insert(platform, Me { account, name });
-        let unconfirmed = adapter::recover(&pool, platform).await?;
+        let unconfirmed = adapter::recover(&db, platform).await?;
         if unconfirmed > 0 {
             info!(%platform, unconfirmed, "messages the last run never heard back about");
         }
@@ -393,7 +390,7 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
     let table = Table::new(Arc::clone(&shared), me);
     conversations.spawn(move |_| table.run(intake_rx, signals_rx, CONVERSATIONS_GRACE));
     Ok(Running {
-        pool,
+        db,
         shared,
         intake,
         conversations,
@@ -424,7 +421,7 @@ impl Running {
         self.workers.close(Duration::ZERO).await;
         // Leave guest VMs and their jobs running so the next Max process reattaches to them.
         self.services.close(Duration::ZERO).await;
-        self.pool.close().await;
+        self.db.close().await;
         if self.failed.is_cancelled() {
             bail!("platform connection closed permanently");
         }
@@ -433,8 +430,8 @@ impl Running {
 }
 
 /// Resolves configured owner accounts to principal IDs with full command privileges.
-async fn owners(pool: &PgPool, config: &Config, on: &[Platform]) -> Result<BTreeSet<PrincipalId>> {
-    let mut conn = pool.acquire().await?;
+async fn owners(db: &Db, config: &Config, on: &[Platform]) -> Result<BTreeSet<PrincipalId>> {
+    let mut conn = db.write().await?;
     let mut owners = BTreeSet::new();
     for config::Owner {
         platform,

@@ -131,7 +131,7 @@ async fn send(
         height: Some(prepared.height),
         model_sha256: Some(model_sha256),
     };
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.write().await?;
     media::remember(&mut conn, &blob, Utc::now()).await?;
     drop(conn);
     let mut nodes = vec![DraftNode::Made {

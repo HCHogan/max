@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use crate::Conn;
 use chrono::{DateTime, Offset, Utc};
 use max_core::ids::MessageId;
 use max_core::message::{Content, Node, Platform, Role, Sender};
 use max_core::render::Render;
 use serde_json::json;
-use sqlx::PgConnection;
 
 use crate::ledger::{self, NewMessage};
 use crate::platform::{self, Account, ConversationKind, Endpoint};
@@ -18,7 +18,7 @@ pub(crate) struct Group {
     pub xiaoming: Account,
 }
 
-pub(crate) async fn group(conn: &mut PgConnection, native_id: &str) -> sqlx::Result<Group> {
+pub(crate) async fn group(conn: &mut Conn, native_id: &str) -> sqlx::Result<Group> {
     let max = platform::account(conn, Platform::Qq, "20000", "Max").await?;
     let xiaoming = platform::account(conn, Platform::Qq, "10001", "小明").await?;
     let kind = ConversationKind::Group;
@@ -54,7 +54,7 @@ pub(crate) fn said(text: &str) -> Content {
 /// Inserts a message at `minute` with rendered search text. Non-Max senders
 /// receive platform ID `n<minute>`; Max's rows leave `native_id` unset.
 pub(crate) async fn commit(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     group: &Group,
     sender: &Sender,
     content: &Content,

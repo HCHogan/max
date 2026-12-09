@@ -108,7 +108,7 @@ impl Conversation {
             let alone = draft.nodes.is_empty();
             let mut first = None;
             for (target, emoji) in reactions {
-                let mut conn = self.shared.services.pool.acquire().await?;
+                let mut conn = self.shared.services.db.write().await?;
                 let (now, offset) = (Utc::now(), self.shared.services.offset);
                 let by = by.clone();
                 let row =
@@ -128,7 +128,7 @@ impl Conversation {
                 return Ok(first);
             }
         }
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         let said = ingest::said(
             &mut conn,
             &self.place,
@@ -156,7 +156,7 @@ impl Conversation {
         target: MessageId,
         receipt: Option<Receipt>,
     ) -> Result<Option<(MessageId, DateTime<Utc>)>> {
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         let unsend = ingest::unsend(
             &mut conn,
             &self.place,
@@ -185,7 +185,7 @@ impl Conversation {
         receipt: Option<Receipt>,
     ) -> Result<()> {
         let fed = project::by_mark(&by);
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         let (now, offset) = (Utc::now(), self.shared.services.offset);
         let edited = ingest::edited(&mut conn, &self.place, target, draft, by, now, offset).await?;
         drop(conn);

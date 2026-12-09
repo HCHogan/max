@@ -13,7 +13,7 @@ use color_eyre::eyre::{Result, eyre};
 use max_core::ids::MessageId;
 use max_core::item::Image;
 use max_core::message::{Content, MediaKind, MediaRef, Sha256};
-use max_db::PgPool;
+use max_db::Db;
 use max_db::captions::Kind;
 use max_db::media::{Blob, Remote, downloaded, pending, record};
 use reqwest::Client;
@@ -76,7 +76,7 @@ impl From<std::io::Error> for Failed {
 /// Dependencies for the media download worker.
 #[derive(Debug)]
 pub struct Download {
-    pub pool: PgPool,
+    pub db: Db,
     pub http: Client,
     /// Content-addressed blob store.
     pub store: Arc<Store>,
@@ -184,7 +184,7 @@ impl Download {
 
     async fn scan(&self) -> Result<Vec<Medium>> {
         let since = Utc::now() - SCAN;
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         let pending = pending(&mut conn, since).await?;
         Ok(pending
             .into_iter()
@@ -206,7 +206,7 @@ impl Download {
     /// Executes a single download attempt for `medium`, skipping it if already
     /// recorded. Returns `Err` only for retryable failures.
     async fn download(&self, medium: &Medium) -> Result<()> {
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         let done = downloaded(&mut conn, medium.message).await?;
         drop(conn);
         if done.iter().any(|(ordinal, _)| *ordinal == medium.ordinal) {
@@ -251,7 +251,7 @@ impl Download {
             height,
             model_sha256,
         };
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.write().await?;
         record(&mut conn, medium.message, medium.ordinal, &blob, Utc::now()).await?;
         if let Some(captions) = &self.captions
             && blob.model_sha256.is_some()

@@ -4,10 +4,10 @@
 //! `turn_outcomes`; rows without an outcome represent in-progress (or crashed)
 //! turns.
 
+use crate::Conn;
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, MessageId, TurnId};
 use max_core::run::{FailReason, Input, Outcome, RunRecord};
-use sqlx::PgConnection;
 
 use crate::{json, text, unknown};
 
@@ -21,7 +21,7 @@ pub struct Started {
 
 /// Inserts a new turn record when a trigger starts a core.
 pub async fn start(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     trigger: &[Input],
     from: MessageId,
@@ -51,7 +51,7 @@ pub async fn start(
 /// Persists a turn's terminal outcome and [`RunRecord`], extracting its tool
 /// calls into `tool_calls` in the same SQL statement (see [`crate::tool_calls`]).
 pub async fn finish(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     turn: TurnId,
     run: &RunRecord<'_>,
     outcome: &Outcome,
@@ -63,7 +63,7 @@ pub async fn finish(
 /// Records an outcome without a [`RunRecord`] (used on startup to close turns
 /// left unfinished by a crash).
 pub async fn close(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     turn: TurnId,
     outcome: &Outcome,
     at: DateTime<Utc>,
@@ -72,7 +72,7 @@ pub async fn close(
 }
 
 async fn insert(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     turn: TurnId,
     run: Option<&RunRecord<'_>>,
     outcome: &Outcome,
@@ -113,7 +113,7 @@ async fn insert(
 }
 
 /// Fetches the recorded [`Outcome`] for `turn`, or `None` if still unfinished.
-pub async fn outcome(conn: &mut PgConnection, turn: TurnId) -> sqlx::Result<Option<Outcome>> {
+pub async fn outcome(conn: &mut Conn, turn: TurnId) -> sqlx::Result<Option<Outcome>> {
     let Some(row) = sqlx::query!(
         "select outcome, failure, error from turn_outcomes where turn_id = $1",
         turn.get()
@@ -140,7 +140,7 @@ pub async fn outcome(conn: &mut PgConnection, turn: TurnId) -> sqlx::Result<Opti
 /// Lists turns lacking a `turn_outcomes` row (optionally scoped to
 /// `conversation`), ordered ascending by ID.
 pub async fn unfinished(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: Option<ConversationId>,
 ) -> sqlx::Result<Vec<TurnId>> {
     let ids = sqlx::query_scalar!(
@@ -168,7 +168,7 @@ pub struct TailEnd {
 /// Returns [`TailEnd`] records for turns in `conversation` with `from_id` in
 /// `(after, upto]`, ordered oldest first.
 pub async fn tail_ends(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     after: Option<MessageId>,
     upto: MessageId,

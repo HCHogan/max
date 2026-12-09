@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::service::tool::TOOLS;
 use chrono::Utc;
+use max_db::Db;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::io::AsyncWriteExt;
@@ -88,7 +89,11 @@ async fn programs_call_max_tools_and_return(pool: PgPool) {
     .unwrap();
     drop(conn);
     let mut scope = Scope::new();
-    let url = served(&mut scope, Context::check(Services::bare(pool), place)).await;
+    let url = served(
+        &mut scope,
+        Context::check(Services::bare(Db::from_pool(&pool)), place),
+    )
+    .await;
     let id = hello.message.id.get();
 
     let ran = run(&url, "return 2 + 1").await;

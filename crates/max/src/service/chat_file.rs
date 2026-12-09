@@ -67,7 +67,7 @@ async fn fetch(context: &Context, handle: &str) -> Result<Fetched, Failure> {
             format!("{handle} isn't a handle: write it like file#123.0"),
         ));
     };
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.read().await?;
     let stored = media::stored(&mut conn, message, ordinal).await?;
     drop(conn);
     let Some(stored) = stored.filter(|stored| stored.conversation == context.place.conversation)

@@ -7,10 +7,11 @@ use std::time::Duration;
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use max_core::ids::PrincipalId;
 use max_core::message::{Node, Platform, Role};
-use max_db::PgPool;
+use max_db::Db;
 use max_db::platform::{self, ConversationKind};
 use serde_json::json;
 use sqlx::PgConnection;
+use sqlx::PgPool;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use super::{Outgoing, Place, Shared};
@@ -46,7 +47,7 @@ pub(crate) fn shared(
         Models::with_callers(&llm, move |_, _| Ok(caller.clone() as Arc<dyn Caller>)).unwrap();
     let (outbound, rx) = mpsc::unbounded_channel();
     let shared = Shared {
-        services: Arc::new(Services::bare(pool.clone())),
+        services: Arc::new(Services::bare(Db::from_pool(pool))),
         models: Arc::new(models),
         outbound: [(Platform::Qq, outbound)].into(),
         stop_grace: Duration::from_millis(200),

@@ -15,6 +15,10 @@ Production deployments run a dedicated PostgreSQL 19 cluster (`<name>-postgres.s
 | Media | `media`, `message_media`, `media_captions` | Content-addressed by SHA-256; `media_captions` has a `gin_trgm_ops` index on `lower(text)`. |
 | Turns & Usage | `turns`, `turn_outcomes`, `tool_calls`, `llm_usage` | `turns` records start marker (`ordinal` `t#N`, trigger, `from`); `turn_outcomes` stores final snapshot (`RunRecord`) and outcome; `tool_calls` (`t#N.n`, trigram indexed) is populated by SQL `tool_calls_of` on outcome insert; `llm_usage` logs `turn`/`intent`/`caption` calls with `first_ms`, `took_ms`, `quiet_ms`. |
 
+Connections (`max_db::Db`): reads take a connection from a read pool, whose connections refuse writes; every write goes through a single write connection, so writers queue in the process instead of contending for locks. Two rules follow from the single writer:
+- A function called inside a write transaction takes the transaction's `&mut Conn` and never asks `Db` for another write connection, which would wait for the one its caller holds.
+- A write transaction does database work only: no file or network I/O and no waiting on other tasks while it is open, since every other writer waits behind it.
+
 Schema conventions:
 - Queries are compile-time checked with `sqlx` (offline metadata committed in `crates/max-db/.sqlx`). Applied migrations are immutable.
 - NUL characters (`U+0000`) are replaced with `U+FFFD` before writing to PostgreSQL text/JSONB columns.

@@ -137,7 +137,7 @@ impl Conversation {
         let Some(target) = reply_to else {
             return Ok(true);
         };
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.read().await?;
         let row = ledger::row(&mut conn, self.place.conversation, *target).await?;
         Ok(row.is_some_and(|row| row.message.sender.identity == committed.sender.identity))
     }

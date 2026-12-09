@@ -1,8 +1,8 @@
 //! Global sticker search index backing `find_stickers`, deduplicated by
 //! content hash across all conversations. See `docs/design/platforms.md`.
 
+use crate::Conn;
 use max_core::ids::MessageId;
-use sqlx::PgConnection;
 
 /// Sticker search hit pointing to the most recent message containing the blob.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub struct Sticker {
 /// lowercase SQL `LIKE` pattern in `patterns`, ordered by matched pattern count
 /// descending, then most recently seen.
 pub async fn matching(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     patterns: &[String],
     limit: u8,
 ) -> sqlx::Result<Vec<Sticker>> {

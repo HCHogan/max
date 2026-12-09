@@ -1,6 +1,6 @@
 use max_core::item::{Item, ItemKind, ModelTag, Protocol};
 use max_core::run::{Context, Run, RunSpec};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 
 use super::*;

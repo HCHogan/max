@@ -182,7 +182,7 @@ async fn backlog(
     after: i64,
     head: MessageId,
 ) -> sqlx::Result<VecDeque<MessageId>> {
-    let mut conn = subscription.services.pool.acquire().await?;
+    let mut conn = subscription.services.db.read().await?;
     let between = (
         Some(MessageId::new(after.saturating_add(1))),
         Some(MessageId::new(head.get().saturating_add(1))),
@@ -240,7 +240,7 @@ impl Following {
     async fn next(&mut self) -> sqlx::Result<Option<Bytes>> {
         while !self.backlog.is_empty() {
             let page: Vec<MessageId> = self.backlog.drain(..self.backlog.len().min(PAGE)).collect();
-            let mut conn = self.subscription.services.pool.acquire().await?;
+            let mut conn = self.subscription.services.db.read().await?;
             let conversation = self.subscription.place.conversation;
             let rows = ledger::picked(&mut conn, conversation, &page).await?;
             drop(conn);
@@ -274,7 +274,7 @@ impl Following {
     async fn written<M: Borrow<Message>>(&mut self, messages: &[M]) -> sqlx::Result<Bytes> {
         let messages: Vec<&Message> = messages.iter().map(Borrow::borrow).collect();
         let place = &self.subscription.place;
-        let mut conn = self.subscription.services.pool.acquire().await?;
+        let mut conn = self.subscription.services.db.read().await?;
         let people = project::people(&mut conn, messages.iter().copied(), place).await?;
         // Reload full ledger rows when requested (replayed rows may have
         // edits or recalls recorded since initial commit).

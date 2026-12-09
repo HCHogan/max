@@ -118,7 +118,7 @@ async fn send(
         height: None,
         model_sha256: None,
     };
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.write().await?;
     media::remember(&mut conn, &blob, Utc::now()).await?;
     drop(conn);
     let draft = Draft {

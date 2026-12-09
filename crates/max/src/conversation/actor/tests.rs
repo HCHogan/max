@@ -10,7 +10,7 @@ use max_core::item::ItemKind;
 use max_core::message::{Content, Draft, DraftNode, Node};
 use max_core::render::Via;
 use max_core::run::Outcome;
-use max_db::PgPool;
+use sqlx::PgPool;
 use tokio::sync::{mpsc, oneshot};
 
 use super::*;

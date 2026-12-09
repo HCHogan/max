@@ -4,8 +4,10 @@ use chrono::{FixedOffset, TimeZone};
 use max::conversation::{Place, ingest};
 use max::inbound::{Chat as InChat, InNode, Inbound, Person};
 use max_core::message::{Draft, DraftNode, Message as Row, Platform, Role};
+use max_db::Db;
 use max_db::ledger::Delivery;
 use serde_json::json;
+use sqlx::{PgConnection, PgPool};
 
 use super::*;
 
@@ -204,7 +206,14 @@ impl Setup {
         drop(tx);
         let api = Arc::clone(&self.api) as Arc<dyn Api>;
         let store = Some(Arc::clone(&self.store));
-        run(api, self.pool.clone(), store, rx, Duration::from_secs(5)).await;
+        run(
+            api,
+            Db::from_pool(&self.pool),
+            store,
+            rx,
+            Duration::from_secs(5),
+        )
+        .await;
     }
 
     fn sent(&self) -> Vec<(String, Message)> {

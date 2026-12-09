@@ -37,7 +37,7 @@ impl Conversation {
         let Some(from) = codes.redeem(code, now) else {
             return Ok("error: invalid or expired code".to_owned());
         };
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         let made = links::link(&mut conn, from, here, Utc::now()).await?;
         let from = peer(&mut conn, from).await?;
         if !made {
@@ -59,7 +59,7 @@ impl Conversation {
             let status = command::how(kind, me, "/status");
             return Ok(format!("usage: {how} (run {status} to see linked chats)"));
         };
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         if links::unlink(&mut conn, self.place.conversation, other).await? == 0 {
             return Ok(format!("not linked with c#{other}"));
         }
@@ -71,7 +71,7 @@ impl Conversation {
     /// (by `c#N` ID) for `/status`, or `None` when empty.
     pub(super) async fn linked(&self) -> Result<[Option<String>; 2]> {
         let here = self.place.conversation;
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.read().await?;
         let enterable = links::enterable(&mut conn, here).await?;
         let enterers = links::enterers(&mut conn, here).await?;
         Ok([enterable, enterers].map(|peers| {
@@ -83,10 +83,7 @@ impl Conversation {
 }
 
 /// Loads peer metadata for `conversation`, falling back to an untitled [`Peer`].
-pub(super) async fn peer(
-    conn: &mut max_db::PgConnection,
-    conversation: ConversationId,
-) -> Result<Peer> {
+pub(super) async fn peer(conn: &mut max_db::Conn, conversation: ConversationId) -> Result<Peer> {
     let peer = links::peer(conn, conversation).await?;
     Ok(peer.unwrap_or(Peer {
         conversation,

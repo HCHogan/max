@@ -58,7 +58,7 @@ async fn recall(context: &Context, id: i64) -> Result<(), Failure> {
     };
     let target = MessageId::new(id);
     let refused = |why: &str| Err(Failure::new("refused", why));
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.read().await?;
     let row = ledger::row(&mut conn, place.conversation, target).await?;
     let Some(row) = row.filter(|row| matches!(row.message.content, Content::Message { .. })) else {
         return Err(Failure::new(

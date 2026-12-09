@@ -20,7 +20,7 @@ use std::time::Duration;
 use chrono::{DateTime, FixedOffset, Utc};
 use color_eyre::eyre::{Result, WrapErr};
 use max_core::message::{Content, MediaKind, Message, Node, Platform};
-use max_db::PgPool;
+use max_db::Db;
 use max_db::platform::{self, Speaker};
 use serde::Deserialize;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -48,7 +48,7 @@ pub struct Config {
 pub struct Discord {
     token: String,
     client: Arc<twilight_http::Client>,
-    pool: PgPool,
+    db: Db,
     /// Content store backing outbound media uploads, if configured.
     store: Option<Arc<Store>>,
     me: Bot,
@@ -79,7 +79,7 @@ impl Discord {
     /// token, or initial API queries fail.
     pub async fn connect(
         config: &Config,
-        pool: PgPool,
+        db: Db,
         store: Option<Arc<Store>>,
         models: Vec<String>,
         default_model: String,
@@ -109,7 +109,7 @@ impl Discord {
             id: user.id.to_string(),
             name: user.global_name.unwrap_or(user.name),
         };
-        let mut conn = pool.acquire().await?;
+        let mut conn = db.write().await?;
         let me_identity = platform::account(&mut conn, Platform::Discord, &me.id, &me.name)
             .await?
             .identity;
@@ -123,7 +123,7 @@ impl Discord {
             application,
             models,
             default_model,
-            pool: pool.clone(),
+            db: db.clone(),
             me: me_identity,
             answering: std::sync::Mutex::default(),
             picking: std::sync::Mutex::default(),
@@ -149,7 +149,7 @@ impl Discord {
         Ok(Self {
             token,
             client,
-            pool,
+            db,
             store,
             me,
             my_id: user.id,
@@ -191,7 +191,7 @@ impl Adapter for Discord {
         let api = Arc::clone(&self.client) as Arc<dyn send::Api>;
         Box::pin(send::run(
             api,
-            self.pool.clone(),
+            self.db.clone(),
             self.store.clone(),
             outbound,
             drain,

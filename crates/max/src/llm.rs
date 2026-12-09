@@ -14,7 +14,7 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use max_core::ids::{ConversationId, TurnId};
 use max_core::item::{ItemKind, ModelTag, Protocol, Timing, Usage};
 use max_core::run::Request;
-use max_db::{PgPool, usage};
+use max_db::{Db, usage};
 use max_llm::{Call, Options, Pictures};
 use tracing::warn;
 
@@ -178,7 +178,7 @@ impl Chosen {
     /// Returns an error if the model call fails or times out after `limit`.
     pub async fn complete(
         &self,
-        pool: &PgPool,
+        db: &Db,
         purpose: usage::Purpose,
         conversation: Option<ConversationId>,
         request: &Request,
@@ -194,7 +194,7 @@ impl Chosen {
         .await
         .map_err(|_| eyre!("model request timed out after {limit:?}"))??;
         let call = self.usage(purpose, conversation, None, out.usage, Some(timing));
-        record(pool, &call).await;
+        record(db, &call).await;
         Ok(out
             .items
             .iter()
@@ -451,9 +451,9 @@ impl Models {
 
 /// Records LLM token usage in the database, logging and ignoring storage
 /// errors so completed calls are not discarded.
-pub async fn record(pool: &PgPool, call: &usage::Call<'_>) {
+pub async fn record(db: &Db, call: &usage::Call<'_>) {
     let recorded = async {
-        let mut conn = pool.acquire().await?;
+        let mut conn = db.write().await?;
         usage::record(&mut conn, call).await
     };
     if let Err(error) = recorded.await {

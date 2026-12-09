@@ -24,7 +24,7 @@ use max_core::message::{
 };
 use max_core::render::Via;
 use max_core::segment::mentions;
-use max_db::PgPool;
+use max_db::Db;
 use max_db::ledger::{self, Sent as Delivered};
 use max_db::platform;
 use serde::Serialize;
@@ -280,7 +280,7 @@ const MAX_MENTIONED_USERS: usize = 100;
 
 struct Shared {
     api: Arc<dyn Api>,
-    pool: PgPool,
+    db: Db,
     /// Content store backing outbound media uploads, if configured.
     store: Option<Arc<Store>>,
 }
@@ -289,12 +289,12 @@ struct Shared {
 /// to `drain` for per-chat workers to finish queued deliveries.
 pub async fn run(
     api: Arc<dyn Api>,
-    pool: PgPool,
+    db: Db,
     store: Option<Arc<Store>>,
     mut outbound: UnboundedReceiver<Outgoing>,
     drain: Duration,
 ) {
-    let shared = Arc::new(Shared { api, pool, store });
+    let shared = Arc::new(Shared { api, db, store });
     let mut chats = HashMap::new();
     let mut workers = Scope::new();
     while let Some(outgoing) = outbound.recv().await {
@@ -398,7 +398,7 @@ impl Shared {
                     native_id: &first_id,
                     quote_id: None,
                 };
-                let mut conn = self.pool.acquire().await?;
+                let mut conn = self.db.write().await?;
                 if rest.is_empty() {
                     ledger::record_delivery(&mut conn, message.id, place.endpoint, &delivered, now)
                         .await?;
@@ -413,7 +413,7 @@ impl Shared {
                 Ok(message.id)
             }
             Outcome::Done => {
-                let mut conn = self.pool.acquire().await?;
+                let mut conn = self.db.write().await?;
                 ledger::record_delivery(
                     &mut conn,
                     message.id,
@@ -425,7 +425,7 @@ impl Shared {
                 Ok(message.id)
             }
             Outcome::Failed(error) => {
-                let mut conn = self.pool.acquire().await?;
+                let mut conn = self.db.write().await?;
                 let delivered = match &error {
                     Unsent::Refused(why) => Delivered::Failed { error: why },
                     Unsent::Unknown(_) => Delivered::Unknown,
@@ -583,7 +583,7 @@ impl Shared {
         let mut attached = Vec::new();
         if let Content::Message { reply_to, nodes } = &message.content {
             if let Some(target) = reply_to {
-                let mut conn = self.pool.acquire().await?;
+                let mut conn = self.db.read().await?;
                 reply = ledger::native(&mut conn, *target, place.endpoint)
                     .await?
                     .map(|(native_id, _)| native_id);
@@ -689,7 +689,7 @@ impl Shared {
         nodes: &[Node],
     ) -> sqlx::Result<Result<(), Unsent>> {
         let refused = |why: &str| Ok(Err(Unsent::Refused(why.to_owned())));
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         let row = ledger::row(&mut conn, place.conversation, target).await?;
         let first = ledger::native(&mut conn, target, place.endpoint).await?;
         let rest = ledger::delivery_parts(&mut conn, target, place.endpoint).await?;
@@ -776,7 +776,7 @@ impl Shared {
                     code: UNKNOWN_MESSAGE,
                     ..
                 }) => {
-                    let mut conn = self.pool.acquire().await?;
+                    let mut conn = self.db.write().await?;
                     ledger::drop_delivery_parts(&mut conn, target, place.endpoint, ordinal).await?;
                 }
                 Err(error) => {
@@ -805,7 +805,7 @@ impl Shared {
         }
         principals.sort_unstable();
         principals.dedup();
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         let mut resolved: BTreeMap<PrincipalId, ResolvedMention> = BTreeMap::new();
         for principal in principals {
             if let Some(speaker) = platform::speaker(&mut conn, endpoint, principal).await? {
@@ -854,7 +854,7 @@ impl Shared {
         endpoint: EndpointId,
         target: MessageId,
     ) -> sqlx::Result<Result<(), Unsent>> {
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         let native = ledger::native(&mut conn, target, endpoint).await?;
         let extra = ledger::delivery_parts(&mut conn, target, endpoint).await?;
         drop(conn);
@@ -910,7 +910,7 @@ impl Shared {
         if emoji.is_empty() {
             return Ok(Err(Unsent::Refused("a reaction with no emoji".to_owned())));
         }
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         let native = ledger::native(&mut conn, target, endpoint).await?;
         drop(conn);
         let Some(id) = native.and_then(|(native_id, _)| native_id.parse().ok()) else {
@@ -941,7 +941,7 @@ impl Shared {
         let Content::Message { reply_to, nodes } = content else {
             return Ok(lowered);
         };
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         if let Some(target) = reply_to {
             let native = ledger::native(&mut conn, *target, place.endpoint).await?;
             lowered.reply = native.map(|(native_id, _)| native_id);

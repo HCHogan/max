@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use color_eyre::eyre::Result;
 use max_core::message::Platform;
-use max_db::PgPool;
+use max_db::Db;
 use max_db::platform;
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, info, warn};
@@ -37,13 +37,13 @@ const PAGES: usize = 10;
 /// by native message ID.
 pub(crate) async fn backfill(
     client: &twilight_http::Client,
-    pool: &PgPool,
+    db: &Db,
     me: Id<UserMarker>,
     offset: FixedOffset,
     guilds: &Guilds,
     table: &UnboundedSender<Inbound>,
 ) {
-    let latest = match pool.acquire().await {
+    let latest = match db.read().await {
         Ok(mut conn) => platform::latest_rows(&mut conn, Platform::Discord).await,
         Err(error) => Err(error),
     };

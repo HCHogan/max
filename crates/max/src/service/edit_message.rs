@@ -84,7 +84,7 @@ async fn edit(
     };
     let refused = |why: &str| Err(Failure::new("refused", why));
     let target = MessageId::new(id);
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.read().await?;
     let row = ledger::row(&mut conn, place.conversation, target).await?;
     let Some(row) = row.filter(|row| {
         matches!(row.message.content, Content::Message { .. })
@@ -159,7 +159,7 @@ async fn edit(
 /// unfilled placeholders, replies, media, and interactive elements.
 async fn written(context: &Context, text: &str) -> Result<Draft, Failure> {
     let mentioned: Vec<PrincipalId> = project::mentioned(text).into_iter().collect();
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.read().await?;
     let known = platform::roster(&mut conn, context.place.endpoint, &mentioned).await?;
     drop(conn);
     let known = known.into_iter().map(|known| known.principal).collect();

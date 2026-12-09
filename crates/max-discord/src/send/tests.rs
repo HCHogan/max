@@ -6,10 +6,11 @@ use max::conversation::ingest;
 use max::inbound::{Chat as InChat, InNode, Inbound, Person, Quote};
 use max_core::message::{Draft, DraftNode, Role};
 use max_core::segment::Segmenter;
-use max_db::PgConnection;
+use max_db::Db;
 use max_db::ledger::Delivery;
 use max_db::platform::ConversationKind;
 use serde_json::json;
+use sqlx::{PgConnection, PgPool};
 
 use super::*;
 use crate::commands::interactive::ask_components;
@@ -173,7 +174,14 @@ impl Setup {
         }
         drop(tx);
         let api = Arc::clone(&self.api) as Arc<dyn Api>;
-        run(api, self.pool.clone(), None, rx, Duration::from_secs(5)).await;
+        run(
+            api,
+            Db::from_pool(&self.pool),
+            None,
+            rx,
+            Duration::from_secs(5),
+        )
+        .await;
     }
 
     fn created(&self) -> Vec<Create> {

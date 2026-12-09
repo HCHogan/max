@@ -15,7 +15,7 @@ use max_core::item::{Image, Item, ItemKind};
 use max_core::message::Sha256;
 use max_core::run::Request;
 use max_db::captions::{self, Caption, Kind};
-use max_db::{PgPool, usage};
+use max_db::{Db, usage};
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::sleep;
@@ -52,7 +52,7 @@ const STICKER: &str = "你在给群聊里的表情包写简介，用来在表情
 /// Dependencies for the media captioning worker.
 #[derive(Debug)]
 pub struct Captioner {
-    pub pool: PgPool,
+    pub db: Db,
     /// Vision-capable model used for captioning.
     pub chosen: Chosen,
     /// Media loader used to read image bytes for model requests.
@@ -124,7 +124,7 @@ impl Captioner {
     }
 
     async fn scan(&self) -> Result<Vec<Picture>> {
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.write().await?;
         let missed = captions::uncaptioned(&mut conn, Utc::now() - SCAN).await?;
         Ok(missed
             .into_iter()
@@ -146,7 +146,7 @@ impl Captioner {
         let Some(kind) = Kind::of(picture.image.kind) else {
             return Ok(());
         };
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         if captions::exists(&mut conn, &picture.sha256).await? {
             return Ok(());
         }
@@ -178,7 +178,7 @@ impl Captioner {
             model: Some(&model),
             at: Utc::now(),
         };
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.write().await?;
         captions::write(&mut conn, &caption).await?;
         Ok(())
     }
@@ -219,7 +219,7 @@ impl Captioner {
         }
         let purpose = usage::Purpose::Caption;
         let said = chosen
-            .complete(&self.pool, purpose, None, &request, &pictures, CALL)
+            .complete(&self.db, purpose, None, &request, &pictures, CALL)
             .await?;
         parse(&said, kind)
     }

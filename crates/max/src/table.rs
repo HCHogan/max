@@ -21,7 +21,7 @@ use max_core::message::Platform;
 use max_core::run::Outcome;
 use max_db::platform::{self, Account, ConversationKind, Endpoint};
 use max_db::turns;
-use max_db::{PgConnection, PgPool};
+use max_db::{Conn, Db};
 use sqlx::Connection;
 use tokio::sync::mpsc::error::SendError;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -130,7 +130,7 @@ impl Table {
             warn!(platform = ?inbound.platform, "a message from a platform Max isn't on");
             return Ok(());
         };
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.write().await?;
         let (platform, chat) = (inbound.platform, &inbound.chat.native_id);
         let found = platform::find_endpoint(&mut conn, platform, chat, me.account.identity).await?;
         let (endpoint, event) = match (found, inbound.chat.kind) {
@@ -171,7 +171,7 @@ impl Table {
         endpoint: Endpoint,
         me: Me,
     ) -> Result<UnboundedSender<Event>> {
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.read().await?;
         let kind = platform::conversation_kind(&mut conn, endpoint.conversation).await?;
         drop(conn);
         let place = Arc::new(Place {
@@ -251,7 +251,7 @@ impl Table {
         &mut self,
         conversation: ConversationId,
     ) -> Result<Option<UnboundedSender<Event>>> {
-        let mut conn = self.shared.services.pool.acquire().await?;
+        let mut conn = self.shared.services.db.read().await?;
         let mut found = None;
         for (&platform, me) in &self.me {
             let Some(chat) = platform::endpoint_on(&mut conn, conversation, platform).await? else {
@@ -275,12 +275,7 @@ impl Table {
     /// Handles `/bind <code>` in an unbound group: attaches the group to the
     /// code's target conversation and merges the sender's group account into
     /// the requesting owner's principal. Returns `None` for all other messages.
-    async fn bind(
-        &self,
-        conn: &mut PgConnection,
-        me: &Me,
-        inbound: &Inbound,
-    ) -> Result<Option<Endpoint>> {
+    async fn bind(&self, conn: &mut Conn, me: &Me, inbound: &Inbound) -> Result<Option<Endpoint>> {
         let chat = &inbound.chat.native_id;
         let Some(Command::Bind(Some(code))) = command::given(inbound) else {
             return Ok(None);
@@ -343,8 +338,8 @@ fn unbegun(signal: Signal) {
 /// # Errors
 ///
 /// Returns an error if a database query fails.
-pub async fn close_unfinished(pool: &PgPool) -> Result<()> {
-    let mut conn = pool.acquire().await?;
+pub async fn close_unfinished(db: &Db) -> Result<()> {
+    let mut conn = db.write().await?;
     let now = Utc::now();
     for turn in turns::unfinished(&mut conn, None).await? {
         info!(%turn, "a turn was running when Max crashed");

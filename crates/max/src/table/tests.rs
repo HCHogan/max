@@ -4,6 +4,8 @@
 use std::collections::BTreeSet;
 
 use max_core::message::{Content, Node, Role};
+use max_db::Db;
+use sqlx::PgPool;
 use tokio::sync::oneshot;
 
 use super::*;
@@ -186,7 +188,7 @@ async fn a_turn_running_in_a_crash_is_lost(pool: PgPool) {
         .await
         .unwrap();
     drop(conn);
-    close_unfinished(&pool).await.unwrap();
+    close_unfinished(&Db::from_pool(&pool)).await.unwrap();
     let mut conn = pool.acquire().await.unwrap();
     let outcome = turns::outcome(&mut conn, started.turn).await.unwrap();
     assert_eq!(outcome, Some(Outcome::Lost));

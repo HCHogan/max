@@ -81,7 +81,7 @@ impl Tool for Say {
         // Resolve only principals known in this conversation; unknown mention
         // markers remain literal text, matching normal turn output.
         let mentioned: Vec<PrincipalId> = project::mentioned(&text).into_iter().collect();
-        let mut conn = context.services.pool.acquire().await?;
+        let mut conn = context.services.db.read().await?;
         let known = platform::roster(&mut conn, context.place.endpoint, &mentioned).await?;
         drop(conn);
         let known = known.into_iter().map(|known| known.principal).collect();

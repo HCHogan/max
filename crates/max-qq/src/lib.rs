@@ -15,7 +15,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use color_eyre::eyre::Result;
 use max_core::message::{Message, Platform, Role};
-use max_db::PgPool;
+use max_db::Db;
 use max_db::platform::Speaker;
 use qqbot::Chat;
 use serde::Deserialize;
@@ -45,7 +45,7 @@ pub struct Config {
 /// Platform adapter for QQ.
 pub struct Qq {
     client: Arc<qqbot::Client>,
-    pool: PgPool,
+    db: Db,
     /// Content store backing outbound media uploads, if configured.
     store: Option<Arc<Store>>,
     me: Bot,
@@ -68,7 +68,7 @@ impl Qq {
     ///
     /// Returns an error if the secret files cannot be read, the credentials
     /// are rejected, or QQ is unreachable.
-    pub async fn connect(config: &Config, pool: PgPool, store: Option<Arc<Store>>) -> Result<Self> {
+    pub async fn connect(config: &Config, db: Db, store: Option<Arc<Store>>) -> Result<Self> {
         let credentials = qqbot::Credentials {
             app_id: max::config::secret(&config.app_id_file)?,
             secret: max::config::secret(&config.app_secret_file)?,
@@ -92,7 +92,7 @@ impl Qq {
         );
         Ok(Self {
             client,
-            pool,
+            db,
             store,
             me: Bot {
                 id: bot.id,
@@ -120,7 +120,7 @@ impl Adapter for Qq {
         let api = Arc::clone(&self.client) as Arc<dyn send::Api>;
         Box::pin(send::run(
             api,
-            self.pool.clone(),
+            self.db.clone(),
             self.store.clone(),
             outbound,
             drain,
@@ -132,8 +132,8 @@ impl Adapter for Qq {
         table: UnboundedSender<Inbound>,
         stop: CancellationToken,
     ) -> Answer<'static, Result<()>> {
-        let (client, pool) = (Arc::clone(&self.client), self.pool.clone());
-        Box::pin(async move { listen::listen(&client, &pool, &table, stop).await })
+        let (client, db) = (Arc::clone(&self.client), self.db.clone());
+        Box::pin(async move { listen::listen(&client, &db, &table, stop).await })
     }
 
     fn title<'a>(&'a self, place: &'a Place) -> Answer<'a, Result<Option<String>>> {

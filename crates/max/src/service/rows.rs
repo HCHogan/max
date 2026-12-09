@@ -70,7 +70,7 @@ impl Tool for Rows {
         let limit = i64::try_from(args.limit.unwrap_or(DEFAULT)).unwrap_or(i64::MAX);
         let from = args.after.map(|id| MessageId::new(id.saturating_add(1)));
         let until = args.before.map(MessageId::new);
-        let mut conn = context.services.pool.acquire().await?;
+        let mut conn = context.services.db.read().await?;
         // Read forward from `after`, or fetch the latest rows when `after` is omitted.
         let newest = args.after.is_none();
         let ids =

@@ -3,9 +3,9 @@
 
 use std::fmt::{self, Write};
 
+use crate::Conn;
 use chrono::{DateTime, Utc};
 use max_core::ids::ConversationId;
-use sqlx::PgConnection;
 
 /// Conversation reference (`c#N`) paired with its optional display title.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,10 +50,7 @@ pub fn named(handle: &str) -> Option<ConversationId> {
 }
 
 /// Looks up a conversation as a [`Peer`], returning `None` if it does not exist.
-pub async fn peer(
-    conn: &mut PgConnection,
-    conversation: ConversationId,
-) -> sqlx::Result<Option<Peer>> {
+pub async fn peer(conn: &mut Conn, conversation: ConversationId) -> sqlx::Result<Option<Peer>> {
     let found = sqlx::query!(
         "select title from conversations where id = $1",
         conversation.get()
@@ -69,7 +66,7 @@ pub async fn peer(
 /// Grants conversation `from` one-way SSH access to `to`'s VM; returns `true`
 /// if a new edge was inserted (`from` and `to` must differ).
 pub async fn link(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     from: ConversationId,
     to: ConversationId,
     at: DateTime<Utc>,
@@ -89,7 +86,7 @@ pub async fn link(
 /// Deletes any directed VM access edges in either direction between `one` and
 /// `other`, returning the number of rows removed.
 pub async fn unlink(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     one: ConversationId,
     other: ConversationId,
 ) -> sqlx::Result<u64> {
@@ -106,7 +103,7 @@ pub async fn unlink(
 
 /// Returns `true` if `from` is allowed to enter `to`'s VM.
 pub async fn linked(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     from: ConversationId,
     to: ConversationId,
 ) -> sqlx::Result<bool> {
@@ -120,7 +117,7 @@ pub async fn linked(
 }
 
 /// Lists conversations whose VMs `from` may enter, ordered by conversation ID.
-pub async fn enterable(conn: &mut PgConnection, from: ConversationId) -> sqlx::Result<Vec<Peer>> {
+pub async fn enterable(conn: &mut Conn, from: ConversationId) -> sqlx::Result<Vec<Peer>> {
     let rows = sqlx::query!(
         "select c.id, c.title from links l join conversations c on c.id = l.to_id
          where l.from_id = $1 order by c.id",
@@ -138,7 +135,7 @@ pub async fn enterable(conn: &mut PgConnection, from: ConversationId) -> sqlx::R
 }
 
 /// Lists conversations permitted to enter `to`'s VM, ordered by conversation ID.
-pub async fn enterers(conn: &mut PgConnection, to: ConversationId) -> sqlx::Result<Vec<Peer>> {
+pub async fn enterers(conn: &mut Conn, to: ConversationId) -> sqlx::Result<Vec<Peer>> {
     let rows = sqlx::query!(
         "select c.id, c.title from links l join conversations c on c.id = l.from_id
          where l.to_id = $1 order by c.id",

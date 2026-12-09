@@ -70,7 +70,7 @@ async fn mute(context: &Context, Args { member, seconds }: Args) -> Result<Muted
     if PrincipalId::new(member) == place.me.principal {
         return refused("you can't mute yourself");
     }
-    let mut conn = context.services.pool.acquire().await?;
+    let mut conn = context.services.db.read().await?;
     let speaker = platform::speaker(&mut conn, place.endpoint, PrincipalId::new(member)).await?;
     drop(conn);
     let Some(speaker) = speaker else {

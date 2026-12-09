@@ -14,11 +14,11 @@ use max_core::message::{Content, MentionTarget, Message, Node, Role};
 use max_core::project::{self, Budgets, Volatile};
 use max_core::render::{Mark, Render};
 use max_core::run::{Context, Input, Wake};
+use max_db::Conn;
 use max_db::ledger::{self, Delivery, Row};
 use max_db::links::{self, Peer};
 use max_db::platform::{self, ConversationKind};
 use max_db::turns::{self, TailEnd};
-use sqlx::PgConnection;
 
 use super::Place;
 use super::ingest::{self, By};
@@ -53,7 +53,7 @@ impl Projection<'_> {
     /// Returns an error if any database query fails.
     pub async fn base(
         self,
-        conn: &mut PgConnection,
+        conn: &mut Conn,
         from: MessageId,
         wakes: Vec<Wake>,
     ) -> sqlx::Result<(Context, Vec<Input>)> {
@@ -198,7 +198,7 @@ impl Projection<'_> {
 
     /// Computes the render [`Mark`] for a trigger row (unmarked in direct chats,
     /// where every message is addressed to Max).
-    async fn trigger_mark(&self, conn: &mut PgConnection, message: &Message) -> sqlx::Result<Mark> {
+    async fn trigger_mark(&self, conn: &mut Conn, message: &Message) -> sqlx::Result<Mark> {
         if self.place.kind == ConversationKind::Direct {
             return Ok(Mark::None);
         }
@@ -221,11 +221,7 @@ pub fn quotes(message: &Message) -> Option<MessageId> {
 /// # Errors
 ///
 /// Returns an error if looking up the replied-to message in the database fails.
-pub async fn direct_mark(
-    conn: &mut PgConnection,
-    place: &Place,
-    message: &Message,
-) -> sqlx::Result<Mark> {
+pub async fn direct_mark(conn: &mut Conn, place: &Place, message: &Message) -> sqlx::Result<Mark> {
     let Content::Message { reply_to, nodes } = &message.content else {
         return Ok(Mark::None);
     };
@@ -254,7 +250,7 @@ pub async fn direct_mark(
 ///
 /// Returns an error if querying principals or roster entries from the database fails.
 pub async fn follow_up(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     place: &Place,
     rows: &[(&Message, Mark)],
     seen: &BTreeSet<PrincipalId>,
@@ -384,7 +380,7 @@ fn pieces<P: max_core::render::People>(
 /// Resolves every sender and mentioned identity across `messages` (plus Max) to
 /// its [`PrincipalId`].
 pub(crate) async fn people<'m>(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     messages: impl Iterator<Item = &'m Message>,
     place: &Place,
 ) -> sqlx::Result<BTreeMap<IdentityId, PrincipalId>> {
@@ -411,7 +407,7 @@ pub(crate) async fn people<'m>(
 
 /// Renders roster entries for `people` using `line(principal, name, role, is_max)`.
 pub(crate) async fn roster_lines(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     place: &Place,
     people: &BTreeSet<PrincipalId>,
     line: fn(PrincipalId, &str, Option<Role>, bool) -> String,

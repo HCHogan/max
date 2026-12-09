@@ -2,10 +2,10 @@
 
 use std::borrow::Cow;
 
+use crate::Conn;
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, EndpointId, IdentityId, MessageId, TurnId};
 use max_core::message::{Content, Message, Node, Platform, Role, Sender};
-use sqlx::PgConnection;
 use sqlx::types::Json;
 
 use crate::captions;
@@ -185,7 +185,7 @@ fn content(
 }
 
 /// Inserts a new row into the timeline and returns its assigned [`MessageId`].
-pub async fn insert(conn: &mut PgConnection, new: &NewMessage<'_>) -> sqlx::Result<MessageId> {
+pub async fn insert(conn: &mut Conn, new: &NewMessage<'_>) -> sqlx::Result<MessageId> {
     let columns = columns(new.content, new.command);
     let nodes = json(serde_json::to_value(&*columns.nodes))?;
     let raw = json(serde_json::to_value(new.raw))?;
@@ -227,7 +227,7 @@ pub async fn insert(conn: &mut PgConnection, new: &NewMessage<'_>) -> sqlx::Resu
 
 /// Returns the latest [`MessageId`] in `conversation`, if any.
 pub async fn head(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
 ) -> sqlx::Result<Option<MessageId>> {
     let id = sqlx::query_scalar!(
@@ -319,7 +319,7 @@ impl Raw {
 
 /// Returns rows in `conversation` with ID in `(after, upto]`, in ascending order.
 pub async fn rows(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     after: Option<MessageId>,
     upto: MessageId,
@@ -355,7 +355,7 @@ pub async fn rows(
 /// Returns up to `limit` rows strictly before `before`, ordered oldest-first
 /// (used to build context for the intent classifier).
 pub async fn recent(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     before: MessageId,
     limit: i64,
@@ -392,7 +392,7 @@ pub async fn recent(
 
 /// Backfills missing media descriptions on `rows` from `media_captions`.
 /// Skips the database query when all media nodes already have descriptions.
-async fn captioned(conn: &mut PgConnection, rows: &mut [Row]) -> sqlx::Result<()> {
+async fn captioned(conn: &mut Conn, rows: &mut [Row]) -> sqlx::Result<()> {
     let ids: Vec<MessageId> = rows
         .iter()
         .filter(|row| undescribed(&row.message.content))
@@ -427,7 +427,7 @@ async fn captioned(conn: &mut PgConnection, rows: &mut [Row]) -> sqlx::Result<()
 /// Returns up to `limit` recent non-event messages (`(id, text)`, newest first)
 /// for fallback quote matching by text when a platform quote ID is missing.
 pub async fn latest_texts(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     limit: i64,
 ) -> sqlx::Result<Vec<(MessageId, String)>> {
@@ -450,7 +450,7 @@ pub async fn latest_texts(
 /// contains a media node with filename `name` (used as a fallback when matching
 /// quoted images without a quote ID).
 pub async fn by_file_name(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     name: &str,
     limit: i64,
@@ -477,7 +477,7 @@ pub async fn by_file_name(
 
 /// Fetches a single row by `id` if it belongs to `conversation`.
 pub async fn row(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     id: MessageId,
 ) -> sqlx::Result<Option<Row>> {
@@ -487,7 +487,7 @@ pub async fn row(
 
 /// Fetches the subset of `ids` belonging to `conversation`, ordered ascending.
 pub async fn picked(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     ids: &[MessageId],
 ) -> sqlx::Result<Vec<Row>> {
@@ -522,7 +522,7 @@ pub async fn picked(
 /// Returns up to `before` row IDs before `id`, `id` itself (if present in
 /// `conversation`), and up to `after` row IDs after `id`, ordered ascending.
 pub async fn around(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     id: MessageId,
     before: i64,
@@ -550,7 +550,7 @@ pub async fn around(
 
 /// Returns the earliest row ID in `conversation` with `sent_at >= at`.
 pub async fn first_since(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     at: DateTime<Utc>,
 ) -> sqlx::Result<Option<MessageId>> {
@@ -569,7 +569,7 @@ pub async fn first_since(
 /// optionally filtered by a lowercase SQL `LIKE` pattern on `sender_name`.
 /// Orders descending when `newest` is `true`, otherwise ascending.
 pub async fn stretch(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     conversation: ConversationId,
     (from, until): (Option<MessageId>, Option<MessageId>),
     sender: Option<&str>,
@@ -614,7 +614,7 @@ pub async fn stretch(
 /// Looks up a ledger row on `endpoint` by platform `native_id` across inbound
 /// messages, outbound deliveries, and multi-part delivery parts.
 pub async fn by_native_id(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     endpoint: EndpointId,
     native_id: &str,
 ) -> sqlx::Result<Option<MessageId>> {
@@ -638,7 +638,7 @@ pub async fn by_native_id(
 /// Looks up a ledger row on `endpoint` by platform `quote_id` across inbound
 /// messages and outbound deliveries.
 pub async fn by_quote_id(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     endpoint: EndpointId,
     quote_id: &str,
 ) -> sqlx::Result<Option<MessageId>> {
@@ -660,7 +660,7 @@ pub async fn by_quote_id(
 /// Returns a row's platform `native_id` and platform timestamp on `endpoint`
 /// (from either `messages` or `deliveries`), or `None` if not delivered.
 pub async fn native(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     message: MessageId,
     endpoint: EndpointId,
 ) -> sqlx::Result<Option<(String, DateTime<Utc>)>> {
@@ -682,7 +682,7 @@ pub async fn native(
 }
 
 /// Returns `true` if `message` has a non-failed unsend event targeting it.
-pub async fn unsent(conn: &mut PgConnection, message: MessageId) -> sqlx::Result<bool> {
+pub async fn unsent(conn: &mut Conn, message: MessageId) -> sqlx::Result<bool> {
     let unsent = sqlx::query_scalar!(
         r#"
         select exists (
@@ -699,7 +699,7 @@ pub async fn unsent(conn: &mut PgConnection, message: MessageId) -> sqlx::Result
 }
 
 /// Returns the platform quote identifier for `message`, if available.
-pub async fn quote_id(conn: &mut PgConnection, message: MessageId) -> sqlx::Result<Option<String>> {
+pub async fn quote_id(conn: &mut Conn, message: MessageId) -> sqlx::Result<Option<String>> {
     let id = sqlx::query_scalar!(
         r#"
         select coalesce(m.quote_id, d.quote_id)
@@ -737,7 +737,7 @@ pub enum Sent<'a> {
 
 /// Inserts a delivery outcome row for `message` on `endpoint`.
 pub async fn record_delivery(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     message: MessageId,
     endpoint: EndpointId,
     sent: &Sent<'_>,
@@ -771,7 +771,7 @@ pub async fn record_delivery(
 /// Records additional platform message IDs (ordinals `1..`) for a row split
 /// across multiple platform messages (part `0` lives in `deliveries`).
 pub async fn record_delivery_parts(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     message: MessageId,
     endpoint: EndpointId,
     parts: &[String],
@@ -801,7 +801,7 @@ pub async fn record_delivery_parts(
 ///
 /// Returns an error if the database query fails.
 pub async fn drop_delivery_parts(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     message: MessageId,
     endpoint: EndpointId,
     kept: usize,
@@ -821,7 +821,7 @@ pub async fn drop_delivery_parts(
 /// Returns the extra platform message IDs (ordinals `1..`) for a multi-part
 /// delivery, in order.
 pub async fn delivery_parts(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     message: MessageId,
     endpoint: EndpointId,
 ) -> sqlx::Result<Vec<String>> {
@@ -840,7 +840,7 @@ pub async fn delivery_parts(
 /// startup so they are not re-sent. Excludes internal notices (`wake`, `vm`,
 /// `failed`) that are never sent to platforms.
 pub async fn mark_unknown(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     platform: Platform,
     at: DateTime<Utc>,
 ) -> sqlx::Result<u64> {
@@ -879,7 +879,7 @@ pub struct AskCard {
 /// Fetches an [`AskCard`] for `message` on `endpoint` if it defines valid
 /// `[ask: ...]` options and has been delivered.
 pub async fn ask_card(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     endpoint: EndpointId,
     message: MessageId,
 ) -> sqlx::Result<Option<AskCard>> {
@@ -918,7 +918,7 @@ pub async fn ask_card(
 
 /// Fetches an [`AskCard`] on `endpoint` by platform `native_id`.
 pub async fn ask_card_by_native(
-    conn: &mut PgConnection,
+    conn: &mut Conn,
     endpoint: EndpointId,
     native_id: &str,
 ) -> sqlx::Result<Option<AskCard>> {

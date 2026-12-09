@@ -17,7 +17,7 @@ use color_eyre::eyre::Result;
 use max_core::ids::{ConversationId, IdentityId, MessageId};
 use max_core::limits::Setting;
 use max_core::message::{Node, Platform, Role};
-use max_db::PgPool;
+use max_db::Db;
 use max_db::ledger::{self, AskCard};
 use max_db::links::{self, Peer};
 use max_db::platform::{self, ConversationKind, Endpoint, Settings};
@@ -72,7 +72,7 @@ pub struct Commands {
     pub models: Vec<String>,
     /// Default model reference displayed on the `/model` card.
     pub default_model: String,
-    pub pool: PgPool,
+    pub db: Db,
     /// Bot's Discord identity ID, used to look up bound channel endpoints.
     pub me: IdentityId,
     /// Recently answered `[ask]` question IDs (oldest first) to guard against
@@ -393,7 +393,7 @@ impl Commands {
         // Only allow undoing if this message is still the conversation's active `cleared_upto` row.
         let last = match place.endpoint {
             Some(endpoint) => {
-                let mut conn = self.pool.acquire().await?;
+                let mut conn = self.db.read().await?;
                 let clear =
                     ledger::by_native_id(&mut conn, endpoint.id, &shown.id.to_string()).await?;
                 let settings = platform::settings(&mut conn, endpoint.conversation).await?;
@@ -582,7 +582,7 @@ impl Commands {
             .await?;
             return Ok(None);
         };
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         let endpoint =
             platform::find_endpoint(&mut conn, Platform::Discord, &chat.native_id(), self.me)
                 .await?;
@@ -606,7 +606,7 @@ impl Commands {
         let Some(endpoint) = endpoint else {
             return Ok(Settings::default());
         };
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         Ok(platform::settings(&mut conn, endpoint.conversation).await?)
     }
 
@@ -614,7 +614,7 @@ impl Commands {
         let Some(endpoint) = endpoint else {
             return Ok(Vec::new());
         };
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.db.read().await?;
         let mut peers: BTreeMap<ConversationId, Peer> = BTreeMap::new();
         for peer in links::enterable(&mut conn, endpoint.conversation).await? {
             peers.insert(peer.conversation, peer);
@@ -779,7 +779,7 @@ impl Commands {
     ) -> Result<Option<AskCard>> {
         let card = match &place.endpoint {
             Some(endpoint) => {
-                let mut conn = self.pool.acquire().await?;
+                let mut conn = self.db.read().await?;
                 ledger::ask_card(&mut conn, endpoint.id, message).await?
             }
             None => None,
@@ -857,7 +857,7 @@ impl Commands {
             return;
         };
         let card = async {
-            let mut conn = self.pool.acquire().await?;
+            let mut conn = self.db.read().await?;
             let native = &inbound.chat.native_id;
             let Some(endpoint) =
                 platform::find_endpoint(&mut conn, Platform::Discord, native, self.me).await?
