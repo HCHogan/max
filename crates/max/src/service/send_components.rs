@@ -1,17 +1,17 @@
 //! `send_components` tool: sends raw Discord Components V2 JSON (with optional
 //! `/work` attachments) to a Discord chat. See `docs/design/platforms.md`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use max_core::ids::{MessageId, PrincipalId};
 use max_core::message::{Draft, DraftNode, Platform};
 use max_core::render::Via;
 use max_core::segment;
-use max_db::platform;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::program::known;
 use super::send_file::{named, stored};
 use super::tool::Tool;
 use super::work::beneath_work;
@@ -171,20 +171,7 @@ pub(super) async fn summary(
     if summary.is_empty() {
         return Ok(nodes);
     }
-    let mut mentioned: Vec<PrincipalId> = segment::mentions(&summary)
-        .iter()
-        .map(|mention| mention.principal)
-        .collect();
-    mentioned.sort_unstable();
-    mentioned.dedup();
-    let known: HashSet<PrincipalId> = if mentioned.is_empty() {
-        HashSet::new()
-    } else {
-        let mut conn = context.services.db.read().await?;
-        let rows = platform::roster(&mut conn, context.place.endpoint, &mentioned).await?;
-        drop(conn);
-        rows.into_iter().map(|known| known.principal).collect()
-    };
+    let known = known(context, &summary).await?;
     push_summary_nodes(&summary, &known, &mut nodes);
     Ok(nodes)
 }
@@ -395,7 +382,7 @@ fn trimmed<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a
 
 /// Splits `text` into `DraftNode::Text` and `DraftNode::Mention` for known
 /// `[mention#N]` markers outside code spans (`segment::mentions`).
-fn push_summary_nodes(text: &str, known: &HashSet<PrincipalId>, out: &mut Vec<DraftNode>) {
+fn push_summary_nodes(text: &str, known: &BTreeSet<PrincipalId>, out: &mut Vec<DraftNode>) {
     let mut cursor = 0;
     for mention in segment::mentions(text) {
         if !known.contains(&mention.principal) {
@@ -464,7 +451,7 @@ mod tests {
         validate(&components).unwrap();
         let summary = extract_summary(&components);
         let mut nodes = Vec::new();
-        push_summary_nodes(&summary, &HashSet::from([PrincipalId::new(7)]), &mut nodes);
+        push_summary_nodes(&summary, &BTreeSet::from([PrincipalId::new(7)]), &mut nodes);
         assert_eq!(
             nodes,
             vec![

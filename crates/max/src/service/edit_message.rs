@@ -4,16 +4,15 @@
 //! Enforces Max's rules and platform editability (`Adapter::editable`) before
 //! dispatching so invalid requests fail without writing a ledger row.
 
-use max_core::ids::{MessageId, PrincipalId};
+use max_core::ids::MessageId;
 use max_core::message::{Draft, DraftNode};
-use max_core::project;
 use max_core::render::{self, Via};
 use max_core::segment;
-use max_db::platform;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::program::{known, unfilled_marker};
 use super::recall_message::{Change, changed};
 use super::send_components::{drafted, summary, validate};
 use super::tool::Tool;
@@ -126,19 +125,9 @@ async fn edit(
 /// Parses `text` as a single text/mention-only card draft, rejecting `[split]`,
 /// unfilled placeholders, replies, media, and interactive elements.
 async fn written(context: &Context, text: &str) -> Result<Draft, Failure> {
-    let mentioned: Vec<PrincipalId> = project::mentioned(text).into_iter().collect();
-    let mut conn = context.services.db.read().await?;
-    let known = platform::roster(&mut conn, context.place.endpoint, &mentioned).await?;
-    drop(conn);
-    let known = known.into_iter().map(|known| known.principal).collect();
-    let mut segments = segment::card(text, &known);
+    let mut segments = segment::card(text, &known(context, text).await?);
     if let Some(marker) = segments.iter().flat_map(|segment| &segment.unfilled).next() {
-        return Err(Failure::new(
-            "unfilled",
-            format!(
-                "{marker} has an empty id, or one that isn't a number: a variable the program didn't fill in? Nothing was changed."
-            ),
-        ));
+        return Err(unfilled_marker(marker, "changed"));
     }
     let (Some(segment), None) = (segments.pop(), segments.pop()) else {
         return Err(Failure::new(

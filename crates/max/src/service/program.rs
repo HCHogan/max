@@ -2,6 +2,8 @@
 //! system prompt since turns reply directly and are already awake, though any
 //! VM caller may invoke them). See `docs/design/vm-and-jobs.md`.
 
+use std::collections::BTreeSet;
+
 use max_core::ids::PrincipalId;
 use max_core::project;
 use max_core::render::Via;
@@ -78,13 +80,7 @@ impl Tool for Say {
         let title = title
             .map(|title| title.replace(['\n', '\r'], " ").trim().to_owned())
             .filter(|title| !title.is_empty());
-        // Resolve only principals known in this conversation; unknown mention
-        // markers remain literal text, matching normal turn output.
-        let mentioned: Vec<PrincipalId> = project::mentioned(&text).into_iter().collect();
-        let mut conn = context.services.db.read().await?;
-        let known = platform::roster(&mut conn, context.place.endpoint, &mentioned).await?;
-        drop(conn);
-        let known = known.into_iter().map(|known| known.principal).collect();
+        let known = known(context, &text).await?;
         let structured = level.is_some() || title.is_some();
         let segments = if structured {
             segment::card(&text, &known)
@@ -101,12 +97,7 @@ impl Tool for Say {
         // outside code spans before sending anything.
         let unfilled = segments.iter().flat_map(|segment| &segment.unfilled);
         if let Some(marker) = unfilled.into_iter().next() {
-            return Err(Failure::new(
-                "unfilled",
-                format!(
-                    "{marker} has an empty id, or one that isn't a number: a variable the program didn't fill in? Nothing was sent."
-                ),
-            ));
+            return Err(unfilled_marker(marker, "sent"));
         }
         // Enqueue all segments before awaiting delivery so multi-segment sends
         // complete atomically even if the caller disconnects mid-call.
@@ -153,6 +144,30 @@ impl Tool for Say {
         let message = format!("sent {}; {unsent} not sent: {why}", sent.join(", "));
         Err(Failure::new("not_sent", message))
     }
+}
+
+/// The principals mentioned in `text` that this chat knows. Only they
+/// become mentions; other `[mention#id]` markers stay text, as in a turn's
+/// replies.
+pub(super) async fn known(context: &Context, text: &str) -> Result<BTreeSet<PrincipalId>, Failure> {
+    let mentioned: Vec<PrincipalId> = project::mentioned(text).into_iter().collect();
+    if mentioned.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut conn = context.services.db.read().await?;
+    let known = platform::roster(&mut conn, context.place.endpoint, &mentioned).await?;
+    Ok(known.into_iter().map(|known| known.principal).collect())
+}
+
+/// Refuses text with `marker`, a reference whose id is empty or not a
+/// number; `undone` says what didn't happen ("sent", "changed").
+pub(super) fn unfilled_marker(marker: &str, undone: &str) -> Failure {
+    Failure::new(
+        "unfilled",
+        format!(
+            "{marker} has an empty id, or one that isn't a number: a variable the program didn't fill in? Nothing was {undone}."
+        ),
+    )
 }
 
 pub(super) struct Wake;
