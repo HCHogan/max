@@ -9,7 +9,7 @@ use max_core::limits::Overrides;
 use max_core::message::{Platform, Role};
 use sqlx::types::Json;
 
-use crate::{Conn, at, micros, named, unknown};
+use crate::{Conn, micros, named, unknown};
 
 /// Parses an optional sender role column (`None` in private chats).
 pub(crate) fn role(name: Option<String>) -> sqlx::Result<Option<Role>> {
@@ -496,31 +496,6 @@ pub async fn save_gateway_session(
     .execute(conn)
     .await?;
     Ok(())
-}
-
-/// Returns `(native_id, latest_sent_at)` for every endpoint on `platform` with
-/// at least one non-Max message, used to backfill missed messages after a fresh
-/// gateway session. Excludes Max's own rows so outbound program messages sent
-/// during downtime do not advance the backfill cursor past missed user messages.
-pub async fn latest_rows(
-    conn: &mut Conn,
-    platform: Platform,
-) -> sqlx::Result<Vec<(String, DateTime<Utc>)>> {
-    let rows = sqlx::query!(
-        r#"
-        select e.native_id as "native_id!", max(m.sent_at) as "at!: i64"
-        from endpoints e join messages m on m.endpoint_id = e.id
-        where e.platform = $1 and m.sender_identity_id <> e.self_identity_id
-        group by e.native_id
-        "#,
-        platform.as_str()
-    )
-    .fetch_all(conn)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| (row.native_id, at(row.at)))
-        .collect())
 }
 
 /// Persisted per-conversation settings configured via slash commands or tools.

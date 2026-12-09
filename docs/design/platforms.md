@@ -49,11 +49,11 @@ Before invoking an adapter, the host enforces platform-independent checks:
 
 `max-discord` builds on `twilight-gateway`, `twilight-http`, and `twilight-model` (reusing workspace `rustls` without `twilight-cache-inmemory`).
 
-### Connection, Backfill, and Routing
+### Connection and Routing
 
 - **Permissions and intents**: Requires Message Content Intent (missing returns close `4014`), plus View Channels, Send Messages, Read Message History, Attach Files, Embed Links, and optionally Manage Messages / Moderate Members.
 - **Minimal guild cache**: At startup, `max-discord` fetches guild metadata (names, owners, roles, and non-thread channels) via REST and keeps it updated from gateway events.
-- **Resume and backfill**: Gateway session ID, sequence number, and resume URL are persisted on shutdown and consumed once on startup (preventing duplicate replay of ID-less reactions after a crash). On a fresh `Ready`, a background task backfills each bound channel over REST from 1 minute before the latest non-Max row (up to **1,000 messages/chat**) while buffering live events and continuing to handle slash commands.
+- **Resume**: Gateway session ID, sequence number, and resume URL are persisted on shutdown and consumed once on startup (preventing duplicate replay of ID-less reactions after a crash). Resuming replays what was missed across an ordinary restart. A fresh session (after a crash or a stop longer than Discord keeps a session) does not read missed messages back over REST: that loss is rare, and it is accepted rather than kept up with recovery machinery.
 - **Endpoints and identity**: Supports guild text/announcement/voice text channels (`channel:<guild_id>/<channel_id>`) and DMs (`dm:<channel_id>`). Threads and forum posts are ignored. Users have global `user_id`s; server owners map to `Owner`, members with `ADMINISTRATOR` to `Admin`, and others to `Member`.
 
 ### Inbound and Outbound Specifics

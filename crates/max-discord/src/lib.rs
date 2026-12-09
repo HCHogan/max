@@ -3,7 +3,6 @@
 //!
 //! See `docs/design/platforms.md`.
 
-mod backfill;
 mod commands;
 mod groups;
 mod guilds;
