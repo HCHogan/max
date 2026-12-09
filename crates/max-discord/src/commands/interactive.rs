@@ -120,35 +120,25 @@ pub(crate) fn ask_components(
         Some(AskLocked::Picked(n)) => options.get(n),
         _ => None,
     };
-    let menu = Component::SelectMenu(SelectMenu {
-        channel_types: None,
-        custom_id: format!("{ASK_PREFIX}{id}:select"),
-        default_values: None,
+    let options = options
+        .iter()
+        .enumerate()
+        .map(|(n, label)| {
+            // Match by index so duplicate option labels never mark multiple defaults.
+            let picked = locked == Some(AskLocked::Picked(n));
+            option(truncate(label, MAX_OPTION_TEXT), n.to_string(), picked)
+        })
+        .collect();
+    let placeholder = match picked {
+        Some(option) => truncate(&format!("✓ {option}"), MAX_OPTION_TEXT),
+        None => "Choose…".to_owned(),
+    };
+    let menu = menu(
+        format!("{ASK_PREFIX}{id}:select"),
+        options,
+        placeholder,
         disabled,
-        id: None,
-        kind: SelectMenuType::Text,
-        max_values: Some(1),
-        min_values: Some(1),
-        options: Some(
-            options
-                .iter()
-                .enumerate()
-                .map(|(n, option)| SelectMenuOption {
-                    // Match by index so duplicate option labels never mark multiple defaults.
-                    default: locked == Some(AskLocked::Picked(n)),
-                    description: None,
-                    emoji: None,
-                    label: truncate(option, MAX_OPTION_TEXT),
-                    value: n.to_string(),
-                })
-                .collect(),
-        ),
-        placeholder: Some(match picked {
-            Some(option) => truncate(&format!("✓ {option}"), MAX_OPTION_TEXT),
-            None => "Choose…".to_owned(),
-        }),
-        required: None,
-    });
+    );
     vec![action_row(vec![menu]), action_row(vec![other])]
 }
 
@@ -169,36 +159,17 @@ fn marked(custom_id: String, label: &str, answer: bool, disabled: bool) -> Compo
 
 /// Builds the free-text modal opened by an `[ask]` card's "Other…" button.
 pub(crate) fn ask_modal(message: MessageId) -> InteractionResponse {
-    #[expect(
-        deprecated,
-        reason = "Discord replaced TextInput.label with Component::Label"
-    )]
     let input = TextInput {
-        custom_id: ASK_OTHER_FIELD.to_owned(),
-        id: None,
-        label: None,
-        max_length: Some(MAX_ANSWER),
         min_length: Some(1),
-        placeholder: None,
-        required: Some(true),
-        style: TextInputStyle::Paragraph,
-        value: None,
+        ..paragraph(ASK_OTHER_FIELD, MAX_ANSWER, true)
     };
-    let field = Component::Label(Label {
-        component: Box::new(Component::TextInput(input)),
-        description: None,
-        id: None,
-        label: "Answer".to_owned(),
-    });
-    InteractionResponse {
-        kind: InteractionResponseType::Modal,
-        data: Some(InteractionResponseData {
-            custom_id: Some(format!("{ASK_PREFIX}{}:modal", message.get())),
-            title: Some("Your answer".to_owned()),
-            components: Some(vec![field]),
-            ..InteractionResponseData::default()
-        }),
-    }
+    modal(
+        format!("{ASK_PREFIX}{}:modal", message.get()),
+        "Your answer",
+        "Answer",
+        None,
+        input,
+    )
 }
 
 /// Extracts the trimmed non-empty answer from a submitted `[ask]` "Other…" modal.
@@ -247,38 +218,27 @@ pub(super) fn model_card(
     }
     let mut options = Vec::with_capacity(models.len() + 1);
     options.push(SelectMenuOption {
-        default: current.is_none(),
         description: Some(truncate(default_model, MAX_OPTION_TEXT)),
-        emoji: None,
-        label: "default".to_owned(),
-        value: "default".to_owned(),
+        ..option(
+            "default".to_owned(),
+            "default".to_owned(),
+            current.is_none(),
+        )
     });
     for reference in models {
-        options.push(SelectMenuOption {
-            default: current == Some(reference.as_str()),
-            description: None,
-            emoji: None,
-            label: reference.clone(),
-            value: reference.clone(),
-        });
+        let chosen = current == Some(reference.as_str());
+        options.push(option(reference.clone(), reference.clone(), chosen));
     }
     let shown = match current {
         Some(model) => model.to_owned(),
         None => format!("default ({default_model})"),
     };
-    let menu = Component::SelectMenu(SelectMenu {
-        channel_types: None,
-        custom_id: MODEL.to_owned(),
-        default_values: None,
-        disabled: false,
-        id: None,
-        kind: SelectMenuType::Text,
-        max_values: Some(1),
-        min_values: Some(1),
-        options: Some(options),
-        placeholder: Some("Choose a model…".to_owned()),
-        required: None,
-    });
+    let menu = menu(
+        MODEL.to_owned(),
+        options,
+        "Choose a model…".to_owned(),
+        false,
+    );
     Some(card(
         format!("Current model: `{shown}`\nSelect a model to switch:"),
         vec![action_row(vec![menu])],
@@ -314,56 +274,43 @@ pub(super) fn effort_card(current: Option<&str>) -> InteractionResponse {
 /// Toggle buttons for bare `/proactive`.
 pub(super) fn proactive_card(proactive: bool) -> InteractionResponse {
     let state = if proactive { "on" } else { "off" };
-    let on = button(
-        format!("{PROACTIVE_PREFIX}on"),
-        "On".to_owned(),
-        if proactive {
-            ButtonStyle::Primary
-        } else {
-            ButtonStyle::Secondary
-        },
-    );
-    let off = button(
-        format!("{PROACTIVE_PREFIX}off"),
-        "Off".to_owned(),
-        if proactive {
-            ButtonStyle::Secondary
-        } else {
-            ButtonStyle::Primary
-        },
-    );
+    let buttons = [("on", "On", true), ("off", "Off", false)]
+        .into_iter()
+        .map(|(value, label, on)| {
+            let style = if on == proactive {
+                ButtonStyle::Primary
+            } else {
+                ButtonStyle::Secondary
+            };
+            button(
+                format!("{PROACTIVE_PREFIX}{value}"),
+                label.to_owned(),
+                style,
+            )
+        })
+        .collect();
     card(
         format!("Proactive replies: `{state}`"),
-        vec![action_row(vec![on, off])],
+        vec![action_row(buttons)],
     )
 }
 
 /// Select menu for bare `/unlink`.
 pub(super) fn unlink_card(peers: &[Peer]) -> InteractionResponse {
-    let options: Vec<SelectMenuOption> = peers
+    let options = peers
         .iter()
         .take(MAX_OPTIONS)
-        .map(|peer| SelectMenuOption {
-            default: false,
-            description: None,
-            emoji: None,
-            label: truncate(&peer.to_string(), MAX_OPTION_TEXT),
-            value: format!("c#{}", peer.conversation),
+        .map(|peer| {
+            let label = truncate(&peer.to_string(), MAX_OPTION_TEXT);
+            option(label, format!("c#{}", peer.conversation), false)
         })
         .collect();
-    let menu = Component::SelectMenu(SelectMenu {
-        channel_types: None,
-        custom_id: UNLINK.to_owned(),
-        default_values: None,
-        disabled: false,
-        id: None,
-        kind: SelectMenuType::Text,
-        max_values: Some(1),
-        min_values: Some(1),
-        options: Some(options),
-        placeholder: Some("Choose a conversation to unlink…".to_owned()),
-        required: None,
-    });
+    let menu = menu(
+        UNLINK.to_owned(),
+        options,
+        "Choose a conversation to unlink…".to_owned(),
+        false,
+    );
     card(
         "Select a linked conversation to unlink:".to_owned(),
         vec![action_row(vec![menu])],
@@ -373,34 +320,60 @@ pub(super) fn unlink_card(peers: &[Peer]) -> InteractionResponse {
 /// Builds the modal for bare `/persona`, pre-filled with the current persona
 /// (caller ensures it fits within [`MAX_MODAL_TEXT`]).
 pub(super) fn persona_modal(current: Option<&str>) -> InteractionResponse {
+    let max = u16::try_from(MAX_MODAL_TEXT).unwrap_or(u16::MAX);
+    let input = TextInput {
+        placeholder: Some("Leave empty or write \"default\" for the default persona".to_owned()),
+        value: current.map(str::to_owned),
+        ..paragraph(PERSONA_FIELD, max, false)
+    };
+    modal(
+        PERSONA_MODAL.to_owned(),
+        "Edit Persona",
+        "Persona",
+        Some("Leave empty or write \"default\" to reset to the default persona."),
+        input,
+    )
+}
+
+/// A paragraph text input with no label of its own (the modal's
+/// `Component::Label` carries it).
+fn paragraph(custom_id: &str, max_length: u16, required: bool) -> TextInput {
     #[expect(
         deprecated,
         reason = "Discord replaced TextInput.label with Component::Label"
     )]
-    let input = TextInput {
-        custom_id: PERSONA_FIELD.to_owned(),
+    TextInput {
+        custom_id: custom_id.to_owned(),
         id: None,
         label: None,
-        max_length: Some(u16::try_from(MAX_MODAL_TEXT).unwrap_or(u16::MAX)),
+        max_length: Some(max_length),
         min_length: None,
-        placeholder: Some("Leave empty or write \"default\" for the default persona".to_owned()),
-        required: Some(false),
+        placeholder: None,
+        required: Some(required),
         style: TextInputStyle::Paragraph,
-        value: current.map(str::to_owned),
-    };
+        value: None,
+    }
+}
+
+/// A modal holding `input` as its one field, under `label`.
+fn modal(
+    custom_id: String,
+    title: &str,
+    label: &str,
+    description: Option<&str>,
+    input: TextInput,
+) -> InteractionResponse {
     let field = Component::Label(Label {
         component: Box::new(Component::TextInput(input)),
-        description: Some(
-            "Leave empty or write \"default\" to reset to the default persona.".to_owned(),
-        ),
+        description: description.map(str::to_owned),
         id: None,
-        label: "Persona".to_owned(),
+        label: label.to_owned(),
     });
     InteractionResponse {
         kind: InteractionResponseType::Modal,
         data: Some(InteractionResponseData {
-            custom_id: Some(PERSONA_MODAL.to_owned()),
-            title: Some("Edit Persona".to_owned()),
+            custom_id: Some(custom_id),
+            title: Some(title.to_owned()),
             components: Some(vec![field]),
             ..InteractionResponseData::default()
         }),
@@ -414,38 +387,24 @@ pub(super) fn config_card(overrides: &Overrides) -> InteractionResponse {
         .into_iter()
         .map(|setting| {
             let current = overrides.get(setting);
-            let mut options = vec![SelectMenuOption {
-                default: current.is_none(),
-                description: None,
-                emoji: None,
-                label: "default".to_owned(),
-                value: "default".to_owned(),
-            }];
+            let default = current.is_none();
+            let mut options = vec![option("default".to_owned(), "default".to_owned(), default)];
             let mut presets: Vec<u64> = presets(setting).to_vec();
             if let Some(current) = current.filter(|value| !presets.contains(value)) {
                 presets.push(current);
                 presets.sort_unstable();
             }
-            options.extend(presets.into_iter().map(|secs| SelectMenuOption {
-                default: current == Some(secs),
-                description: None,
-                emoji: None,
-                label: duration(secs),
-                value: secs.to_string(),
-            }));
-            action_row(vec![Component::SelectMenu(SelectMenu {
-                channel_types: None,
-                custom_id: format!("{CONFIG_PREFIX}{}", setting.as_str()),
-                default_values: None,
-                disabled: false,
-                id: None,
-                kind: SelectMenuType::Text,
-                max_values: Some(1),
-                min_values: Some(1),
-                options: Some(options),
-                placeholder: Some(setting.as_str().to_owned()),
-                required: None,
-            })])
+            options.extend(
+                presets
+                    .into_iter()
+                    .map(|secs| option(duration(secs), secs.to_string(), current == Some(secs))),
+            );
+            action_row(vec![menu(
+                format!("{CONFIG_PREFIX}{}", setting.as_str()),
+                options,
+                setting.as_str().to_owned(),
+                false,
+            )])
         })
         .collect();
     let shown: Vec<String> = Setting::ALL
@@ -567,7 +526,40 @@ fn button_state(custom_id: String, label: String, style: ButtonStyle, disabled: 
     })
 }
 
-fn truncate(text: &str, max: usize) -> String {
+/// A one-choice text select menu.
+fn menu(
+    custom_id: String,
+    options: Vec<SelectMenuOption>,
+    placeholder: String,
+    disabled: bool,
+) -> Component {
+    Component::SelectMenu(SelectMenu {
+        channel_types: None,
+        custom_id,
+        default_values: None,
+        disabled,
+        id: None,
+        kind: SelectMenuType::Text,
+        max_values: Some(1),
+        min_values: Some(1),
+        options: Some(options),
+        placeholder: Some(placeholder),
+        required: None,
+    })
+}
+
+fn option(label: String, value: String, default: bool) -> SelectMenuOption {
+    SelectMenuOption {
+        default,
+        description: None,
+        emoji: None,
+        label,
+        value,
+    }
+}
+
+/// Cuts `text` to at most `max` characters, ending a cut one with `…`.
+pub(super) fn truncate(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_owned()
     } else {

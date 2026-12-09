@@ -651,7 +651,7 @@ impl Commands {
         rows: Option<Vec<Component>>,
         table: &UnboundedSender<Inbound>,
     ) -> Result<()> {
-        let shown_text = clamp_message(command);
+        let shown_text = interactive::truncate(command, MESSAGE_LIMIT);
         let data = match rows {
             Some(rows) => InteractionResponseData {
                 allowed_mentions: Some(AllowedMentions::default()),
@@ -814,7 +814,7 @@ impl Commands {
             Ok(()) => self
                 .client
                 .create_message(place.chat.channel())
-                .content(&clamp_message(&shown))
+                .content(&interactive::truncate(&shown, MESSAGE_LIMIT))
                 .allowed_mentions(Some(&AllowedMentions::default()))
                 .await
                 .map_err(Into::into),
@@ -1046,15 +1046,6 @@ fn by(interaction: &Interaction, chat: Chat, owner: Option<Id<UserMarker>>) -> O
         raw: Value::Null,
         event: None,
     })
-}
-
-fn clamp_message(text: &str) -> String {
-    if text.chars().count() <= MESSAGE_LIMIT {
-        text.to_owned()
-    } else {
-        let cut: String = text.chars().take(MESSAGE_LIMIT - 1).collect();
-        format!("{cut}…")
-    }
 }
 
 fn spec(name: &str) -> Option<&'static Spec> {
