@@ -119,6 +119,32 @@ pub(crate) struct Create {
     pub files: Vec<Vec<u8>>,
 }
 
+impl Create {
+    /// A message with an enforced `nonce`, quoting `reply` when given; the
+    /// caller fills in its body.
+    fn new(
+        nonce: String,
+        reply: Option<String>,
+        allowed_mentions: AllowedMentions,
+        flags: u32,
+    ) -> Self {
+        Self {
+            content: String::new(),
+            components: Vec::new(),
+            nonce,
+            enforce_nonce: true,
+            message_reference: reply.map(|message_id| Reference {
+                message_id,
+                fail_if_not_exists: false,
+            }),
+            allowed_mentions,
+            flags: Some(flags).filter(|flags| *flags != 0),
+            attachments: Vec::new(),
+            files: Vec::new(),
+        }
+    }
+}
+
 /// JSON payload (`payload_json`) for editing a bot message in place.
 /// `None` fields (and existing attachments) are preserved unchanged by Discord.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -144,6 +170,20 @@ pub(crate) struct AllowedMentions {
     pub parse: Vec<&'static str>,
     pub users: Vec<String>,
     pub replied_user: bool,
+}
+
+impl AllowedMentions {
+    fn new(everyone: bool, users: Vec<String>, replied_user: bool) -> Self {
+        Self {
+            parse: if everyone {
+                vec!["everyone"]
+            } else {
+                Vec::new()
+            },
+            users,
+            replied_user,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -350,17 +390,10 @@ impl From<Error> for Unsent {
     }
 }
 
-/// Delivery outcome for a single ledger row.
-enum Outcome {
-    /// One or more Discord messages were created (`rest` holds overflow part IDs).
-    Sent {
-        first: Id<MessageMarker>,
-        rest: Vec<String>,
-    },
-    /// Completed without creating a new message ID (delete, react, edit).
-    Done,
-    /// Failed before any Discord message was created.
-    Failed(Unsent),
+/// The Discord messages a row went out as: its first and any further parts.
+struct Sent {
+    first: String,
+    rest: Vec<String>,
 }
 
 impl Shared {
@@ -371,78 +404,54 @@ impl Shared {
             warn!(endpoint = place.native_id, "not a Discord chat");
             return Ok(());
         };
-        let outcome = match message.content {
-            Content::Unsend { target } => match self.delete(chat, place.endpoint, target).await? {
-                Ok(()) => Outcome::Done,
-                Err(error) => Outcome::Failed(error),
-            },
+        // `Ok(None)` is an action that makes no new message (delete, react, edit).
+        let result: Result<Option<Sent>, Unsent> = match message.content {
+            Content::Unsend { target } => self
+                .delete(chat, place.endpoint, target)
+                .await?
+                .map(|()| None),
             Content::React {
                 target, ref nodes, ..
-            } => match self.react(chat, place.endpoint, target, nodes).await? {
-                Ok(()) => Outcome::Done,
-                Err(error) => Outcome::Failed(error),
+            } => self
+                .react(chat, place.endpoint, target, nodes)
+                .await?
+                .map(|()| None),
+            Content::Edit { target, ref nodes } => self
+                .edit(chat, place, message, target, nodes)
+                .await?
+                .map(|()| None),
+            _ => self.message(chat, place, message).await?.map(Some),
+        };
+        let delivered = match &result {
+            Ok(Some(sent)) => Delivered::Delivered {
+                native_id: &sent.first,
+                quote_id: None,
             },
-            Content::Edit { target, ref nodes } => {
-                match self.edit(chat, place, message, target, nodes).await? {
-                    Ok(()) => Outcome::Done,
-                    Err(error) => Outcome::Failed(error),
-                }
-            }
-            _ => self.message(chat, place, message).await?,
+            Ok(None) => Delivered::Done,
+            Err(Unsent::Refused(error)) => Delivered::Failed { error },
+            Err(Unsent::Unknown(_)) => Delivered::Unknown,
         };
-        let now = Utc::now();
-        let receipt_result = match outcome {
-            Outcome::Sent { first, rest } => {
-                let first_id = first.to_string();
-                let delivered = Delivered::Delivered {
-                    native_id: &first_id,
-                    quote_id: None,
-                };
-                let mut conn = self.db.write().await?;
-                if rest.is_empty() {
-                    ledger::record_delivery(&mut conn, message.id, place.endpoint, &delivered, now)
-                        .await?;
-                } else {
-                    let mut tx = conn.begin().await?;
-                    ledger::record_delivery(&mut tx, message.id, place.endpoint, &delivered, now)
-                        .await?;
-                    ledger::record_delivery_parts(&mut tx, message.id, place.endpoint, &rest)
-                        .await?;
-                    tx.commit().await?;
-                }
-                Ok(message.id)
-            }
-            Outcome::Done => {
-                let mut conn = self.db.write().await?;
-                ledger::record_delivery(
-                    &mut conn,
-                    message.id,
-                    place.endpoint,
-                    &Delivered::Done,
-                    now,
-                )
-                .await?;
-                Ok(message.id)
-            }
-            Outcome::Failed(error) => {
-                let mut conn = self.db.write().await?;
-                let delivered = match &error {
-                    Unsent::Refused(why) => Delivered::Failed { error: why },
-                    Unsent::Unknown(_) => Delivered::Unknown,
-                };
-                ledger::record_delivery(&mut conn, message.id, place.endpoint, &delivered, now)
-                    .await?;
-                Err(error.told())
-            }
-        };
+        let mut conn = self.db.write().await?;
+        let mut tx = conn.begin().await?;
+        ledger::record_delivery(&mut tx, message.id, place.endpoint, &delivered, Utc::now())
+            .await?;
+        if let Ok(Some(sent)) = &result {
+            ledger::record_delivery_parts(&mut tx, message.id, place.endpoint, &sent.rest).await?;
+        }
+        tx.commit().await?;
         if let Some(receipt) = outgoing.receipt {
-            let _ = receipt.send(receipt_result);
+            let _ = receipt.send(result.map(|_| message.id).map_err(Unsent::told));
         }
         Ok(())
     }
 
     /// Renders and sends a ledger row as one or more Discord messages.
-    async fn message(&self, chat: Chat, place: &Place, message: &Row) -> sqlx::Result<Outcome> {
+    async fn message(
+        &self,
+        chat: Chat,
+        place: &Place,
+        message: &Row,
+    ) -> sqlx::Result<Result<Sent, Unsent>> {
         let by = ingest::by(message);
         if let By::Program {
             quiet,
@@ -457,9 +466,9 @@ impl Shared {
         }
         let lowered = self.lower(place, &message.content).await?;
         let file = match &lowered.attached {
-            Some(attached) => match self.read(attached).await {
+            Some(attached) => match self.read(&attached.sha256).await {
                 Ok(bytes) => Some((attached, bytes)),
-                Err(error) => return Ok(Outcome::Failed(Unsent::Refused(error))),
+                Err(error) => return Ok(Err(Unsent::Refused(error))),
             },
             None => None,
         };
@@ -509,51 +518,34 @@ impl Shared {
             }
         }
         if messages.is_empty() {
-            return Ok(Outcome::Failed(Unsent::Refused(
-                "nothing to send".to_owned(),
-            )));
+            return Ok(Err(Unsent::Refused("nothing to send".to_owned())));
         }
         let quiet = matches!(by, By::Program { quiet: true, .. });
         let total = messages.len();
         let mut sent = Vec::new();
         for (n, piece) in messages.into_iter().enumerate() {
-            let first = n == 0;
             let laid = piece.laid_out();
+            let flags = if laid.voice { IS_VOICE_MESSAGE } else { 0 }
+                | if laid.v2 { IS_COMPONENTS_V2 } else { 0 }
+                | if quiet { SUPPRESS_NOTIFICATIONS } else { 0 };
             let create = Create {
                 content: laid.content,
                 components: laid.components,
-                nonce: format!("{}.{n}", message.id.get()),
-                enforce_nonce: true,
-                message_reference: lowered.reply.clone().filter(|_| first).map(|message_id| {
-                    Reference {
-                        message_id,
-                        fail_if_not_exists: false,
-                    }
-                }),
-                allowed_mentions: AllowedMentions {
-                    parse: if lowered.everyone {
-                        vec!["everyone"]
-                    } else {
-                        Vec::new()
-                    },
-                    users: lowered.users.clone(),
-                    replied_user: true,
-                },
-                flags: Some(
-                    if laid.voice { IS_VOICE_MESSAGE } else { 0 }
-                        | if laid.v2 { IS_COMPONENTS_V2 } else { 0 }
-                        | if quiet { SUPPRESS_NOTIFICATIONS } else { 0 },
-                )
-                .filter(|flags| *flags != 0),
                 attachments: laid.attachments,
                 files: laid.files,
+                ..Create::new(
+                    format!("{}.{n}", message.id.get()),
+                    lowered.reply.clone().filter(|_| n == 0),
+                    AllowedMentions::new(lowered.everyone, lowered.users.clone(), true),
+                    flags,
+                )
             };
             match self.create(chat.channel(), &create).await {
-                Ok(id) => sent.push(id),
+                Ok(id) => sent.push(id.to_string()),
                 Err(error) => {
                     warn!(message = %message.id, part = n, %error, "Discord didn't take a message");
                     if sent.is_empty() {
-                        return Ok(Outcome::Failed(Unsent::from(error)));
+                        return Ok(Err(Unsent::from(error)));
                     }
                     // Record the parts that succeeded so replies, reactions, and
                     // recalls still resolve to this row; log the partial failure.
@@ -563,8 +555,7 @@ impl Shared {
             }
         }
         let first = sent.remove(0);
-        let rest = sent.into_iter().map(|id| id.to_string()).collect();
-        Ok(Outcome::Sent { first, rest })
+        Ok(Ok(Sent { first, rest: sent }))
     }
 
     /// A raw Components V2 row (`send_components`): attaches every file from
@@ -578,9 +569,10 @@ impl Shared {
         mut components: Vec<Value>,
         unit: Option<String>,
         quiet: bool,
-    ) -> sqlx::Result<Outcome> {
+    ) -> sqlx::Result<Result<Sent, Unsent>> {
         let mut reply = None;
-        let mut attached = Vec::new();
+        let mut attachments = Vec::new();
+        let mut files = Vec::new();
         if let Content::Message { reply_to, nodes } = &message.content {
             if let Some(target) = reply_to {
                 let mut conn = self.db.read().await?;
@@ -589,69 +581,53 @@ impl Shared {
                     .map(|(native_id, _)| native_id);
             }
             for node in nodes {
-                if let Node::Media {
+                let Node::Media {
                     media: Some(MediaRef::Blob(sha256)),
                     meta,
                 } = node
-                {
-                    // Preserve the exact filename referenced by `attachment://` URLs in components.
-                    let name = meta.name.clone().unwrap_or_else(|| {
-                        format!("{}.{}", meta.kind, extension(meta.mime.as_deref()))
-                    });
-                    attached.push(Attached {
-                        sha256: sha256.clone(),
-                        name,
-                        audio: false,
-                        picture: false,
-                        spoiler: false,
-                    });
-                }
+                else {
+                    continue;
+                };
+                let bytes = match self.read(sha256).await {
+                    Ok(bytes) => bytes,
+                    Err(error) => return Ok(Err(Unsent::Refused(error))),
+                };
+                // Preserve the exact filename referenced by `attachment://` URLs in components.
+                let filename = meta.name.clone().unwrap_or_else(|| {
+                    format!("{}.{}", meta.kind, extension(meta.mime.as_deref()))
+                });
+                attachments.push(Attachment {
+                    id: attachments.len() as u64,
+                    filename,
+                    duration_secs: None,
+                    waveform: None,
+                });
+                files.push(bytes);
             }
-        }
-        let mut attachments = Vec::with_capacity(attached.len());
-        let mut files = Vec::with_capacity(attached.len());
-        for (index, item) in attached.iter().enumerate() {
-            let bytes = match self.read(item).await {
-                Ok(bytes) => bytes,
-                Err(error) => return Ok(Outcome::Failed(Unsent::Refused(error))),
-            };
-            attachments.push(Attachment {
-                id: index as u64,
-                filename: item.name.clone(),
-                duration_secs: None,
-                waveform: None,
-            });
-            files.push(bytes);
         }
         let users = self
             .prepared(place.endpoint, &mut components, unit.as_deref())
             .await?;
+        let flags = IS_COMPONENTS_V2 | if quiet { SUPPRESS_NOTIFICATIONS } else { 0 };
         let create = Create {
-            content: String::new(),
             components,
-            nonce: format!("{}.0", message.id.get()),
-            enforce_nonce: true,
-            message_reference: reply.map(|message_id| Reference {
-                message_id,
-                fail_if_not_exists: false,
-            }),
-            allowed_mentions: AllowedMentions {
-                parse: Vec::new(),
-                users,
-                replied_user: true,
-            },
-            flags: Some(IS_COMPONENTS_V2 | if quiet { SUPPRESS_NOTIFICATIONS } else { 0 }),
             attachments,
             files,
+            ..Create::new(
+                format!("{}.0", message.id.get()),
+                reply,
+                AllowedMentions::new(false, users, true),
+                flags,
+            )
         };
         match self.create(chat.channel(), &create).await {
-            Ok(first) => Ok(Outcome::Sent {
-                first,
+            Ok(first) => Ok(Ok(Sent {
+                first: first.to_string(),
                 rest: Vec::new(),
-            }),
+            })),
             Err(error) => {
                 warn!(message = %message.id, %error, "Discord didn't take a components message");
-                Ok(Outcome::Failed(Unsent::from(error)))
+                Ok(Err(Unsent::from(error)))
             }
         }
     }
@@ -717,11 +693,7 @@ impl Shared {
                 vec![Update {
                     content: None,
                     components: Some(components),
-                    allowed_mentions: AllowedMentions {
-                        parse: Vec::new(),
-                        users,
-                        replied_user: false,
-                    },
+                    allowed_mentions: AllowedMentions::new(false, users, false),
                 }]
             }
             by => {
@@ -730,15 +702,8 @@ impl Shared {
                     nodes: nodes.to_vec(),
                 };
                 let lowered = self.lower(place, &content).await?;
-                let allowed_mentions = AllowedMentions {
-                    parse: if lowered.everyone {
-                        vec!["everyone"]
-                    } else {
-                        Vec::new()
-                    },
-                    users: lowered.users.clone(),
-                    replied_user: false,
-                };
+                let allowed_mentions =
+                    AllowedMentions::new(lowered.everyone, lowered.users.clone(), false);
                 bodies(by, &lowered, false)
                     .into_iter()
                     .map(|piece| {
@@ -928,11 +893,11 @@ impl Shared {
             }))
     }
 
-    async fn read(&self, attached: &Attached) -> Result<Vec<u8>, String> {
+    async fn read(&self, sha256: &Sha256) -> Result<Vec<u8>, String> {
         let Some(store) = &self.store else {
             return Err("no content store".to_owned());
         };
-        let path = store.path(&attached.sha256);
+        let path = store.path(sha256);
         tokio::fs::read(path).await.map_err(|e| e.to_string())
     }
 
