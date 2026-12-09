@@ -5,16 +5,16 @@
 //! dispatching so invalid requests fail without writing a ledger row.
 
 use max_core::ids::{MessageId, PrincipalId};
-use max_core::message::{Content, Draft, DraftNode};
+use max_core::message::{Draft, DraftNode};
 use max_core::project;
 use max_core::render::{self, Via};
 use max_core::segment;
-use max_db::ledger::{self, Delivery};
 use max_db::platform;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::recall_message::{Change, changed};
 use super::send_components::{drafted, summary, validate};
 use super::tool::Tool;
 use super::{Context, Failure};
@@ -85,31 +85,8 @@ async fn edit(
     let refused = |why: &str| Err(Failure::new("refused", why));
     let target = MessageId::new(id);
     let mut conn = context.services.db.read().await?;
-    let row = ledger::row(&mut conn, place.conversation, target).await?;
-    let Some(row) = row.filter(|row| {
-        matches!(row.message.content, Content::Message { .. })
-            && row.message.sender.identity == place.me.identity
-            && ingest::by(&row.message).sends()
-    }) else {
-        return Err(Failure::new(
-            "not_found",
-            format!("there is no message #{id} of yours in this chat"),
-        ));
-    };
-    if ledger::unsent(&mut conn, target).await? {
-        return refused("it was recalled");
-    }
+    let row = changed(&mut conn, place, target, Change::Edit).await?;
     drop(conn);
-    match row.delivery {
-        Some(Delivery::Sent) => {}
-        Some(Delivery::Failed) => return refused("it was never sent"),
-        Some(Delivery::Unknown) | None => {
-            return refused("it isn't known yet whether it was sent");
-        }
-    }
-    if row.endpoint != place.endpoint {
-        return refused("it was said in the chat this one goes on from, and can't be edited");
-    }
     if render::ask_options(&row.message.raw).is_some() {
         return refused("a question can't be edited; say a new one");
     }

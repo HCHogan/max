@@ -501,9 +501,7 @@ pub async fn said(
     if let Some(target) = draft.reply_to {
         // Internal rows (wakes, VM notices, failures) are not quotable chat messages.
         let row = ledger::row(&mut tx, place.conversation, target).await?;
-        let quotable = row.is_some_and(|row| {
-            matches!(row.message.content, Content::Message { .. }) && self::by(&row.message).sends()
-        });
+        let quotable = row.is_some_and(|row| chat_message(&row.message));
         if !quotable {
             warn!(conversation = %place.conversation, %target, "dropped a quote of no message here");
             draft.reply_to = None;
@@ -641,6 +639,13 @@ fn raw(by: By) -> serde_json::Value {
     }
 }
 
+/// Returns whether `message` is a message of the chat: not a reaction, edit
+/// or recall, nor a row only the model reads (a wake, a VM notice, a failure).
+#[must_use]
+pub fn chat_message(message: &Message) -> bool {
+    matches!(message.content, Content::Message { .. }) && by(message).sends()
+}
+
 /// Commits a reaction row from Max's account targeting `target` with `emoji`.
 ///
 /// Returns `Ok(None)` if `target` is not a chat message in this conversation.
@@ -663,9 +668,7 @@ pub async fn react(
     offset: FixedOffset,
 ) -> sqlx::Result<Option<Message>> {
     let row = ledger::row(conn, place.conversation, target).await?;
-    let reactable = row.is_some_and(|row| {
-        matches!(row.message.content, Content::Message { .. }) && self::by(&row.message).sends()
-    });
+    let reactable = row.is_some_and(|row| chat_message(&row.message));
     if !reactable {
         warn!(conversation = %place.conversation, %target, "dropped a reaction to no message here");
         return Ok(None);
@@ -720,9 +723,7 @@ pub async fn edited(
     let mut tx = conn.begin().await?;
     let row = ledger::row(&mut tx, place.conversation, target).await?;
     let editable = row.is_some_and(|row| {
-        matches!(row.message.content, Content::Message { .. })
-            && row.message.sender.identity == place.me.identity
-            && self::by(&row.message).sends()
+        chat_message(&row.message) && row.message.sender.identity == place.me.identity
     });
     if !editable {
         warn!(conversation = %place.conversation, %target, "dropped an edit of no message of Max's here");
