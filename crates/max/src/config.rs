@@ -601,10 +601,10 @@ pub enum CacheTtl {
     Hour,
 }
 
-impl From<CacheTtl> for max_llm::CacheTtl {
+impl From<CacheTtl> for max_llm::Ttl {
     fn from(ttl: CacheTtl) -> Self {
         match ttl {
-            CacheTtl::FiveMinutes => Self::FiveMinutes,
+            CacheTtl::FiveMinutes => Self::Short,
             CacheTtl::Hour => Self::Hour,
         }
     }

@@ -11,7 +11,7 @@ mod client;
 mod lower;
 
 pub use avouch::messages::ANTHROPIC_VERSION;
-pub use avouch::{Cause, Error, Media};
+pub use avouch::{Error, Media, Ttl};
 pub use client::{Call, Client, Endpoint};
 
 use std::collections::HashMap;
@@ -33,18 +33,10 @@ pub struct Options {
     /// Chat Completions servers that require them (such as NInfer).
     pub cache_breakpoints: bool,
     /// Prompt-cache retention TTL for stable blocks (Anthropic Messages only).
-    pub cache_ttl: CacheTtl,
+    pub cache_ttl: Ttl,
     /// Session affinity key sent via `X-Session-Id` (and `prompt_cache_key` in
     /// Responses) to improve cache/account locality across turns.
     pub session: Option<String>,
-}
-
-/// Prompt-cache retention duration for Anthropic Messages breakpoints.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CacheTtl {
-    #[default]
-    FiveMinutes,
-    Hour,
 }
 
 /// Preloaded media payloads referenced by a request.

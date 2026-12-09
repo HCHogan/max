@@ -6,7 +6,7 @@ use max_core::item::{Image, Item, ItemKind, Part, Protocol, ToolOutput};
 use max_core::message::MediaRef;
 use max_core::run::Request;
 
-use crate::{CacheTtl, Media, Options, Pictures};
+use crate::{Media, Options, Pictures};
 
 /// Fallback text inserted in a tool result when an image is omitted (aged out
 /// of budget or missing from the content store).
@@ -222,10 +222,6 @@ fn breakpoints(request: &Request, options: &Options) -> Vec<Breakpoint> {
     let items = &request.items;
     match request.model.protocol {
         Protocol::Messages => {
-            let stable = match options.cache_ttl {
-                CacheTtl::FiveMinutes => Ttl::Short,
-                CacheTtl::Hour => Ttl::Hour,
-            };
             let system = items
                 .iter()
                 .rposition(|item| matches!(item.kind, ItemKind::System { .. }));
@@ -246,7 +242,10 @@ fn breakpoints(request: &Request, options: &Options) -> Vec<Breakpoint> {
             let mut marks: Vec<Breakpoint> = system
                 .into_iter()
                 .chain(tail)
-                .map(|after| Breakpoint { after, ttl: stable })
+                .map(|after| Breakpoint {
+                    after,
+                    ttl: options.cache_ttl,
+                })
                 .collect();
             marks.extend(end.map(|after| Breakpoint {
                 after,

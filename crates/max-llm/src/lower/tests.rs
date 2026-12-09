@@ -87,7 +87,7 @@ fn a_request() {
         result("c1"),
     ]);
     let options = Options {
-        cache_ttl: CacheTtl::Hour,
+        cache_ttl: Ttl::Hour,
         ..Options::default()
     };
     let body = sent(&request, &options, &Pictures::default());
