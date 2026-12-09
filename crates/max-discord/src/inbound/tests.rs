@@ -1,6 +1,7 @@
 //! Unit tests for Discord inbound event parsing using synthetic gateway payloads.
 
 use chrono::TimeZone;
+use max_db::platform::ConversationKind;
 use serde_json::{Value, json};
 use twilight_model::channel::Channel as TwilightChannel;
 use twilight_model::guild::Role as TwilightRole;

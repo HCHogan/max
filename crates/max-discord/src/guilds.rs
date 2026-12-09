@@ -14,6 +14,8 @@ use twilight_model::guild::{Permissions, Role as TwilightRole};
 use twilight_model::id::Id;
 use twilight_model::id::marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker};
 
+use crate::Chat;
+
 /// Thread-safe cache of guilds the bot is a member of.
 #[derive(Debug, Default)]
 pub(crate) struct Guilds(RwLock<HashMap<Id<GuildMarker>, Guild>>);
@@ -105,6 +107,25 @@ impl Guilds {
     pub(crate) fn with<T>(&self, id: Id<GuildMarker>, f: impl FnOnce(&Guild) -> T) -> Option<T> {
         let guilds = self.0.read().unwrap_or_else(PoisonError::into_inner);
         guilds.get(&id).map(f)
+    }
+
+    /// The chat `channel` makes, with `f`'s answer for its guild (`None` in a
+    /// DM); `None` overall when it is a thread or a channel not known here.
+    pub(crate) fn chat<T>(
+        &self,
+        guild: Option<Id<GuildMarker>>,
+        channel: Id<ChannelMarker>,
+        f: impl FnOnce(&Guild) -> T,
+    ) -> Option<(Chat, Option<T>)> {
+        let Some(guild) = guild else {
+            return Some((Chat::Direct(channel), None));
+        };
+        let known = self.with(guild, |known| {
+            let chat = known.channels.get(&channel)?.is_chat();
+            chat.then(|| f(known))
+        });
+        let answer = known.flatten()?;
+        Some((Chat::Channel { guild, channel }, Some(answer)))
     }
 
     /// Updates the guild cache in response to a gateway event.

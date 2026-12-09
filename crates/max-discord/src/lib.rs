@@ -21,7 +21,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use color_eyre::eyre::{Result, WrapErr};
 use max_core::message::{Content, MediaKind, Message, Node, Platform};
 use max_db::Db;
-use max_db::platform::{self, Speaker};
+use max_db::platform::{self, ConversationKind, Speaker};
 use serde::Deserialize;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
@@ -307,6 +307,14 @@ impl Chat {
             guild: guild.parse().ok()?,
             channel: channel.parse().ok()?,
         })
+    }
+
+    /// A guild channel is a group conversation, a DM a direct one.
+    pub(crate) fn kind(self) -> ConversationKind {
+        match self {
+            Self::Channel { .. } => ConversationKind::Group,
+            Self::Direct(_) => ConversationKind::Direct,
+        }
     }
 
     /// Returns the underlying Discord channel ID.

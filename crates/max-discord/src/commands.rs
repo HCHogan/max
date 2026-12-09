@@ -20,7 +20,7 @@ use max_core::message::{Node, Platform, Role};
 use max_db::Db;
 use max_db::ledger::{self, AskCard};
 use max_db::links::{self, Peer};
-use max_db::platform::{self, ConversationKind, Endpoint, Settings};
+use max_db::platform::{self, Endpoint, Settings};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{info, warn};
@@ -47,9 +47,10 @@ use twilight_model::id::marker::{ApplicationMarker, ChannelMarker, MessageMarker
 
 use crate::Chat;
 use crate::guilds::Guilds;
+use crate::inbound::{self, display_name};
 use crate::markdown::LIMIT as MESSAGE_LIMIT;
 use max::command::{Arg, ArgKind, EFFORTS, SPECS, Spec, Suggestions};
-use max::inbound::{Chat as InChat, InEvent, InNode, Inbound, Person, Quote};
+use max::inbound::{InEvent, InNode, Inbound, Person, Quote};
 
 /// Bounded ring buffer capacity for [`Commands::answering`] and
 /// [`Commands::picking`] duplicate-click guards.
@@ -572,22 +573,7 @@ impl Commands {
         let Some(channel) = interaction.channel.as_ref().map(|channel| channel.id) else {
             return Ok(None);
         };
-        let place = match interaction.guild_id {
-            Some(guild) => {
-                let known = guilds.with(guild, |known| {
-                    let chat = known
-                        .channels
-                        .get(&channel)
-                        .is_some_and(|channel| channel.is_chat());
-                    (chat, known.owner)
-                });
-                match known {
-                    Some((true, owner)) => Some((Chat::Channel { guild, channel }, Some(owner))),
-                    _ => None,
-                }
-            }
-            None => Some((Chat::Direct(channel), None)),
-        };
+        let place = guilds.chat(interaction.guild_id, channel, |known| known.owner);
         let Some((chat, owner)) = place else {
             self.tell(
                 interaction,
@@ -955,13 +941,8 @@ fn name_of(interaction: &Interaction) -> String {
     let Some(user) = interaction.author() else {
         return String::new();
     };
-    interaction
-        .member
-        .as_ref()
-        .and_then(|member| member.nick.clone())
-        .or_else(|| user.global_name.clone())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| user.name.clone())
+    let nick = interaction.member.as_ref().and_then(|m| m.nick.as_ref());
+    display_name(nick, user)
 }
 
 /// Builds an [`Inbound`] command row attributed to the interaction author for
@@ -1009,43 +990,26 @@ fn entered(
 /// with their guild role (if any).
 fn by(interaction: &Interaction, chat: Chat, owner: Option<Id<UserMarker>>) -> Option<Inbound> {
     let user = interaction.author()?;
-    let (kind, role) = match owner {
-        Some(owner) => {
-            let admin = interaction
-                .member
-                .as_ref()
-                .and_then(|member| member.permissions)
-                .is_some_and(|permissions| permissions.contains(Permissions::ADMINISTRATOR));
-            let role = if user.id == owner {
-                Role::Owner
-            } else if admin {
-                Role::Admin
-            } else {
-                Role::Member
-            };
-            (ConversationKind::Group, Some(role))
+    let role = owner.map(|owner| {
+        let admin = interaction
+            .member
+            .as_ref()
+            .and_then(|member| member.permissions)
+            .is_some_and(|permissions| permissions.contains(Permissions::ADMINISTRATOR));
+        if user.id == owner {
+            Role::Owner
+        } else if admin {
+            Role::Admin
+        } else {
+            Role::Member
         }
-        None => (ConversationKind::Direct, None),
+    });
+    let sender = Person {
+        native_user_id: user.id.to_string(),
+        name: name_of(interaction),
+        role,
     };
-    Some(Inbound {
-        platform: Platform::Discord,
-        chat: InChat {
-            native_id: chat.native_id(),
-            kind,
-        },
-        native_id: String::new(),
-        quote_id: None,
-        sender: Person {
-            native_user_id: user.id.to_string(),
-            name: name_of(interaction),
-            role,
-        },
-        at: Utc::now(),
-        quote: None,
-        nodes: Vec::new(),
-        raw: Value::Null,
-        event: None,
-    })
+    Some(inbound::row(chat, sender, Utc::now()))
 }
 
 fn spec(name: &str) -> Option<&'static Spec> {

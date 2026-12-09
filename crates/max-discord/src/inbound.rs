@@ -9,7 +9,6 @@ use max_core::message::{
     Card, Emote, MediaKind, MediaMeta, MediaRef, MentionTarget, Node, Platform, Role,
 };
 use max_core::render::moment;
-use max_db::platform::ConversationKind;
 use twilight_model::channel::Attachment;
 use twilight_model::channel::message::sticker::{MessageSticker, StickerFormatType};
 use twilight_model::channel::message::{
@@ -22,6 +21,7 @@ use twilight_model::id::marker::{
     ChannelMarker, GenericMarker, GuildMarker, MessageMarker, RoleMarker, UserMarker,
 };
 use twilight_model::poll::Poll;
+use twilight_model::user::User;
 
 use crate::Chat as DiscordChat;
 use crate::guilds::{Guild, Guilds};
@@ -72,27 +72,11 @@ pub(crate) fn inbound(
     if let Some(skipped) = unsaid(message, me) {
         return Err(skipped);
     }
-    let (chat, kind, role) = match message.guild_id {
-        Some(guild) => {
-            let role = guilds
-                .with(guild, |known| {
-                    let channel = known.channels.get(&message.channel_id)?;
-                    channel.is_chat().then(|| role(known, message))
-                })
-                .flatten()
-                .ok_or(Skipped::NotAChannel)?;
-            let chat = DiscordChat::Channel {
-                guild,
-                channel: message.channel_id,
-            };
-            (chat, ConversationKind::Group, Some(role))
-        }
-        None => (
-            DiscordChat::Direct(message.channel_id),
-            ConversationKind::Direct,
-            None,
-        ),
-    };
+    let (chat, role) = guilds
+        .chat(message.guild_id, message.channel_id, |known| {
+            role(known, message)
+        })
+        .ok_or(Skipped::NotAChannel)?;
     let view = View {
         me,
         guild: message.guild_id,
@@ -153,32 +137,51 @@ pub(crate) fn inbound(
                 .unwrap_or_default()
         });
     let author = &message.author;
-    let name = message
+    let nick = message
         .member
         .as_ref()
-        .and_then(|member| member.nick.clone())
-        .or_else(|| author.global_name.clone())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| author.name.clone());
+        .and_then(|member| member.nick.as_ref());
+    let sender = Person {
+        native_user_id: author.id.to_string(),
+        name: display_name(nick, author),
+        role,
+    };
+    let at = DateTime::from_timestamp_micros(message.timestamp.as_micros()).unwrap_or(now);
     Ok(Inbound {
-        platform: Platform::Discord,
-        chat: Chat {
-            native_id: chat.native_id(),
-            kind,
-        },
         native_id: message.id.to_string(),
-        quote_id: None,
-        sender: Person {
-            native_user_id: author.id.to_string(),
-            name,
-            role,
-        },
-        at: DateTime::from_timestamp_micros(message.timestamp.as_micros()).unwrap_or(now),
         quote,
         nodes,
         raw: serde_json::to_value(message).unwrap_or_default(),
-        event: None,
+        ..row(chat, sender, at)
     })
+}
+
+/// An [`Inbound`] from `sender` in `chat` with nothing in it yet.
+pub(crate) fn row(chat: DiscordChat, sender: Person, at: DateTime<Utc>) -> Inbound {
+    Inbound {
+        platform: Platform::Discord,
+        chat: Chat {
+            native_id: chat.native_id(),
+            kind: chat.kind(),
+        },
+        native_id: String::new(),
+        quote_id: None,
+        sender,
+        at,
+        quote: None,
+        nodes: Vec::new(),
+        raw: serde_json::Value::Null,
+        event: None,
+    }
+}
+
+/// The name Discord shows for `user`: their server nickname, global name or
+/// username, the first one set and not blank.
+pub(crate) fn display_name(nick: Option<&String>, user: &User) -> String {
+    nick.or(user.global_name.as_ref())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&user.name)
+        .clone()
 }
 
 /// Resolves the message author's role in `guild` (owner, administrator, or member).
@@ -223,39 +226,14 @@ pub(crate) fn reaction(
         return Err(Skipped::Mine);
     }
     let member = reaction.member.as_ref();
-    let (chat, kind, role) = match reaction.guild_id {
-        Some(guild) => {
-            let role = guilds
-                .with(guild, |known| {
-                    let channel = known.channels.get(&reaction.channel_id)?;
-                    let roles = member.into_iter().flat_map(|member| &member.roles);
-                    let role = role_of(known, reaction.user_id, roles);
-                    channel.is_chat().then_some(role)
-                })
-                .flatten()
-                .ok_or(Skipped::NotAChannel)?;
-            let chat = DiscordChat::Channel {
-                guild,
-                channel: reaction.channel_id,
-            };
-            (chat, ConversationKind::Group, Some(role))
-        }
-        None => (
-            DiscordChat::Direct(reaction.channel_id),
-            ConversationKind::Direct,
-            None,
-        ),
-    };
-    let name = member
-        .and_then(|member| {
-            let user = &member.user;
-            member
-                .nick
-                .clone()
-                .or_else(|| user.global_name.clone())
-                .filter(|name| !name.trim().is_empty())
-                .or_else(|| Some(user.name.clone()))
+    let (chat, role) = guilds
+        .chat(reaction.guild_id, reaction.channel_id, |known| {
+            let roles = member.into_iter().flat_map(|member| &member.roles);
+            role_of(known, reaction.user_id, roles)
         })
+        .ok_or(Skipped::NotAChannel)?;
+    let name = member
+        .map(|member| display_name(member.nick.as_ref(), &member.user))
         .unwrap_or_default();
     let emoji = match &reaction.emoji {
         EmojiReactionType::Unicode { name } => Node::Text { text: name.clone() },
@@ -266,27 +244,19 @@ pub(crate) fn reaction(
             animated: *animated,
         }),
     };
+    let sender = Person {
+        native_user_id: reaction.user_id.to_string(),
+        name,
+        role,
+    };
     Ok(Inbound {
-        platform: Platform::Discord,
-        chat: Chat {
-            native_id: chat.native_id(),
-            kind,
-        },
-        native_id: String::new(),
-        quote_id: None,
-        sender: Person {
-            native_user_id: reaction.user_id.to_string(),
-            name,
-            role,
-        },
-        at: now,
-        quote: None,
         nodes: vec![InNode::Node(emoji)],
         raw: serde_json::to_value(reaction).unwrap_or_default(),
         event: Some(InEvent::React {
             target: reaction.message_id.to_string(),
             removed,
         }),
+        ..row(chat, sender, now)
     })
 }
 
@@ -330,44 +300,20 @@ pub(crate) fn deleted(
     guilds: &Guilds,
     now: DateTime<Utc>,
 ) -> Result<Inbound, Skipped> {
-    let (chat, kind) = match guild {
-        Some(guild) => {
-            let known = guilds.with(guild, |known| {
-                known
-                    .channels
-                    .get(&channel)
-                    .is_some_and(|channel| channel.is_chat())
-            });
-            if known != Some(true) {
-                return Err(Skipped::NotAChannel);
-            }
-            (
-                DiscordChat::Channel { guild, channel },
-                ConversationKind::Group,
-            )
-        }
-        None => (DiscordChat::Direct(channel), ConversationKind::Direct),
+    let (chat, _) = guilds
+        .chat(guild, channel, |_| ())
+        .ok_or(Skipped::NotAChannel)?;
+    let nobody = Person {
+        native_user_id: String::new(),
+        name: String::new(),
+        role: None,
     };
     Ok(Inbound {
-        platform: Platform::Discord,
-        chat: Chat {
-            native_id: chat.native_id(),
-            kind,
-        },
-        native_id: String::new(),
-        quote_id: None,
-        sender: Person {
-            native_user_id: String::new(),
-            name: String::new(),
-            role: None,
-        },
-        at: now,
-        quote: None,
-        nodes: Vec::new(),
         raw: serde_json::json!({ "id": message, "channel_id": channel, "guild_id": guild }),
         event: Some(InEvent::Unsend {
             target: message.to_string(),
         }),
+        ..row(chat, nobody, now)
     })
 }
 
