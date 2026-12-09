@@ -516,79 +516,55 @@ pub async fn said(
     // Interactive quick-reply options persisted in the row's `raw` metadata.
     let mut ask = None;
     for node in draft.nodes {
-        match node {
-            DraftNode::Text { text } => nodes.push(Node::Text { text }),
+        let (sha256, kind, mime, size, name, spoiler) = match node {
+            DraftNode::Text { text } => {
+                nodes.push(Node::Text { text });
+                continue;
+            }
             DraftNode::Mention { principal } => {
                 nodes.push(mentioned(&mut tx, place, principal, &mut people).await?);
-            }
-            DraftNode::Picture { message, ordinal } => {
-                if let Some(stored) = sendable(&mut tx, place, message, ordinal).await? {
-                    let meta = MediaMeta {
-                        kind: stored.kind,
-                        mime: stored.mime,
-                        size: Some(stored.size),
-                        name: None,
-                        description: None,
-                        spoiler: false,
-                    };
-                    let media = Some(MediaRef::Blob(stored.sha256.clone()));
-                    nodes.push(Node::Media { media, meta });
-                    files.push(stored.sha256);
-                }
+                continue;
             }
             // Reactions are extracted and committed separately by the actor before `said`.
-            DraftNode::React { .. } => {}
-            DraftNode::Ask { options } => ask = Some(options),
+            DraftNode::React { .. } => continue,
+            DraftNode::Ask { options } => {
+                ask = Some(options);
+                continue;
+            }
+            DraftNode::Picture { message, ordinal } => {
+                let Some(stored) = sendable(&mut tx, place, message, ordinal).await? else {
+                    continue;
+                };
+                let (kind, mime, size) = (stored.kind, stored.mime, stored.size);
+                (stored.sha256, kind, mime, size, None, false)
+            }
             DraftNode::Made {
                 sha256,
                 mime,
                 size,
                 spoiler,
-            } => {
-                let meta = MediaMeta {
-                    kind: MediaKind::Image,
-                    mime: Some(mime),
-                    size: Some(size),
-                    name: None,
-                    description: None,
-                    spoiler,
-                };
-                let media = Some(MediaRef::Blob(sha256.clone()));
-                nodes.push(Node::Media { media, meta });
-                files.push(sha256);
-            }
+            } => (sha256, MediaKind::Image, Some(mime), size, None, spoiler),
             DraftNode::File {
                 sha256,
                 name,
                 size,
                 spoiler,
-            } => {
-                let meta = MediaMeta {
-                    kind: MediaKind::File,
-                    mime: None,
-                    size: Some(size),
-                    name: Some(name),
-                    description: None,
-                    spoiler,
-                };
-                let media = Some(MediaRef::Blob(sha256.clone()));
-                nodes.push(Node::Media { media, meta });
-                files.push(sha256);
-            }
+            } => (sha256, MediaKind::File, None, size, Some(name), spoiler),
             DraftNode::Voice { sha256, size } => {
-                let meta = MediaMeta {
-                    kind: MediaKind::Audio,
-                    mime: None,
-                    size: Some(size),
-                    name: None,
-                    description: None,
-                    spoiler: false,
-                };
-                let media = Some(MediaRef::Blob(sha256.clone()));
-                nodes.push(Node::Media { media, meta });
-                files.push(sha256);
+                (sha256, MediaKind::Audio, None, size, None, false)
             }
-        }
+        };
+        let meta = MediaMeta {
+            kind,
+            mime,
+            size: Some(size),
+            name,
+            description: None,
+            spoiler,
+        };
+        let media = Some(MediaRef::Blob(sha256.clone()));
+        nodes.push(Node::Media { media, meta });
+        files.push(sha256);
     }
     // Allow standalone `Ask` option blocks without accompanying text nodes.
     if nodes.is_empty() && ask.is_none() {
