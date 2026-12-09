@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::send_components::{summary, validate};
+use super::send_components::{drafted, summary, validate};
 use super::tool::Tool;
 use super::{Context, Failure};
 use crate::conversation::ingest;
@@ -127,16 +127,7 @@ async fn edit(
         (Some(text), None) if !sent_as_components => (written(context, &text).await?, None),
         (None, Some(components)) if sent_as_components => {
             validate(&components)?;
-            let mut nodes = summary(context, &components).await?;
-            if nodes.is_empty() {
-                nodes.push(DraftNode::Text {
-                    text: "[components]".to_owned(),
-                });
-            }
-            let draft = Draft {
-                reply_to: None,
-                nodes,
-            };
+            let draft = drafted(None, summary(context, &components).await?);
             (draft, Some(components))
         }
         (Some(_), Some(_)) | (None, None) => {

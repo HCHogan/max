@@ -25,6 +25,10 @@ pub type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub type Adapters = HashMap<Platform, Arc<dyn Adapter>>;
 
+/// `custom_id` prefix of Max's own controls (questions, command cards), which
+/// the adapter handles itself; a program's controls may not use it.
+pub const OWN_CONTROLS: &str = "max:";
+
 /// Max's bot account identity on a platform.
 #[derive(Clone, Debug)]
 pub struct Bot {

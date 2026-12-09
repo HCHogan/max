@@ -33,7 +33,7 @@ pub(super) const MAX_MODAL_TEXT: usize = 4000;
 
 /// Custom ID prefix reserved for Max's built-in controls; all other custom IDs
 /// belong to program-authored `send_components` messages and emit `Use` rows.
-pub(super) const OURS: &str = "max:";
+pub(super) const OURS: &str = max::adapter::OWN_CONTROLS;
 pub(super) const MODEL: &str = "max:model";
 pub(super) const EFFORT_PREFIX: &str = "max:effort:";
 pub(super) const PROACTIVE_PREFIX: &str = "max:proactive:";

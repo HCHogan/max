@@ -16,6 +16,7 @@ use super::send_file::{named, stored};
 use super::tool::Tool;
 use super::work::beneath_work;
 use super::{Context, Failure};
+use crate::adapter::OWN_CONTROLS;
 use crate::conversation::SayOptions;
 
 /// Discord's limit on the components of a Components V2 message, nested ones
@@ -25,9 +26,6 @@ const MAX_COMPONENTS: u32 = 40;
 const MAX_FILES: u32 = 10;
 /// Discord's limit on a control's `custom_id`.
 const MAX_CUSTOM_ID: usize = 100;
-/// Reserved `custom_id` prefix owned by Max's built-in interactive controls
-/// (questions, command pickers) handled directly by the Discord adapter.
-const RESERVED: &str = "max:";
 
 pub(super) struct SendComponents;
 
@@ -146,16 +144,7 @@ async fn send(
         }
     }
 
-    if nodes.is_empty() {
-        nodes.push(DraftNode::Text {
-            text: "[components]".to_owned(),
-        });
-    }
-
-    let draft = Draft {
-        reply_to: reply_to.map(MessageId::new),
-        nodes,
-    };
+    let draft = drafted(reply_to.map(MessageId::new), nodes);
     let options = SayOptions {
         quiet: quiet.unwrap_or(false),
         level: None,
@@ -239,6 +228,17 @@ fn count(component: &Value) -> usize {
     1 + children + accessory
 }
 
+/// The ledger's draft of a components message: its summary and files in
+/// `nodes`, or `[components]` when it has neither.
+pub(super) fn drafted(reply_to: Option<MessageId>, mut nodes: Vec<DraftNode>) -> Draft {
+    if nodes.is_empty() {
+        nodes.push(DraftNode::Text {
+            text: "[components]".to_owned(),
+        });
+    }
+    Draft { reply_to, nodes }
+}
+
 fn check_value<'a>(value: &'a Value, ids: &mut HashSet<&'a str>) -> Result<(), Failure> {
     match value {
         Value::Object(map) => {
@@ -257,10 +257,10 @@ fn check_value<'a>(value: &'a Value, ids: &mut HashSet<&'a str>) -> Result<(), F
                         format!("a custom_id is a string of 1 to {MAX_CUSTOM_ID} characters"),
                     ));
                 }
-                if id.starts_with(RESERVED) {
+                if id.starts_with(OWN_CONTROLS) {
                     return Err(Failure::new(
                         "bad_components",
-                        format!("custom_ids starting with {RESERVED} are Max's own"),
+                        format!("custom_ids starting with {OWN_CONTROLS} are Max's own"),
                     ));
                 }
                 if !ids.insert(id) {
