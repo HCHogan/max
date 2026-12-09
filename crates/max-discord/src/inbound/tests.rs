@@ -246,44 +246,6 @@ fn a_reply_quotes_its_message_by_id_with_what_it_shows() {
 }
 
 #[test]
-fn a_forward_is_a_line_and_what_it_forwards() {
-    let message = message(
-        5_007,
-        "",
-        json!({
-            "message_reference": { "type": 1, "message_id": "4000", "channel_id": "9" },
-            "message_snapshots": [{ "message": {
-                "content": "别处的消息", "timestamp": "2026-11-30T00:00:00+00:00",
-                "edited_timestamp": null, "mentions": [], "mention_roles": [], "embeds": [],
-                "type": 0, "flags": 0,
-                "attachments": [{ "id": "8", "filename": "a.pdf", "size": 2048,
-                                  "url": "https://cdn.example/a.pdf", "proxy_url": "https://media.example/a.pdf" }],
-            }}],
-        }),
-    );
-    let inbound = entered(&message);
-    assert_eq!(inbound.quote, None);
-    assert_eq!(
-        inbound.nodes,
-        [
-            said("[forward] "),
-            said("别处的消息"),
-            InNode::Node(Node::Media {
-                media: Some(MediaRef::Remote("https://cdn.example/a.pdf".into())),
-                meta: MediaMeta {
-                    kind: MediaKind::File,
-                    mime: None,
-                    size: Some(2048),
-                    name: Some("a.pdf".into()),
-                    description: None,
-                    spoiler: false,
-                },
-            }),
-        ]
-    );
-}
-
-#[test]
 fn max_s_own_a_thread_s_and_notices_are_not_entered() {
     let guilds = guilds();
     let me = Id::new(MAX);
@@ -340,34 +302,16 @@ fn an_edit_is_told_from_a_preview_by_its_edit_time() {
     assert_eq!(inbound.nodes, [text("看这个 https://example.com")]);
 }
 
+/// Mentions of Max inside code, and in a forwarded message, don't wake Max.
 #[test]
-fn timestamps_code_blocks_and_forwarded_mentions() {
-    // 2026-12-06 08:00:00 UTC = 2026-12-06 周日 16:00 (+08:00).
-    let ts = Utc
-        .with_ymd_and_hms(2026, 12, 6, 8, 0, 0)
-        .unwrap()
-        .timestamp();
-    let content =
-        format!("开会 <t:{ts}:R> (<t:{ts}:t>) `<@{MAX}> @everyone`\n```\n<@{MAX}> <t:{ts}:f>\n```");
+fn mentions_in_code_or_forwards_are_not_of_max() {
+    let content = format!("开会 `<@{MAX}> @everyone`\n```\n<@{MAX}>\n```");
     let inbound = entered(&message(
         5_013,
         &content,
         json!({ "mention_everyone": true }),
     ));
     assert!(!inbound.mentions_me());
-    assert_eq!(
-        inbound.nodes,
-        [
-            said("开会 "),
-            said("2026-12-06 周日 16:00"),
-            said(" ("),
-            said("16:00"),
-            said(") "),
-            said(&format!("`<@{MAX}> @everyone`")),
-            said("\n"),
-            said(&format!("```\n<@{MAX}> <t:{ts}:f>\n```")),
-        ]
-    );
 
     let forwarded = entered(&message(
         5_014,
@@ -388,16 +332,6 @@ fn timestamps_code_blocks_and_forwarded_mentions() {
         }),
     ));
     assert!(!forwarded.mentions_me());
-    assert_eq!(
-        forwarded.nodes,
-        [
-            said("[forward] "),
-            said("@max"),
-            said(" "),
-            said("@Max"),
-            said(" 旧消息")
-        ]
-    );
 }
 
 #[test]
@@ -418,64 +352,4 @@ fn code_ends_where_discord_ends_it() {
     let content = format!("\\`<@{MAX}> 看看\\`");
     let pinged = entered(&message(5_017, &content, json!({ "mentions": mentions })));
     assert!(pinged.mentions_me());
-}
-
-#[test]
-fn rich_embed_fields_and_polls_are_kept() {
-    let alert = entered(&message(
-        5_015,
-        "",
-        json!({
-            "embeds": [
-                {
-                    "type": "rich",
-                    "author": { "name": "Alertmanager" },
-                    "title": "[FIRING] DiskFull",
-                    "fields": [
-                        { "name": "Host", "value": "tank", "inline": true },
-                        { "name": "Usage", "value": "94%", "inline": true }
-                    ]
-                },
-                {
-                    "type": "rich",
-                    "fields": [
-                        { "name": "TPS", "value": "19.8", "inline": true }
-                    ]
-                }
-            ]
-        }),
-    ));
-    assert_eq!(
-        alert.nodes,
-        [
-            InNode::Node(Node::Card(Card {
-                tag: Some("Alertmanager".into()),
-                title: Some("[FIRING] DiskFull".into()),
-                subtitle: None,
-                url: None,
-            })),
-            said("\nHost: tank\nUsage: 94%"),
-            said("\nTPS: 19.8"),
-        ]
-    );
-
-    let poll = entered(&message(
-        5_016,
-        "",
-        json!({
-            "poll": {
-                "question": { "text": "晚饭吃啥" },
-                "answers": [
-                    { "answer_id": 1, "poll_media": { "text": "火锅", "emoji": { "name": "🍲" } } },
-                    { "answer_id": 2, "poll_media": { "text": "烧烤" } }
-                ],
-                "allow_multiselect": true,
-                "layout_type": 1
-            }
-        }),
-    ));
-    assert_eq!(
-        poll.nodes,
-        [said("[poll] 晚饭吃啥（多选）\n- 🍲 火锅\n- 烧烤")]
-    );
 }

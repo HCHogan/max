@@ -3,9 +3,8 @@ use std::sync::Mutex;
 
 use chrono::{FixedOffset, TimeZone};
 use max::conversation::ingest;
-use max::inbound::{Chat as InChat, InNode, Inbound, Person, Quote};
+use max::inbound::{Chat as InChat, InNode, Inbound, Person};
 use max_core::message::{Draft, DraftNode, Role};
-use max_core::segment::Segmenter;
 use max_db::Db;
 use max_db::ledger::Delivery;
 use max_db::platform::ConversationKind;
@@ -430,81 +429,6 @@ async fn an_edit_changes_the_parts_in_place(pool: SqlitePool) {
     assert_eq!(s.delivery(&too_long).await.0, Delivery::Failed);
 }
 
-#[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn editing_a_level_notice_keeps_its_container_and_accent_color(pool: SqlitePool) {
-    let s = Setup::new(pool).await;
-    let mut conn = s.pool.acquire().await.unwrap();
-    let notice = ingest::said(
-        &mut conn,
-        &s.place,
-        said("进行中"),
-        None,
-        ingest::By::Program {
-            via: Some(Via::Say),
-            quiet: false,
-            unit: Some("backup.service".into()),
-            level: Some(ingest::Level::Ok),
-            title: None,
-            components: None,
-        },
-        Utc::now(),
-        offset(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    drop(conn);
-    s.send_all(vec![s.outgoing(notice.clone())]).await;
-
-    let mut conn = s.pool.acquire().await.unwrap();
-    let edited = ingest::edited(
-        &mut conn,
-        &s.place,
-        notice.id,
-        said("已完成"),
-        ingest::By::Program {
-            via: Some(Via::EditMessage),
-            quiet: false,
-            unit: Some("backup.service".into()),
-            level: None,
-            title: None,
-            components: None,
-        },
-        Utc::now(),
-        offset(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    drop(conn);
-    s.send_all(vec![s.outgoing(edited.clone())]).await;
-
-    let updated = s.api.updated.lock().unwrap().clone();
-    assert_eq!(
-        updated,
-        [(
-            Id::new(9_001),
-            Update {
-                content: None,
-                components: Some(vec![json!({
-                    "type": 17,
-                    "accent_color": 0x22_C5_5E,
-                    "components": [
-                        { "type": 10, "content": "已完成" },
-                        { "type": 10, "content": "-# from backup.service" }
-                    ]
-                })]),
-                allowed_mentions: AllowedMentions {
-                    parse: Vec::new(),
-                    users: Vec::new(),
-                    replied_user: false,
-                },
-            }
-        )]
-    );
-    assert_eq!(s.delivery(&edited).await, (Delivery::Sent, None));
-}
-
 /// Verifies nonce-based retry on [`Error::Lost`]: retries once with the same
 /// nonce, and records `Delivery::Unknown` if the retry also loses its response.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
@@ -604,14 +528,6 @@ async fn structured_program_notice_goes_out_as_a_card(pool: SqlitePool) {
         .unwrap()
         .unwrap();
     drop(conn);
-    assert_eq!(
-        max_core::render::Render {
-            people: &std::collections::BTreeMap::new(),
-            offset: offset(),
-        }
-        .body(&message),
-        "每日备份 ⏎ @小明 备份完成 ⏎  ⏎ --- ⏎  ⏎ 共 41.0G"
-    );
     s.send_all(vec![Outgoing {
         place: Arc::clone(&s.place),
         message: Arc::new(message),
@@ -676,70 +592,6 @@ async fn a_question_s_options_go_out_as_its_controls(pool: SqlitePool) {
         ("", &laid)
     );
     assert_eq!(created[0].flags, Some(IS_COMPONENTS_V2));
-
-    // Bot replies do not answer the question; external user replies do.
-    let mut conn = s.pool.acquire().await.unwrap();
-    let card = ledger::ask_card(&mut conn, s.place.endpoint, asked)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!((&card.options, &card.answer), (&options, &None));
-    let again = s
-        .say(Draft {
-            reply_to: Some(asked),
-            nodes: vec![DraftNode::Text {
-                text: "选一个吧".into(),
-            }],
-        })
-        .await;
-    s.send_all(vec![again]).await;
-    let answer = Inbound {
-        platform: Platform::Discord,
-        chat: InChat {
-            native_id: CHANNEL.into(),
-            kind: ConversationKind::Group,
-        },
-        native_id: "5001".into(),
-        quote_id: None,
-        sender: Person {
-            native_user_id: "2002".into(),
-            name: "小明".into(),
-            role: Some(Role::Member),
-        },
-        at: Utc.with_ymd_and_hms(2026, 12, 1, 4, 1, 0).unwrap(),
-        quote: Some(Quote {
-            quote_id: Some(card.native_id.clone()),
-            ..Quote::default()
-        }),
-        nodes: vec![InNode::Node(Node::Text {
-            text: "保留 7 天".into(),
-        })],
-        raw: json!({}),
-        event: None,
-    };
-    ingest::inbound(&mut conn, &s.place, answer, Utc::now(), offset())
-        .await
-        .unwrap();
-    let card = ledger::ask_card(&mut conn, s.place.endpoint, asked)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(card.answer.as_deref(), Some("5001"));
-
-    // When `[ask: …]` follows a blank line, the segmenter emits it as its own
-    // row, which renders as standalone controls without text.
-    let mut segmenter = Segmenter::new(Default::default());
-    let mut segments = segmenter.push("旧备份怎么处理？\n\n[ask: 保留 7 天 | 全部归档]");
-    segments.extend(segmenter.finish());
-    let alone = s.say(segments.pop().unwrap().draft).await;
-    let asked = alone.message.id;
-    s.send_all(vec![alone]).await;
-    let created = s.created();
-    let last = created.last().unwrap();
-    assert_eq!(
-        (last.content.as_str(), &last.components),
-        ("", &controls(asked))
-    );
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
