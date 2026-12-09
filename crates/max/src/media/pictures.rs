@@ -258,6 +258,7 @@ mod tests {
 
     use max_core::ids::CallId;
     use max_core::item::{Item, ModelTag, Protocol, ToolOutput};
+    use sqlx::SqlitePool;
 
     use super::*;
     use crate::media::store;
@@ -265,13 +266,12 @@ mod tests {
     /// A picture a turn's first call couldn't read stays out of the turn's
     /// later calls, so the message it belongs to stays as it was first sent;
     /// the next turn reads it afresh.
-    #[tokio::test]
-    async fn a_message_keeps_the_pictures_it_was_first_sent_with() {
+    #[sqlx::test(migrator = "max_db::MIGRATOR")]
+    async fn a_message_keeps_the_pictures_it_was_first_sent_with(pool: SqlitePool) {
         let dir = std::env::temp_dir().join(format!("max-pictures-{}", std::process::id()));
         let store = Arc::new(Store::open(&dir).await.unwrap());
         let pictures = Pictures {
-            // Never connects: the request has no message images to look up.
-            db: Db::unused("sqlite::memory:").unwrap(),
+            db: Db::from_pool(&pool).await,
             store: Arc::clone(&store),
         };
         let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();

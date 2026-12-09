@@ -21,7 +21,6 @@
 //! See `docs/design/storage-and-context.md`.
 
 use std::path::Path;
-use std::str::FromStr;
 use std::time::Duration;
 
 use sqlx::Transaction;
@@ -80,16 +79,6 @@ impl Db {
         Self::with(options, TEST_ACQUIRE)
             .await
             .expect("the test database opens")
-    }
-
-    /// A handle on a database at `url` that is never connected to: for tests
-    /// of code that holds a [`Db`] it doesn't use.
-    pub fn unused(url: &str) -> sqlx::Result<Self> {
-        let pool = PoolOptions::new().connect_lazy_with(SqliteConnectOptions::from_str(url)?);
-        Ok(Self {
-            read: pool.clone(),
-            write: pool,
-        })
     }
 
     async fn with(options: SqliteConnectOptions, acquire: Duration) -> sqlx::Result<Self> {
