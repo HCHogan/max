@@ -60,7 +60,7 @@ const SUGGESTED: usize = 25;
 
 /// Shared state for handling Discord slash commands and message interactions.
 #[derive(Debug)]
-pub struct Commands {
+pub(crate) struct Commands {
     pub client: Arc<Client>,
     /// Separate HTTP client with Twilight's ratelimiter disabled for interaction
     /// callbacks. Twilight places all interaction responses in one bucket, so a
@@ -138,7 +138,7 @@ impl Commands {
     ///
     /// Returns an error if serializing the request or updating commands via
     /// Discord fails.
-    pub async fn declare(&self) -> Result<()> {
+    pub(crate) async fn declare(&self) -> Result<()> {
         let route = Route::SetGlobalCommands {
             application_id: self.application.get(),
         };
@@ -149,7 +149,7 @@ impl Commands {
 
     /// Dispatches a Discord interaction (slash command, autocomplete,
     /// message component, or modal submission) and logs any response failure.
-    pub async fn interaction(
+    pub(crate) async fn interaction(
         &self,
         interaction: Interaction,
         guilds: &Guilds,
@@ -849,7 +849,7 @@ impl Commands {
 
     /// Locks an `[ask]` card's controls when `inbound` is the first external
     /// chat reply quoting that question (button/modal answers lock it directly).
-    pub async fn lock_answered(&self, inbound: &Inbound) {
+    pub(crate) async fn lock_answered(&self, inbound: &Inbound) {
         let Some(quote_id) = inbound.quote.as_ref().and_then(|q| q.quote_id.as_deref()) else {
             return;
         };

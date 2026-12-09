@@ -41,7 +41,7 @@ impl Drop for BackfillDone {
 
 /// Gateway intents required by Max: guild structure, guild/DM messages and
 /// reactions, and privileged message content.
-pub const INTENTS: Intents = Intents::GUILDS
+pub(crate) const INTENTS: Intents = Intents::GUILDS
     .union(Intents::GUILD_MESSAGES)
     .union(Intents::GUILD_MESSAGE_REACTIONS)
     .union(Intents::DIRECT_MESSAGES)
@@ -56,7 +56,7 @@ pub const INTENTS: Intents = Intents::GUILDS
 /// Returns an error if Discord terminates the gateway permanently (e.g.,
 /// revoked token or disallowed intent) or if loading/saving the gateway
 /// session in the database fails.
-pub async fn listen(
+pub(crate) async fn listen(
     token: String,
     me: Id<UserMarker>,
     offset: FixedOffset,

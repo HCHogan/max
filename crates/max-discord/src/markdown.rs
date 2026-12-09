@@ -4,17 +4,17 @@
 //! See `docs/design/platforms.md`.
 
 /// Maximum character count for a standard Discord bot message.
-pub const LIMIT: usize = 2000;
+pub(crate) const LIMIT: usize = 2000;
 /// Maximum character count for a Components V2 card body (Components V2 allows
 /// 4,000 total text characters across a message, leaving headroom for the card
 /// title and unit footer).
-pub const CARD_LIMIT: usize = 3600;
+pub(crate) const CARD_LIMIT: usize = 3600;
 
 /// Adapts Markdown `text` for Discord rendering: wraps pipe tables in fenced
 /// code blocks (Discord renders raw pipes), replaces standalone horizontal
 /// rules with subtext bars, and clamps headings deeper than `###` to `###`.
 #[must_use]
-pub fn discord(text: &str) -> String {
+pub(crate) fn discord(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = Vec::with_capacity(lines.len());
     let mut fence: Option<String> = None;
@@ -109,14 +109,14 @@ fn closes(open: &str, line: &str) -> bool {
 /// across chunks are closed before the break and reopened with their original
 /// info string in the next chunk.
 #[must_use]
-pub fn parts(text: &str) -> Vec<String> {
+pub(crate) fn parts(text: &str) -> Vec<String> {
     parts_within(text, LIMIT)
 }
 
 /// Splits `text` like [`parts`] using a custom character `limit` (e.g.,
 /// [`CARD_LIMIT`] for card bodies).
 #[must_use]
-pub fn parts_within(text: &str, limit: usize) -> Vec<String> {
+pub(crate) fn parts_within(text: &str, limit: usize) -> Vec<String> {
     if text.chars().count() <= limit {
         return vec![text.to_owned()];
     }

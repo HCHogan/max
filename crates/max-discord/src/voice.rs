@@ -12,7 +12,7 @@ const BARS: usize = 256;
 
 /// Metadata required by Discord to render an attachment as a voice message.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Voice {
+pub(crate) struct Voice {
     pub seconds: f64,
     /// Base64-encoded bar heights (one byte per bar, `0..=255`).
     pub waveform: String,
@@ -21,7 +21,7 @@ pub struct Voice {
 /// Extracts [`Voice`] metadata from an Ogg Opus byte slice, returning `None`
 /// if `ogg` is malformed, not Opus, or contains no audio packets.
 #[must_use]
-pub fn voice(ogg: &[u8]) -> Option<Voice> {
+pub(crate) fn voice(ogg: &[u8]) -> Option<Voice> {
     let mut packets: Vec<usize> = Vec::new();
     let mut packet = 0;
     let mut granule: i64 = 0;

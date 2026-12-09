@@ -32,7 +32,7 @@ const SOMEONE: &str = "某人";
 
 /// Reason an inbound Discord event is ignored rather than ingested.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Skipped {
+pub(crate) enum Skipped {
     /// Authored by the bot itself (echoed back by the gateway).
     Mine,
     /// System or non-chat message type (e.g., pin notice, member join).
@@ -46,7 +46,7 @@ pub enum Skipped {
 /// Checks whether `message` should be skipped regardless of channel (bot's own
 /// messages or non-conversational message types).
 #[must_use]
-pub fn unsaid(message: &Message, me: Id<UserMarker>) -> Option<Skipped> {
+pub(crate) fn unsaid(message: &Message, me: Id<UserMarker>) -> Option<Skipped> {
     if message.author.id == me {
         Some(Skipped::Mine)
     } else if !matches!(message.kind, MessageType::Regular | MessageType::Reply) {
@@ -62,7 +62,7 @@ pub fn unsaid(message: &Message, me: Id<UserMarker>) -> Option<Skipped> {
 ///
 /// Returns [`Skipped`] if the message is from the bot, not a regular/reply
 /// message, or in an unsupported channel/thread.
-pub fn inbound(
+pub(crate) fn inbound(
     message: &Message,
     me: Id<UserMarker>,
     guilds: &Guilds,
@@ -212,7 +212,7 @@ fn role_of<'a>(
 /// # Errors
 ///
 /// Returns [`Skipped`] if the reaction is from the bot or in an unsupported channel.
-pub fn reaction(
+pub(crate) fn reaction(
     reaction: &GatewayReaction,
     removed: bool,
     me: Id<UserMarker>,
@@ -299,7 +299,7 @@ pub fn reaction(
 ///
 /// Returns [`Skipped::NotEdited`] if `edited_timestamp` is absent, or any
 /// [`Skipped`] variant returned by [`inbound`].
-pub fn edit(
+pub(crate) fn edit(
     message: &Message,
     me: Id<UserMarker>,
     guilds: &Guilds,
@@ -323,7 +323,7 @@ pub fn edit(
 /// # Errors
 ///
 /// Returns [`Skipped::NotAChannel`] if the channel is a thread or unknown.
-pub fn deleted(
+pub(crate) fn deleted(
     message: Id<MessageMarker>,
     channel: Id<ChannelMarker>,
     guild: Option<Id<GuildMarker>>,

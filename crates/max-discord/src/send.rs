@@ -44,12 +44,12 @@ use max::media::store::Store;
 use max::scope::Scope;
 
 /// Boxed future returned by [`Api`] methods.
-pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
+pub(crate) type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
 
 /// Transport abstraction for Discord message creation, deletion, reactions,
 /// and edits (implemented by `twilight_http::Client` in production and a mock
 /// in tests).
-pub trait Api: Send + Sync + 'static {
+pub(crate) trait Api: Send + Sync + 'static {
     fn create<'a>(
         &'a self,
         channel: Id<ChannelMarker>,
@@ -78,7 +78,7 @@ pub trait Api: Send + Sync + 'static {
 
 /// Categorized error from a Discord REST request.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     /// Discord returned a non-2xx HTTP response.
     #[error("Discord refused ({status}): {code} {message}")]
     Refused {
@@ -97,7 +97,7 @@ pub enum Error {
 
 /// JSON payload (`payload_json`) and raw file bytes for creating a Discord message.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Create {
+pub(crate) struct Create {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub content: String,
     /// Components V2 layout payload (sent with `IS_COMPONENTS_V2` and empty `content`).
@@ -122,7 +122,7 @@ pub struct Create {
 /// JSON payload (`payload_json`) for editing a bot message in place.
 /// `None` fields (and existing attachments) are preserved unchanged by Discord.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Update {
+pub(crate) struct Update {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -131,7 +131,7 @@ pub struct Update {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Reference {
+pub(crate) struct Reference {
     pub message_id: String,
     /// When `false`, Discord sends the message normally even if the target was deleted.
     pub fail_if_not_exists: bool,
@@ -140,14 +140,14 @@ pub struct Reference {
 /// Explicit mention allowlist restricting pings to referenced users (and
 /// `@everyone` only when explicitly present).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct AllowedMentions {
+pub(crate) struct AllowedMentions {
     pub parse: Vec<&'static str>,
     pub users: Vec<String>,
     pub replied_user: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Attachment {
+pub(crate) struct Attachment {
     pub id: u64,
     pub filename: String,
     /// Duration in seconds for Discord voice messages.
@@ -287,7 +287,7 @@ struct Shared {
 
 /// Runs the Discord outbound dispatcher until `outbound` closes, then waits up
 /// to `drain` for per-chat workers to finish queued deliveries.
-pub async fn run(
+pub(crate) async fn run(
     api: Arc<dyn Api>,
     db: Db,
     store: Option<Arc<Store>>,

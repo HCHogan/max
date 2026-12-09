@@ -16,11 +16,11 @@ use twilight_model::id::marker::{ChannelMarker, GuildMarker, RoleMarker, UserMar
 
 /// Thread-safe cache of guilds the bot is a member of.
 #[derive(Debug, Default)]
-pub struct Guilds(RwLock<HashMap<Id<GuildMarker>, Guild>>);
+pub(crate) struct Guilds(RwLock<HashMap<Id<GuildMarker>, Guild>>);
 
 /// Cached metadata for a single Discord guild.
 #[derive(Clone, Debug)]
-pub struct Guild {
+pub(crate) struct Guild {
     pub name: String,
     pub owner: Id<UserMarker>,
     pub roles: HashMap<Id<RoleMarker>, Role>,
@@ -29,7 +29,7 @@ pub struct Guild {
 }
 
 #[derive(Clone, Debug)]
-pub struct Role {
+pub(crate) struct Role {
     pub name: String,
     pub permissions: Permissions,
     /// Bot user ID if this is a bot-managed role.
@@ -37,7 +37,7 @@ pub struct Role {
 }
 
 #[derive(Clone, Debug)]
-pub struct Channel {
+pub(crate) struct Channel {
     pub name: String,
     pub kind: ChannelType,
 }
@@ -46,7 +46,7 @@ impl Channel {
     /// Returns `true` for channel types supported as Max conversations (text,
     /// announcement, and voice-channel text chats; excludes threads and forum posts).
     #[must_use]
-    pub fn is_chat(&self) -> bool {
+    pub(crate) fn is_chat(&self) -> bool {
         matches!(
             self.kind,
             ChannelType::GuildText | ChannelType::GuildAnnouncement | ChannelType::GuildVoice
@@ -57,7 +57,7 @@ impl Channel {
 impl Guild {
     /// Constructs cached guild metadata from Discord REST/gateway models.
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         name: String,
         owner: Id<UserMarker>,
         roles: &[TwilightRole],
@@ -95,20 +95,20 @@ impl Channel {
 
 impl Guilds {
     /// Inserts or replaces cached metadata for guild `id`.
-    pub fn insert(&self, id: Id<GuildMarker>, guild: Guild) {
+    pub(crate) fn insert(&self, id: Id<GuildMarker>, guild: Guild) {
         self.write(|guilds| {
             guilds.insert(id, guild);
         });
     }
 
     /// Runs `f` with a shared reference to guild `id`, if present.
-    pub fn with<T>(&self, id: Id<GuildMarker>, f: impl FnOnce(&Guild) -> T) -> Option<T> {
+    pub(crate) fn with<T>(&self, id: Id<GuildMarker>, f: impl FnOnce(&Guild) -> T) -> Option<T> {
         let guilds = self.0.read().unwrap_or_else(PoisonError::into_inner);
         guilds.get(&id).map(f)
     }
 
     /// Updates the guild cache in response to a gateway event.
-    pub fn apply(&self, event: &Event) {
+    pub(crate) fn apply(&self, event: &Event) {
         match event {
             Event::GuildCreate(created) => {
                 if let GuildCreate::Available(guild) = &**created {

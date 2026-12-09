@@ -4,14 +4,14 @@
 //! See `docs/design/platforms.md`.
 
 mod backfill;
-pub mod commands;
+mod commands;
 mod groups;
-pub mod guilds;
-pub mod inbound;
-pub mod listen;
-pub mod markdown;
-pub mod send;
-pub mod voice;
+mod guilds;
+mod inbound;
+mod listen;
+mod markdown;
+mod send;
+mod voice;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -276,7 +276,7 @@ const DM: &str = "dm:";
 
 /// A Discord conversation target: a guild channel or a direct message channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Chat {
+pub(crate) enum Chat {
     Channel {
         guild: Id<GuildMarker>,
         channel: Id<ChannelMarker>,
@@ -289,7 +289,7 @@ impl Chat {
     /// Encodes the chat as an endpoint native ID (`channel:<guild>/<channel>`
     /// or `dm:<channel>`).
     #[must_use]
-    pub fn native_id(self) -> String {
+    pub(crate) fn native_id(self) -> String {
         match self {
             Self::Channel { guild, channel } => format!("{CHANNEL}{guild}/{channel}"),
             Self::Direct(channel) => format!("{DM}{channel}"),
@@ -298,7 +298,7 @@ impl Chat {
 
     /// Parses a Discord endpoint native ID into a [`Chat`].
     #[must_use]
-    pub fn parse(native_id: &str) -> Option<Self> {
+    pub(crate) fn parse(native_id: &str) -> Option<Self> {
         if let Some(direct) = native_id.strip_prefix(DM) {
             return direct.parse().ok().map(Self::Direct);
         }
@@ -311,7 +311,7 @@ impl Chat {
 
     /// Returns the underlying Discord channel ID.
     #[must_use]
-    pub fn channel(self) -> Id<ChannelMarker> {
+    pub(crate) fn channel(self) -> Id<ChannelMarker> {
         match self {
             Self::Channel { channel, .. } | Self::Direct(channel) => channel,
         }
