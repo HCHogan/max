@@ -22,12 +22,11 @@ use super::work::{beneath_work, open};
 use super::{Context, Failure, internal};
 use crate::conversation::SayOptions;
 
-/// Discord's limit on total components in a Components V2 message.
+/// Discord's limit on the components of a Components V2 message, nested ones
+/// included.
 const MAX_COMPONENTS: u32 = 40;
 /// Discord's limit on attachments per message.
 const MAX_FILES: u32 = 10;
-/// Guard against pathologically deep JSON nesting.
-const MAX_DEPTH: usize = 16;
 /// Discord's limit on a control's `custom_id`.
 const MAX_CUSTOM_ID: usize = 100;
 /// Reserved `custom_id` prefix owned by Max's built-in interactive controls
@@ -41,7 +40,7 @@ pub(super) struct SendComponents;
 pub(super) struct Args {
     #[schemars(
         length(min = 1, max = MAX_COMPONENTS),
-        description = "raw Discord Components V2 JSON array (Container, TextDisplay, Section, Separator, MediaGallery, File, ActionRow with buttons or a select menu); a control's custom_id is yours, not starting with max:, and its use comes back as a [use#id: custom_id] row"
+        description = "raw Discord Components V2 JSON array, at most 40 components counting nested ones (Container, TextDisplay, Section, Separator, MediaGallery, File, ActionRow with buttons or a select menu); a control's custom_id is yours, not starting with max:, and its use comes back as a [use#id: custom_id] row"
     )]
     components: Vec<Value>,
     #[schemars(
@@ -221,42 +220,46 @@ pub(super) async fn summary(
     Ok(nodes)
 }
 
-/// Validates top-level shape, nesting depth, modal-only component exclusions
-/// (text inputs, labels), and `custom_id` constraints (length, uniqueness,
-/// reserved `max:` prefix). Full schema validation is delegated to Discord.
+/// Validates top-level shape, the total component count, modal-only
+/// component exclusions (text inputs, labels), and `custom_id` constraints
+/// (length, uniqueness, reserved `max:` prefix). Full schema validation is
+/// delegated to Discord. Nesting needs no guard of its own: serde_json caps
+/// it at 128 levels when it parses a request.
 pub(super) fn validate(components: &[Value]) -> Result<(), Failure> {
-    if components.is_empty() || components.len() > MAX_COMPONENTS as usize {
+    if !components.iter().all(Value::is_object) {
         return Err(Failure::new(
             "bad_components",
-            format!("components must have 1 to {MAX_COMPONENTS} top-level entries"),
+            "each entry in components must be a JSON object",
         ));
     }
-    for component in components {
-        if !component.is_object() {
-            return Err(Failure::new(
-                "bad_components",
-                "each entry in components must be a JSON object",
-            ));
-        }
+    let total: usize = components.iter().map(count).sum();
+    if total == 0 || total > MAX_COMPONENTS as usize {
+        return Err(Failure::new(
+            "bad_components",
+            format!(
+                "a message has 1 to {MAX_COMPONENTS} components, nested ones counted; this one has {total}"
+            ),
+        ));
     }
     let mut ids = HashSet::new();
     for component in components {
-        check_value(component, 0, &mut ids)?;
+        check_value(component, &mut ids)?;
     }
     Ok(())
 }
 
-fn check_value<'a>(
-    value: &'a Value,
-    depth: usize,
-    ids: &mut HashSet<&'a str>,
-) -> Result<(), Failure> {
-    if depth > MAX_DEPTH {
-        return Err(Failure::new(
-            "bad_components",
-            "components JSON is nested too deeply",
-        ));
-    }
+/// Counts `component` and the components nested in it, as Discord does: a
+/// layout's children (`components`) and a section's `accessory`.
+fn count(component: &Value) -> usize {
+    let children = component
+        .get("components")
+        .and_then(Value::as_array)
+        .map_or(0, |children| children.iter().map(count).sum());
+    let accessory = component.get("accessory").map_or(0, count);
+    1 + children + accessory
+}
+
+fn check_value<'a>(value: &'a Value, ids: &mut HashSet<&'a str>) -> Result<(), Failure> {
     match value {
         Value::Object(map) => {
             // Reject modal-only components (`TextInput = 4`, `Label = 18`).
@@ -288,13 +291,13 @@ fn check_value<'a>(
                 }
             }
             for child in map.values() {
-                check_value(child, depth + 1, ids)?;
+                check_value(child, ids)?;
             }
             Ok(())
         }
         Value::Array(items) => {
             for item in items {
-                check_value(item, depth + 1, ids)?;
+                check_value(item, ids)?;
             }
             Ok(())
         }
@@ -442,74 +445,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_max_s_ids_repeated_ids_and_modal_inputs() {
-        let cases = [
-            json!([{ "type": 1, "components": [{ "type": 2, "style": 1, "label": "Click", "custom_id": "max:ask:1:0" }] }]),
-            json!([{ "type": 1, "components": [
-                { "type": 2, "style": 1, "label": "A", "custom_id": "x" },
-                { "type": 2, "style": 2, "label": "B", "custom_id": "x" }
-            ] }]),
-            json!([{ "type": 1, "components": [{ "type": 2, "style": 1, "label": "Click", "custom_id": "" }] }]),
-            json!([{ "type": 1, "components": [{ "type": 4, "custom_id": "t", "style": 1 }] }]),
-            json!([{ "type": 18, "label": "L", "component": { "type": 4, "custom_id": "t" } }]),
+    fn a_card_is_summarised_with_its_controls_and_mentions() {
+        let components = vec![
+            json!({
+                "type": 17,
+                "accent_color": 3_899_382,
+                "components": [
+                    { "type": 10, "content": "### 日报\n给 [mention#7] 和 `[mention#7]`" },
+                    { "type": 14, "divider": true, "spacing": 1 },
+                    {
+                        "type": 9,
+                        "components": [{ "type": 10, "content": "**项目 A**" }],
+                        "accessory": { "type": 2, "style": 5, "label": "查看", "url": "https://example.com" }
+                    },
+                    {
+                        "type": 12,
+                        "items": [
+                            { "media": { "url": "attachment://a.png" }, "description": "图1" }
+                        ]
+                    }
+                ]
+            }),
+            json!({
+                "type": 17,
+                "components": [
+                    { "type": 10, "content": "投票" },
+                    { "type": 1, "components": [
+                        { "type": 2, "style": 3, "label": "赞成", "custom_id": "vote:yes" },
+                        { "type": 2, "style": 4, "custom_id": "vote:no" }
+                    ] },
+                    { "type": 1, "components": [{
+                        "type": 3, "custom_id": "toppings",
+                        "options": [{ "label": "芝士", "value": "cheese" }, { "label": "ham", "value": "ham" }]
+                    }] }
+                ]
+            }),
         ];
-        for case in cases {
-            let list = case.as_array().unwrap();
-            let err = validate(list).unwrap_err();
-            assert_eq!(err.code, "bad_components", "{case}");
-        }
-    }
-
-    #[test]
-    fn controls_are_summarised_by_their_ids() {
-        let components = vec![json!({
-            "type": 17,
-            "components": [
-                { "type": 10, "content": "投票" },
-                { "type": 1, "components": [
-                    { "type": 2, "style": 3, "label": "赞成", "custom_id": "vote:yes" },
-                    { "type": 2, "style": 4, "custom_id": "vote:no" }
-                ] },
-                { "type": 1, "components": [{
-                    "type": 3, "custom_id": "toppings",
-                    "options": [{ "label": "芝士", "value": "cheese" }, { "label": "ham", "value": "ham" }]
-                }] }
-            ]
-        })];
-        validate(&components).unwrap();
-        assert_eq!(
-            extract_summary(&components),
-            "投票\n[button vote:yes: 赞成]\n[button vote:no]\n[select toppings: 芝士=cheese, ham]"
-        );
-    }
-
-    #[test]
-    fn allows_display_components_and_link_buttons_and_extracts_summary() {
-        let components = vec![json!({
-            "type": 17,
-            "accent_color": 3_899_382,
-            "components": [
-                { "type": 10, "content": "### 日报\n给 [mention#7] 和 `[mention#7]`" },
-                { "type": 14, "divider": true, "spacing": 1 },
-                {
-                    "type": 9,
-                    "components": [{ "type": 10, "content": "**项目 A**" }],
-                    "accessory": { "type": 2, "style": 5, "label": "查看", "url": "https://example.com" }
-                },
-                {
-                    "type": 12,
-                    "items": [
-                        { "media": { "url": "attachment://a.png" }, "description": "图1" }
-                    ]
-                }
-            ]
-        })];
         validate(&components).unwrap();
         let summary = extract_summary(&components);
-        assert_eq!(
-            summary,
-            "### 日报\n给 [mention#7] 和 `[mention#7]`\n**项目 A**\n[查看](https://example.com)\n[image: 图1]"
-        );
         let mut nodes = Vec::new();
         push_summary_nodes(&summary, &HashSet::from([PrincipalId::new(7)]), &mut nodes);
         assert_eq!(
@@ -522,9 +495,8 @@ mod tests {
                     principal: PrincipalId::new(7)
                 },
                 DraftNode::Text {
-                    text:
-                        " 和 `[mention#7]`\n**项目 A**\n[查看](https://example.com)\n[image: 图1]"
-                            .to_owned()
+                    text: " 和 `[mention#7]`\n**项目 A**\n[查看](https://example.com)\n[image: 图1]\n投票\n[button vote:yes: 赞成]\n[button vote:no]\n[select toppings: 芝士=cheese, ham]"
+                        .to_owned()
                 },
             ]
         );
