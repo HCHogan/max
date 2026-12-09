@@ -106,7 +106,7 @@ Long-term notes live in `/work/.max/memory.md` inside each conversation's VM. At
 A single conversation-scoped `history` tool handles both search (`query` present) and browsing (`query` absent), ignoring `/clear`:
 
 - **Parameters**: `query`, `who` (substring match on `messages.sender_name`), `from`/`to` (`YYYY-MM-DD`, `YYYY-MM-DD HH:MM`, or `#id`), `around`/`before`/`after` (default 10, max 50; `0`/`0` fetches a full truncated row), `limit`, `page`, `tools: bool`, and `call: "t#N.n"`.
-- **Chat search**: Searches `chat` rows (`messages.text` and `media_captions.text`) with up to 8 lowercased terms (`≤ 50` chars) via `lower(text) like '%term%'` on `gin_trgm_ops` with `plan_cache_mode = force_custom_plan` (preventing slow generic index scans on 2-character Chinese terms). Ranked by matched-term share then recency, deduplicated by body (default 10, max 30; snippets ≤ 160 chars). Globally capped at 4 concurrent searches across all chats.
+- **Chat search**: Searches `chat` rows (`messages.text` and `media_captions.text`) with up to 8 lowercased terms (`≤ 50` chars) narrowed in SQL by `lower(text) like '%term%'`, then each candidate's contained terms are counted in Rust with the same case folding. Ranked by matched-term share then recency, deduplicated by body (default 10, max 30; snippets ≤ 160 chars). Globally capped at 4 concurrent searches across all chats.
 - **Chat read**: Returns all row kinds in tail format (default 50, max 100), paginated within `Budgets::single`, along with `people` roster lines and a `next` cursor.
 - **Tool-call recall (`tools: true`)**: Searches or reads `tool_calls` (arguments + 16 KiB-truncated results; excludes reasoning and background agents). `call: "t#N.n"` reads a specific call in pages.
 

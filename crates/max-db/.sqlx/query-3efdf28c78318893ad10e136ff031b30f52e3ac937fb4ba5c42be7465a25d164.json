@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select sha256, text from media_captions\n         where kind = 'sticker' and not skip and text <> '' and lower(text) like any($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sha256",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media_captions",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "text",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media_captions",
+            "name": "text"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "3efdf28c78318893ad10e136ff031b30f52e3ac937fb4ba5c42be7465a25d164"
+}

@@ -75,19 +75,18 @@ pub(super) async fn found(
 ) -> Result<Vec<Hit>, Failure> {
     let terms = keywords::terms("history", query)?;
     let limit = limit.unwrap_or(DEFAULT).min(MOST);
-    let patterns: Vec<String> = terms.iter().map(|term| pattern(term)).collect();
 
     let _slot = SLOTS.acquire().await;
     let mut conn = context.services.db.read().await?;
     // Search full history regardless of `/clear` cutoffs.
     let query = Query {
         conversation: context.place.conversation,
-        patterns: &patterns,
+        terms: &terms,
         from: filters.from,
         until: filters.until,
         sender: filters.sender.as_deref(),
         // Over-fetch 3x to leave headroom for content deduplication.
-        limit: i64::try_from(limit * 3).unwrap_or(i64::MAX),
+        limit: limit * 3,
     };
     let hits = row_hits(&mut conn, context, &query, &terms).await?;
     Ok(choose(hits, limit))
@@ -103,17 +102,16 @@ pub(super) async fn calls(
 ) -> Result<Vec<Hit>, Failure> {
     let terms = keywords::terms("history", query)?;
     let limit = limit.unwrap_or(DEFAULT).min(MOST);
-    let patterns: Vec<String> = terms.iter().map(|term| pattern(term)).collect();
 
     let _slot = SLOTS.acquire().await;
     let mut conn = context.services.db.read().await?;
     let query = Query {
         conversation: context.place.conversation,
-        patterns: &patterns,
+        terms: &terms,
         from: filters.from,
         until: filters.until,
         sender: None,
-        limit: i64::try_from(limit).unwrap_or(i64::MAX),
+        limit,
     };
     let found = tool_calls::matching(&mut conn, &query).await?;
     let hits = found

@@ -1,9 +1,12 @@
-//! Candidate retrieval for `history` substring search across message text and
-//! media captions (ranking is performed by the caller).
-//! See `docs/design/storage-and-context.md`.
+//! Substring search for `history` across message text and media captions.
+//!
+//! SQL narrows the conversation's rows to those a `LIKE` pattern of some term
+//! matches; Rust then counts the terms each one contains, case-folded by
+//! [`fold`], and ranks them. See `docs/design/storage-and-context.md`.
+
+use std::cmp::Reverse;
 
 use max_core::ids::{ConversationId, MessageId};
-use sqlx::Connection;
 
 use crate::Conn;
 
@@ -12,102 +15,135 @@ use crate::Conn;
 pub struct Query<'a> {
     /// Target conversation.
     pub conversation: ConversationId,
-    /// Escaped lowercase SQL `LIKE` patterns (`%term%`), one per search term.
-    pub patterns: &'a [String],
+    /// Search terms, each already case-folded by [`fold`].
+    pub terms: &'a [String],
     /// Inclusive lower bound on `MessageId`, if any.
     pub from: Option<MessageId>,
     /// Exclusive upper bound on `MessageId`, if any.
     pub until: Option<MessageId>,
-    /// Optional lowercase SQL `LIKE` filter on `sender_name`; when `patterns`
-    /// is empty, matches all rows from that sender.
+    /// Optional lowercase SQL `LIKE` filter on `sender_name`; when `terms` is
+    /// empty, matches all rows from that sender.
     pub sender: Option<&'a str>,
-    /// Maximum number of candidates to return.
-    pub limit: i64,
+    /// Maximum number of results.
+    pub limit: usize,
 }
 
-/// Candidate item paired with zero-based indexes of matched `Query::patterns`.
+/// Item paired with zero-based indexes of the [`Query::terms`] it contains.
 pub type Found<T> = (T, Vec<usize>);
 
-/// Returns chat messages matching any pattern in `query.patterns` (across
-/// message text or image/sticker captions), or all rows matching `query.sender`
-/// when `patterns` is empty.
-///
-/// Ordered by distinct matched term count descending, then newest first.
-/// Excludes commands, events, and non-failed unsent messages (matching
-/// [`crate::ledger::unsent`]); does not exclude history hidden by `/clear`.
-pub async fn messages(conn: &mut Conn, query: &Query<'_>) -> sqlx::Result<Vec<Found<MessageId>>> {
-    let mut tx = conn.begin().await?;
-    // Force custom planning per call: short (<3 char) patterns produce no
-    // trigrams and would trigger a full index scan under a cached generic plan.
-    sqlx::query!("set local plan_cache_mode = force_custom_plan")
-        .execute(&mut *tx)
-        .await?;
-    // Materialize CTEs so each row and caption is lowercased and matched once
-    // rather than re-evaluated during sorting.
-    let rows = sqlx::query!(
-        r#"
-        with hits as materialized (
-            select id from messages where conversation_id = $1 and lower(text) like any($2)
-            union
-            select mm.message_id from media_captions c
-            join message_media mm on mm.sha256 = c.sha256
-            join messages m on m.id = mm.message_id
-            where lower(c.text) like any($2) and m.conversation_id = $1
-            union
-            select id from messages
-            where conversation_id = $1 and cardinality($2::text[]) = 0
-              and lower(sender_name) like $6
-              and ($3::bigint is null or id >= $3) and ($4::bigint is null or id < $4)
-        ), bodies as materialized (
-            select m.id, concat_ws(E'\n', lower(m.text), (
-                select string_agg(lower(c.text), E'\n')
-                from message_media mm join media_captions c on c.sha256 = mm.sha256
-                where mm.message_id = m.id
-            )) as body
-            from messages m
-            where m.id in (select id from hits)
-              and m.conversation_id = $1 and m.kind = 'chat'
-              and ($3::bigint is null or m.id >= $3)
-              and ($4::bigint is null or m.id < $4)
-              and ($6::text is null or lower(m.sender_name) like $6)
-              and not exists (
-                  select from messages u
-                  left join deliveries d
-                    on d.message_id = u.id and d.endpoint_id = u.endpoint_id
-                  where u.target_id = m.id and u.event = 'unsend'
-                    and d.status is distinct from 'failed'
-              )
-        ), found as materialized (
-            select id, array(
-                select t.n::int from unnest($2::text[]) with ordinality as t(pattern, n)
-                where body like t.pattern
-            ) as terms
-            from bodies
-        )
-        select id as "id!", terms as "terms!" from found
-        order by cardinality(terms) desc, id desc
-        limit $5
-        "#,
-        query.conversation.get(),
-        query.patterns,
-        query.from.map(MessageId::get),
-        query.until.map(MessageId::get),
-        query.limit,
-        query.sender
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| (MessageId::new(row.id), indexes(&row.terms)))
-        .collect())
+/// Lowercases `text` one character at a time, so character indices stay
+/// aligned with the original string.
+#[must_use]
+pub fn fold(text: &str) -> Vec<char> {
+    text.chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect()
 }
 
-/// Converts 1-based SQL `with ordinality` positions to 0-based `usize` indexes.
-pub(crate) fn indexes(ordinals: &[i32]) -> Vec<usize> {
-    ordinals
-        .iter()
-        .filter_map(|&n| usize::try_from(n - 1).ok())
+/// Escapes `term` into a substring SQL `LIKE` pattern (`%...%`) with `\` as
+/// the escape character.
+#[must_use]
+pub fn pattern(term: &str) -> String {
+    let mut out = String::from("%");
+    for c in term.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('%');
+    out
+}
+
+/// Indexes of the `terms` that some text of `texts` contains, case-folded.
+/// A term has no whitespace, so it can't span two texts.
+pub(crate) fn contained<'t>(
+    texts: impl IntoIterator<Item = &'t str>,
+    terms: &[String],
+) -> Vec<usize> {
+    let folded: Vec<String> = texts
+        .into_iter()
+        .map(|text| fold(text).into_iter().collect())
+        .collect();
+    (0..terms.len())
+        .filter(|&n| folded.iter().any(|text| text.contains(terms[n].as_str())))
         .collect()
+}
+
+/// Returns chat messages containing any of `query.terms` (in message text or
+/// image/sticker captions), or all rows matching `query.sender` when `terms`
+/// is empty.
+///
+/// Ordered by contained term count descending, then newest first. Excludes
+/// commands, events, and non-failed unsent messages (matching
+/// [`crate::ledger::unsent`]); does not exclude history hidden by `/clear`.
+pub async fn messages(conn: &mut Conn, query: &Query<'_>) -> sqlx::Result<Vec<Found<MessageId>>> {
+    if query.terms.is_empty() && query.sender.is_none() {
+        return Ok(Vec::new());
+    }
+    let patterns: Vec<String> = query.terms.iter().map(|term| pattern(term)).collect();
+    // Without terms every row ranks alike, newest first, so SQL can stop at
+    // the limit; with terms every candidate is ranked here.
+    let most = if query.terms.is_empty() {
+        i64::try_from(query.limit).unwrap_or(i64::MAX)
+    } else {
+        i64::MAX
+    };
+    let rows = sqlx::query!(
+        r#"
+        select m.id, m.text, coalesce((
+            select array_agg(c.text)
+            from message_media mm join media_captions c on c.sha256 = mm.sha256
+            where mm.message_id = m.id
+        ), '{}') as "captions!"
+        from messages m
+        where m.conversation_id = $1 and m.kind = 'chat'
+          and ($3::bigint is null or m.id >= $3)
+          and ($4::bigint is null or m.id < $4)
+          and ($5::text is null or lower(m.sender_name) like $5)
+          and (cardinality($2::text[]) = 0
+               or lower(m.text) like any($2)
+               or exists (
+                   select from message_media mm join media_captions c on c.sha256 = mm.sha256
+                   where mm.message_id = m.id and lower(c.text) like any($2)
+               ))
+          and not exists (
+              select from messages u
+              left join deliveries d
+                on d.message_id = u.id and d.endpoint_id = u.endpoint_id
+              where u.target_id = m.id and u.event = 'unsend'
+                and d.status is distinct from 'failed'
+          )
+        order by m.id desc
+        limit $6
+        "#,
+        query.conversation.get(),
+        &patterns,
+        query.from.map(MessageId::get),
+        query.until.map(MessageId::get),
+        query.sender,
+        most
+    )
+    .fetch_all(conn)
+    .await?;
+    let found = rows.into_iter().filter_map(|row| {
+        let texts =
+            std::iter::once(row.text.as_str()).chain(row.captions.iter().map(String::as_str));
+        let has = contained(texts, query.terms);
+        (query.terms.is_empty() || !has.is_empty()).then(|| (MessageId::new(row.id), has))
+    });
+    Ok(ranked(found, query.limit, |id| id.get()))
+}
+
+/// Sorts `found` by contained term count descending, then by `newest`
+/// descending, and keeps the first `limit`.
+pub(crate) fn ranked<T, K: Ord>(
+    found: impl IntoIterator<Item = Found<T>>,
+    limit: usize,
+    newest: impl Fn(&T) -> K,
+) -> Vec<Found<T>> {
+    let mut found: Vec<Found<T>> = found.into_iter().collect();
+    found.sort_by_key(|(item, has)| (Reverse(has.len()), Reverse(newest(item))));
+    found.truncate(limit);
+    found
 }

@@ -114,10 +114,10 @@ async fn a_runs_tool_calls_read_back_as_text(pool: PgPool) -> sqlx::Result<()> {
     assert_eq!(read(3).await?, None);
     assert_eq!(call_of(&pool, conversation, lost.ordinal, 1).await?, None);
 
-    let patterns = ["%not json%".to_owned(), "%returned%".to_owned()];
+    let terms = ["not json".to_owned(), "returned".to_owned()];
     let query = Query {
         conversation,
-        patterns: &patterns,
+        terms: &terms,
         from: None,
         until: None,
         sender: None,

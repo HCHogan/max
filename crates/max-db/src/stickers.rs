@@ -1,8 +1,14 @@
 //! Global sticker search index backing `find_stickers`, deduplicated by
 //! content hash across all conversations. See `docs/design/platforms.md`.
 
-use crate::Conn;
+use std::collections::HashMap;
+
 use max_core::ids::MessageId;
+use max_core::message::{MediaKind, Node, media};
+use sqlx::types::Json;
+
+use crate::Conn;
+use crate::recall::{contained, pattern, ranked};
 
 /// Sticker search hit pointing to the most recent message containing the blob.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,51 +20,60 @@ pub struct Sticker {
     pub caption: String,
 }
 
-/// Returns up to `limit` distinct non-skipped stickers whose captions match any
-/// lowercase SQL `LIKE` pattern in `patterns`, ordered by matched pattern count
-/// descending, then most recently seen.
-pub async fn matching(
-    conn: &mut Conn,
-    patterns: &[String],
-    limit: u8,
-) -> sqlx::Result<Vec<Sticker>> {
-    let rows = sqlx::query!(
+/// Returns up to `limit` distinct non-skipped stickers whose captions contain
+/// any of `terms` (case-folded by [`crate::recall::fold`]), ordered by
+/// contained term count descending, then most recently seen. Each points to
+/// the latest message that sent the blob as a sticker.
+pub async fn matching(conn: &mut Conn, terms: &[String], limit: u8) -> sqlx::Result<Vec<Sticker>> {
+    let patterns: Vec<String> = terms.iter().map(|term| pattern(term)).collect();
+    let captions = sqlx::query!(
+        "select sha256, text from media_captions
+         where kind = 'sticker' and not skip and text <> '' and lower(text) like any($1)",
+        &patterns
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut hits: HashMap<String, (String, Vec<usize>)> = HashMap::new();
+    for caption in captions {
+        let has = contained([caption.text.as_str()], terms);
+        if !has.is_empty() {
+            hits.insert(caption.sha256, (caption.text, has));
+        }
+    }
+    let shas: Vec<String> = hits.keys().cloned().collect();
+    // Every message that has one of the blobs, newest first: the first that
+    // sent it as a sticker is the one a hit points to.
+    let uses = sqlx::query!(
         r#"
-        select last.message_id as "message_id!", last.ordinal as "ordinal!", hit.text as "text!"
-        from (
-            select c.sha256, c.text, (
-                select count(*) from unnest($1::text[]) as p(pattern)
-                where lower(c.text) like p.pattern
-            ) as terms
-            from media_captions c
-            where c.kind = 'sticker' and not c.skip and c.text <> ''
-              and lower(c.text) like any($1)
-        ) hit
-        cross join lateral (
-            select mm.message_id, mm.ordinal
-            from message_media mm join messages m on m.id = mm.message_id
-            where mm.sha256 = hit.sha256
-              and (jsonb_path_query_array(m.nodes, '$[*] ? (@.type == "media").meta.kind')
-                   ->> mm.ordinal::int) = 'sticker'
-            order by mm.message_id desc
-            limit 1
-        ) last
-        order by hit.terms desc, last.message_id desc
-        limit $2
+        select mm.sha256, mm.message_id, mm.ordinal, m.nodes as "nodes: Json<Vec<Node>>"
+        from message_media mm join messages m on m.id = mm.message_id
+        where mm.sha256 = any($1)
+        order by mm.message_id desc
         "#,
-        patterns,
-        i64::from(limit)
+        &shas
     )
     .fetch_all(conn)
     .await?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| {
-            Some(Sticker {
-                message: MessageId::new(row.message_id),
-                ordinal: u16::try_from(row.ordinal).ok()?,
-                caption: row.text,
-            })
-        })
-        .collect())
+    let mut found = Vec::new();
+    for used in uses {
+        let Ok(ordinal) = u16::try_from(used.ordinal) else {
+            continue;
+        };
+        let sticker = media(&used.nodes.0)
+            .any(|(n, _, meta)| n == ordinal && meta.kind == MediaKind::Sticker);
+        if !sticker {
+            continue;
+        }
+        let Some((caption, has)) = hits.remove(&used.sha256) else {
+            continue;
+        };
+        let sticker = Sticker {
+            message: MessageId::new(used.message_id),
+            ordinal,
+            caption,
+        };
+        found.push((sticker, has));
+    }
+    let ranked = ranked(found, usize::from(limit), |sticker| sticker.message.get());
+    Ok(ranked.into_iter().map(|(sticker, _)| sticker).collect())
 }

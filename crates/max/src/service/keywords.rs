@@ -1,6 +1,7 @@
-//! Shared keyword parsing and SQL `LIKE` escaping for `history` and
-//! `find_stickers` (case-insensitive substring matching without word
-//! segmentation). See `docs/design/storage-and-context.md`.
+//! Shared keyword parsing for `history` and `find_stickers`
+//! (case-insensitive substring matching without word segmentation). See `docs/design/storage-and-context.md`.
+
+pub(super) use max_db::recall::{fold, pattern};
 
 use super::Failure;
 
@@ -38,25 +39,4 @@ pub(super) fn terms(tool: &str, query: &str) -> Result<Vec<String>, Failure> {
         ));
     }
     Ok(terms)
-}
-
-/// Lowercases `text` one character at a time (matching PostgreSQL `lower()`)
-/// so character indices remain aligned with the original string.
-pub(super) fn fold(text: &str) -> Vec<char> {
-    text.chars()
-        .map(|c| c.to_lowercase().next().unwrap_or(c))
-        .collect()
-}
-
-/// Escapes `term` into a substring SQL `LIKE` pattern (`%...%`).
-pub(super) fn pattern(term: &str) -> String {
-    let mut out = String::from("%");
-    for c in term.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push('%');
-    out
 }

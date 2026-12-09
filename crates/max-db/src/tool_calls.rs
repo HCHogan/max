@@ -5,13 +5,10 @@
 //! [`crate::turns::finish`]). See
 //! `docs/design/storage-and-context.md`.
 
+use crate::Conn;
+use crate::recall::{Found, Query, contained, pattern, ranked};
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, MessageId};
-use sqlx::Connection;
-
-use crate::Conn;
-
-use crate::recall::{Found, Query};
 
 /// A single tool invocation extracted from a completed turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,63 +26,46 @@ pub struct Call {
     pub started: DateTime<Utc>,
 }
 
-/// Searches tool calls whose arguments or output match any pattern in
-/// `query.patterns`, ordered by matched term count descending, then newest
+/// Searches tool calls whose arguments or output contain any of
+/// `query.terms`, ordered by contained term count descending, then newest
 /// turn/call first.
 ///
 /// Filters turns by `from_id` within `[query.from, query.until)`. `query.sender`
 /// is ignored because all tool calls are authored by Max.
 pub async fn matching(conn: &mut Conn, query: &Query<'_>) -> sqlx::Result<Vec<Found<Call>>> {
-    let mut tx = conn.begin().await?;
-    // Match `recall::messages`: force custom planning per pattern set.
-    sqlx::query!("set local plan_cache_mode = force_custom_plan")
-        .execute(&mut *tx)
-        .await?;
+    let patterns: Vec<String> = query.terms.iter().map(|term| pattern(term)).collect();
     let rows = sqlx::query!(
         r#"
-        with hits as materialized (
-            select c.turn_id, c.n, c.name, c.arguments, c.output, t.ordinal, t.started_at,
-                   lower(c.arguments || E'\n' || c.output) as body
-            from tool_calls c join turns t on t.id = c.turn_id
-            where lower(c.arguments || E'\n' || c.output) like any($2)
-              and t.conversation_id = $1
-              and ($3::bigint is null or t.from_id >= $3)
-              and ($4::bigint is null or t.from_id < $4)
-        ), found as materialized (
-            select *, array(
-                select x.n::int from unnest($2::text[]) with ordinality as x(pattern, n)
-                where body like x.pattern
-            ) as terms
-            from hits
-        )
-        select ordinal as "turn!", n as "n!", name as "name!", arguments as "arguments!",
-               output as "output!", started_at as "started!", terms as "terms!"
-        from found
-        order by cardinality(terms) desc, turn_id desc, n desc
-        limit $5
+        select c.turn_id, c.n, c.name, c.arguments, c.output, t.ordinal, t.started_at
+        from tool_calls c join turns t on t.id = c.turn_id
+        where t.conversation_id = $1
+          and ($3::bigint is null or t.from_id >= $3)
+          and ($4::bigint is null or t.from_id < $4)
+          and lower(c.arguments || E'\n' || c.output) like any($2)
         "#,
         query.conversation.get(),
-        query.patterns,
+        &patterns,
         query.from.map(MessageId::get),
-        query.until.map(MessageId::get),
-        query.limit
+        query.until.map(MessageId::get)
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(conn)
     .await?;
-    tx.commit().await?;
-    Ok(rows
+    let found = rows.into_iter().filter_map(|row| {
+        let has = contained([row.arguments.as_str(), row.output.as_str()], query.terms);
+        let call = Call {
+            turn: row.ordinal,
+            n: row.n,
+            name: row.name,
+            arguments: row.arguments,
+            output: row.output,
+            started: row.started_at,
+        };
+        (!has.is_empty()).then_some(((row.turn_id, call), has))
+    });
+    let ranked = ranked(found, query.limit, |(turn, call)| (*turn, call.n));
+    Ok(ranked
         .into_iter()
-        .map(|row| {
-            let call = Call {
-                turn: row.turn,
-                n: row.n,
-                name: row.name,
-                arguments: row.arguments,
-                output: row.output,
-                started: row.started,
-            };
-            (call, crate::recall::indexes(&row.terms))
-        })
+        .map(|((_, call), has)| (call, has))
         .collect())
 }
 
