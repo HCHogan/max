@@ -11,19 +11,18 @@
 //! client. Unsend rows delete all delivered parts, react rows add Unicode
 //! reactions, and edit rows update existing parts in place.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use max_core::ids::{EndpointId, MessageId, PrincipalId};
+use max_core::ids::{EndpointId, MessageId};
 use max_core::message::{
     Content, Emote, MediaKind, MediaRef, MentionTarget, Message as Row, Node, Platform, Sha256,
 };
 use max_core::render::Via;
-use max_core::segment::mentions;
 use max_db::Db;
 use max_db::ledger::{self, Sent as Delivered};
 use max_db::platform;
@@ -181,6 +180,16 @@ impl AllowedMentions {
                 Vec::new()
             },
             users,
+            replied_user,
+        }
+    }
+
+    /// Lets every `<@user>` in the message ping: a components row's mentions
+    /// were written by max from its `[mention#N]` markers.
+    fn users(replied_user: bool) -> Self {
+        Self {
+            parse: vec!["users"],
+            users: Vec::new(),
             replied_user,
         }
     }
@@ -559,8 +568,7 @@ impl Shared {
     }
 
     /// A raw Components V2 row (`send_components`): attaches every file from
-    /// the row, resolves `[mention#id]` inside `TextDisplay` nodes, and sends
-    /// with `IS_COMPONENTS_V2`.
+    /// the row and sends with `IS_COMPONENTS_V2`.
     async fn components_message(
         &self,
         chat: Chat,
@@ -605,9 +613,7 @@ impl Shared {
                 files.push(bytes);
             }
         }
-        let users = self
-            .prepared(place.endpoint, &mut components, unit.as_deref())
-            .await?;
+        attributed(&mut components, unit.as_deref());
         let flags = IS_COMPONENTS_V2 | if quiet { SUPPRESS_NOTIFICATIONS } else { 0 };
         let create = Create {
             components,
@@ -616,7 +622,7 @@ impl Shared {
             ..Create::new(
                 format!("{}.0", message.id.get()),
                 reply,
-                AllowedMentions::new(false, users, true),
+                AllowedMentions::users(true),
                 flags,
             )
         };
@@ -630,26 +636,6 @@ impl Shared {
                 Ok(Err(Unsent::from(error)))
             }
         }
-    }
-
-    /// Resolves `[mention#id]` placeholders in `components`, prepends unit
-    /// attribution subtext if present, and returns allowed user IDs.
-    async fn prepared(
-        &self,
-        endpoint: EndpointId,
-        components: &mut Vec<Value>,
-        unit: Option<&str>,
-    ) -> sqlx::Result<Vec<String>> {
-        let users = self
-            .resolve_component_mentions(endpoint, components)
-            .await?;
-        if let Some(unit) = unit {
-            components.insert(
-                0,
-                serde_json::json!({ "type": 10, "content": format!("-# from {unit}") }),
-            );
-        }
-        Ok(users)
     }
 
     /// Edits a bot-authored `target` row in place using `nodes` (or `raw`
@@ -687,13 +673,11 @@ impl Shared {
                 let Some(mut components) = components.cloned() else {
                     return refused("it was sent as components, and the edit has none");
                 };
-                let users = self
-                    .prepared(place.endpoint, &mut components, unit.as_deref())
-                    .await?;
+                attributed(&mut components, unit.as_deref());
                 vec![Update {
                     content: None,
                     components: Some(components),
-                    allowed_mentions: AllowedMentions::new(false, users, false),
+                    allowed_mentions: AllowedMentions::users(false),
                 }]
             }
             by => {
@@ -751,49 +735,6 @@ impl Shared {
             }
         }
         Ok(Ok(()))
-    }
-
-    /// Replaces closed `[mention#N]` markers inside `TextDisplay` (`type: 10`)
-    /// nodes with Discord `<@user_id>` mentions (or `@name` where no Discord
-    /// user id is known), returning the unique user ids for `allowed_mentions`.
-    async fn resolve_component_mentions(
-        &self,
-        endpoint: EndpointId,
-        components: &mut [Value],
-    ) -> sqlx::Result<Vec<String>> {
-        let mut principals = Vec::new();
-        for component in components.iter() {
-            collect_component_mentions(component, &mut principals);
-        }
-        if principals.is_empty() {
-            return Ok(Vec::new());
-        }
-        principals.sort_unstable();
-        principals.dedup();
-        let mut conn = self.db.read().await?;
-        let mut resolved: BTreeMap<PrincipalId, ResolvedMention> = BTreeMap::new();
-        for principal in principals {
-            if let Some(speaker) = platform::speaker(&mut conn, endpoint, principal).await? {
-                if let Some(user_id) = platform::native_user_id(&mut conn, speaker.identity).await?
-                {
-                    resolved.insert(principal, ResolvedMention::User(user_id));
-                } else {
-                    resolved.insert(principal, ResolvedMention::Name(speaker.name));
-                }
-            } else if let Some(known) = platform::roster(&mut conn, endpoint, &[principal])
-                .await?
-                .into_iter()
-                .next()
-            {
-                resolved.insert(principal, ResolvedMention::Name(known.name));
-            }
-        }
-        drop(conn);
-        let mut users = Vec::new();
-        for component in components.iter_mut() {
-            rewrite_component_mentions(component, &resolved, &mut users);
-        }
-        Ok(users)
     }
 
     /// Creates a Discord message, retrying once on [`Error::Lost`] using the
@@ -970,6 +911,14 @@ impl Shared {
             }
         }
         Ok(lowered)
+    }
+}
+
+/// Puts `-# from <unit>` above a components row sent by a unit.
+fn attributed(components: &mut Vec<Value>, unit: Option<&str>) {
+    if let Some(unit) = unit {
+        let from = json!({ "type": TEXT_DISPLAY, "content": format!("-# from {unit}") });
+        components.insert(0, from);
     }
 }
 
@@ -1199,78 +1148,6 @@ struct Attached {
     /// Render as an inline image rather than a generic file attachment.
     picture: bool,
     spoiler: bool,
-}
-
-/// Resolved representation for a `[mention#id]` marker inside a Components V2
-/// `TextDisplay` node.
-enum ResolvedMention {
-    User(String),
-    Name(String),
-}
-
-fn collect_component_mentions(value: &Value, out: &mut Vec<PrincipalId>) {
-    let Some(map) = value.as_object() else {
-        return;
-    };
-    if map.get("type").and_then(Value::as_u64) == Some(10)
-        && let Some(text) = map.get("content").and_then(Value::as_str)
-    {
-        out.extend(mentions(text).iter().map(|mention| mention.principal));
-    }
-    if let Some(children) = map.get("components").and_then(Value::as_array) {
-        for child in children {
-            collect_component_mentions(child, out);
-        }
-    }
-    if let Some(accessory) = map.get("accessory") {
-        collect_component_mentions(accessory, out);
-    }
-}
-
-fn rewrite_component_mentions(
-    value: &mut Value,
-    resolved: &BTreeMap<PrincipalId, ResolvedMention>,
-    users: &mut Vec<String>,
-) {
-    let Some(map) = value.as_object_mut() else {
-        return;
-    };
-    if map.get("type").and_then(Value::as_u64) == Some(10)
-        && let Some(Value::String(text)) = map.get_mut("content")
-    {
-        let mut out = String::with_capacity(text.len());
-        let mut cursor = 0;
-        for mention in mentions(text) {
-            let Some(target) = resolved.get(&mention.principal) else {
-                continue;
-            };
-            out.push_str(&text[cursor..mention.start]);
-            match target {
-                ResolvedMention::User(user_id) => {
-                    out.push_str(&format!("<@{user_id}>"));
-                    if users.len() < MAX_MENTIONED_USERS && !users.contains(user_id) {
-                        users.push(user_id.clone());
-                    }
-                }
-                ResolvedMention::Name(name) => {
-                    out.push_str(&format!("@{name}"));
-                }
-            }
-            cursor = mention.end + 1;
-        }
-        if cursor > 0 {
-            out.push_str(&text[cursor..]);
-            *text = out;
-        }
-    }
-    if let Some(Value::Array(children)) = map.get_mut("components") {
-        for child in children {
-            rewrite_component_mentions(child, resolved, users);
-        }
-    }
-    if let Some(accessory) = map.get_mut("accessory") {
-        rewrite_component_mentions(accessory, resolved, users);
-    }
 }
 
 #[cfg(test)]

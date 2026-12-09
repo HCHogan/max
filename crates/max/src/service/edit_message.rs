@@ -101,9 +101,9 @@ async fn edit(
     );
     let (draft, components) = match (text, components) {
         (Some(text), None) if !sent_as_components => (written(context, &text).await?, None),
-        (None, Some(components)) if sent_as_components => {
+        (None, Some(mut components)) if sent_as_components => {
             validate(&components)?;
-            let draft = drafted(None, summary(context, &components).await?);
+            let draft = drafted(None, summary(context, &mut components).await?);
             (draft, Some(components))
         }
         (Some(_), Some(_)) | (None, None) => {

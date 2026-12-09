@@ -595,24 +595,22 @@ async fn a_question_s_options_go_out_as_its_controls(pool: SqlitePool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn components_v2_sets_flag_resolves_mentions_and_omits_content_and_embeds(pool: SqlitePool) {
+async fn components_v2_sets_flag_lets_mentions_ping_and_omits_content_and_embeds(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     let heard = s.hear().await;
     let mut conn = s.pool.acquire().await.unwrap();
     let xiaoming = platform::principals(&mut conn, &[heard.sender.identity])
         .await
         .unwrap()[&heard.sender.identity];
-    let components = vec![json!({
+    // max writes a known `[mention#N]` as Discord's `<@user>` when it makes the row.
+    let card = json!({
         "type": 17,
         "accent_color": 3_899_382,
         "components": [
-            {
-                "type": 10,
-                "content": format!("给 [mention#{xiaoming}] 和 `[mention#{xiaoming}]` 的日报")
-            },
+            { "type": 10, "content": "给 <@2002> 的日报" },
             { "type": 14, "divider": true, "spacing": 1 }
         ]
-    })];
+    });
     let draft = Draft {
         reply_to: Some(heard.id),
         nodes: vec![
@@ -633,7 +631,7 @@ async fn components_v2_sets_flag_resolves_mentions_and_omits_content_and_embeds(
         unit: Some("digest.service".into()),
         level: None,
         title: None,
-        components: Some(components),
+        components: Some(vec![card.clone()]),
     };
     let message = ingest::said(&mut conn, &s.place, draft, None, by, Utc::now(), offset())
         .await
@@ -652,8 +650,7 @@ async fn components_v2_sets_flag_resolves_mentions_and_omits_content_and_embeds(
     assert_eq!(created.len(), 1);
     let sent = &created[0];
     assert_eq!(sent.flags, Some(IS_COMPONENTS_V2 | SUPPRESS_NOTIFICATIONS));
-    assert_eq!(sent.allowed_mentions.parse, Vec::<&str>::new());
-    assert_eq!(sent.allowed_mentions.users, vec!["2002"]);
+    assert_eq!(sent.allowed_mentions.parse, ["users"]);
     assert_eq!(
         sent.message_reference,
         Some(Reference {
@@ -667,19 +664,6 @@ async fn components_v2_sets_flag_resolves_mentions_and_omits_content_and_embeds(
     assert!(wire.get("embeds").is_none(), "{wire}");
     assert_eq!(
         wire["components"],
-        json!([
-            { "type": 10, "content": "-# from digest.service" },
-            {
-                "type": 17,
-                "accent_color": 3_899_382,
-                "components": [
-                    {
-                        "type": 10,
-                        "content": format!("给 <@2002> 和 `[mention#{xiaoming}]` 的日报")
-                    },
-                    { "type": 14, "divider": true, "spacing": 1 }
-                ]
-            }
-        ])
+        json!([{ "type": 10, "content": "-# from digest.service" }, card])
     );
 }

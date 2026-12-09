@@ -1,7 +1,7 @@
 //! `send_components` tool: sends raw Discord Components V2 JSON (with optional
 //! `/work` attachments) to a Discord chat. See `docs/design/platforms.md`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use max_core::ids::{MessageId, PrincipalId};
 use max_core::message::{Draft, DraftNode, Platform};
@@ -11,13 +11,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::program::known;
 use super::send_file::{named, stored};
 use super::tool::Tool;
 use super::work::beneath_work;
 use super::{Context, Failure};
 use crate::adapter::OWN_CONTROLS;
 use crate::conversation::SayOptions;
+use max_db::platform;
 
 /// Discord's limit on the components of a Components V2 message, nested ones
 /// included.
@@ -77,7 +77,7 @@ impl Tool for SendComponents {
 async fn send(
     context: &Context,
     Args {
-        components,
+        mut components,
         files,
         reply_to,
         quiet,
@@ -96,7 +96,7 @@ async fn send(
         ));
     };
     validate(&components)?;
-    let mut nodes = summary(context, &components).await?;
+    let mut nodes = summary(context, &mut components).await?;
 
     let files = files.unwrap_or_default();
     if files.len() > MAX_FILES as usize {
@@ -160,20 +160,76 @@ async fn send(
     Ok(Sent { message: id.get() })
 }
 
-/// Builds ledger [`DraftNode`] entries summarizing `components` text and
-/// resolving known `[mention#N]` markers for search and future turn context.
+/// Builds ledger [`DraftNode`] entries summarizing `components` text, with
+/// known `[mention#N]` markers as mentions for search and later turns, and
+/// writes those markers in the components' `TextDisplay`s as Discord shows
+/// them: `<@user>` for someone who has spoken in this chat, `@name` for anyone
+/// else known here.
 pub(super) async fn summary(
     context: &Context,
-    components: &[Value],
+    components: &mut [Value],
 ) -> Result<Vec<DraftNode>, Failure> {
     let mut nodes = Vec::new();
     let summary = extract_summary(components);
     if summary.is_empty() {
         return Ok(nodes);
     }
-    let known = known(context, &summary).await?;
+    let mut mentioned: Vec<PrincipalId> = segment::mentions(&summary)
+        .iter()
+        .map(|mention| mention.principal)
+        .collect();
+    mentioned.sort_unstable();
+    mentioned.dedup();
+    let mut written = HashMap::new();
+    if !mentioned.is_empty() {
+        let endpoint = context.place.endpoint;
+        let mut conn = context.services.db.read().await?;
+        for known in platform::roster(&mut conn, endpoint, &mentioned).await? {
+            let shown = match platform::speaker(&mut conn, endpoint, known.principal).await? {
+                Some(speaker) => format!("<@{}>", speaker.native_user_id),
+                None => format!("@{}", known.name),
+            };
+            written.insert(known.principal, shown);
+        }
+    }
+    let known = written.keys().copied().collect();
     push_summary_nodes(&summary, &known, &mut nodes);
+    for component in components {
+        write_mentions(component, &written);
+    }
     Ok(nodes)
+}
+
+/// Replaces the `[mention#N]` markers in `TextDisplay` (`type: 10`) nodes
+/// with `written[N]`, leaving unknown ones and ones in code as they are.
+fn write_mentions(value: &mut Value, written: &HashMap<PrincipalId, String>) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    if map.get("type").and_then(Value::as_u64) == Some(10)
+        && let Some(Value::String(text)) = map.get_mut("content")
+    {
+        let mut out = String::with_capacity(text.len());
+        let mut cursor = 0;
+        for mention in segment::mentions(text) {
+            let Some(shown) = written.get(&mention.principal) else {
+                continue;
+            };
+            out.push_str(&text[cursor..mention.start]);
+            out.push_str(shown);
+            cursor = mention.end + 1;
+        }
+        out.push_str(&text[cursor..]);
+        *text = out;
+    }
+    if let Some(Value::Array(children)) = map.get_mut("components") {
+        for child in children {
+            write_mentions(child, written);
+        }
+    }
+    if let Some(accessory) = map.get_mut("accessory") {
+        write_mentions(accessory, written);
+    }
 }
 
 /// Validates top-level shape, the total component count, modal-only
@@ -452,6 +508,15 @@ mod tests {
         let summary = extract_summary(&components);
         let mut nodes = Vec::new();
         push_summary_nodes(&summary, &BTreeSet::from([PrincipalId::new(7)]), &mut nodes);
+        let mut shown = components[0].clone();
+        write_mentions(
+            &mut shown,
+            &HashMap::from([(PrincipalId::new(7), "<@2002>".into())]),
+        );
+        assert_eq!(
+            shown["components"][0]["content"],
+            "### 日报\n给 <@2002> 和 `[mention#7]`"
+        );
         assert_eq!(
             nodes,
             vec![
