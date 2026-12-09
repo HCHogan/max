@@ -80,7 +80,7 @@ Key command behaviors:
 - `/stop` / `/start`: Pause and resume replies while still recording all messages in the ledger.
 - `/clear` / `/unclear`: Set or remove the context watermark (`cleared_upto`).
 - `/model`, `/effort`, `/proactive`, `/persona`, `/config`: Inspect or update per-conversation settings.
-- `/bind`: Issued in DM (optionally with a legacy group ID) and redeemed in an unbound group within 10 minutes.
+- `/bind`: Issued in DM and redeemed in an unbound group within 10 minutes; the group becomes a new conversation.
 - `/link` / `/unlink`: Manage one-way cross-chat VM access (see [VM and Jobs](vm-and-jobs.md#cross-chat-vm-links-link-and-unlink)).
 
 ## Testing and Dependency Pinning

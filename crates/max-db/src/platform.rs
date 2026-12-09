@@ -205,23 +205,6 @@ pub async fn find_endpoint(
     }))
 }
 
-/// Finds the conversation associated with `(platform, native_id)` regardless of
-/// `self_identity_id` (used by `/bind` to locate imported history).
-pub async fn conversation_of(
-    conn: &mut Conn,
-    platform: Platform,
-    native_id: &str,
-) -> sqlx::Result<Option<ConversationId>> {
-    let id = sqlx::query_scalar!(
-        "select conversation_id from endpoints where platform = $1 and native_id = $2 limit 1",
-        platform.as_str(),
-        native_id
-    )
-    .fetch_optional(conn)
-    .await?;
-    Ok(id.map(ConversationId::new))
-}
-
 /// Returns the platform `native_id` of `conversation`'s endpoint on `platform`,
 /// if any. Each conversation has at most one active endpoint per adapter to
 /// prevent concurrent timeline writers.
@@ -239,28 +222,22 @@ pub async fn endpoint_on(
     .await
 }
 
-/// Attaches a new endpoint to `conversation`, or creates a new conversation if
-/// `conversation` is `None`.
+/// Creates a new conversation of `kind` with an endpoint for `native_id` on
+/// `platform`.
 pub async fn attach(
     conn: &mut Conn,
-    conversation: Option<ConversationId>,
     platform: Platform,
     native_id: &str,
     me: IdentityId,
     kind: ConversationKind,
 ) -> sqlx::Result<Endpoint> {
     let mut tx = crate::begin(conn).await?;
-    let conversation = match conversation {
-        Some(conversation) => conversation.get(),
-        None => {
-            sqlx::query_scalar!(
-                r#"insert into conversations (kind) values ($1) returning id as "id!""#,
-                kind.as_str()
-            )
-            .fetch_one(&mut *tx)
-            .await?
-        }
-    };
+    let conversation = sqlx::query_scalar!(
+        r#"insert into conversations (kind) values ($1) returning id as "id!""#,
+        kind.as_str()
+    )
+    .fetch_one(&mut *tx)
+    .await?;
     let id = sqlx::query_scalar!(
         r#"insert into endpoints (conversation_id, platform, native_id, self_identity_id)
          values ($1, $2, $3, $4) returning id as "id!""#,

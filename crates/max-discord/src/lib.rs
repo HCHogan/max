@@ -25,7 +25,7 @@ use max_db::platform::{self, Speaker};
 use serde::Deserialize;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 use twilight_model::id::Id;
 use twilight_model::id::marker::{ChannelMarker, GuildMarker, UserMarker};
 
@@ -268,12 +268,6 @@ impl Adapter for Discord {
         until: Option<DateTime<Utc>>,
     ) -> Answer<'a, Result<(), Failure>> {
         Box::pin(groups::mute(&self.client, place, member, until))
-    }
-
-    /// Discord has no legacy platform mapping.
-    fn old_chat(&self, _: &str) -> Option<(Platform, String)> {
-        info!("there is no old Discord to bind a channel to");
-        None
     }
 }
 

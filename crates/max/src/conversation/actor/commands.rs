@@ -17,7 +17,6 @@ use tokio::time::{Instant, timeout};
 use tracing::warn;
 
 use super::{Conversation, End};
-use crate::bind::Pending;
 use crate::command::{self, Choice, Command, Persona, Rank};
 use crate::conversation::ingest::{By, Committed};
 use crate::llm::Chosen;
@@ -474,59 +473,26 @@ impl Conversation {
 
     /// Confirms a `/bind <code>` action that was already executed by the
     /// conversation table before routing the event here.
-    pub(super) async fn bound(&mut self, continued: bool) -> Result<()> {
-        let text = if continued {
-            "bound (migrated history from previous group)"
-        } else {
-            "bound"
-        };
-        self.answer(text).await
+    pub(super) async fn bound(&mut self) -> Result<()> {
+        self.answer("bound").await
     }
 
     /// Issues a single-use bind code in a direct chat (groups are already bound).
-    /// With `argument`, attaches a legacy group's conversation history for migration.
     async fn bind(&mut self, committed: &Committed, argument: Option<&str>) -> Result<String> {
         if self.place.kind != ConversationKind::Direct {
             return Ok("error: group is already bound".to_owned());
         }
-        let conversation = match argument {
-            None => None,
-            Some(group) => {
-                let platforms = &self.shared.services.platforms;
-                let old = platforms.get(&self.place.platform);
-                let Some((was, native_id)) = old.and_then(|adapter| adapter.old_chat(group)) else {
-                    return Ok(
-                        "error: legacy group migration is not supported on this platform"
-                            .to_owned(),
-                    );
-                };
-                let mut conn = self.shared.services.db.read().await?;
-                let found = platform::conversation_of(&mut conn, was, &native_id).await?;
-                let Some(conversation) = found else {
-                    return Ok(format!("error: legacy group {group} not found"));
-                };
-                let bound =
-                    platform::endpoint_on(&mut conn, conversation, self.place.platform).await?;
-                if bound.is_some() {
-                    return Ok(format!(
-                        "error: legacy group {group} is already bound to another group"
-                    ));
-                }
-                Some(conversation)
-            }
-        };
-        let pending = Pending {
-            conversation,
-            owner: committed.sender.principal,
-        };
-        let code = self.shared.binds.issue(pending, std::time::Instant::now());
         let how = command::how(ConversationKind::Group, &self.place.my_name, "/bind");
-        let mut reply =
-            format!("bind code: {code} (valid 10m, single-use)\nrun in target group: {how} {code}");
-        if let Some(group) = argument {
-            let _ = write!(reply, "\nhistory: migrate from {group}");
+        if argument.is_some() {
+            return Ok(format!(
+                "error: here /bind takes nothing; its code goes in the group: {how} <code>"
+            ));
         }
-        Ok(reply)
+        let owner = committed.sender.principal;
+        let code = self.shared.binds.issue(owner, std::time::Instant::now());
+        Ok(format!(
+            "bind code: {code} (valid 10m, single-use)\nrun in target group: {how} {code}"
+        ))
     }
 }
 

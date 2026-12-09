@@ -152,7 +152,7 @@ pub const SPECS: &[Spec] = &[
         about: "Bind this group using a code from DM, or issue a code in DM",
         args: &[Arg {
             name: "code",
-            about: "Bind code (in group) or legacy group ID (in DM)",
+            about: "Bind code from DM (in group)",
             kind: ArgKind::Text,
         }],
     },
@@ -219,7 +219,7 @@ pub enum Command {
     Unclear,
     /// `/config`: show or update per-conversation limits.
     Config(Config),
-    /// `/bind`, `/bind <legacy_group>` (in DM), or `/bind <code>` (in group).
+    /// `/bind` (in DM) or `/bind <code>` (in group).
     Bind(Option<String>),
     /// `/link` (issue a link code) or `/link <code>` (grant VM access to another chat).
     Link(Option<String>),

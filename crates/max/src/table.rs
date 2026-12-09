@@ -5,7 +5,7 @@
 //! `docs/architecture.md` and `docs/design/runtime.md`.
 //!
 //! Direct chats are auto-provisioned on first message. Unbound group chats are
-//! ignored except for `@Max /bind <code>`, which binds the group to a
+//! ignored except for `@Max /bind <code>`, which binds the group as a new
 //! conversation. VM-originated signals (e.g., `maxx wake`) also route through
 //! the table and spawn the target conversation actor if not already running.
 
@@ -272,29 +272,21 @@ impl Table {
         Ok(Some(self.start(key, endpoint, me).await?))
     }
 
-    /// Handles `/bind <code>` in an unbound group: attaches the group to the
-    /// code's target conversation and merges the sender's group account into
-    /// the requesting owner's principal. Returns `None` for all other messages.
+    /// Handles `/bind <code>` in an unbound group: makes the group a new
+    /// conversation and merges the sender's group account into the requesting
+    /// owner's principal. Returns `None` for all other messages.
     async fn bind(&self, conn: &mut Conn, me: &Me, inbound: &Inbound) -> Result<Option<Endpoint>> {
         let chat = &inbound.chat.native_id;
         let Some(Command::Bind(Some(code))) = command::given(inbound) else {
             return Ok(None);
         };
-        let Some(pending) = self.shared.binds.redeem(&code, std::time::Instant::now()) else {
+        let Some(owner) = self.shared.binds.redeem(&code, std::time::Instant::now()) else {
             info!(chat, "dropped a /bind with a code that isn't valid");
             return Ok(None);
         };
         let mut tx = conn.begin().await?;
-        if let Some(old) = pending.conversation {
-            // Guard against multiple bind codes issued for the same legacy group.
-            if let Some(bound) = platform::endpoint_on(&mut tx, old, inbound.platform).await? {
-                info!(chat, bound, "dropped a /bind for history already bound");
-                return Ok(None);
-            }
-        }
         let endpoint = platform::attach(
             &mut tx,
-            pending.conversation,
             inbound.platform,
             chat,
             me.account.identity,
@@ -309,7 +301,7 @@ impl Table {
             &sender.name,
         )
         .await?;
-        platform::merge(&mut tx, account.principal, pending.owner).await?;
+        platform::merge(&mut tx, account.principal, owner).await?;
         tx.commit().await?;
         info!(chat, conversation = %endpoint.conversation, "bound a group");
         Ok(Some(endpoint))

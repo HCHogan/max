@@ -178,11 +178,6 @@ impl Adapter for Qq {
     ) -> Answer<'a, Result<(), Failure>> {
         Box::pin(groups::mute(&self.client, place, member, until))
     }
-
-    /// Maps a legacy QQ group number to a `QqLegacy` platform endpoint ID.
-    fn old_chat(&self, old: &str) -> Option<(Platform, String)> {
-        Some((Platform::QqLegacy, native_id(Chat::Group(old))))
-    }
 }
 
 /// Encodes a QQ chat as an endpoint native ID (`group:<group_openid>` or

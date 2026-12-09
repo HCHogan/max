@@ -9,7 +9,7 @@ Every platform adapter is responsible for:
 1. **Startup verification**: Validate credentials and fetch the bot's identity and display name before serving.
 2. **Inbound intake**: Maintain the platform gateway connection, normalize events into `Inbound`, and send them to the conversation table. Permanent lockouts fail the listener and stop `max`.
 3. **Outbound delivery**: Consume `Outgoing` rows per chat in ledger commit order and act as the sole writer of delivery receipts. On startup, rows left without a response from a previous crash are marked `unknown` and never resent. On shutdown, queued rows drain within the 15s drain budget.
-4. **Platform capabilities**: Typing indicators (where supported), one-time chat title lookup on actor start, legacy chat mapping for `/bind <old>`, prompt notes (formatting rules, platform limits, and red lines), and moderation/message-mutation rules (`recall_message`, `edit_message`, `mute_member`).
+4. **Platform capabilities**: Typing indicators (where supported), one-time chat title lookup on actor start, prompt notes (formatting rules, platform limits, and red lines), and moderation/message-mutation rules (`recall_message`, `edit_message`, `mute_member`).
 
 ### Shared Moderation and Message Mutation Rules
 
@@ -33,7 +33,7 @@ Before invoking an adapter, the host enforces platform-independent checks:
 - **Required group settings**: A group must enable both "receive all group messages" (`GROUP_MESSAGE_CREATE`) and "proactive bot messaging" (off returns `40034105`).
 - **DMs**: Restricted by Tencent's console trial-user allowlist.
 - **Opaque per-chat openids**: QQ assigns separate `member_openid` values per group and a separate `user_openid` in DMs (`group:<group_openid>`, `c2c:<user_openid>`). There is no cross-group user identifier without a QQ Connect app, and DM users have no queryable display name.
-- **Binding**: Unbound groups drop all messages except `@maxx /bind <code>`. Owners issue a 10-digit code (10-minute TTL, in-memory) via DM `/bind` (optionally passing a legacy `qq_legacy` group ID to carry over history) and redeem it in the target group. Redeeming attaches the endpoint and merges the owner's group account into their owner principal.
+- **Binding**: Unbound groups drop all messages except `@maxx /bind <code>`. Owners issue a 10-digit code (10-minute TTL, in-memory) via DM `/bind` and redeem it in the target group. Redeeming makes the group a new conversation and merges the owner's group account into their owner principal.
 
 ### Inbound and Outbound Specifics
 

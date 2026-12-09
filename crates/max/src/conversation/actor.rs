@@ -438,8 +438,6 @@ impl Conversation {
         if let Some(event) = inbound.event.take() {
             return self.event(inbound, event).await;
         }
-        // A group bound to an existing conversation continues its history.
-        let continued = self.head.is_some();
         let mut conn = self.shared.services.db.write().await?;
         // Deduplicate replayed deliveries (for example, QQ gateway session resumes).
         let known = ledger::by_native_id(&mut conn, self.place.endpoint, &inbound.native_id);
@@ -466,7 +464,7 @@ impl Conversation {
             EntryKind::Chatter
         };
         if bound {
-            self.bound(continued).await?;
+            self.bound().await?;
         } else {
             // Commands are also fed to the active core alongside their replies,
             // though only the actor executes them.

@@ -106,11 +106,6 @@ pub trait Adapter: Send + Sync + 'static {
         member: &'a Speaker,
         until: Option<DateTime<Utc>>,
     ) -> Answer<'a, Result<(), Failure>>;
-
-    /// Maps a legacy chat identifier for `/bind <old>` to its
-    /// `(Platform, native_id)` pair, or `None` if this platform has no legacy
-    /// counterpart.
-    fn old_chat(&self, old: &str) -> Option<(Platform, String)>;
 }
 
 /// Marks unacknowledged outbound deliveries from a previous run on `platform`
