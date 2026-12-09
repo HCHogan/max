@@ -88,7 +88,7 @@ fn placeholders() -> Placeholders {
     }
 }
 
-fn lower(item: &Item, pictures: &Pictures) -> avouch::Item {
+pub(crate) fn lower(item: &Item, pictures: &Pictures) -> avouch::Item {
     let kind = match &item.kind {
         ItemKind::System { text } => avouch::ItemKind::System { text: text.clone() },
         ItemKind::User { text, images } => avouch::ItemKind::User {

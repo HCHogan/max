@@ -1,205 +1,71 @@
-//! Replay tests against SSE fixtures captured with `avouch`'s
-//! `examples/record.rs` (asking for `2^64`, calling `run_code`, and replying).
-//! Each fixture is replayed through [`Call::replay`], and step 1's output items
-//! are lowered back into a follow-up request to verify round-trip serialization.
+//! Replays SSE fixtures recorded with `avouch`'s `examples/record.rs` (the
+//! model asked for `2^64`, calling `run_code`, then answering) through
+//! [`Call::replay`]. The wire protocols are tested in `avouch`; these check
+//! what Max adds: the text [`Call::next`] streams, each item's source and
+//! share of the output tokens, and that a model's items lowered back from
+//! `max-core` are the items `avouch` read, opaque fields included.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
-
-use max_core::item::{Item, ItemKind, Protocol, ToolOutput};
-use max_core::tools::TOOLS;
-use serde_json::Value;
+use max_core::item::{ItemKind, Protocol};
 
 use super::*;
+use crate::lower::lower;
 
-/// Streamed text and final [`ModelOutput`] produced by replaying a fixture.
-struct Replayed {
-    said: String,
-    output: ModelOutput,
-}
+#[tokio::test]
+async fn recorded_responses() {
+    let cases = [
+        (Protocol::Responses, "gpt-5.6-luna", "responses-luna-1"),
+        (Protocol::Messages, "claude-haiku-5-5", "messages-haiku-1"),
+        (Protocol::Chat, "deepseek-v4-pro", "chat-deepseek-2"),
+    ];
+    for (protocol, model, name) in cases {
+        let model = ModelTag {
+            protocol,
+            model: model.into(),
+        };
+        let path = format!("{}/recorded/{name}.sse", env!("CARGO_MANIFEST_DIR"));
+        let recorded = std::fs::read(&path).unwrap();
 
-async fn replay(model: &ModelTag, name: &str) -> Replayed {
-    let path = format!("{}/recorded/{name}.sse", env!("CARGO_MANIFEST_DIR"));
-    let recorded = std::fs::read(&path).unwrap();
-    let mut call = Call::replay(model.clone(), recorded);
-    let mut said = String::new();
-    while let Some(text) = call.next().await.unwrap() {
-        said.push_str(&text);
-    }
-    let output = call.finish().unwrap();
-    let tokens: u32 = output.items.iter().map(|item| item.tokens).sum();
-    let reasons = output
-        .items
-        .iter()
-        .any(|item| matches!(item.kind, ItemKind::Reasoning { .. }));
-    let hidden = if reasons { 0 } else { output.usage.reasoning };
-    assert_eq!(tokens, output.usage.output - hidden, "{name}");
-    assert!(
-        output
+        let mut read = avouch::http::Call::replay(codec(protocol), &model.model, recorded.clone());
+        while read.next().await.unwrap().is_some() {}
+        let read = read.finish().unwrap().items;
+
+        let mut call = Call::replay(model.clone(), recorded);
+        let mut said = String::new();
+        while let Some(text) = call.next().await.unwrap() {
+            said.push_str(&text);
+        }
+        let output = call.finish().unwrap();
+
+        let answer: String = output
             .items
             .iter()
-            .all(|item| item.source.as_ref() == Some(model))
-    );
-    Replayed { said, output }
-}
+            .filter_map(|item| match &item.kind {
+                ItemKind::Assistant { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, answer, "{name}");
+        assert!(
+            output
+                .items
+                .iter()
+                .all(|item| item.source.as_ref() == Some(&model)),
+            "{name}"
+        );
+        let reasons = output
+            .items
+            .iter()
+            .any(|item| matches!(item.kind, ItemKind::Reasoning { .. }));
+        assert!(reasons, "{name}");
+        let tokens: u32 = output.items.iter().map(|item| item.tokens).sum();
+        assert_eq!(tokens, output.usage.output, "{name}");
 
-/// Replays both steps of an exchange and returns the first step's items
-/// lowered back for the same model.
-async fn exchange(model: &ModelTag, name: &str) -> (ModelOutput, Value) {
-    let first = replay(model, &format!("{name}-1")).await;
-    let calls: Vec<_> = first
-        .output
-        .items
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ItemKind::ToolCall(call) => Some(call.clone()),
-            _ => None,
-        })
-        .collect();
-    let [call] = calls.as_slice() else {
-        panic!("{name}: expected one call, got {calls:?}");
-    };
-    assert_eq!(call.name, "run_code");
-    let arguments: Value = serde_json::from_str(&call.arguments).unwrap();
-    assert!(arguments["code"].as_str().unwrap().contains("64"));
-    assert_eq!(first.said, "");
-
-    let second = replay(model, &format!("{name}-2")).await;
-    let answers: Vec<&str> = second
-        .output
-        .items
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ItemKind::Assistant { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
-    let [answer] = answers.as_slice() else {
-        panic!("{name}: expected one answer, got {answers:?}");
-    };
-    assert_eq!(second.said, *answer);
-    assert!(answer.replace(',', "").contains("18446744073709551616"));
-
-    let mut items = vec![Item::new(
-        ItemKind::user("[1] 小明：2 的 64 次方是多少？"),
-        20,
-    )];
-    items.extend(first.output.items.iter().cloned());
-    items.push(Item::new(
-        ItemKind::ToolResult {
-            call: call.id.clone(),
-            output: ToolOutput::text("18446744073709551616", false, 8),
-        },
-        8,
-    ));
-    let request = Request {
-        model: model.clone(),
-        items: items.into_iter().map(Arc::new).collect(),
-        tools: &*TOOLS,
-        max_output: None,
-        roster: BTreeSet::new(),
-    };
-    let (options, pictures) = (Options::default(), Pictures::default());
-    let lowered = Lowered::new(&request, &options, &pictures);
-    let body = codec(model.protocol)
-        .body(&lowered.request(&request, &options))
-        .unwrap()
-        .body;
-    let body: Value = serde_json::from_slice(&body).unwrap();
-    (first.output, body)
-}
-
-fn chat_model(name: &str) -> ModelTag {
-    ModelTag {
-        protocol: Protocol::Chat,
-        model: name.into(),
+        let lowered: Vec<_> = output
+            .items
+            .iter()
+            .map(|item| lower(item, &Pictures::default()))
+            .collect();
+        assert_eq!(lowered, read, "{name}");
+        assert!(read.iter().any(|item| item.opaque.is_some()), "{name}");
     }
-}
-
-#[tokio::test]
-async fn gpt_through_cliproxy() {
-    let luna = ModelTag {
-        protocol: Protocol::Responses,
-        model: "gpt-5.6-luna".into(),
-    };
-    let (first, body) = exchange(&luna, "responses-luna").await;
-    let reasoning = &first.items[0];
-    assert!(
-        matches!(&reasoning.kind, ItemKind::Reasoning { text: Some(text) } if !text.is_empty())
-    );
-    assert_eq!(first.usage.reasoning, reasoning.tokens);
-    // Replays opaque encrypted reasoning verbatim alongside tool call/result.
-    let input = body["input"].as_array().unwrap();
-    assert_eq!(Some(&input[1]), reasoning.opaque.as_ref());
-    assert!(input[1]["encrypted_content"].as_str().is_some());
-    assert_eq!(input[2]["type"], "function_call");
-    assert_eq!(input[3]["type"], "function_call_output");
-}
-
-#[tokio::test]
-async fn claude_haiku() {
-    let haiku = ModelTag {
-        protocol: Protocol::Messages,
-        model: "claude-haiku-5-5".into(),
-    };
-    let (first, body) = exchange(&haiku, "messages-haiku").await;
-    let thinking = &first.items[0];
-    assert!(matches!(&thinking.kind, ItemKind::Reasoning { text: Some(text) } if !text.is_empty()));
-    assert_eq!(first.usage.reasoning, thinking.tokens);
-    // Replays opaque thinking block with signature verbatim, followed by tool_use/tool_result.
-    let messages = body["messages"].as_array().unwrap();
-    let said = messages[1]["content"].as_array().unwrap();
-    assert_eq!(Some(&said[0]), thinking.opaque.as_ref());
-    assert!(
-        said[0]["signature"]
-            .as_str()
-            .is_some_and(|sig| !sig.is_empty())
-    );
-    assert_eq!(said[1]["type"], "tool_use");
-    assert_eq!(messages[2]["content"][0]["type"], "tool_result");
-    // Step 2 hit the prompt cache written at the end of step 1.
-    let second = replay(&haiku, "messages-haiku-2").await;
-    assert!(second.output.usage.cached > 0);
-}
-
-#[tokio::test]
-async fn deepseek() {
-    let (first, body) = exchange(&chat_model("deepseek-v4-pro"), "chat-deepseek").await;
-    assert!(matches!(
-        first.items[0].kind,
-        ItemKind::Reasoning { text: Some(_) }
-    ));
-    let message = &body["messages"][1];
-    assert_eq!(message["role"], "assistant");
-    assert!(
-        message["reasoning_content"]
-            .as_str()
-            .unwrap()
-            .contains("64")
-    );
-    assert_eq!(message["tool_calls"][0]["function"]["name"], "run_code");
-}
-
-#[tokio::test]
-async fn gemini_through_cliproxy() {
-    let (first, body) = exchange(&chat_model("gemini-3.8-flash-high"), "chat-gemini").await;
-    assert!(matches!(
-        first.items[0].kind,
-        ItemKind::Reasoning { text: Some(_) }
-    ));
-    assert!(body["messages"][1]["reasoning_content"].is_string());
-}
-
-#[tokio::test]
-async fn qwen_on_vllm() {
-    let qwen = chat_model("qwen3.8-27b");
-    let (first, body) = exchange(&qwen, "chat-qwen").await;
-    assert!(matches!(
-        first.items[0].kind,
-        ItemKind::Reasoning { text: Some(_) }
-    ));
-    assert_eq!(body["messages"][2]["role"], "tool");
-    // Step 2 reused the cached prompt prefix.
-    let second = replay(&qwen, "chat-qwen-2").await;
-    assert!(second.output.usage.cached > 0);
 }

@@ -27,11 +27,11 @@ fn claude() -> ModelTag {
     }
 }
 
-fn from(model: &ModelTag, kind: ItemKind, raw: Option<Value>) -> Item {
+fn from(model: &ModelTag, kind: ItemKind) -> Item {
     Item {
         kind,
         source: Some(model.clone()),
-        opaque: raw,
+        opaque: None,
         tokens: 0,
     }
 }
@@ -44,11 +44,11 @@ fn call(id: &str, arguments: &str) -> ToolCall {
     }
 }
 
-fn result(id: &str, error: bool) -> Item {
+fn result(id: &str) -> Item {
     Item::new(
         ItemKind::ToolResult {
             call: CallId::new(id),
-            output: ToolOutput::text("1", error, 1),
+            output: ToolOutput::text("1", false, 1),
         },
         1,
     )
@@ -64,13 +64,10 @@ fn request(items: Vec<Item>) -> Request {
     }
 }
 
+/// Verifies the stable breakpoints (system prompt, last two tail segments)
+/// take the configured TTL and the end of the request a short one.
 #[test]
 fn a_request() {
-    let other = ModelTag {
-        protocol: Protocol::Responses,
-        model: "gpt-5.6-luna".into(),
-    };
-    let thinking = json!({ "type": "thinking", "thinking": "先算", "signature": "sig" });
     let request = request(vec![
         Item::new(
             ItemKind::System {
@@ -85,78 +82,28 @@ fn a_request() {
         Item::new(ItemKind::user("12:00\n[4] 小明：@你 算一下"), 5),
         from(
             &claude(),
-            ItemKind::Reasoning {
-                text: Some("先算".into()),
-            },
-            Some(thinking.clone()),
-        ),
-        from(&claude(), ItemKind::Assistant { text: "好".into() }, None),
-        from(
-            &claude(),
             ItemKind::ToolCall(call("c1", r#"{"code": "2**64"}"#)),
-            None,
         ),
-        result("c1", true),
-        // Cross-model items: foreign opaque reasoning is dropped, tool calls
-        // are reconstructed, and invalid JSON arguments fall back to `{}`.
-        from(
-            &other,
-            ItemKind::Reasoning { text: None },
-            Some(json!({ "type": "reasoning", "encrypted_content": "gAAA" })),
-        ),
-        from(&other, ItemKind::ToolCall(call("c2", r#"{"co"#)), None),
-        result("c2", false),
+        result("c1"),
     ]);
     let options = Options {
-        effort: Some("high".into()),
         cache_ttl: CacheTtl::Hour,
         ..Options::default()
     };
     let body = sent(&request, &options, &Pictures::default());
     let hour = json!({ "type": "ephemeral", "ttl": "1h" });
+    assert_eq!(body["system"][0]["cache_control"], hour);
+    let marks: Vec<&Value> = body["messages"][0]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|piece| &piece["cache_control"])
+        .collect();
+    assert_eq!(marks, [&Value::Null, &hour, &hour, &Value::Null]);
     assert_eq!(
-        body["system"],
-        json!([{ "type": "text", "text": "你是 Max。", "cache_control": hour }])
+        body["messages"][2]["content"][0]["cache_control"],
+        json!({ "type": "ephemeral" })
     );
-    assert_eq!(
-        body["messages"],
-        json!([
-            { "role": "user", "content": [
-                { "type": "text", "text": "[1] 甲：早" },
-                { "type": "text", "text": "[2] 乙：hi", "cache_control": hour },
-                { "type": "text", "text": "[3] 丙：在吗", "cache_control": hour },
-                { "type": "text", "text": "12:00\n[4] 小明：@你 算一下" },
-            ] },
-            { "role": "assistant", "content": [
-                thinking,
-                { "type": "text", "text": "好" },
-                { "type": "tool_use", "id": "c1", "name": "run_code", "input": { "code": "2**64" } },
-            ] },
-            { "role": "user", "content": [
-                { "type": "tool_result", "tool_use_id": "c1", "content": "1", "is_error": true },
-            ] },
-            { "role": "assistant", "content": [
-                { "type": "tool_use", "id": "c2", "name": "run_code", "input": {} },
-            ] },
-            { "role": "user", "content": [
-                { "type": "tool_result", "tool_use_id": "c2", "content": "1",
-                  "cache_control": { "type": "ephemeral" } },
-            ] },
-        ])
-    );
-    assert_eq!(body["max_tokens"], avouch::messages::MAX_TOKENS);
-    assert_eq!(body["stream"], true);
-    assert_eq!(
-        body["thinking"],
-        json!({ "type": "adaptive", "display": "summarized" })
-    );
-    assert_eq!(body["output_config"], json!({ "effort": "high" }));
-    assert_eq!(body["tools"][0]["name"], "run_code");
-    assert_eq!(
-        body["tools"][0]["input_schema"]["required"],
-        json!(["code"])
-    );
-    assert!(body.get("temperature").is_none());
 }
 
 /// Verifies that the first call of a turn places the short-TTL breakpoint on
@@ -183,8 +130,6 @@ fn a_first_call_and_one_piece() {
             { "type": "text", "text": "[2] 乙：@你 早", "cache_control": minutes },
         ] }])
     );
-    assert!(body.get("thinking").is_none());
-    assert!(body.get("output_config").is_none());
 }
 
 #[test]
@@ -225,7 +170,6 @@ fn pictures() {
         from(
             &claude(),
             ItemKind::ToolCall(call("c1", r#"{"code":"shot()"}"#)),
-            None,
         ),
         Item::new(
             ItemKind::ToolResult {
