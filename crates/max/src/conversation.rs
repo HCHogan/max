@@ -365,16 +365,6 @@ impl Poster {
         self.request(|reply| Request::Wake { text, reply }).await
     }
 
-    /// Posts `draft` attributed to tool `via` and waits until platform delivery completes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refused`] if the actor is gone or stopped, the draft is empty,
-    /// or platform delivery fails.
-    pub async fn post(&self, draft: Draft, via: Via) -> Result<MessageId, Refused> {
-        self.say(draft, via, SayOptions::default())?.sent().await
-    }
-
     /// Submits `draft` attributed to tool `via` for asynchronous delivery and returns
     /// a [`Sending`] handle for optional confirmation.
     ///
