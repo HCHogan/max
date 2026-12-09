@@ -83,6 +83,28 @@ pub(crate) struct Commands {
     pub picking: Mutex<VecDeque<Id<MessageMarker>>>,
 }
 
+/// Claims `key` in a bounded duplicate-click guard (oldest dropped past
+/// [`ANSWERING`]), returning `false` if it is already claimed.
+fn take<T: PartialEq>(claims: &Mutex<VecDeque<T>>, key: T) -> bool {
+    let mut claims = claims.lock().unwrap_or_else(PoisonError::into_inner);
+    if claims.contains(&key) {
+        return false;
+    }
+    if claims.len() == ANSWERING {
+        claims.pop_front();
+    }
+    claims.push_back(key);
+    true
+}
+
+/// Gives back a claim made with [`take`] whose action failed.
+fn release<T: PartialEq>(claims: &Mutex<VecDeque<T>>, key: &T) {
+    claims
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|taken| taken != key);
+}
+
 /// Serializes `max::command::SPECS` into Discord's global application command
 /// JSON payload (guild + bot DM contexts). Admin-only commands set
 /// `default_member_permissions` to `ADMINISTRATOR`; finer role checks are
@@ -308,7 +330,7 @@ impl Commands {
                             interaction,
                             place.chat,
                             place.owner,
-                            &["/clear".to_owned()],
+                            "/clear",
                             Some(vec![interactive::unclear_row()]),
                             table,
                         )
@@ -318,7 +340,7 @@ impl Commands {
             }
         }
         let text = text(data);
-        self.submit(interaction, place.chat, place.owner, &[text], None, table)
+        self.submit(interaction, place.chat, place.owner, &text, None, table)
             .await
     }
 
@@ -408,12 +430,11 @@ impl Commands {
             )
             .await
         } else {
-            let command = "/unclear".to_owned();
             self.submit(
                 interaction,
                 place.chat,
                 place.owner,
-                &[command],
+                "/unclear",
                 None,
                 table,
             )
@@ -438,12 +459,12 @@ impl Commands {
         let Some(card) = &interaction.message else {
             return Ok(());
         };
-        if !self.take_card(card.id) {
+        if !take(&self.picking, card.id) {
             return self.tell(interaction, "Already chosen.").await;
         }
         let response = interactive::chosen(command, &name_of(interaction));
         if let Err(error) = self.respond(interaction, &response).await {
-            self.release_card(card.id);
+            release(&self.picking, &card.id);
             return Err(error);
         }
         let Some(entered) = said_by(interaction, place.chat, place.owner, card, command) else {
@@ -532,15 +553,8 @@ impl Commands {
                 if command == current {
                     return self.tell(interaction, "No change.").await;
                 }
-                self.submit(
-                    interaction,
-                    place.chat,
-                    place.owner,
-                    &[command],
-                    None,
-                    table,
-                )
-                .await
+                self.submit(interaction, place.chat, place.owner, &command, None, table)
+                    .await
             }
             _ => Ok(()),
         }
@@ -625,78 +639,60 @@ impl Commands {
         Ok(peers.into_values().collect())
     }
 
-    /// Posts each command string as a public interaction response (with
-    /// optional `components` on the first message and follow-ups for any
-    /// remaining ones) and ingests each posted message as an inbound row.
+    /// Posts `command` as a public interaction response (with optional
+    /// Components V2 `rows` under it) and ingests the posted message as an
+    /// inbound row.
     async fn submit(
         &self,
         interaction: &Interaction,
         chat: Chat,
         owner: Option<Id<UserMarker>>,
-        commands: &[String],
-        mut components: Option<Vec<Component>>,
+        command: &str,
+        rows: Option<Vec<Component>>,
         table: &UnboundedSender<Inbound>,
     ) -> Result<()> {
-        let none = AllowedMentions::default();
-        for (n, text) in commands.iter().enumerate() {
-            let shown_text = clamp_message(text);
-            let shown = if n == 0 {
-                // Use a Components V2 layout when attaching action rows alongside text.
-                let data = match components.take() {
-                    Some(rows) => InteractionResponseData {
-                        allowed_mentions: Some(none.clone()),
-                        components: Some(
-                            std::iter::once(interactive::text(&shown_text))
-                                .chain(rows)
-                                .collect(),
-                        ),
-                        flags: Some(MessageFlags::IS_COMPONENTS_V2),
-                        ..InteractionResponseData::default()
-                    },
-                    None => InteractionResponseData {
-                        content: Some(shown_text),
-                        allowed_mentions: Some(none.clone()),
-                        ..InteractionResponseData::default()
-                    },
-                };
-                let response = InteractionResponse {
-                    kind: InteractionResponseType::ChannelMessageWithSource,
-                    data: Some(data),
-                };
-                let answered = self
-                    .answers
-                    .interaction(self.application)
-                    .create_response(interaction.id, &interaction.token, &response)
-                    .with_response()
-                    .await?
-                    .model()
-                    .await?;
-                answered.resource.and_then(|resource| resource.message)
-            } else {
-                let followed = self
-                    .answers
-                    .interaction(self.application)
-                    .create_followup(&interaction.token)
-                    .content(&shown_text)
-                    .allowed_mentions(Some(&none))
-                    .await?
-                    .model()
-                    .await?;
-                Some(followed)
-            };
-            let Some(shown) = shown else {
-                warn!(
-                    command = text,
-                    "Discord didn't say which message shows a command interaction"
-                );
-                return Ok(());
-            };
-            let Some(entered) = said_by(interaction, chat, owner, &shown, text) else {
-                return Ok(());
-            };
-            info!(command = text, "a slash command");
-            let _ = table.send(entered);
-        }
+        let shown_text = clamp_message(command);
+        let data = match rows {
+            Some(rows) => InteractionResponseData {
+                allowed_mentions: Some(AllowedMentions::default()),
+                components: Some(
+                    std::iter::once(interactive::text(&shown_text))
+                        .chain(rows)
+                        .collect(),
+                ),
+                flags: Some(MessageFlags::IS_COMPONENTS_V2),
+                ..InteractionResponseData::default()
+            },
+            None => InteractionResponseData {
+                content: Some(shown_text),
+                allowed_mentions: Some(AllowedMentions::default()),
+                ..InteractionResponseData::default()
+            },
+        };
+        let response = InteractionResponse {
+            kind: InteractionResponseType::ChannelMessageWithSource,
+            data: Some(data),
+        };
+        let answered = self
+            .answers
+            .interaction(self.application)
+            .create_response(interaction.id, &interaction.token, &response)
+            .with_response()
+            .await?
+            .model()
+            .await?;
+        let Some(shown) = answered.resource.and_then(|resource| resource.message) else {
+            warn!(
+                command,
+                "Discord didn't say which message shows a command interaction"
+            );
+            return Ok(());
+        };
+        let Some(entered) = said_by(interaction, chat, owner, &shown, command) else {
+            return Ok(());
+        };
+        info!(command, "a slash command");
+        let _ = table.send(entered);
         Ok(())
     }
 
@@ -807,7 +803,7 @@ impl Commands {
         answer: &str,
         table: &UnboundedSender<Inbound>,
     ) -> Result<()> {
-        if !self.take_ask(card.message) {
+        if !take(&self.answering, card.message) {
             return self.tell(interaction, "Already answered.").await;
         }
         let acknowledged = InteractionResponse {
@@ -827,7 +823,7 @@ impl Commands {
         let shown = match posted {
             Ok(posted) => posted.model().await?,
             Err(error) => {
-                self.release_ask(card.message);
+                release(&self.answering, &card.message);
                 return Err(error);
             }
         };
@@ -879,7 +875,7 @@ impl Commands {
             .answer
             .as_ref()
             .is_some_and(|answer| *answer != inbound.native_id);
-        if earlier || !self.take_ask(card.message) {
+        if earlier || !take(&self.answering, card.message) {
             return;
         }
         self.lock_ask(chat.channel(), &card, interactive::AskLocked::Replied)
@@ -911,51 +907,6 @@ impl Commands {
                 "Discord didn't lock a question's controls"
             );
         }
-    }
-
-    /// Claims exclusive in-process ownership of resolving command card `card`,
-    /// returning `false` if already claimed.
-    fn take_card(&self, card: Id<MessageMarker>) -> bool {
-        let mut picking = self.picking.lock().unwrap_or_else(PoisonError::into_inner);
-        if picking.contains(&card) {
-            return false;
-        }
-        if picking.len() == ANSWERING {
-            picking.pop_front();
-        }
-        picking.push_back(card);
-        true
-    }
-
-    fn release_card(&self, card: Id<MessageMarker>) {
-        self.picking
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|taken| *taken != card);
-    }
-
-    /// Claims exclusive in-process ownership of answering question `message`,
-    /// returning `false` if already claimed.
-    fn take_ask(&self, message: MessageId) -> bool {
-        let mut answering = self
-            .answering
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if answering.contains(&message) {
-            return false;
-        }
-        if answering.len() == ANSWERING {
-            answering.pop_front();
-        }
-        answering.push_back(message);
-        true
-    }
-
-    fn release_ask(&self, message: MessageId) {
-        self.answering
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|taken| *taken != message);
     }
 
     /// Sends an ephemeral response visible only to the invoking user.
