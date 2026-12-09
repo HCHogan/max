@@ -67,11 +67,7 @@ max_core::names!(Delivery, "delivery status", {
     Unknown => "unknown",
 });
 
-// Only `SAID_BY`, `TOOL`, `UNIT`, `LEVEL`, `TITLE`, and `ASK` are projected
-// back out of `raw` on read (the full platform payload stays in the database for
-// archival/re-normalization). `QUIET` and `COMPONENTS` are consumed only at
-// send time from the freshly committed row. Constants are re-exported from
-// `max_core::render`.
+// Keys of the `raw` JSON Max writes on its own rows, defined in `max_core::render`.
 pub use max_core::render::{ASK, COMPONENTS, LEVEL, QUIET, SAID_BY, TITLE, TOOL, UNIT};
 
 /// Relational column decomposition of a [`Content`] variant.
@@ -252,12 +248,7 @@ struct Raw {
     target_id: Option<i64>,
     control: Option<String>,
     nodes: Json<Vec<Node>>,
-    said_by: Option<String>,
-    tool: Option<String>,
-    unit: Option<String>,
-    level: Option<String>,
-    title: Option<String>,
-    ask: Option<Json<serde_json::Value>>,
+    raw: Option<Json<serde_json::Value>>,
     turn_id: Option<i64>,
     delivery: Option<String>,
 }
@@ -265,30 +256,6 @@ struct Raw {
 impl Raw {
     fn row(self) -> sqlx::Result<Row> {
         let delivery = self.delivery.as_deref().map(named).transpose()?;
-        // Only trust `ask` on Max/host/program rows; other rows carry raw platform JSON.
-        let mine = self.said_by.is_some() || self.turn_id.is_some();
-        let mut raw = match self.said_by {
-            None => serde_json::Value::Null,
-            Some(by) => {
-                let mut raw = serde_json::json!({ SAID_BY: by });
-                if let Some(tool) = self.tool {
-                    raw[TOOL] = tool.into();
-                }
-                if let Some(unit) = self.unit {
-                    raw[UNIT] = unit.into();
-                }
-                if let Some(level) = self.level {
-                    raw[LEVEL] = level.into();
-                }
-                if let Some(title) = self.title {
-                    raw[TITLE] = title.into();
-                }
-                raw
-            }
-        };
-        if let Some(Json(ask)) = self.ask.filter(|_| mine) {
-            raw[ASK] = ask;
-        }
         Ok(Row {
             message: Message {
                 id: MessageId::new(self.id),
@@ -307,7 +274,7 @@ impl Raw {
                     self.nodes.0,
                 )?,
                 turn: self.turn_id.map(TurnId::new),
-                raw,
+                raw: self.raw.map_or(serde_json::Value::Null, |Json(raw)| raw),
             },
             endpoint: EndpointId::new(self.endpoint_id),
             command: self.kind == "command",
@@ -323,33 +290,10 @@ pub async fn rows(
     after: Option<MessageId>,
     upto: MessageId,
 ) -> sqlx::Result<Vec<Row>> {
-    let mut rows = sqlx::query_as!(
-        Raw,
-        r#"
-        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,
-               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,
-               m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as "said_by: String",
-               m.raw ->> 'tool' as "tool: String", m.raw ->> 'unit' as "unit: String",
-               m.raw ->> 'level' as "level: String", m.raw ->> 'title' as "title: String",
-               m.raw -> 'ask' as "ask: Json<serde_json::Value>",
-               m.turn_id,
-               d.status as "delivery?"
-        from messages m
-        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id
-        where m.conversation_id = $1 and m.id > $2 and m.id <= $3
-        order by m.id
-        "#,
-        conversation.get(),
-        after.map_or(0, MessageId::get),
-        upto.get()
-    )
-    .fetch_all(&mut *conn)
-    .await?
-    .into_iter()
-    .map(Raw::row)
-    .collect::<sqlx::Result<Vec<Row>>>()?;
-    captioned(conn, &mut rows).await?;
-    Ok(rows)
+    let next = |id: MessageId| MessageId::new(id.get() + 1);
+    let span = (after.map(next), Some(next(upto)));
+    let ids = stretch(conn, conversation, span, None, false, i64::MAX).await?;
+    picked(conn, conversation, &ids).await
 }
 
 /// Returns up to `limit` rows strictly before `before`, ordered oldest-first
@@ -360,35 +304,8 @@ pub async fn recent(
     before: MessageId,
     limit: i64,
 ) -> sqlx::Result<Vec<Row>> {
-    let mut rows = sqlx::query_as!(
-        Raw,
-        r#"
-        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,
-               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,
-               m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as "said_by: String",
-               m.raw ->> 'tool' as "tool: String", m.raw ->> 'unit' as "unit: String",
-               m.raw ->> 'level' as "level: String", m.raw ->> 'title' as "title: String",
-               m.raw -> 'ask' as "ask: Json<serde_json::Value>",
-               m.turn_id,
-               d.status as "delivery?"
-        from messages m
-        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id
-        where m.conversation_id = $1 and m.id < $2
-        order by m.id desc
-        limit $3
-        "#,
-        conversation.get(),
-        before.get(),
-        limit
-    )
-    .fetch_all(&mut *conn)
-    .await?
-    .into_iter()
-    .map(Raw::row)
-    .collect::<sqlx::Result<Vec<Row>>>()?;
-    rows.reverse();
-    captioned(conn, &mut rows).await?;
-    Ok(rows)
+    let ids = stretch(conn, conversation, (None, Some(before)), None, true, limit).await?;
+    picked(conn, conversation, &ids).await
 }
 
 /// Backfills missing media descriptions on `rows` from `media_captions`.
@@ -484,11 +401,14 @@ pub async fn row(
     conversation: ConversationId,
     id: MessageId,
 ) -> sqlx::Result<Option<Row>> {
-    let previous = MessageId::new(id.get() - 1);
-    Ok(rows(conn, conversation, Some(previous), id).await?.pop())
+    Ok(picked(conn, conversation, &[id]).await?.pop())
 }
 
 /// Fetches the subset of `ids` belonging to `conversation`, ordered ascending.
+///
+/// A row's `raw` reads back only on rows of Max's account (written by a turn,
+/// or carrying `said_by`); on other rows it holds the platform's payload,
+/// which stays in the database and reads back as `null`.
 pub async fn picked(
     conn: &mut Conn,
     conversation: ConversationId,
@@ -500,10 +420,9 @@ pub async fn picked(
         r#"
         select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,
-               m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as "said_by: String",
-               m.raw ->> 'tool' as "tool: String", m.raw ->> 'unit' as "unit: String",
-               m.raw ->> 'level' as "level: String", m.raw ->> 'title' as "title: String",
-               m.raw -> 'ask' as "ask: Json<serde_json::Value>",
+               m.nodes as "nodes: Json<Vec<Node>>",
+               case when m.turn_id is not null or m.raw ->> 'said_by' is not null
+                    then m.raw end as "raw?: Json<serde_json::Value>",
                m.turn_id,
                d.status as "delivery?"
         from messages m

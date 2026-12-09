@@ -319,7 +319,7 @@ impl<P: People> Render<'_, P> {
                 title_of(message),
                 self.content_of(Some(message.id), &message.content),
             ),
-            options_of(message).as_deref(),
+            ask_options(&message.raw).as_deref(),
         )
     }
 
@@ -453,13 +453,6 @@ fn title_of(message: &Message) -> Option<&str> {
         return None;
     }
     raw.get(TITLE)?.as_str()
-}
-
-/// Extracts `[ask: ...]` options from a Max-authored or system/program row's
-/// `raw` (ignoring third-party platform payloads).
-fn options_of(message: &Message) -> Option<Vec<String>> {
-    let mine = message.turn.is_some() || message.raw.get(SAID_BY).is_some();
-    mine.then(|| ask_options(&message.raw)).flatten()
 }
 
 /// Prepends an optional notice title to rendered message content.

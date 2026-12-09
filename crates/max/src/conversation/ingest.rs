@@ -457,32 +457,18 @@ impl By {
 /// Extracts the [`By`] attribution metadata from a row sent by Max's account.
 #[must_use]
 pub fn by(message: &Message) -> By {
-    match message.raw.get(ledger::SAID_BY).and_then(|by| by.as_str()) {
+    let raw = &message.raw;
+    let text = |key| raw.get(key).and_then(serde_json::Value::as_str);
+    match text(ledger::SAID_BY) {
         Some(PROGRAM) => By::Program {
-            via: message
-                .raw
-                .get(ledger::TOOL)
-                .and_then(|tool| tool.as_str())
-                .and_then(Via::named),
-            quiet: message.raw.get(ledger::QUIET) == Some(&serde_json::Value::Bool(true)),
-            unit: message
-                .raw
-                .get(ledger::UNIT)
-                .and_then(|unit| unit.as_str())
-                .map(str::to_owned),
-            level: message
-                .raw
-                .get(ledger::LEVEL)
-                .and_then(|level| level.as_str()?.parse().ok()),
-            title: message
-                .raw
-                .get(ledger::TITLE)
-                .and_then(|title| title.as_str())
-                .map(str::to_owned),
-            components: message
-                .raw
+            via: text(ledger::TOOL).and_then(Via::named),
+            quiet: raw.get(ledger::QUIET) == Some(&serde_json::Value::Bool(true)),
+            unit: text(ledger::UNIT).map(str::to_owned),
+            level: text(ledger::LEVEL).and_then(|level| level.parse().ok()),
+            title: text(ledger::TITLE).map(str::to_owned),
+            components: raw
                 .get(ledger::COMPONENTS)
-                .and_then(|components| components.as_array())
+                .and_then(serde_json::Value::as_array)
                 .cloned(),
         },
         Some(HOST) => By::Host,

@@ -62,7 +62,7 @@ async fn every_kind_of_row_reads_back_as_written(pool: SqlitePool) -> sqlx::Resu
 }
 
 #[sqlx::test]
-async fn a_question_s_options_read_back_on_rows_of_max_s(pool: SqlitePool) -> sqlx::Result<()> {
+async fn raw_reads_back_on_rows_of_max_s(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let group = group(&mut conn, "group:30001").await?;
     let conversation = group.endpoint.conversation;
@@ -74,8 +74,9 @@ async fn a_question_s_options_read_back_on_rows_of_max_s(pool: SqlitePool) -> sq
     let program = commit(&mut conn, &group, &max, &said("盘满了"), 2).await?;
     let options = serde_json::json!(["保留", "归档"]);
     let max_s = serde_json::json!({ ASK: options });
-    let program_s = serde_json::json!({ SAID_BY: "program", TITLE: "备份", ASK: options });
-    // Third-party rows carry raw platform payloads and must not surface `ask`/`title`.
+    let program_s =
+        serde_json::json!({ SAID_BY: "program", TITLE: "备份", QUIET: true, ASK: options });
+    // Third-party rows carry raw platform payloads, which read back as `null`.
     let payload = serde_json::json!({ ASK: options, TITLE: "备份" });
     for (id, turn, raw) in [
         (theirs, None, &payload),

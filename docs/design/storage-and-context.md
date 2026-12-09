@@ -35,7 +35,7 @@ The conversation actor is the sole writer for its conversation's timeline, commi
 
 ### Message Nodes and Special Rows
 
-Inbound messages normalize into `Message { nodes: Vec<Node>, raw: Value }` where `Node` covers `Text`, `Mention`, `Emote`, `Media`, `Card`, `Forward`, and `Unsupported` (each non-text node persists a text fallback at write time). `raw.said_by` distinguishes provenance (`program`, `host`, `wake`, `vm`, `failed`).
+Inbound messages normalize into `Message { nodes: Vec<Node>, raw: Value }` where `Node` covers `Text`, `Mention`, `Emote`, `Media`, `Card`, `Forward`, and `Unsupported` (each non-text node persists a text fallback at write time). `raw.said_by` distinguishes provenance (`program`, `host`, `wake`, `vm`, `failed`). A row's `raw` reads back whole for rows of Max's account (written by a turn, or carrying `said_by`); other rows' platform payloads stay in the ledger and read back as `null`.
 
 - **Reactions, edits, deletions, and component uses**: Stored as append-only event rows (`react`/`unreact`, `edit`, `unsend`, `use`) referencing `target_id`. They never mutate earlier rows and never wake Max.
 - **External wakes and VM notices**: `maxx wake` and host VM failure notices commit as unsent ledger rows (`said_by: "wake"` / `"vm"`), rendered as `[12:00 max-wake #45]: ...` and `[12:00 VM #46]: ...`. They wake Max and remain visible in future tails and `history` so subsequent turns know why Max spoke, while being excluded from outbound delivery, classifier context, and `maxx events`.

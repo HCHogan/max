@@ -50,8 +50,8 @@ pub struct Message {
     pub content: Content,
     /// Core turn that produced this message, if authored by Max.
     pub turn: Option<TurnId>,
-    /// Subset of the ledger `raw` payload surfaced to projection (attribution
-    /// when another actor posted via Max's account; otherwise `null`).
+    /// The ledger's `raw` JSON for a row of Max's account (attribution,
+    /// `[ask: ...]` options, send flags); `null` for everyone else's rows.
     pub raw: serde_json::Value,
 }
 
