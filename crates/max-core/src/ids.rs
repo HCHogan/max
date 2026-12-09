@@ -1,6 +1,6 @@
 //! Strongly typed database and protocol identifiers.
 //!
-//! Database identifiers wrap `i64` to match PostgreSQL `bigint` columns.
+//! Database identifiers wrap `i64` to match SQLite `INTEGER` columns.
 
 use std::fmt;
 

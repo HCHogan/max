@@ -271,7 +271,7 @@ mod tests {
         let store = Arc::new(Store::open(&dir).await.unwrap());
         let pictures = Pictures {
             // Never connects: the request has no message images to look up.
-            db: Db::open("postgres://localhost/unused").unwrap(),
+            db: Db::unused("sqlite::memory:").unwrap(),
             store: Arc::clone(&store),
         };
         let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();

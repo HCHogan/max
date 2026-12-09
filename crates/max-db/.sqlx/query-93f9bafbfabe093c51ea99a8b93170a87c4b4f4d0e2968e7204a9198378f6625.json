@@ -1,17 +1,10 @@
 {
-  "db_name": "PostgreSQL",
+  "db_name": "SQLite",
   "query": "insert into turn_outcomes (turn_id, outcome, failure, error, run, finished_at)\n         values ($1, $2, $3, $4, $5, $6)",
   "describe": {
     "columns": [],
     "parameters": {
-      "Left": [
-        "Int8",
-        "Text",
-        "Text",
-        "Text",
-        "Jsonb",
-        "Timestamptz"
-      ]
+      "Right": 6
     },
     "nullable": []
   },

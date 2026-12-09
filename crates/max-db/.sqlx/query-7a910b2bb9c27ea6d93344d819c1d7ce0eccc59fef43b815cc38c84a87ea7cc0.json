@@ -1,0 +1,66 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select provider, model,\n            sum(input) as \"input!: i64\",\n            sum(cached) as \"cached!: i64\",\n            sum(cache_write) as \"written!: i64\",\n            sum(output) as \"output!: i64\"\n        from llm_usage\n        where conversation_id = $1 and at >= $2\n        group by provider, model\n        order by provider, model\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "llm_usage",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "llm_usage",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "input!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "cached!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "written!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "output!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7a910b2bb9c27ea6d93344d819c1d7ce0eccc59fef43b815cc38c84a87ea7cc0"
+}

@@ -24,7 +24,7 @@ use max::inbound::Inbound;
 /// # Errors
 ///
 /// Returns an error if QQ closes the gateway permanently or if loading/saving
-/// the gateway session in Postgres fails.
+/// the gateway session in the database fails.
 pub async fn listen(
     client: &qqbot::Client,
     db: &Db,

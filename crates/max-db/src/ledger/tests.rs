@@ -1,5 +1,5 @@
 use max_core::message::{Emote, Role};
-use sqlx::PgPool;
+use sqlx::SqlitePool;
 
 use super::*;
 use crate::platform::{self, ConversationKind};
@@ -10,7 +10,7 @@ fn text(text: &str) -> Vec<Node> {
 }
 
 #[sqlx::test]
-async fn every_kind_of_row_reads_back_as_written(pool: PgPool) -> sqlx::Result<()> {
+async fn every_kind_of_row_reads_back_as_written(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let group = group(&mut conn, "group:30001").await?;
     let xiaoming = sender(group.xiaoming, "小明", Some(Role::Admin));
@@ -62,7 +62,7 @@ async fn every_kind_of_row_reads_back_as_written(pool: PgPool) -> sqlx::Result<(
 }
 
 #[sqlx::test]
-async fn a_question_s_options_read_back_on_rows_of_max_s(pool: PgPool) -> sqlx::Result<()> {
+async fn a_question_s_options_read_back_on_rows_of_max_s(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let group = group(&mut conn, "group:30001").await?;
     let conversation = group.endpoint.conversation;
@@ -96,7 +96,7 @@ async fn a_question_s_options_read_back_on_rows_of_max_s(pool: PgPool) -> sqlx::
 }
 
 #[sqlx::test]
-async fn a_nul_reads_back_as_a_replacement_character(pool: PgPool) -> sqlx::Result<()> {
+async fn a_nul_reads_back_as_a_replacement_character(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let group = group(&mut conn, "group:30001").await?;
     let xiaoming = sender(group.xiaoming, "小\0明", None);
@@ -109,7 +109,7 @@ async fn a_nul_reads_back_as_a_replacement_character(pool: PgPool) -> sqlx::Resu
 }
 
 #[sqlx::test]
-async fn a_row_belongs_to_its_conversation(pool: PgPool) -> sqlx::Result<()> {
+async fn a_row_belongs_to_its_conversation(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let group = group(&mut conn, "group:30001").await?;
     let other = platform::endpoint(
@@ -134,7 +134,7 @@ async fn a_row_belongs_to_its_conversation(pool: PgPool) -> sqlx::Result<()> {
 }
 
 #[sqlx::test]
-async fn deliveries_and_platform_ids(pool: PgPool) -> sqlx::Result<()> {
+async fn deliveries_and_platform_ids(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let group = group(&mut conn, "group:30001").await?;
     let max = sender(group.max, "Max", None);

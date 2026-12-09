@@ -444,10 +444,9 @@ impl From<Level> for LevelFilter {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Database {
-    /// PostgreSQL connection URL (e.g.,
-    /// `postgresql:///max?host=/run/max-postgres&user=max` for Unix sockets;
-    /// note `postgresql://max@/max` is invalid because a user requires a host).
-    pub url: String,
+    /// The SQLite database file, created on first start. Its directory also
+    /// holds the file's `-wal` and `-shm` companions.
+    pub path: PathBuf,
 }
 
 /// LLM configuration: providers, their models, and per-role selections.

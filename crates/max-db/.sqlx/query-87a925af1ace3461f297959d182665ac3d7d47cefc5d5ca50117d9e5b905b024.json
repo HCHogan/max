@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select exists (\n            select 1 from messages m\n            left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n            where m.target_id = $1 and m.event = 'unsend' and d.status is not 'failed'\n        ) as \"unsent!: bool\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "unsent!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "87a925af1ace3461f297959d182665ac3d7d47cefc5d5ca50117d9e5b905b024"
+}

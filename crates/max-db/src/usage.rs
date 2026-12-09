@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
-use crate::Conn;
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, TurnId};
 use max_core::item::{Timing, Usage};
+
+use crate::{Conn, micros};
 
 /// Subsystem that initiated an LLM call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +71,7 @@ pub async fn record(conn: &mut Conn, call: &Call<'_>) -> sqlx::Result<()> {
         timing.and_then(|timing| timing.first).map(ms),
         timing.map(|timing| ms(timing.took)),
         timing.map(|timing| ms(timing.quiet)),
-        call.at
+        micros(call.at)
     )
     .execute(conn)
     .await?;
@@ -107,17 +108,17 @@ pub async fn used(
         Used,
         r#"
         select provider, model,
-            sum(input)::bigint as "input!",
-            sum(cached)::bigint as "cached!",
-            sum(cache_write)::bigint as "written!",
-            sum(output)::bigint as "output!"
+            sum(input) as "input!: i64",
+            sum(cached) as "cached!: i64",
+            sum(cache_write) as "written!: i64",
+            sum(output) as "output!: i64"
         from llm_usage
         where conversation_id = $1 and at >= $2
         group by provider, model
         order by provider, model
         "#,
         conversation.get(),
-        since
+        micros(since)
     )
     .fetch_all(conn)
     .await

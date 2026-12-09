@@ -3,7 +3,7 @@
 //!
 //! Emits one JSON line per committed chat row (and blank lines as heartbeats).
 //! `?after=<id>` replays up to the latest [`EVENTS_CAUGHT_UP`] rows after
-//! `<id>` from PostgreSQL before streaming live events; `?full=1` includes
+//! `<id>` from the database before streaming live events; `?full=1` includes
 //! structured row payloads and mention maps matching `service/rows.rs`. The
 //! conversation is identified by the caller's Unix socket peer identity. See
 //! `docs/design/vm-and-jobs.md`.

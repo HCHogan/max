@@ -27,9 +27,10 @@ pub struct Sticker {
 pub async fn matching(conn: &mut Conn, terms: &[String], limit: u8) -> sqlx::Result<Vec<Sticker>> {
     let patterns: Vec<String> = terms.iter().map(|term| pattern(term)).collect();
     let captions = sqlx::query!(
-        "select sha256, text from media_captions
-         where kind = 'sticker' and not skip and text <> '' and lower(text) like any($1)",
-        &patterns
+        r"select sha256, text from media_captions
+          where kind = 'sticker' and not skip and text <> ''
+            and exists (select 1 from json_each($1) p where text like p.value escape '\')",
+        Json(&patterns)
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -47,10 +48,10 @@ pub async fn matching(conn: &mut Conn, terms: &[String], limit: u8) -> sqlx::Res
         r#"
         select mm.sha256, mm.message_id, mm.ordinal, m.nodes as "nodes: Json<Vec<Node>>"
         from message_media mm join messages m on m.id = mm.message_id
-        where mm.sha256 = any($1)
+        where mm.sha256 in (select value from json_each($1))
         order by mm.message_id desc
         "#,
-        &shas
+        Json(&shas)
     )
     .fetch_all(conn)
     .await?;

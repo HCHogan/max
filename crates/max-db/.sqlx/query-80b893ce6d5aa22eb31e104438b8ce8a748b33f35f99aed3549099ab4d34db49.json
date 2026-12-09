@@ -1,11 +1,11 @@
 {
-  "db_name": "PostgreSQL",
+  "db_name": "SQLite",
   "query": "select display_name from principals where id = $1",
   "describe": {
     "columns": [
       {
-        "ordinal": 0,
         "name": "display_name",
+        "ordinal": 0,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -16,9 +16,7 @@
       }
     ],
     "parameters": {
-      "Left": [
-        "Int8"
-      ]
+      "Right": 1
     },
     "nullable": [
       false

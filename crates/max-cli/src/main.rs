@@ -188,13 +188,13 @@ struct Running {
     failed: CancellationToken,
 }
 
-/// Connects to Postgres, runs migrations, and closes any turns left unfinished by a prior crash.
-async fn database(url: &str) -> Result<Db> {
-    let db = Db::open(url).wrap_err("invalid database URL")?;
-    db.migrate()
+/// Opens the database, applying its migrations, and closes any turns left
+/// unfinished by a prior crash.
+async fn database(path: &Path) -> Result<Db> {
+    let db = Db::open(path)
         .await
-        .wrap_err("failed to run database migrations")?;
-    info!("migrations applied");
+        .wrap_err_with(|| format!("failed to open the database {}", path.display()))?;
+    info!("database open, migrations applied");
     table::close_unfinished(&db).await?;
     Ok(db)
 }
@@ -263,7 +263,7 @@ async fn derived(
 /// Initializes all subsystems in dependency order and spawns background tasks.
 async fn start(config: Config, on: Platforms) -> Result<Running> {
     let models = Arc::new(Models::new(&config.llm)?);
-    let db = database(&config.database.url).await?;
+    let db = database(&config.database.path).await?;
     let owners = owners(&db, &config, &on.platforms()).await?;
 
     let mut workers = Scope::new();

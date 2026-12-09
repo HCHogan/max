@@ -55,7 +55,7 @@ pub const INTENTS: Intents = Intents::GUILDS
 ///
 /// Returns an error if Discord terminates the gateway permanently (e.g.,
 /// revoked token or disallowed intent) or if loading/saving the gateway
-/// session in Postgres fails.
+/// session in the database fails.
 pub async fn listen(
     token: String,
     me: Id<UserMarker>,

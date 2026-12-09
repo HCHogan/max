@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "select exists (select 1 from links where from_id = $1 and to_id = $2) as \"linked!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "linked!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c0285e6a094cd3b434ac2b3db02b5e7953f2061fb5d6af6b978f879e9d23afda"
+}

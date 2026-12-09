@@ -1,9 +1,10 @@
 //! The database handle: a pool of connections for reads and a single
-//! connection for writes.
+//! connection for writes, on one SQLite file in WAL mode.
 //!
-//! Every write goes through the one write connection, so writes never wait on
-//! each other's locks and a transaction sees its own uncommitted rows only on
-//! the connection it was opened on. Two rules follow:
+//! Every write goes through the one write connection, so writers queue in the
+//! process instead of contending for SQLite's lock, and a transaction sees its
+//! own uncommitted rows only on the connection it was opened on. Two rules
+//! follow:
 //!
 //! - A function called inside a write transaction takes the transaction's
 //!   `&mut Conn` and never asks [`Db`] for another write connection: the one it
@@ -12,22 +13,31 @@
 //!   no waiting on other tasks while it is open, since every other writer waits
 //!   behind it.
 //!
+//! Another process (`max vm-check`) may write the same file: its writes and
+//! ours wait for each other through `busy_timeout`, and [`Db::begin`] takes
+//! the write lock at once (`BEGIN IMMEDIATE`) so a transaction never fails
+//! halfway on finding the file changed under it.
+//!
 //! See `docs/design/storage-and-context.md`.
 
+use std::path::Path;
+use std::str::FromStr;
 use std::time::Duration;
 
+use sqlx::Transaction;
 use sqlx::pool::{PoolConnection, PoolOptions};
-use sqlx::postgres::{PgConnectOptions, PgPool, Postgres};
-use sqlx::{Executor, Transaction};
+use sqlx::sqlite::{
+    Sqlite, SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqliteSynchronous,
+};
 
 /// A connection, pooled or in a transaction, that query functions run on.
-pub type Conn = sqlx::PgConnection;
+pub type Conn = sqlx::SqliteConnection;
 
 /// A connection taken from one of [`Db`]'s pools.
-pub type Pooled = PoolConnection<Postgres>;
+pub type Pooled = PoolConnection<Sqlite>;
 
 /// A write transaction opened by [`Db::begin`].
-pub type Tx = Transaction<'static, Postgres>;
+pub type Tx = Transaction<'static, Sqlite>;
 
 /// Connections in the read pool.
 const READERS: u32 = 8;
@@ -39,45 +49,69 @@ const ACQUIRE: Duration = Duration::from_secs(30);
 /// the write connection its caller holds fails the test instead of hanging it.
 const TEST_ACQUIRE: Duration = Duration::from_secs(10);
 
+/// How long a statement waits for another process's write lock.
+const BUSY: Duration = Duration::from_secs(5);
+
 /// Handle to the database: cheap to clone, shared by every task.
 #[derive(Clone, Debug)]
 pub struct Db {
-    read: PgPool,
-    write: PgPool,
+    read: SqlitePool,
+    write: SqlitePool,
 }
 
 impl Db {
-    /// Opens the database at `url` without connecting yet.
-    pub fn open(url: &str) -> sqlx::Result<Self> {
-        Ok(Self::with(url.parse()?, ACQUIRE))
+    /// Opens the database file at `path`, creating it if missing, and applies
+    /// the embedded migrations.
+    pub async fn open(path: &Path) -> sqlx::Result<Self> {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
+        Self::with(options, ACQUIRE).await
     }
 
     /// A handle on the database `pool` connects to, with pools of its own;
     /// for `#[sqlx::test]`, which hands each test a pool.
-    #[must_use]
-    pub fn from_pool(pool: &PgPool) -> Self {
-        Self::with((*pool.connect_options()).clone(), TEST_ACQUIRE)
+    ///
+    /// # Panics
+    ///
+    /// If the test database doesn't open.
+    pub async fn from_pool(pool: &SqlitePool) -> Self {
+        let options = (*pool.connect_options()).clone();
+        Self::with(options, TEST_ACQUIRE)
+            .await
+            .expect("the test database opens")
     }
 
-    fn with(options: PgConnectOptions, acquire: Duration) -> Self {
+    /// A handle on a database at `url` that is never connected to: for tests
+    /// of code that holds a [`Db`] it doesn't use.
+    pub fn unused(url: &str) -> sqlx::Result<Self> {
+        let pool = PoolOptions::new().connect_lazy_with(SqliteConnectOptions::from_str(url)?);
+        Ok(Self {
+            read: pool.clone(),
+            write: pool,
+        })
+    }
+
+    async fn with(options: SqliteConnectOptions, acquire: Duration) -> sqlx::Result<Self> {
+        let options = options
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true)
+            .busy_timeout(BUSY)
+            .pragma("temp_store", "memory");
+        // The writer first: it creates the file and puts it in WAL mode, which
+        // a read-only connection can't.
         let write = PoolOptions::new()
             .max_connections(1)
             .acquire_timeout(acquire)
-            .connect_lazy_with(options.clone());
-        // A read connection refuses writes, so a write taken from the wrong
-        // pool fails at once.
+            .connect_with(options.clone())
+            .await?;
+        crate::MIGRATOR.run(&write).await?;
         let read = PoolOptions::new()
             .max_connections(READERS)
             .acquire_timeout(acquire)
-            .after_connect(|conn: &mut Conn, _| {
-                Box::pin(async move {
-                    conn.execute("set default_transaction_read_only = on")
-                        .await
-                        .map(drop)
-                })
-            })
-            .connect_lazy_with(options);
-        Self { read, write }
+            .connect_lazy_with(options.read_only(true).create_if_missing(false));
+        Ok(Self { read, write })
     }
 
     /// A connection for reads.
@@ -91,14 +125,10 @@ impl Db {
         self.write.acquire().await
     }
 
-    /// A transaction on the write connection.
+    /// A transaction on the write connection, holding the write lock from
+    /// its start.
     pub async fn begin(&self) -> sqlx::Result<Tx> {
-        self.write.begin().await
-    }
-
-    /// Applies the embedded migrations.
-    pub async fn migrate(&self) -> Result<(), sqlx::migrate::MigrateError> {
-        crate::MIGRATOR.run(&self.write).await
+        self.write.begin_with("BEGIN IMMEDIATE").await
     }
 
     /// Closes both pools, waiting for connections in use to come back.

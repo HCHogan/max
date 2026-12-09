@@ -1,5 +1,6 @@
-# Rust
+# Rust; #[sqlx::test]'s databases are under each crate's target/sqlx.
 /target/
+/crates/*/target/
 
 # Lean
 /verify/.lake/
@@ -17,5 +18,5 @@ max.toml
 .claude/
 .agents/
 
-# devenv state (Postgres data, task database)
+# devenv state (the dev database, task database)
 .devenv/

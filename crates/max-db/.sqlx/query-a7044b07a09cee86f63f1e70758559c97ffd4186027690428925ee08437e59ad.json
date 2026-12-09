@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        insert into turns (conversation_id, ordinal, trigger, from_id, started_at)\n        select $1, coalesce(max(ordinal), 0) + 1, $2, $3, $4\n        from turns where conversation_id = $1\n        returning id as \"id!\", ordinal as \"ordinal!: i32\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "turns",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "ordinal!: i32",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "turns",
+            "name": "ordinal"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      null,
+      false
+    ]
+  },
+  "hash": "a7044b07a09cee86f63f1e70758559c97ffd4186027690428925ee08437e59ad"
+}

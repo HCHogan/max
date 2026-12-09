@@ -1,0 +1,40 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select m.raw as \"raw: Json<serde_json::Value>\",\n               coalesce(\n                   (select p.native_id from delivery_parts p\n                    where p.message_id = m.id and p.endpoint_id = $2\n                    order by p.ordinal desc limit 1),\n                   (select d.native_id from deliveries d\n                    where d.message_id = m.id and d.endpoint_id = $2)\n               ) as \"native_id: String\",\n               (select coalesce(r.native_id, '') from messages r\n                where r.conversation_id = m.conversation_id and r.id > m.id\n                  and r.reply_to_id = m.id\n                  and r.sender_identity_id <> m.sender_identity_id\n                order by r.id limit 1) as \"answer: String\"\n        from messages m\n        where m.id = $1 and m.endpoint_id = $2 and json_type(m.raw, '$.ask') is not null\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "raw: Json<serde_json::Value>",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "raw"
+          }
+        }
+      },
+      {
+        "name": "native_id: String",
+        "ordinal": 1,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "answer: String",
+        "ordinal": 2,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "5a11b8016bf5c98cabcae0a1763d4701d48e1e712bba991541c05b62972fd41d"
+}

@@ -3,9 +3,10 @@
 
 use std::fmt::{self, Write};
 
-use crate::Conn;
 use chrono::{DateTime, Utc};
 use max_core::ids::ConversationId;
+
+use crate::{Conn, micros};
 
 /// Conversation reference (`c#N`) paired with its optional display title.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,7 +77,7 @@ pub async fn link(
          on conflict do nothing",
         from.get(),
         to.get(),
-        at
+        micros(at)
     )
     .execute(conn)
     .await?;
@@ -108,7 +109,7 @@ pub async fn linked(
     to: ConversationId,
 ) -> sqlx::Result<bool> {
     sqlx::query_scalar!(
-        r#"select exists (select 1 from links where from_id = $1 and to_id = $2) as "linked!""#,
+        r#"select exists (select 1 from links where from_id = $1 and to_id = $2) as "linked!: bool""#,
         from.get(),
         to.get()
     )

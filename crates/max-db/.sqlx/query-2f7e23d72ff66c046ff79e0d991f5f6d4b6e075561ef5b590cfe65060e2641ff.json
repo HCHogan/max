@@ -1,12 +1,12 @@
 {
-  "db_name": "PostgreSQL",
+  "db_name": "SQLite",
   "query": "\n        select m.conversation_id, m.nodes as \"nodes: Json<Vec<Node>>\", md.sha256, md.mime, md.size\n        from messages m\n        join message_media mm on mm.message_id = m.id\n        join media md on md.sha256 = mm.sha256\n        where m.id = $1 and mm.ordinal = $2\n        ",
   "describe": {
     "columns": [
       {
-        "ordinal": 0,
         "name": "conversation_id",
-        "type_info": "Int8",
+        "ordinal": 0,
+        "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "messages",
@@ -15,9 +15,9 @@
         }
       },
       {
-        "ordinal": 1,
         "name": "nodes: Json<Vec<Node>>",
-        "type_info": "Jsonb",
+        "ordinal": 1,
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "messages",
@@ -26,8 +26,8 @@
         }
       },
       {
-        "ordinal": 2,
         "name": "sha256",
+        "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -37,8 +37,8 @@
         }
       },
       {
-        "ordinal": 3,
         "name": "mime",
+        "ordinal": 3,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -48,9 +48,9 @@
         }
       },
       {
-        "ordinal": 4,
         "name": "size",
-        "type_info": "Int8",
+        "ordinal": 4,
+        "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "media",
@@ -60,10 +60,7 @@
       }
     ],
     "parameters": {
-      "Left": [
-        "Int8",
-        "Int2"
-      ]
+      "Right": 2
     },
     "nullable": [
       false,

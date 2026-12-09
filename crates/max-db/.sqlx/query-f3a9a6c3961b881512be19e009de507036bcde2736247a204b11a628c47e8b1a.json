@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "select sha256, text from media_captions\n          where kind = 'sticker' and not skip and text <> ''\n            and exists (select 1 from json_each($1) p where text like p.value escape '\\')",
+  "describe": {
+    "columns": [
+      {
+        "name": "sha256",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media_captions",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "name": "text",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media_captions",
+            "name": "text"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "f3a9a6c3961b881512be19e009de507036bcde2736247a204b11a628c47e8b1a"
+}

@@ -10,7 +10,7 @@ use max_db::Db;
 use max_db::ledger::Delivery;
 use max_db::platform::ConversationKind;
 use serde_json::json;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{SqliteConnection, SqlitePool};
 
 use super::*;
 use crate::commands::interactive::ask_components;
@@ -22,7 +22,7 @@ fn offset() -> FixedOffset {
 }
 
 /// Creates a test Discord guild channel endpoint with Max registered as the bot.
-async fn channel(conn: &mut PgConnection) -> Place {
+async fn channel(conn: &mut SqliteConnection) -> Place {
     let me = platform::account(conn, Platform::Discord, "2001", "Max")
         .await
         .unwrap();
@@ -95,13 +95,13 @@ impl Api for Recorder {
 }
 
 struct Setup {
-    pool: PgPool,
+    pool: SqlitePool,
     place: Arc<Place>,
     api: Arc<Recorder>,
 }
 
 impl Setup {
-    async fn new(pool: PgPool) -> Self {
+    async fn new(pool: SqlitePool) -> Self {
         let mut conn = pool.acquire().await.unwrap();
         let place = Arc::new(channel(&mut conn).await);
         Self {
@@ -176,7 +176,7 @@ impl Setup {
         let api = Arc::clone(&self.api) as Arc<dyn Api>;
         run(
             api,
-            Db::from_pool(&self.pool),
+            Db::from_pool(&self.pool).await,
             None,
             rx,
             Duration::from_secs(5),
@@ -214,7 +214,7 @@ fn said(text: &str) -> Draft {
 /// Verifies that reactions target the native Discord message ID (including
 /// the first part of a split bot message).
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_reaction_goes_on_the_message_as_discord_has_it(pool: PgPool) {
+async fn a_reaction_goes_on_the_message_as_discord_has_it(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     let heard = s.hear().await;
     let long = "字".repeat(1500);
@@ -265,7 +265,7 @@ async fn a_reaction_goes_on_the_message_as_discord_has_it(pool: PgPool) {
 /// messages (replying on the first part only, deduplicating `allowed_mentions`),
 /// maps overflow parts back to the row, and deletes all parts on unsend.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
+async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     let heard = s.hear().await;
     let mut conn = s.pool.acquire().await.unwrap();
@@ -350,7 +350,7 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: PgPool) {
 /// original unit attribution, deletes surplus trailing parts, and rejects edits
 /// that require more parts than originally delivered.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn an_edit_changes_the_parts_in_place(pool: PgPool) {
+async fn an_edit_changes_the_parts_in_place(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     let program = |via, unit: &str| ingest::By::Program {
         via: Some(via),
@@ -431,7 +431,7 @@ async fn an_edit_changes_the_parts_in_place(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn editing_a_level_notice_keeps_its_container_and_accent_color(pool: PgPool) {
+async fn editing_a_level_notice_keeps_its_container_and_accent_color(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     let mut conn = s.pool.acquire().await.unwrap();
     let notice = ingest::said(
@@ -508,7 +508,7 @@ async fn editing_a_level_notice_keeps_its_container_and_accent_color(pool: PgPoo
 /// Verifies nonce-based retry on [`Error::Lost`]: retries once with the same
 /// nonce, and records `Delivery::Unknown` if the retry also loses its response.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_lost_answer_is_asked_again_by_nonce(pool: PgPool) {
+async fn a_lost_answer_is_asked_again_by_nonce(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     let lost = || Err(Error::Lost("timed out".into()));
     s.api
@@ -545,7 +545,7 @@ async fn a_lost_answer_is_asked_again_by_nonce(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_row_that_went_out_in_part_is_said(pool: PgPool) {
+async fn a_row_that_went_out_in_part_is_said(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     s.api.answers.lock().unwrap().extend([
         Ok(()),
@@ -573,7 +573,7 @@ async fn a_row_that_went_out_in_part_is_said(pool: PgPool) {
 /// Verifies that a structured program notice renders as a Components V2
 /// container with level accent color, title, unit footer, and resolved mentions.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn structured_program_notice_goes_out_as_a_card(pool: PgPool) {
+async fn structured_program_notice_goes_out_as_a_card(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     let heard = s.hear().await;
     let mut conn = s.pool.acquire().await.unwrap();
@@ -642,7 +642,7 @@ async fn structured_program_notice_goes_out_as_a_card(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_question_s_options_go_out_as_its_controls(pool: PgPool) {
+async fn a_question_s_options_go_out_as_its_controls(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     let options = vec!["保留 7 天".to_owned(), "全部归档".to_owned()];
     let question = Draft {
@@ -743,7 +743,7 @@ async fn a_question_s_options_go_out_as_its_controls(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn components_v2_sets_flag_resolves_mentions_and_omits_content_and_embeds(pool: PgPool) {
+async fn components_v2_sets_flag_resolves_mentions_and_omits_content_and_embeds(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     let heard = s.hear().await;
     let mut conn = s.pool.acquire().await.unwrap();

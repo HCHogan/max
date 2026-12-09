@@ -1,4 +1,10 @@
-{ pkgs, ... }:
+{ pkgs, config, ... }:
+let
+  # The dev database: what sqlx's macros check queries against.
+  # #[sqlx::test] makes a database file of its own for each test, under
+  # target/sqlx.
+  db = "${config.devenv.state}/max.db";
+in
 {
   # The Rust toolchain comes from the flake, which reads rust-toolchain.toml.
   packages = with pkgs; [
@@ -6,6 +12,7 @@
     cargo-machete
     cargo-nextest
     sqlx-cli
+    sqlite
     # max's tests run the guest's runner and webread.
     nodejs
     (python3.withPackages (p: [ p.trafilatura ]))
@@ -13,19 +20,11 @@
     ffmpeg-headless
   ];
 
-  # `devenv up` starts it. The Haskell checkout's shell uses 5433, so the two
-  # can run side by side. Its package and initdb's arguments are set in
-  # flake.nix, as max's own cluster's are.
-  services.postgres = {
-    enable = true;
-    listen_addresses = "127.0.0.1";
-    port = 5434;
-    initialDatabases = [ { name = "max"; } ];
-    # A role of our own, so the URL doesn't depend on who ran initdb.
-    initialScript = "create role max login superuser;";
-  };
+  env.DATABASE_URL = "sqlite:${db}";
 
-  # sqlx's macros check queries against this database, and #[sqlx::test]
-  # creates a scratch database per test on the same server.
-  env.DATABASE_URL = "postgresql://max@127.0.0.1:5434/max";
+  # Made with the migrations when it isn't there; scripts/prepare-queries
+  # makes it anew.
+  enterShell = ''
+    [ -e "${db}" ] || sqlx database setup --source "${config.devenv.root}/crates/max-db/migrations" >/dev/null
+  '';
 }

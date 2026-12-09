@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into delivery_parts (message_id, endpoint_id, ordinal, native_id)\n             values ($1, $2, $3, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "c69f89ffa6a1dc19ac96c0267626748da0ecc292b2efab583a93b10f6982142c"
+}

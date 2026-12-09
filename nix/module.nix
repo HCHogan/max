@@ -1,6 +1,6 @@
 # Host module parameterized by service `name` and target `host` ("nixos" or
-# "system-manager"). All generated options (`services.<name>`), users, Postgres
-# cluster paths, slices, targets, and services derive from `name`.
+# "system-manager"). All generated options (`services.<name>`), users, the
+# database's path, slices, targets, and services derive from `name`.
 #
 # "nixos" configures native firewall and polkit options; "system-manager" adds
 # standalone nftables, sysctl, polkit, and AppArmor units for Debian/Ubuntu
@@ -30,56 +30,17 @@ let
   toml = pkgs.formats.toml { };
   max = lib.getExe' cfg.package "max";
 
-  # Dedicated PostgreSQL cluster reachable only over a local Unix socket.
-  # See docs/design/operations.md.
-  pg = cfg.postgresql.package;
-  dbUser = "${name}-postgres";
-  dbDir = "/var/lib/${name}-postgres";
-  dbSocket = "/run/${name}-postgres";
-  pgValue =
-    value:
-    if lib.isBool value then
-      lib.boolToString value
-    else if lib.isString value then
-      "'${lib.replaceStrings [ "'" ] [ "''" ] value}'"
-    else
-      toString value;
-  pgConf = pkgs.writeText "${name}-postgresql.conf" (
-    lib.concatStrings (
-      lib.mapAttrsToList (key: value: "${key} = ${pgValue value}\n") cfg.postgresql.settings
-    )
-  );
-  # A local user connects as the role of its own name: max as max, which
-  # owns its database, and the cluster's user as the superuser.
-  pgHba = pkgs.writeText "${name}-pg_hba.conf" ''
-    local all all peer
-  '';
-  # A cluster where there is none. There is no version in the directory's
-  # name, and Postgres refuses another major version's data: a new major
-  # version stops here, and never starts an empty cluster beside the old.
-  pgInit = pkgs.writeShellScript "${name}-postgres-init" ''
-    if ! [ -e ${dbDir}/PG_VERSION ]; then
-      ${pg}/bin/initdb --pgdata=${dbDir} --username=${dbUser} \
-        --auth-local=peer --auth-host=reject \
-        ${lib.escapeShellArgs (import ./initdb.nix)}
-    fi
-  '';
-  # max's role and database, made when they aren't there.
-  pgSetup = pkgs.writeShellScript "${name}-postgres-setup" ''
-    ${pg}/bin/psql --host=${dbSocket} --dbname=postgres --no-psqlrc --quiet \
-      --set=ON_ERROR_STOP=1 --set=name=${name} <<'EOF'
-    select format('create role %I login', :'name')
-    where not exists (select from pg_roles where rolname = :'name') \gexec
-    select format('create database %I owner %I', :'name', :'name')
-    where not exists (select from pg_database where datname = :'name') \gexec
-    EOF
-  '';
-  # psql in max's database as the cluster's superuser, for root.
-  dbPsql = pkgs.writeShellApplication {
-    name = "${name}-psql";
+  # max's database, one SQLite file in its state directory. See
+  # docs/design/operations.md.
+  dbFile = "/var/lib/${name}/max.db";
+  # sqlite3 on it, read-only, as max's user: a connection of root's would
+  # leave the -wal and -shm files root's, which max couldn't open.
+  dbShell = pkgs.writeShellApplication {
+    name = "${name}-sqlite";
     runtimeInputs = [ pkgs.util-linux ];
     text = ''
-      exec runuser -u ${dbUser} -- ${pg}/bin/psql --host=${dbSocket} --dbname=${name} "$@"
+      exec runuser -u ${name} -- ${lib.getBin pkgs.sqlite}/bin/sqlite3 -readonly \
+        -cmd '.timeout 5000' ${dbFile} "$@"
     '';
   };
 
@@ -100,8 +61,8 @@ let
       "1"
     ];
 
-  # What max needs from the host: TCP out (QQ, model providers), Postgres's
-  # socket, its state directory. The rest is taken away. A VM's unit gets
+  # What max needs from the host: TCP out (QQ, model providers), its state
+  # directory, where the database is. The rest is taken away. A VM's unit gets
   # back what its processes need (`forVm`); max itself, which only asks
   # systemd for the VMs, doesn't. See "VM processes".
   sandbox = forVm: {
@@ -116,8 +77,8 @@ let
     PrivateTmp = true;
     PrivateDevices = true;
     PrivateMounts = true;
-    # The service's uid stays itself, for Postgres's peer auth and the
-    # secrets it owns; other users map to nobody.
+    # The service's uid stays itself, for the files and secrets it owns;
+    # other users map to nobody.
     PrivateUsers = true;
     ProtectProc = "invisible";
     ProtectClock = true;
@@ -500,35 +461,6 @@ in
       '';
     };
 
-    postgresql = {
-      package = lib.mkOption {
-        type = lib.types.package;
-        default = packages.${pkgs.stdenv.hostPlatform.system}.postgresql;
-        defaultText = lib.literalMD "this flake's `postgresql`";
-        description = ''
-          PostgreSQL package for the dedicated cluster. Major version upgrades
-          require a manual dump and restore; see docs/design/operations.md.'';
-      };
-
-      settings = lib.mkOption {
-        type =
-          with lib.types;
-          attrsOf (oneOf [
-            bool
-            int
-            float
-            str
-          ]);
-        default = { };
-        example = {
-          shared_buffers = "1GB";
-        };
-        description = ''
-          postgresql.conf. The module sets the socket, the authentication
-          and no TCP.'';
-      };
-    };
-
     vm = {
       enable = lib.mkEnableOption ''
         the groups' VMs, where the tools run. The module makes the taps and
@@ -568,7 +500,7 @@ in
   config = lib.mkIf cfg.enable {
     services.${name} = {
       settings = {
-        database.url = lib.mkDefault "postgresql:///${name}?host=${dbSocket}&user=${name}";
+        database.path = lib.mkDefault dbFile;
         media.dir = lib.mkDefault "/var/lib/${name}/media";
         vm = lib.mkIf vm {
           guest = "${cfg.vm.guest}";
@@ -581,16 +513,6 @@ in
           inherit slots;
         };
       };
-
-      postgresql.settings = {
-        listen_addresses = "";
-        unix_socket_directories = dbSocket;
-        hba_file = "${pgHba}";
-        # journald stamps the time.
-        log_line_prefix = lib.mkDefault "[%p] ";
-        # Its unit denies memory that is written and run.
-        jit = false;
-      };
     };
 
     users.users.${name} = {
@@ -598,12 +520,6 @@ in
       group = name;
     };
     users.groups.${name} = { };
-
-    users.users.${dbUser} = {
-      isSystemUser = true;
-      group = dbUser;
-    };
-    users.groups.${dbUser} = { };
 
     # Every process Max runs, the VMs included once there are any, so its
     # resources are counted apart from everything else on the host.
@@ -620,13 +536,11 @@ in
       partOf = [ "${name}.target" ];
       after = [
         "network-online.target"
-        "${name}-postgres.service"
       ]
       ++ lib.optional vm "${name}-taps.service"
       ++ lib.optional vm "${name}.socket";
       wants = [ "network-online.target" ] ++ lib.optional vm "${name}-taps.service";
-      # A restart of the cluster restarts max.
-      requires = [ "${name}-postgres.service" ] ++ lib.optional vm "${name}.socket";
+      requires = lib.optional vm "${name}.socket";
       # A deploy restarts max in one step, with its socket, below, left
       # as it is. Stopped first and started after, as a changed unit is
       # otherwise, a unit that has a socket has the socket stopped with
@@ -669,69 +583,6 @@ in
         };
     };
 
-    # max's own Postgres, which nothing else on the host shares.
-    systemd.services."${name}-postgres" = {
-      description = "max's Postgres (${name})";
-      wantedBy = [ "${name}.target" ];
-      partOf = [ "${name}.target" ];
-      serviceConfig = {
-        Type = "notify";
-        User = dbUser;
-        Group = dbUser;
-        Slice = "${name}.slice";
-        StateDirectory = "${name}-postgres";
-        StateDirectoryMode = "0700";
-        # The socket's, which max, another user, connects to.
-        RuntimeDirectory = "${name}-postgres";
-        RuntimeDirectoryMode = "0755";
-        ExecStartPre = pgInit;
-        ExecStart = "${pg}/bin/postgres -D ${dbDir} -c config_file=${pgConf}";
-        ExecStartPost = pgSetup;
-        # A fast shutdown: open transactions roll back.
-        KillSignal = "SIGINT";
-        KillMode = "mixed";
-        TimeoutSec = 120;
-        Restart = "on-failure";
-        RestartSec = 5;
-        # A socket in the file system works across network namespaces.
-        PrivateNetwork = true;
-        RestrictAddressFamilies = [ "AF_UNIX" ];
-        NoNewPrivileges = true;
-        CapabilityBoundingSet = [ "" ];
-        ProtectSystem = "strict";
-        ProtectHome = true;
-        PrivateTmp = true;
-        PrivateDevices = true;
-        DevicePolicy = "closed";
-        PrivateMounts = true;
-        ProtectProc = "invisible";
-        ProcSubset = "pid";
-        ProtectClock = true;
-        ProtectHostname = true;
-        ProtectKernelTunables = true;
-        ProtectKernelLogs = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictNamespaces = true;
-        RestrictRealtime = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        MemoryDenyWriteExecute = true;
-        RemoveIPC = true;
-        SystemCallArchitectures = "native";
-        SystemCallFilter = [
-          "@system-service"
-          "~@privileged @resources"
-        ];
-        UMask = "0077";
-      }
-      # system-manager reloads a changed unit that can reload, rather than
-      # restart it: a new Postgres would wait for the next restart.
-      // lib.optionalAttrs nixos {
-        ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
-      };
-    };
-
     # Where the VMs' guests reach max, each VM's port for the host being a
     # link to it: systemd listens there, whether max runs or not, and max
     # is given the socket when it starts. What a
@@ -771,7 +622,7 @@ in
         TimeoutStopSec = 10;
       };
     };
-    environment.systemPackages = [ dbPsql ] ++ lib.optional vm vmSsh;
+    environment.systemPackages = [ dbShell ] ++ lib.optional vm vmSsh;
 
     systemd.tmpfiles.rules = lib.mkIf vm [ "d ${roots} 0755 ${name} ${name} -" ];
 

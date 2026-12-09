@@ -1,0 +1,236 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,\n               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,\n               m.nodes as \"nodes: Json<Vec<Node>>\", m.raw ->> 'said_by' as \"said_by: String\",\n               m.raw ->> 'tool' as \"tool: String\", m.raw ->> 'unit' as \"unit: String\",\n               m.raw ->> 'level' as \"level: String\", m.raw ->> 'title' as \"title: String\",\n               m.raw -> 'ask' as \"ask: Json<serde_json::Value>\",\n               m.turn_id,\n               d.status as \"delivery?\"\n        from messages m\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.conversation_id = $1 and m.id > $2 and m.id <= $3\n        order by m.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "conversation_id",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "conversation_id"
+          }
+        }
+      },
+      {
+        "name": "endpoint_id",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "endpoint_id"
+          }
+        }
+      },
+      {
+        "name": "sender_identity_id",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "sender_identity_id"
+          }
+        }
+      },
+      {
+        "name": "sender_name",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "sender_name"
+          }
+        }
+      },
+      {
+        "name": "sender_role",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "sender_role"
+          }
+        }
+      },
+      {
+        "name": "sent_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "sent_at"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "event",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "event"
+          }
+        }
+      },
+      {
+        "name": "reply_to_id",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "reply_to_id"
+          }
+        }
+      },
+      {
+        "name": "target_id",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "target_id"
+          }
+        }
+      },
+      {
+        "name": "control",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "control"
+          }
+        }
+      },
+      {
+        "name": "nodes: Json<Vec<Node>>",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "nodes"
+          }
+        }
+      },
+      {
+        "name": "said_by: String",
+        "ordinal": 13,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "tool: String",
+        "ordinal": 14,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "unit: String",
+        "ordinal": 15,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "level: String",
+        "ordinal": 16,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "title: String",
+        "ordinal": 17,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "ask: Json<serde_json::Value>",
+        "ordinal": 18,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "turn_id",
+        "ordinal": 19,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "turn_id"
+          }
+        }
+      },
+      {
+        "name": "delivery?",
+        "ordinal": 20,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "deliveries",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      true,
+      true
+    ]
+  },
+  "hash": "ac7346b17626aff9490c4a0805f249e2d5b03d137cd58edb395707b861a267de"
+}

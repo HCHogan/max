@@ -5,8 +5,10 @@
 //! [`crate::turns::finish`]). See
 //! `docs/design/storage-and-context.md`.
 
-use crate::Conn;
+use sqlx::types::Json;
+
 use crate::recall::{Found, Query, contained, pattern, ranked};
+use crate::{Conn, at};
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, MessageId};
 
@@ -36,15 +38,19 @@ pub async fn matching(conn: &mut Conn, query: &Query<'_>) -> sqlx::Result<Vec<Fo
     let patterns: Vec<String> = query.terms.iter().map(|term| pattern(term)).collect();
     let rows = sqlx::query!(
         r#"
-        select c.turn_id, c.n, c.name, c.arguments, c.output, t.ordinal, t.started_at
+        select c.turn_id, c.n as "n: i32", c.name, c.arguments, c.output,
+               t.ordinal as "ordinal: i32", t.started_at
         from tool_calls c join turns t on t.id = c.turn_id
         where t.conversation_id = $1
-          and ($3::bigint is null or t.from_id >= $3)
-          and ($4::bigint is null or t.from_id < $4)
-          and lower(c.arguments || E'\n' || c.output) like any($2)
+          and ($3 is null or t.from_id >= $3)
+          and ($4 is null or t.from_id < $4)
+          and exists (
+              select 1 from json_each($2) p
+              where c.arguments like p.value escape '\' or c.output like p.value escape '\'
+          )
         "#,
         query.conversation.get(),
-        &patterns,
+        Json(&patterns),
         query.from.map(MessageId::get),
         query.until.map(MessageId::get)
     )
@@ -58,7 +64,7 @@ pub async fn matching(conn: &mut Conn, query: &Query<'_>) -> sqlx::Result<Vec<Fo
             name: row.name,
             arguments: row.arguments,
             output: row.output,
-            started: row.started_at,
+            started: at(row.started_at),
         };
         (!has.is_empty()).then_some(((row.turn_id, call), has))
     });
@@ -79,13 +85,13 @@ pub async fn latest(
     limit: i64,
 ) -> sqlx::Result<Vec<Call>> {
     let rows = sqlx::query!(
-        "select t.ordinal, c.n, c.name, c.arguments, c.output, t.started_at
+        r#"select t.ordinal as "ordinal: i32", c.n as "n: i32", c.name, c.arguments, c.output, t.started_at
          from turns t join tool_calls c on c.turn_id = t.id
          where t.conversation_id = $1
-           and ($2::bigint is null or t.from_id >= $2)
-           and ($3::bigint is null or t.from_id < $3)
+           and ($2 is null or t.from_id >= $2)
+           and ($3 is null or t.from_id < $3)
          order by t.ordinal desc, c.n desc
-         limit $4",
+         limit $4"#,
         conversation.get(),
         from.map(MessageId::get),
         until.map(MessageId::get),
@@ -101,7 +107,7 @@ pub async fn latest(
             name: row.name,
             arguments: row.arguments,
             output: row.output,
-            started: row.started_at,
+            started: at(row.started_at),
         })
         .collect())
 }
@@ -129,7 +135,7 @@ pub async fn call(
         name: row.name,
         arguments: row.arguments,
         output: row.output,
-        started: row.started_at,
+        started: at(row.started_at),
     }))
 }
 

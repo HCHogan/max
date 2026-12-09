@@ -209,7 +209,9 @@ pkgs.testers.runNixOSTest {
     # Along a link from 7 to 8, 7's ssh is root in 8's VM, which max
     # boots for it; and 8's isn't let into 7's.
     machine.succeed(
-        "maxx-psql -v ON_ERROR_STOP=1 -c \"insert into conversations (id, kind) values (7, 'group'), (8, 'group') on conflict do nothing; insert into links (from_id, to_id, made_at) values (7, 8, now())\""
+        "runuser -u maxx -- ${pkgs.lib.getBin pkgs.sqlite}/bin/sqlite3 -bail -cmd '.timeout 5000' /var/lib/maxx/max.db "
+        + "\"insert or ignore into conversations (id, kind) values (7, 'group'), (8, 'group'); "
+        + "insert into links (from_id, to_id, made_at) values (7, 8, 0)\""
     )
     machine.succeed("maxx-ssh 7 'echo from 7 | ssh c8.max \"cat > /work/entered\"' < /dev/null")
     assert machine.succeed("cat /var/lib/maxx/vm/8/work/entered").strip() == "from 7"

@@ -1,13 +1,10 @@
 {
-  "db_name": "PostgreSQL",
+  "db_name": "SQLite",
   "query": "delete from links\n         where (from_id = $1 and to_id = $2) or (from_id = $2 and to_id = $1)",
   "describe": {
     "columns": [],
     "parameters": {
-      "Left": [
-        "Int8",
-        "Int8"
-      ]
+      "Right": 2
     },
     "nullable": []
   },

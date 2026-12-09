@@ -16,7 +16,7 @@ Every TOML struct uses `#[serde(deny_unknown_fields)]`. Optional subsystems (`vm
 | Section | Purpose |
 | --- | --- |
 | `utc_offset`, `owners_file`, `log` | Clock offset for model timestamps (default `+08:00`), `platform:id` owner list, and tracing log level. |
-| `database` | PostgreSQL connection URL (Unix socket in production). |
+| `database` | `path` of the SQLite database file, created on first start; the module sets `/var/lib/<name>/max.db`. |
 | `llm` | Three-layer model configuration: `providers`, per-provider `models`, and role selections (`default`, `intent`, optional `caption`, optional `job`). |
 | `platforms.qq`, `platforms.discord` | Adapter-specific sections parsed by `max-qq` / `max-discord` in `max-cli`. |
 | `limits` | Default per-conversation tool call timeout (`call_time_secs`). |
@@ -44,10 +44,10 @@ Managed via `/config` or Max's `config` tool (`conversation_settings.overrides` 
 `nix/module.nix` exports both `nixosModules.<name>` and `systemManagerModules.<name>` (for Debian/Ubuntu hosts).
 
 - **Config generation and build-time check**: Freeform `settings` are rendered to TOML in the Nix store and validated at build time with `max check-config` (which checks structure and cross-field constraints without reading secret files). Config changes trigger a systemd restart; secret rotations restart via sops-nix `restartUnits`.
-- **Dedicated PostgreSQL 19 cluster**: Managed by `<name>-postgres.service` (`/var/lib/<name>-postgres`, initialized with builtin `C.UTF-8`), listening exclusively on Unix socket `/run/<name>-postgres` with peer auth (no TCP). `<name>` is a non-superuser DB owner; `<name>-postgres` is superuser; `<name>-psql` provides root CLI access. Major Postgres upgrades are performed manually via `pg_dump` and restore.
+- **Database**: One SQLite file in max's state directory (`/var/lib/<name>/max.db`, with its `-wal` and `-shm`), which max creates and migrates when it starts; no database service. `<name>-sqlite` opens it read-only as max's user, for root. A copy for backup is taken with `VACUUM INTO` while max runs, never by copying the files.
 - **Host portability (NixOS vs `system-manager`)**:
   - On non-NixOS hosts (Ubuntu 24.04 / Debian 12 with KVM, `/dev/net/tun`, Landlock LSM, and polkitd ≥ 0.106), the module adds `<name>-nft` for the VM NAT table, `/etc/sysctl.d` for IPv4 forwarding, `/etc/polkit-1/rules.d` for unprivileged VM unit control, and `<name>-apparmor` for `virtiofsd` under Ubuntu's unprivileged user-namespace restrictions. The host firewall must allow VM forwarding.
-  - Because `system-manager` uses `ReloadOrRestartUnit`, VM units and `<name>-vm-check` set `restartIfChanged = false`, and Postgres omits `ExecReload` so binary upgrades restart cleanly.
+  - Because `system-manager` uses `ReloadOrRestartUnit`, VM units and `<name>-vm-check` set `restartIfChanged = false`.
   - Non-NixOS deployment is verified by `nestedChecks.x86_64-linux.system-manager`.
 
 ### `max vm-check`
@@ -102,6 +102,6 @@ Tests run under `cargo-nextest` (with temporary `#[sqlx::test]` databases) and i
 
 ## Design Rationale
 
-- **Dedicated Postgres cluster per deployment**: Isolates Max's schema, extensions (`pg_trgm`, `btree_gist`), and Postgres 19 lifecycle from other host services, and eliminates TCP/TLS auth boilerplate via local Unix-socket peer auth.
+- **A database file over a database service**: max is the database's only user and runs as one process, so SQLite in it leaves nothing else to run, upgrade or authenticate against; see [storage-and-context.md](storage-and-context.md#design-rationale).
 - **Direct-to-`main` nightly pins with a 7-day crate cooldown**: Avoids Dependabot/Renovate PR churn while still gating every bump behind full CI (`deny`, `audit`, `machete`, `fx`, `jobs`, `nextest`) and protecting secrets/DB from day-zero malicious crate releases.
 - **Critical-path test budget**: Trimming brittle tests of command wording, config parsing, and glue code keeps the suite fast and readable while relying on formal verification (`verify/`) and NixOS VM tests for end-to-end invariants.

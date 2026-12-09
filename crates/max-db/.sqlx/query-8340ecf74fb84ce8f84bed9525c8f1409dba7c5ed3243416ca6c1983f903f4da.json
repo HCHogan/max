@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into identities (principal_id, platform, native_user_id)\n         values ($1, $2, $3) returning id as \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "identities",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8340ecf74fb84ce8f84bed9525c8f1409dba7c5ed3243416ca6c1983f903f4da"
+}

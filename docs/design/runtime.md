@@ -50,14 +50,14 @@ stateDiagram-v2
 
 Each active conversation runs one actor task that owns the conversation's timeline and drives at most one `Active` turn (no request queue).
 
-- **Mailbox and I/O discipline**: The actor reads from an unbounded `mpsc` mailbox (preventing one slow chat from blocking platform intake or deadlocking cross-actor calls). It awaits only PostgreSQL — never model streams, tools, or network — with one bounded exception: `/status` waits up to **2s** (`VM_WAIT`) for VM info and `/work` disk usage.
+- **Mailbox and I/O discipline**: The actor reads from an unbounded `mpsc` mailbox (preventing one slow chat from blocking platform intake or deadlocking cross-actor calls). It awaits only the database — never model streams, tools, or network — with one bounded exception: `/status` waits up to **2s** (`VM_WAIT`) for VM info and `/work` disk usage.
 - **Unbound chats**: The conversation table drops all messages from unbound groups except `@maxx /bind <code>`. DMs auto-create a conversation on first message.
 - **Event loop**: Selects between the mailbox and a single `sleep_until` deadline (the active turn's `idle_window_secs` or shutdown `stop_grace`). After every event, `advance()` checks stopping/limits and calls `run.next_step()`, spawning model and tool tasks into `active.io`.
 - **Stale tasks and guaranteed receipts**: Each I/O task gets a monotonically increasing `TaskId`; events from tasks no longer in `active.live` are dropped. A RAII `Report` guard ensures every model or tool task emits exactly one completion event (`ModelDone` / `ToolDone`) even on abort or panic, ordered after any `Said` segments.
 
 ### Streaming Replies and Retries
 
-The model call task (`conversation/model.rs`) streams deltas through `max-core`'s Lean-verified `Segmenter`. Each completed segment is sent immediately as `Event::Said`, committed to PostgreSQL, and handed to the platform sender while the stream continues.
+The model call task (`conversation/model.rs`) streams deltas through `max-core`'s Lean-verified `Segmenter`. Each completed segment is sent immediately as `Event::Said`, committed to the database, and handed to the platform sender while the stream continues.
 
 - Retryable model errors retry with exponential backoff (**1s, 2s, 4s, 8s**, up to provider `retries`) **only while no `Said` segment has been emitted**. Once anything has been spoken, errors fail immediately and the actor saves spoken text via `partial_output` to avoid duplicate messages.
 - An empty reply (neither visible text nor a tool call) is retried the same way and fails the turn once retries run out (`the model's reply was empty`): a deliberate silence is the text `[silence]`, so an empty reply is never read as one. A call that stopped early (output limit, refusal, filter) is not retried and fails the turn. The usage of billed attempts that did not become the call's output is still written to `llm_usage`.
@@ -132,7 +132,7 @@ Max does not use async drop. All resource lifecycles follow three patterns:
 
 ## Design Rationale
 
-- **In-house sans-I/O loop over agent frameworks (`rig`, `yoagent`, etc.)**: External frameworks bundle provider clients and session stores that conflict with `max-llm` and the PostgreSQL ledger, while adding tens of thousands of lines for a loop that fits cleanly in `max-core`.
+- **In-house sans-I/O loop over agent frameworks (`rig`, `yoagent`, etc.)**: External frameworks bundle provider clients and session stores that conflict with `max-llm` and the SQLite ledger, while adding tens of thousands of lines for a loop that fits cleanly in `max-core`.
 - **Restart-on-follow-up over input debouncing**: Holding direct triggers for a quiet window adds latency to ~93% of messages where no follow-up arrives and risks losing held messages on restart. Restarting a silent in-flight call costs zero latency on single messages while still merging split thoughts.
 - **Example-driven 4B classifier without pre-gates**: Replays showed example-based prompting raised hand-typed `@maxx` recall from 52% to 95% while cutting false wakes and `[silence]` replies; removing "follow-up to Max" stopped cascading wake loops.
 - **Register-based brevity over hard character caps**: Numeric character caps in prompts or host truncation caused dense semicolon-packed replies and broke requested code/explanations; specifying a register and letting the model choose among three lengths preserved tone while curbing walls of text.

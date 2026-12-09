@@ -1,8 +1,8 @@
-//! Integration tests for the conversation actor against a real Postgres
+//! Integration tests for the conversation actor against a real SQLite
 //! database, a scripted model, and a recording outbound channel.
 //!
 //! Uses real time (paused tokio clocks would auto-advance while awaiting
-//! Postgres); all timeouts are short and bounded.
+//! the database); all timeouts are short and bounded.
 
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use max_core::item::ItemKind;
 use max_core::message::{Content, Draft, DraftNode, Node};
 use max_core::render::Via;
 use max_core::run::Outcome;
-use sqlx::PgPool;
+use sqlx::SqlitePool;
 use tokio::sync::{mpsc, oneshot};
 
 use super::*;
@@ -23,7 +23,7 @@ use crate::llm::testing::{Answer, Script};
 const PATIENCE: Duration = Duration::from_secs(5);
 
 struct Harness {
-    pool: PgPool,
+    pool: SqlitePool,
     script: Arc<Script>,
     mailbox: UnboundedSender<Event>,
     outbound: UnboundedReceiver<Outgoing>,
@@ -32,20 +32,20 @@ struct Harness {
 }
 
 impl Harness {
-    async fn new(pool: PgPool, idle_window_secs: u64) -> Self {
+    async fn new(pool: SqlitePool, idle_window_secs: u64) -> Self {
         Self::start(pool, idle_window_secs, false, Settings::default()).await
     }
 
     /// Starts the harness with proactive replies disabled so background chatter
     /// does not spawn classifier calls that race with scripted core responses.
-    async fn unprompted(pool: PgPool, idle_window_secs: u64) -> Self {
+    async fn unprompted(pool: SqlitePool, idle_window_secs: u64) -> Self {
         Self::start(pool, idle_window_secs, false, unprompted()).await
     }
 
     /// Starts the harness in a group with `settings`, optionally making `小明`
     /// a bot owner when `xiaoming_owns` is `true`.
     async fn start(
-        pool: PgPool,
+        pool: SqlitePool,
         idle_window_secs: u64,
         xiaoming_owns: bool,
         settings: Settings,
@@ -66,7 +66,7 @@ impl Harness {
             owners.insert(xiaoming.principal);
         }
         let script = Arc::new(Script::default());
-        let (shared, outbound) = shared(&pool, &script, idle_window_secs, owners);
+        let (shared, outbound) = shared(&pool, &script, idle_window_secs, owners).await;
         let mut scope = Scope::new();
         let (mailbox, rx) = mpsc::unbounded_channel();
         let actor = Conversation::new(Arc::new(shared), place, mailbox.clone())
@@ -176,7 +176,7 @@ fn at_max(n: u32, said: &str) -> Inbound {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn an_at_wakes_a_core_that_answers(pool: PgPool) {
+async fn an_at_wakes_a_core_that_answers(pool: SqlitePool) {
     let mut h = Harness::new(pool, 300).await;
     h.script
         .push(Answer::Says(vec!["在的\n\n".into(), "说吧".into()]));
@@ -204,7 +204,7 @@ async fn an_at_wakes_a_core_that_answers(pool: PgPool) {
 /// Verifies that a conversation whose saved `/model` was removed from config
 /// falls back to the default model and reports the fallback in `/status`.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_model_that_is_gone_gives_way_to_the_default(pool: PgPool) {
+async fn a_model_that_is_gone_gives_way_to_the_default(pool: SqlitePool) {
     let settings = Settings {
         model: Some("test/gone".into()),
         ..unprompted()
@@ -223,7 +223,7 @@ async fn a_model_that_is_gone_gives_way_to_the_default(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_tool_result_comes_back_to_the_model(pool: PgPool) {
+async fn a_tool_result_comes_back_to_the_model(pool: SqlitePool) {
     let mut h = Harness::new(pool, 300).await;
     h.script.push(Answer::Calls(
         "shell".into(),
@@ -247,7 +247,7 @@ async fn a_tool_result_comes_back_to_the_model(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn chatter_alone_wakes_nobody(pool: PgPool) {
+async fn chatter_alone_wakes_nobody(pool: SqlitePool) {
     let mut h = Harness::new(pool, 300).await;
     let verdict = r#"{"trigger": false, "reason": "闲聊"}"#;
     h.script.push(Answer::says(verdict));
@@ -268,7 +268,7 @@ async fn chatter_alone_wakes_nobody(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn later_rows_reach_the_running_core(pool: PgPool) {
+async fn later_rows_reach_the_running_core(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.script.push(Answer::says("嗯"));
     h.script.push(Answer::says("看到了"));
@@ -288,7 +288,7 @@ async fn later_rows_reach_the_running_core(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_command_and_its_answer_reach_the_running_core(pool: PgPool) {
+async fn a_command_and_its_answer_reach_the_running_core(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.script.push(Answer::says("嗯"));
     h.script.push(Answer::says("看到了"));
@@ -312,7 +312,7 @@ async fn a_command_and_its_answer_reach_the_running_core(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn what_a_tool_takes_back_reaches_the_running_core(pool: PgPool) {
+async fn what_a_tool_takes_back_reaches_the_running_core(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.script.push(Answer::says("嗯"));
     h.script.push(Answer::says("看到了"));
@@ -335,7 +335,7 @@ async fn what_a_tool_takes_back_reaches_the_running_core(pool: PgPool) {
 /// Verifies that a VM program edit of Max's message emits an edit row visible
 /// to the running core, while editing another user's message is refused.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn what_a_program_edits_reaches_the_running_core(pool: PgPool) {
+async fn what_a_program_edits_reaches_the_running_core(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.script.push(Answer::says("嗯"));
     h.script.push(Answer::says("看到了"));
@@ -388,7 +388,7 @@ async fn what_a_program_edits_reaches_the_running_core(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn what_a_program_says_reaches_the_running_core(pool: PgPool) {
+async fn what_a_program_says_reaches_the_running_core(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.script.push(Answer::says("嗯"));
     h.script.push(Answer::says("看到了"));
@@ -431,7 +431,7 @@ async fn calls_reach(h: &Harness, n: usize) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_failed_call_says_so(pool: PgPool) {
+async fn a_failed_call_says_so(pool: SqlitePool) {
     let mut h = Harness::new(pool, 300).await;
     h.script.push(Answer::Fails(max_llm::Error::Status {
         status: 400,
@@ -460,7 +460,7 @@ async fn a_failed_call_says_so(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn stopping_interrupts_a_call_that_outlasts_the_grace(pool: PgPool) {
+async fn stopping_interrupts_a_call_that_outlasts_the_grace(pool: SqlitePool) {
     let mut h = Harness::new(pool, 300).await;
     h.script.push(Answer::Hangs);
     h.send(at_max(0, " 在吗"));
@@ -480,7 +480,7 @@ async fn stopping_interrupts_a_call_that_outlasts_the_grace(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_judged_wake_starts_a_core(pool: PgPool) {
+async fn a_judged_wake_starts_a_core(pool: SqlitePool) {
     let mut h = Harness::new(pool, 300).await;
     let verdict = r#"{"trigger": true, "reason": "在叫 Max"}"#;
     h.script.push(Answer::says(verdict));
@@ -500,7 +500,7 @@ async fn a_judged_wake_starts_a_core(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn kill_stops_the_core_quietly(pool: PgPool) {
+async fn kill_stops_the_core_quietly(pool: SqlitePool) {
     let mut h = Harness::new(pool, 300).await;
     h.script.push(Answer::Hangs);
     h.send(at_max(0, " 写篇长文"));
@@ -524,7 +524,7 @@ async fn kill_stops_the_core_quietly(pool: PgPool) {
 /// Verifies that a program wake commits an unsent timeline row visible to both
 /// the woken core and subsequent turns (ordered before Max's reply).
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_wake_is_a_row_later_cores_read(pool: PgPool) {
+async fn a_wake_is_a_row_later_cores_read(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.script.push(Answer::says("CI 挂了，我去看看"));
     let woke = h.poster().wake("CI 挂了".into()).await;
@@ -565,7 +565,7 @@ async fn a_wake_is_a_row_later_cores_read(pool: PgPool) {
 /// Verifies that a failed program-woken turn (with no direct user trigger)
 /// sends nothing to the chat and records an internal failure row for future turns.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_failed_wake_is_told_to_later_turns(pool: PgPool) {
+async fn a_failed_wake_is_told_to_later_turns(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.script.push(Answer::Fails(max_llm::Error::Status {
         status: 400,
@@ -617,7 +617,7 @@ fn post(act: Act) -> (Post, oneshot::Receiver<Result<MessageId, Refused>>) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_program_says_things_marked_as_its_own(pool: PgPool) {
+async fn a_program_says_things_marked_as_its_own(pool: SqlitePool) {
     let mut h = Harness::new(pool, 300).await;
     let (reply, result) = oneshot::channel();
     let call = Event::Call {
@@ -672,7 +672,7 @@ async fn a_program_says_things_marked_as_its_own(pool: PgPool) {
 /// removals with an empty sender name fall back to the sender's last known name,
 /// unknown targets are dropped, and model inline reactions emit before text.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn reactions_are_rows_that_start_nothing(pool: PgPool) {
+async fn reactions_are_rows_that_start_nothing(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.send(from_xiaoming(0, vec![text("周五去爬山？")]));
     let react = |target: &str, removed: bool, name: &str| {
@@ -724,7 +724,7 @@ async fn reactions_are_rows_that_start_nothing(pool: PgPool) {
 /// Verifies that component interaction (`Use`) events commit without waking,
 /// round-trip cleanly through the ledger, and drop unknown targets.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn uses_are_rows_that_start_nothing(pool: PgPool) {
+async fn uses_are_rows_that_start_nothing(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.send(from_xiaoming(0, vec![text("今晚吃什么")]));
     let used = |target: &str, control: &str, values: &[&str]| {
@@ -787,7 +787,7 @@ async fn uses_are_rows_that_start_nothing(pool: PgPool) {
 /// replayed deliveries, and attribute deletes (including of Max's messages) to
 /// the original author.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn edits_and_deletions_are_rows_that_start_nothing(pool: PgPool) {
+async fn edits_and_deletions_are_rows_that_start_nothing(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.send(from_xiaoming(0, vec![text("周五去爬山？")]));
     let edit = || {
@@ -833,7 +833,7 @@ async fn edits_and_deletions_are_rows_that_start_nothing(pool: PgPool) {
     assert_eq!(h.turns().await.len(), 1);
     // Admin deletes Max's message; platform identifies it via the recorded delivery ID.
     let delivered = "insert into deliveries (message_id, endpoint_id, status, native_id, at) \
-                     select id, endpoint_id, 'sent', 'BOT1', now() from messages where id = $1";
+                     select id, endpoint_id, 'sent', 'BOT1', 0 from messages where id = $1";
     sqlx::query(delivered)
         .bind(answer.id.get())
         .execute(&h.pool)
@@ -856,7 +856,7 @@ async fn edits_and_deletions_are_rows_that_start_nothing(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
+async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
     // `小明` is a bot owner here; disable proactive mode to avoid classifier races.
     let mut h = Harness::start(pool, 300, true, unprompted()).await;
     h.script.push(Answer::Hangs);
@@ -930,12 +930,12 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: PgPool) {
 
 /// Verifies that stop/shutdown refusals depend solely on [`Does`] side-effect flags.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn one_rule_says_what_is_refused(pool: PgPool) {
+async fn one_rule_says_what_is_refused(pool: SqlitePool) {
     let mut conn = pool.acquire().await.unwrap();
     let place = Arc::new(group(&mut conn).await);
     drop(conn);
     let script = Arc::new(Script::default());
-    let (shared, _outbound) = shared(&pool, &script, 300, BTreeSet::new());
+    let (shared, _outbound) = shared(&pool, &script, 300, BTreeSet::new()).await;
     let (mailbox, _events) = mpsc::unbounded_channel();
     let mut actor = Conversation::new(Arc::new(shared), place, mailbox)
         .await

@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select m.id as \"id!\", m.nodes as \"nodes: Json<Vec<Node>>\",\n               (select json_group_array(ordinal) from message_media where message_id = m.id)\n                   as \"done!: Json<Vec<i64>>\"\n        from messages m\n        where m.received_at >= $1\n          and exists (\n              select 1 from json_each(m.nodes) n\n              where n.value ->> 'type' = 'media' and json_type(n.value, '$.media.remote') is not null\n          )\n        order by m.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "nodes: Json<Vec<Node>>",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "nodes"
+          }
+        }
+      },
+      {
+        "name": "done!: Json<Vec<i64>>",
+        "ordinal": 2,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "fd63bdbc0d8c07a26e4129461337609e8fd14cb8c280dc0f098175723d9785ea"
+}

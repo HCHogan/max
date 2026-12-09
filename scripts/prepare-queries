@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Rebuilds the dev database from max-db's migrations and regenerates
 # crates/max-db/.sqlx, the query data the Nix build compiles against
-# (SQLX_OFFLINE). Run it in the dev shell, with `devenv up` running, after
-# changing a query or a migration, and commit what it writes.
+# (SQLX_OFFLINE). Run it in the dev shell after changing a query or a
+# migration, and commit what it writes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

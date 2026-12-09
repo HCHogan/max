@@ -1,9 +1,9 @@
-use sqlx::PgPool;
+use sqlx::SqlitePool;
 
 use super::*;
 
 #[sqlx::test]
-async fn an_account_is_created_once(pool: PgPool) -> sqlx::Result<()> {
+async fn an_account_is_created_once(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let first = account(&mut conn, Platform::Qq, "10001", "小明").await?;
     let again = account(&mut conn, Platform::Qq, "10001", "小明改了名").await?;
@@ -21,7 +21,7 @@ async fn an_account_is_created_once(pool: PgPool) -> sqlx::Result<()> {
 }
 
 #[sqlx::test]
-async fn an_endpoint_brings_its_conversation(pool: PgPool) -> sqlx::Result<()> {
+async fn an_endpoint_brings_its_conversation(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let me = account(&mut conn, Platform::Qq, "20000", "Max")
         .await?
@@ -45,7 +45,7 @@ async fn an_endpoint_brings_its_conversation(pool: PgPool) -> sqlx::Result<()> {
 }
 
 #[sqlx::test]
-async fn a_merged_account_speaks_for_its_owner(pool: PgPool) -> sqlx::Result<()> {
+async fn a_merged_account_speaks_for_its_owner(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let owner = account(&mut conn, Platform::Qq, "USER_OPENID", "hank").await?;
     let member = account(&mut conn, Platform::Qq, "MEMBER_OPENID", "hank").await?;

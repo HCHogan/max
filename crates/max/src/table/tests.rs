@@ -1,11 +1,11 @@
-//! Integration tests for [`Table`] against PostgreSQL with real-time clocks
+//! Integration tests for [`Table`] against SQLite with real-time clocks
 //! and a channel-recording outbound sink.
 
 use std::collections::BTreeSet;
 
 use max_core::message::{Content, Node, Role};
 use max_db::Db;
-use sqlx::PgPool;
+use sqlx::SqlitePool;
 use tokio::sync::oneshot;
 
 use super::*;
@@ -18,7 +18,7 @@ use crate::llm::testing::Script;
 const PATIENCE: Duration = Duration::from_secs(5);
 
 struct Setup {
-    pool: PgPool,
+    pool: SqlitePool,
     inbound: Option<UnboundedSender<Inbound>>,
     outbound: UnboundedReceiver<Outgoing>,
     done: Option<oneshot::Receiver<()>>,
@@ -28,7 +28,7 @@ struct Setup {
 
 impl Setup {
     /// Initializes a QQ table owned by the user in direct chat `c2c:OWNER`.
-    async fn new(pool: PgPool) -> Self {
+    async fn new(pool: SqlitePool) -> Self {
         let mut conn = pool.acquire().await.unwrap();
         let account = platform::account(&mut conn, Platform::Qq, "BOT", "maxx")
             .await
@@ -38,7 +38,8 @@ impl Setup {
             .unwrap();
         drop(conn);
         let script = Arc::new(Script::default());
-        let (shared, outbound) = shared(&pool, &script, 300, BTreeSet::from([owner.principal]));
+        let (shared, outbound) =
+            shared(&pool, &script, 300, BTreeSet::from([owner.principal])).await;
         // No VM signals are sent in these tests.
         let (_, signals_rx) = mpsc::unbounded_channel();
         let me = Me {
@@ -146,7 +147,7 @@ fn owner_in_group(n: u32, said: &str) -> Inbound {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_group_is_served_once_bound(pool: PgPool) {
+async fn a_group_is_served_once_bound(pool: SqlitePool) {
     let mut s = Setup::new(pool).await;
     s.send(from_xiaoming(0, vec![text("有人吗")]));
     let code = s.code(1, "/bind").await;
@@ -176,7 +177,7 @@ async fn a_group_is_served_once_bound(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_turn_running_in_a_crash_is_lost(pool: PgPool) {
+async fn a_turn_running_in_a_crash_is_lost(pool: SqlitePool) {
     let mut conn = pool.acquire().await.unwrap();
     let place = testing::group(&mut conn).await;
     let said = from_xiaoming(0, vec![text("在吗")]);
@@ -188,7 +189,7 @@ async fn a_turn_running_in_a_crash_is_lost(pool: PgPool) {
         .await
         .unwrap();
     drop(conn);
-    close_unfinished(&Db::from_pool(&pool)).await.unwrap();
+    close_unfinished(&Db::from_pool(&pool).await).await.unwrap();
     let mut conn = pool.acquire().await.unwrap();
     let outcome = turns::outcome(&mut conn, started.turn).await.unwrap();
     assert_eq!(outcome, Some(Outcome::Lost));

@@ -26,7 +26,7 @@ Before invoking an adapter, the host enforces platform-independent checks:
 ### Connection and Sessions
 
 - **Authentication**: Access tokens (`bots.qq.com/app/getAppAccessToken`, ~2h TTL) are refreshed 50s before expiry (new tokens can only be requested in the final 60s). REST calls go to `api.bot.qq.com`; because some failures return HTTP 200, error handling inspects `err_code` in the response body.
-- **Gateway resume**: Uses an outbound WebSocket (no public webhook required; 1,500 new sessions/day limit). On shutdown, `max-qq` persists session ID and last sequence number to PostgreSQL and resumes on startup, deduplicating replayed messages by platform message ID.
+- **Gateway resume**: Uses an outbound WebSocket (no public webhook required; 1,500 new sessions/day limit). On shutdown, `max-qq` persists session ID and last sequence number to the database and resumes on startup, deduplicating replayed messages by platform message ID.
 
 ### Groups, DMs, and Identity
 

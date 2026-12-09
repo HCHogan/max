@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "select t.ordinal as \"ordinal: i32\", c.n as \"n: i32\", c.name, c.arguments, c.output, t.started_at\n         from turns t join tool_calls c on c.turn_id = t.id\n         where t.conversation_id = $1\n           and ($2 is null or t.from_id >= $2)\n           and ($3 is null or t.from_id < $3)\n         order by t.ordinal desc, c.n desc\n         limit $4",
+  "describe": {
+    "columns": [
+      {
+        "name": "ordinal: i32",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "turns",
+            "name": "ordinal"
+          }
+        }
+      },
+      {
+        "name": "n: i32",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tool_calls",
+            "name": "n"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tool_calls",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "arguments",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tool_calls",
+            "name": "arguments"
+          }
+        }
+      },
+      {
+        "name": "output",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tool_calls",
+            "name": "output"
+          }
+        }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "turns",
+            "name": "started_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "702bbe4f6bfb5296a98a1bd28c92a44166fbd64b831cb1c1a1a26099cd68491d"
+}

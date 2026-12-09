@@ -10,7 +10,7 @@ use crate::service::tool::TOOLS;
 use chrono::Utc;
 use max_db::Db;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::SqlitePool;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -75,7 +75,7 @@ async fn run_with(mut input: Value, call: Option<&Path>) -> Ran {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn programs_call_max_tools_and_return(pool: PgPool) {
+async fn programs_call_max_tools_and_return(pool: SqlitePool) {
     let mut conn = pool.acquire().await.unwrap();
     let place = Arc::new(group(&mut conn).await);
     let hello = ingest::inbound(
@@ -91,7 +91,7 @@ async fn programs_call_max_tools_and_return(pool: PgPool) {
     let mut scope = Scope::new();
     let url = served(
         &mut scope,
-        Context::check(Services::bare(Db::from_pool(&pool)), place),
+        Context::check(Services::bare(Db::from_pool(&pool).await), place),
     )
     .await;
     let id = hello.message.id.get();

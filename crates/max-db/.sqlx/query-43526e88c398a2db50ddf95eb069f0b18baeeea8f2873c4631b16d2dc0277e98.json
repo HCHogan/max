@@ -1,12 +1,12 @@
 {
-  "db_name": "PostgreSQL",
+  "db_name": "SQLite",
   "query": "select id, conversation_id from endpoints\n         where platform = $1 and self_identity_id = $2 and native_id = $3",
   "describe": {
     "columns": [
       {
-        "ordinal": 0,
         "name": "id",
-        "type_info": "Int8",
+        "ordinal": 0,
+        "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "endpoints",
@@ -15,9 +15,9 @@
         }
       },
       {
-        "ordinal": 1,
         "name": "conversation_id",
-        "type_info": "Int8",
+        "ordinal": 1,
+        "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "endpoints",
@@ -27,11 +27,7 @@
       }
     ],
     "parameters": {
-      "Left": [
-        "Text",
-        "Int8",
-        "Text"
-      ]
+      "Right": 3
     },
     "nullable": [
       false,

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into conversations (kind) values ($1) returning id as \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "conversations",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fc06aa3b959b9c5f32142a85df892832a1256903f4210cd419c3331431c03299"
+}

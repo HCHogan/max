@@ -1,23 +1,25 @@
 {
-  "db_name": "PostgreSQL",
+  "db_name": "SQLite",
   "query": "\n        select id as \"id!\" from messages where endpoint_id = $1 and native_id = $2\n        union all\n        select message_id from deliveries where endpoint_id = $1 and native_id = $2\n        union all\n        select message_id from delivery_parts where endpoint_id = $1 and native_id = $2\n        limit 1\n        ",
   "describe": {
     "columns": [
       {
-        "ordinal": 0,
         "name": "id!",
-        "type_info": "Int8",
-        "origin": "Expression"
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
       }
     ],
     "parameters": {
-      "Left": [
-        "Int8",
-        "Text"
-      ]
+      "Right": 2
     },
     "nullable": [
-      null
+      false
     ]
   },
   "hash": "d5b34b988db3a7c22f44acd0126507d8029916f6f980e2c37473d8108e2b2109"

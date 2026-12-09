@@ -10,8 +10,8 @@ use max_core::message::{Node, Platform, Role};
 use max_db::Db;
 use max_db::platform::{self, ConversationKind};
 use serde_json::json;
-use sqlx::PgConnection;
-use sqlx::PgPool;
+use sqlx::SqliteConnection;
+use sqlx::SqlitePool;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use super::{Outgoing, Place, Shared};
@@ -32,8 +32,8 @@ pub(crate) fn at(minute: u32) -> DateTime<Utc> {
 
 /// Builds [`Shared`] state wired to a scripted model and a recording outbound
 /// channel (no VM or conversation table).
-pub(crate) fn shared(
-    pool: &PgPool,
+pub(crate) async fn shared(
+    pool: &SqlitePool,
     script: &Arc<Script>,
     idle_window_secs: u64,
     owners: BTreeSet<PrincipalId>,
@@ -47,7 +47,7 @@ pub(crate) fn shared(
         Models::with_callers(&llm, move |_, _| Ok(caller.clone() as Arc<dyn Caller>)).unwrap();
     let (outbound, rx) = mpsc::unbounded_channel();
     let shared = Shared {
-        services: Arc::new(Services::bare(Db::from_pool(pool))),
+        services: Arc::new(Services::bare(Db::from_pool(pool).await)),
         models: Arc::new(models),
         outbound: [(Platform::Qq, outbound)].into(),
         stop_grace: Duration::from_millis(200),
@@ -65,11 +65,11 @@ pub(crate) fn shared(
 }
 
 /// Creates a test QQ group [`Place`] with Max's bot account.
-pub(crate) async fn group(conn: &mut PgConnection) -> Place {
+pub(crate) async fn group(conn: &mut SqliteConnection) -> Place {
     place(conn, "group:GROUP1", ConversationKind::Group).await
 }
 
-async fn place(conn: &mut PgConnection, native_id: &str, kind: ConversationKind) -> Place {
+async fn place(conn: &mut SqliteConnection, native_id: &str, kind: ConversationKind) -> Place {
     let me = platform::account(conn, Platform::Qq, "BOT", "maxx")
         .await
         .unwrap();

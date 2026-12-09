@@ -1,6 +1,6 @@
 # Architecture
 
-**maxx** is a self-hosted chat agent for QQ and Discord. Each bound group chat or DM has an append-only message timeline in PostgreSQL, a dedicated conversation actor in the host daemon, and an isolated NixOS microVM for code execution, browsing, background agents, and long-running services.
+**maxx** is a self-hosted chat agent for QQ and Discord. Each bound group chat or DM has an append-only message timeline in SQLite, a dedicated conversation actor in the host daemon, and an isolated NixOS microVM for code execution, browsing, background agents, and long-running services.
 
 This document describes the system end to end: how data flows, how crates and tasks are structured, what invariants hold across failures, and why the major architectural choices are what they are. Subsystem details live in [design/](README.md#subsystem-design).
 
@@ -23,7 +23,7 @@ flowchart LR
         SVC[VM Service & Host Proxy\nHTTP over Unix socket]
     end
 
-    PG[(PostgreSQL\nledger & turns)]
+    DB[(SQLite\nledger & turns)]
     PROV[LLM Providers\nResponses / Chat / Messages]
     EXT[External APIs\nGitHub, Exa, ...]
 
@@ -37,8 +37,8 @@ flowchart LR
     QQ <--> AD
     DC <--> AD
     AD -->|Inbound| TB --> AC
-    AC <--> PG
-    AC -->|notify| WK <--> PG
+    AC <--> DB
+    AC -->|notify| WK <--> DB
     AC --> CORE
     AC -->|Outgoing| AD
     AC --> LLM <--> PROV
@@ -54,9 +54,9 @@ flowchart LR
 ### End-to-End Request Lifecycle
 
 1. **Ingest**: A platform adapter normalizes an inbound gateway event (message, reaction, edit, recall, or component click) into an `Inbound` event and sends it to the conversation table. Unbound groups are ignored except for `@maxx /bind <code>`.
-2. **Commit**: The conversation actor is the single writer for its conversation. It writes the event to PostgreSQL's append-only `messages` ledger, broadcasts it to derived-data workers and any VM event subscribers, and feeds it to the active turn (if one is running).
+2. **Commit**: The conversation actor is the single writer for its conversation. It writes the event to the append-only `messages` ledger, broadcasts it to derived-data workers and any VM event subscribers, and feeds it to the active turn (if one is running).
 3. **Wake decision**: Slash commands are executed directly by the actor and never enter the agent loop. For ordinary messages, direct triggers (DMs, `@` mentions, replies to Max) wake a turn immediately. Group chatter is batched and judged by a small classifier model (capped per hour) when `/proactive` is on. Programs inside the VM can also wake Max via `maxx wake`.
-4. **Context projection**: When no turn is running, the actor projects a fixed base context from PostgreSQL: system prompt (persona, rules, tool TypeScript declarations, configured API docs), fixed two-tool schema, turn-aligned raw chat tail, and a volatile block (clock, participant roster, `/work/.max/memory.md`, quotes, recent images, and the wake trigger).
+4. **Context projection**: When no turn is running, the actor projects a fixed base context from the database: system prompt (persona, rules, tool TypeScript declarations, configured API docs), fixed two-tool schema, turn-aligned raw chat tail, and a volatile block (clock, participant roster, `/work/.max/memory.md`, quotes, recent images, and the wake trigger).
 5. **Agent loop (`max-core`)**: The actor drives `Run`, a synchronous state machine. Each `Step::CallModel` streams tokens through `max-llm` / `avouch` and the Lean-verified streaming chunker; completed reply segments are committed to the ledger and queued to the platform's outbound sender while the model is still streaming. Each `Step::RunTools` executes `shell` or `run_code` over vsock SSH inside the chat's microVM.
 6. **Host callbacks**: Programs, background `fx` agents, and resident systemd units inside the VM call host tools (`POST /tools/<name>`), host-keyed APIs (`/api/<name>/...`), and LLM upstreams (`/llm/...`) over plain HTTP via a vsock-forwarded Unix socket (`max.sock`). The host identifies the calling VM from the peer PID's systemd unit (`systemctl whoami`), injects credentials, and routes chat actions back through the conversation actor.
 7. **Turn completion**: After the model becomes idle and stays quiet for the idle window (default 5 minutes, configurable per provider or via `/config`), the actor closes the turn, persists the final snapshot and outcome to `turns`, and drops the in-memory tool transcript.
@@ -84,7 +84,7 @@ flowchart TD
 | Crate | Responsibility |
 | --- | --- |
 | `max-core` | Pure domain logic: message/item types, turn (`Run`) and intent (`Intent`) state machines, context projection, prompt builder, reply parser, and streaming chunker. Locked in CI to 4 dependencies (`serde`, `serde_json`, `thiserror`, `chrono` without `clock`). |
-| `max-db` | PostgreSQL schema, sqlx migrations, compile-time checked queries, and offline `.sqlx` metadata. |
+| `max-db` | SQLite schema, sqlx migrations, compile-time checked queries, and offline `.sqlx` metadata. |
 | `max-llm` | Translates `max-core` requests/outputs to and from [`avouch`](https://github.com/HCHogan/avouch) (OpenAI Responses, Chat Completions, and Anthropic Messages). |
 | `max` | Platform-agnostic runtime: config, conversation table and actors, intent classification, media workers, VM manager, host HTTP service, tools, and slash commands. |
 | `max-qq` | Official QQ Bot API adapter on [`qqbot`](https://github.com/HCHogan/qqbot): gateway session resume, proactive rate limiting, media upload, and QQ markup. |

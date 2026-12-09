@@ -130,7 +130,7 @@ in
       # needs.
       vm.succeed("grep -q '^maxx-virtiofsd (unconfined)' /sys/kernel/security/apparmor/profiles")
       # The users are system-manager's, and kvm is still the host's.
-      vm.succeed("id maxx && id maxx-postgres")
+      vm.succeed("id maxx")
       assert "maxx" not in vm.succeed("getent group kvm"), "maxx is in kvm"
       kvm = vm.succeed("getent group kvm | cut -d: -f3").strip()
       assert vm.succeed("stat -c %g /dev/kvm").strip() == kvm, "/dev/kvm isn't kvm's"

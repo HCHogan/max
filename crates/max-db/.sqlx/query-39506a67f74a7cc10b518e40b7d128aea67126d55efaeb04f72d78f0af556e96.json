@@ -1,13 +1,10 @@
 {
-  "db_name": "PostgreSQL",
+  "db_name": "SQLite",
   "query": "update principals set merged_into = $2 where id = $1 and merged_into is null",
   "describe": {
     "columns": [],
     "parameters": {
-      "Left": [
-        "Int8",
-        "Int8"
-      ]
+      "Right": 2
     },
     "nullable": []
   },

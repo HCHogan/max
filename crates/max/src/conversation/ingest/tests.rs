@@ -1,10 +1,10 @@
-use sqlx::PgPool;
+use sqlx::SqlitePool;
 
 use super::*;
 use crate::conversation::testing::{at, from_xiaoming, group, offset, text};
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn mentions_quotes_and_commands(pool: PgPool) {
+async fn mentions_quotes_and_commands(pool: SqlitePool) {
     let mut conn = pool.acquire().await.unwrap();
     let place = group(&mut conn).await;
     let hello = from_xiaoming(

@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select m.id as \"id!\", m.received_at as \"received_at!\", mm.ordinal as \"ordinal?\",\n               md.model_sha256 as \"model_sha256?\"\n        from messages m\n        left join message_media mm on mm.message_id = m.id\n        left join media md on md.sha256 = mm.sha256\n        where m.id in (select value from json_each($1))\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "received_at!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "received_at"
+          }
+        }
+      },
+      {
+        "name": "ordinal?",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "message_media",
+            "name": "ordinal"
+          }
+        }
+      },
+      {
+        "name": "model_sha256?",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "model_sha256"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "5be5e549617f4c13ce62804d39507ea5c16a79314f11b380ea40c9c8eb43d2e3"
+}

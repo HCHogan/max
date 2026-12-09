@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select native_id as \"native_id!\", sent_at as \"at!: i64\" from messages\n        where id = $1 and endpoint_id = $2 and native_id is not null\n        union all\n        select native_id, at from deliveries\n        where message_id = $1 and endpoint_id = $2 and native_id is not null\n        limit 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "native_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "native_id"
+          }
+        }
+      },
+      {
+        "name": "at!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "sent_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "4f4636e31dd4191afec5a2695b632a8b9562786ca389a76a556f265d90dfe4c6"
+}

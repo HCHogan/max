@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 
-use crate::Conn;
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, EndpointId, IdentityId, MessageId, TurnId};
 use max_core::message::{Content, Message, Node, Platform, Role, Sender};
@@ -10,7 +9,7 @@ use sqlx::types::Json;
 
 use crate::captions;
 use crate::platform::role;
-use crate::{json, named, text, unknown};
+use crate::{Conn, at, json, micros, named, text, unknown};
 
 /// Parameters for inserting a new ledger row.
 #[derive(Clone, Debug)]
@@ -69,7 +68,7 @@ max_core::names!(Delivery, "delivery status", {
 });
 
 // Only `SAID_BY`, `TOOL`, `UNIT`, `LEVEL`, `TITLE`, and `ASK` are projected
-// back out of `raw` on read (the full platform payload stays in Postgres for
+// back out of `raw` on read (the full platform payload stays in the database for
 // archival/re-normalization). `QUIET` and `COMPONENTS` are consumed only at
 // send time from the freshly committed row. Constants are re-exported from
 // `max_core::render`.
@@ -199,7 +198,7 @@ pub async fn insert(conn: &mut Conn, new: &NewMessage<'_>) -> sqlx::Result<Messa
         ) values (
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
         )
-        returning id
+        returning id as "id!"
         "#,
         new.conversation.get(),
         new.endpoint.get(),
@@ -208,8 +207,8 @@ pub async fn insert(conn: &mut Conn, new: &NewMessage<'_>) -> sqlx::Result<Messa
         new.sender.role.map(Role::as_str),
         new.native_id,
         new.quote_id,
-        new.sent_at,
-        new.received_at,
+        micros(new.sent_at),
+        micros(new.received_at),
         columns.kind,
         columns.event,
         columns.reply_to,
@@ -246,7 +245,7 @@ struct Raw {
     sender_identity_id: i64,
     sender_name: String,
     sender_role: Option<String>,
-    sent_at: DateTime<Utc>,
+    sent_at: i64,
     kind: String,
     event: Option<String>,
     reply_to_id: Option<i64>,
@@ -258,7 +257,7 @@ struct Raw {
     unit: Option<String>,
     level: Option<String>,
     title: Option<String>,
-    ask: Option<serde_json::Value>,
+    ask: Option<Json<serde_json::Value>>,
     turn_id: Option<i64>,
     delivery: Option<String>,
 }
@@ -287,7 +286,7 @@ impl Raw {
                 raw
             }
         };
-        if let Some(ask) = self.ask.filter(|_| mine) {
+        if let Some(Json(ask)) = self.ask.filter(|_| mine) {
             raw[ASK] = ask;
         }
         Ok(Row {
@@ -299,7 +298,7 @@ impl Raw {
                     name: self.sender_name,
                     role: role(self.sender_role)?,
                 },
-                at: self.sent_at,
+                at: at(self.sent_at),
                 content: content(
                     self.event.as_deref(),
                     self.reply_to_id,
@@ -329,9 +328,10 @@ pub async fn rows(
         r#"
         select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,
-               m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
-               m.raw ->> 'tool' as tool,
-               m.raw ->> 'unit' as unit, m.raw ->> 'level' as level, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
+               m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as "said_by: String",
+               m.raw ->> 'tool' as "tool: String", m.raw ->> 'unit' as "unit: String",
+               m.raw ->> 'level' as "level: String", m.raw ->> 'title' as "title: String",
+               m.raw -> 'ask' as "ask: Json<serde_json::Value>",
                m.turn_id,
                d.status as "delivery?"
         from messages m
@@ -365,9 +365,10 @@ pub async fn recent(
         r#"
         select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,
-               m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
-               m.raw ->> 'tool' as tool,
-               m.raw ->> 'unit' as unit, m.raw ->> 'level' as level, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
+               m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as "said_by: String",
+               m.raw ->> 'tool' as "tool: String", m.raw ->> 'unit' as "unit: String",
+               m.raw ->> 'level' as "level: String", m.raw ->> 'title' as "title: String",
+               m.raw -> 'ask' as "ask: Json<serde_json::Value>",
                m.turn_id,
                d.status as "delivery?"
         from messages m
@@ -462,8 +463,10 @@ pub async fn by_file_name(
             where conversation_id = $1 and kind <> 'event'
             order by id desc limit $3
         ) latest
-        where nodes @> jsonb_build_array(jsonb_build_object(
-            'type', 'media', 'meta', jsonb_build_object('name', $2::text)))
+        where exists (
+            select 1 from json_each(latest.nodes) n
+            where n.value ->> 'type' = 'media' and n.value -> 'meta' ->> 'name' = $2
+        )
         order by id desc limit 1
         "#,
         conversation.get(),
@@ -497,18 +500,19 @@ pub async fn picked(
         r#"
         select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,
-               m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as said_by,
-               m.raw ->> 'tool' as tool,
-               m.raw ->> 'unit' as unit, m.raw ->> 'level' as level, m.raw ->> 'title' as title, m.raw -> 'ask' as ask,
+               m.nodes as "nodes: Json<Vec<Node>>", m.raw ->> 'said_by' as "said_by: String",
+               m.raw ->> 'tool' as "tool: String", m.raw ->> 'unit' as "unit: String",
+               m.raw ->> 'level' as "level: String", m.raw ->> 'title' as "title: String",
+               m.raw -> 'ask' as "ask: Json<serde_json::Value>",
                m.turn_id,
                d.status as "delivery?"
         from messages m
         left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id
-        where m.conversation_id = $1 and m.id = any($2)
+        where m.conversation_id = $1 and m.id in (select value from json_each($2))
         order by m.id
         "#,
         conversation.get(),
-        &ids
+        Json(&ids)
     )
     .fetch_all(&mut *conn)
     .await?
@@ -531,12 +535,15 @@ pub async fn around(
     let ids = sqlx::query_scalar!(
         r#"
         select id as "id!" from (
-            (select id from messages where conversation_id = $1 and id < $2
-             order by id desc limit $3)
-            union all
-            (select id from messages where conversation_id = $1 and id >= $2
-             order by id limit $4)
-        ) near order by id
+            select id from messages where conversation_id = $1 and id < $2
+            order by id desc limit $3
+        )
+        union all
+        select id from (
+            select id from messages where conversation_id = $1 and id >= $2
+            order by id limit $4
+        )
+        order by id
         "#,
         conversation.get(),
         id.get(),
@@ -558,7 +565,7 @@ pub async fn first_since(
         "select id from messages where conversation_id = $1 and sent_at >= $2
          order by sent_at, id limit 1",
         conversation.get(),
-        at
+        micros(at)
     )
     .fetch_optional(conn)
     .await?;
@@ -566,7 +573,8 @@ pub async fn first_since(
 }
 
 /// Returns up to `limit` row IDs in `conversation` within `[from, until)`,
-/// optionally filtered by a lowercase SQL `LIKE` pattern on `sender_name`.
+/// optionally filtered by a SQL `LIKE` pattern (escaped with `\`) on
+/// `sender_name`, matched without regard to ASCII case.
 /// Orders descending when `newest` is `true`, otherwise ascending.
 pub async fn stretch(
     conn: &mut Conn,
@@ -580,9 +588,9 @@ pub async fn stretch(
     let ids = if newest {
         sqlx::query_scalar!(
             "select id from messages
-             where conversation_id = $1 and ($2::bigint is null or id >= $2)
-               and ($3::bigint is null or id < $3)
-               and ($4::text is null or lower(sender_name) like $4)
+             where conversation_id = $1 and ($2 is null or id >= $2)
+               and ($3 is null or id < $3)
+               and ($4 is null or sender_name like $4 escape '\\')
              order by id desc limit $5",
             conversation.get(),
             from,
@@ -595,9 +603,9 @@ pub async fn stretch(
     } else {
         sqlx::query_scalar!(
             "select id from messages
-             where conversation_id = $1 and ($2::bigint is null or id >= $2)
-               and ($3::bigint is null or id < $3)
-               and ($4::text is null or lower(sender_name) like $4)
+             where conversation_id = $1 and ($2 is null or id >= $2)
+               and ($3 is null or id < $3)
+               and ($4 is null or sender_name like $4 escape '\\')
              order by id limit $5",
             conversation.get(),
             from,
@@ -666,7 +674,7 @@ pub async fn native(
 ) -> sqlx::Result<Option<(String, DateTime<Utc>)>> {
     let found = sqlx::query!(
         r#"
-        select native_id as "native_id!", sent_at as "at!" from messages
+        select native_id as "native_id!", sent_at as "at!: i64" from messages
         where id = $1 and endpoint_id = $2 and native_id is not null
         union all
         select native_id, at from deliveries
@@ -678,7 +686,7 @@ pub async fn native(
     )
     .fetch_optional(conn)
     .await?;
-    Ok(found.map(|found| (found.native_id, found.at)))
+    Ok(found.map(|found| (found.native_id, at(found.at))))
 }
 
 /// Returns `true` if `message` has a non-failed unsend event targeting it.
@@ -686,10 +694,10 @@ pub async fn unsent(conn: &mut Conn, message: MessageId) -> sqlx::Result<bool> {
     let unsent = sqlx::query_scalar!(
         r#"
         select exists (
-            select from messages m
+            select 1 from messages m
             left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id
-            where m.target_id = $1 and m.event = 'unsend' and d.status is distinct from 'failed'
-        ) as "unsent!"
+            where m.target_id = $1 and m.event = 'unsend' and d.status is not 'failed'
+        ) as "unsent!: bool"
         "#,
         message.get()
     )
@@ -702,7 +710,7 @@ pub async fn unsent(conn: &mut Conn, message: MessageId) -> sqlx::Result<bool> {
 pub async fn quote_id(conn: &mut Conn, message: MessageId) -> sqlx::Result<Option<String>> {
     let id = sqlx::query_scalar!(
         r#"
-        select coalesce(m.quote_id, d.quote_id)
+        select coalesce(m.quote_id, d.quote_id) as "quote_id: String"
         from messages m
         left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id
         where m.id = $1
@@ -761,7 +769,7 @@ pub async fn record_delivery(
         native_id,
         quote_id,
         error,
-        at
+        micros(at)
     )
     .execute(conn)
     .await?;
@@ -779,19 +787,20 @@ pub async fn record_delivery_parts(
     if parts.is_empty() {
         return Ok(());
     }
-    let ordinals: Vec<i32> = (1i32..).take(parts.len()).collect();
-    sqlx::query!(
-        "insert into delivery_parts (message_id, endpoint_id, ordinal, native_id)
-         select $1, $2, ordinal, native_id
-         from unnest($3::integer[], $4::text[]) as t(ordinal, native_id)",
-        message.get(),
-        endpoint.get(),
-        &ordinals,
-        parts
-    )
-    .execute(conn)
-    .await?;
-    Ok(())
+    let mut tx = crate::begin(conn).await?;
+    for (ordinal, native_id) in (1i64..).zip(parts) {
+        sqlx::query!(
+            "insert into delivery_parts (message_id, endpoint_id, ordinal, native_id)
+             values ($1, $2, $3, $4)",
+            message.get(),
+            endpoint.get(),
+            ordinal,
+            native_id
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
 }
 
 /// Deletes `delivery_parts` for `message` with `ordinal >= kept` after an edit
@@ -853,11 +862,11 @@ pub async fn mark_unknown(
           and m.native_id is null
           and coalesce(m.raw ->> 'said_by', '') not in ('wake', 'vm', 'failed')
           and not exists (
-              select from deliveries d where d.message_id = m.id and d.endpoint_id = m.endpoint_id
+              select 1 from deliveries d where d.message_id = m.id and d.endpoint_id = m.endpoint_id
           )
         "#,
         platform.as_str(),
-        at
+        micros(at)
     )
     .execute(conn)
     .await?;
@@ -885,21 +894,21 @@ pub async fn ask_card(
 ) -> sqlx::Result<Option<AskCard>> {
     let found = sqlx::query!(
         r#"
-        select m.raw,
+        select m.raw as "raw: Json<serde_json::Value>",
                coalesce(
                    (select p.native_id from delivery_parts p
                     where p.message_id = m.id and p.endpoint_id = $2
                     order by p.ordinal desc limit 1),
                    (select d.native_id from deliveries d
                     where d.message_id = m.id and d.endpoint_id = $2)
-               ) as native_id,
+               ) as "native_id: String",
                (select coalesce(r.native_id, '') from messages r
                 where r.conversation_id = m.conversation_id and r.id > m.id
                   and r.reply_to_id = m.id
                   and r.sender_identity_id <> m.sender_identity_id
-                order by r.id limit 1) as answer
+                order by r.id limit 1) as "answer: String"
         from messages m
-        where m.id = $1 and m.endpoint_id = $2 and m.raw ? 'ask'
+        where m.id = $1 and m.endpoint_id = $2 and json_type(m.raw, '$.ask') is not null
         "#,
         message.get(),
         endpoint.get()
@@ -909,7 +918,7 @@ pub async fn ask_card(
     Ok(found.and_then(|found| {
         Some(AskCard {
             message,
-            options: max_core::render::ask_options(&found.raw)?,
+            options: max_core::render::ask_options(&found.raw.0)?,
             native_id: found.native_id?,
             answer: found.answer,
         })

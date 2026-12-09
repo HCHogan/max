@@ -1,11 +1,11 @@
 {
-  "db_name": "PostgreSQL",
+  "db_name": "SQLite",
   "query": "select c.name, c.arguments, c.output, t.started_at\n         from tool_calls c join turns t on t.id = c.turn_id\n         where t.conversation_id = $1 and t.ordinal = $2 and c.n = $3",
   "describe": {
     "columns": [
       {
-        "ordinal": 0,
         "name": "name",
+        "ordinal": 0,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -15,8 +15,8 @@
         }
       },
       {
-        "ordinal": 1,
         "name": "arguments",
+        "ordinal": 1,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -26,8 +26,8 @@
         }
       },
       {
-        "ordinal": 2,
         "name": "output",
+        "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -37,9 +37,9 @@
         }
       },
       {
-        "ordinal": 3,
         "name": "started_at",
-        "type_info": "Timestamptz",
+        "ordinal": 3,
+        "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "turns",
@@ -49,11 +49,7 @@
       }
     ],
     "parameters": {
-      "Left": [
-        "Int8",
-        "Int4",
-        "Int4"
-      ]
+      "Right": 3
     },
     "nullable": [
       false,

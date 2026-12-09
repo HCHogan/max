@@ -4,10 +4,6 @@
   inputs = {
     # The nixpkgs revision nix-config deploys with.
     nixpkgs.url = "github:NixOS/nixpkgs/cd4ea8d57de16f4810bc5f14207bac45fbf19f67";
-    # Postgres 19, which the nixpkgs above, a 26.05, hasn't: max's own
-    # cluster runs it, and the dev shell's and CI's. It goes once nixpkgs
-    # is a release with 19.
-    nixpkgs-postgres.url = "github:NixOS/nixpkgs/619c39f6eac5d1ed6b8f073a9414baf7034b2356";
     crane.url = "github:ipetkov/crane";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -66,10 +62,6 @@
           # rust-toolchain.toml is the only place the compiler version lives.
           toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
           craneLib = (crane.mkLib pkgs).overrideToolchain (_: toolchain);
-          # max's database wherever it runs, made by initdb with these.
-          postgresql = inputs.nixpkgs-postgres.legacyPackages.${system}.postgresql_19;
-          initdbArgs = import ./nix/initdb.nix;
-
           # Cargo's sources plus what the build reads besides: insta's
           # snapshots, max-db's migrations and its offline query data,
           # max-llm's recorded responses, and the guest's scripts, which
@@ -214,7 +206,7 @@
           inherit pkgs toolchain;
 
           packages = {
-            inherit max postgresql update-pins;
+            inherit max update-pins;
             default = max;
           }
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux { inherit guest; };
@@ -239,7 +231,6 @@
                 # reqwest loads the system's CA certificates when a client
                 # is built, even one that only talks to a local server.
                 nativeBuildInputs = [
-                  postgresql
                   pkgs.cacert
                   # Run the guest's runner and webread.
                   pkgs.nodejs
@@ -247,17 +238,6 @@
                   pkgs.poppler-utils
                   pkgs.ffmpeg-headless
                 ];
-                # #[sqlx::test] makes a scratch database per test on this
-                # server. TCP only: a socket path under $TMPDIR can be too
-                # long on macOS.
-                preCheck = ''
-                  export PGDATA="$TMPDIR/postgres"
-                  initdb --username=max --auth=trust ${pkgs.lib.escapeShellArgs initdbArgs} >/dev/null
-                  pg_ctl start --wait --silent --log="$TMPDIR/postgres.log" \
-                    --options "-c listen_addresses=127.0.0.1 -c port=54329 -c unix_socket_directories="
-                  export DATABASE_URL=postgresql://max@127.0.0.1:54329/postgres
-                '';
-                postCheck = "pg_ctl stop --mode=fast --silent";
               }
             );
 
@@ -354,14 +334,7 @@
             modules = [
               ./devenv.nix
               {
-                packages = [
-                  toolchain
-                  postgresql
-                ];
-                services.postgres = {
-                  package = postgresql;
-                  initdbArgs = initdbArgs;
-                };
+                packages = [ toolchain ];
               }
             ];
           };

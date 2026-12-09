@@ -1,6 +1,5 @@
-# The module on a fresh machine, without any platform: max's own Postgres
-# comes up with the role and the database, max migrates and waits, and it
-# stops cleanly when asked.
+# The module on a fresh machine, without any platform: max makes its
+# database and migrates it, waits, and stops cleanly when asked.
 { pkgs, module }:
 pkgs.testers.runNixOSTest {
   name = "max-module";
@@ -20,32 +19,23 @@ pkgs.testers.runNixOSTest {
       };
     };
   };
-  testScript =
-    { nodes, ... }:
-    ''
-      machine.wait_for_unit("maxx.service")
-      machine.wait_until_succeeds("journalctl -u maxx.service | grep -q 'migrations applied'")
+  testScript = ''
+    machine.wait_for_unit("maxx.service")
+    machine.wait_until_succeeds("journalctl -u maxx.service | grep -q 'migrations applied'")
 
-      def sql(query):
-          return machine.succeed(
-              f"maxx-psql --no-psqlrc --tuples-only --no-align --command=\"{query}\""
-          ).strip()
+    def sql(query):
+        return machine.succeed(f"maxx-sqlite \"{query}\"").strip()
 
-      assert sql("select count(*) > 0 from _sqlx_migrations") == "t"
-      # maxx's role isn't a superuser, and the migrations need none: the
-      # extensions they create, pg_trgm and btree_gist, are trusted ones.
-      assert sql("select rolsuper from pg_roles where rolname = 'maxx'") == "f"
-      assert sql("select datlocprovider::text || datlocale from pg_database where datname = 'maxx'") == "bC.UTF-8"
-      # The cluster is on its socket alone, and lets in only the users with
-      # a role of their name.
-      machine.fail("ss -Hltn | grep -q ':5432 '")
-      machine.fail(
-          "runuser -u nobody -- ${nodes.machine.services.maxx.postgresql.package}/bin/psql "
-          + "--host=/run/maxx-postgres --dbname=maxx --command='select 1'"
-      )
+    assert sql("select count(*) > 0 from _sqlx_migrations") == "1"
+    assert sql("pragma journal_mode") == "wal"
+    # maxx-sqlite reads only.
+    machine.fail("maxx-sqlite 'delete from links'")
+    # The file is max's, in a directory no one else can enter.
+    assert machine.succeed("stat -c %U /var/lib/maxx/max.db").strip() == "maxx"
+    machine.fail("runuser -u nobody -- test -r /var/lib/maxx/max.db")
 
-      machine.succeed("systemctl stop maxx.service")
-      machine.succeed("journalctl -u maxx.service | grep -q stopping")
-      assert machine.succeed("systemctl show -P Result maxx.service").strip() == "success"
-    '';
+    machine.succeed("systemctl stop maxx.service")
+    machine.succeed("journalctl -u maxx.service | grep -q stopping")
+    assert machine.succeed("systemctl show -P Result maxx.service").strip() == "success"
+  '';
 }

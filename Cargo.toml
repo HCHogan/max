@@ -41,10 +41,11 @@ twilight-gateway = { version = "0.18", default-features = false, features = ["ru
 twilight-http = { version = "0.18", default-features = false, features = ["rustls-platform-verifier"] }
 twilight-model = "0.18"
 
-# Postgres for max-db: compile-time checked queries, migrations and
-# #[sqlx::test]. Only the features we use; no TLS, the database is local.
+# SQLite for max-db, the library built in (bundled): compile-time checked
+# queries, migrations and #[sqlx::test]. Only the features we use; no
+# extension loading.
 sqlx = { version = "0.9.0", default-features = false, features = [
-  "postgres",
+  "sqlite-bundled",
   "runtime-tokio",
   "macros",
   "migrate",

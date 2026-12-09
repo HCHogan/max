@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select i.id, coalesce(p.merged_into, p.id) as \"principal!\"\n        from identities i join principals p on p.id = i.principal_id\n        where i.id in (select value from json_each($1))\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "identities",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "principal!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "9b742dd5ef35ed0e4d4cf5420f72788009a77ba904bd38bf4bff7a42ab2f2ace"
+}

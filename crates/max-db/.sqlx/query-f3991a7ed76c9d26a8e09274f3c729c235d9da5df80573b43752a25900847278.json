@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select mm.sha256, mm.message_id, mm.ordinal, m.nodes as \"nodes: Json<Vec<Node>>\"\n        from message_media mm join messages m on m.id = mm.message_id\n        where mm.sha256 in (select value from json_each($1))\n        order by mm.message_id desc\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "sha256",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "message_media",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "name": "message_id",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "message_media",
+            "name": "message_id"
+          }
+        }
+      },
+      {
+        "name": "ordinal",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "message_media",
+            "name": "ordinal"
+          }
+        }
+      },
+      {
+        "name": "nodes: Json<Vec<Node>>",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "nodes"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f3991a7ed76c9d26a8e09274f3c729c235d9da5df80573b43752a25900847278"
+}

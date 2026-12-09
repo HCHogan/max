@@ -102,12 +102,19 @@ async fn checked(config: Config, vm: config::Vm, command: String) -> Result<Vec<
     let (signals, heard) = mpsc::unbounded_channel();
     let (base_url, asked) = provider(&mut services).await?;
     let agents = Arc::new(with_provider(config.llm.clone(), &base_url)?);
-    let db = Db::open(&config.database.url)?;
-    let vms = Vms::start(vm, &mut services, signals, db, Some(agents), Arc::default())?;
+    let db = Db::open(&config.database.path).await?;
+    let vms = Vms::start(
+        vm,
+        &mut services,
+        signals,
+        db.clone(),
+        Some(agents),
+        Arc::default(),
+    )?;
     // Temporary content store for media outputs returned by guest calls.
     let stored = std::env::temp_dir().join(format!("maxx-vm-check-{}", std::process::id()));
     let store = Arc::new(Store::open(&stored).await?);
-    let called = called(&config, &store)?;
+    let called = called(&config, &store, db);
     let (woken, told) = hearing(&mut services, heard, called);
     let mut check = Check {
         vms,
@@ -152,10 +159,10 @@ async fn provider(services: &mut Scope) -> Result<(String, Arc<AtomicUsize>)> {
 
 /// Builds a synthetic [`service::Context`] for conversation ID 0 (which has
 /// no database rows) so guest service calls can execute without a live chat.
-fn called(config: &Config, store: &Arc<Store>) -> Result<service::Context> {
-    Ok(service::Context {
+fn called(config: &Config, store: &Arc<Store>, db: Db) -> service::Context {
+    service::Context {
         services: Arc::new(service::Services {
-            db: Db::open(&config.database.url)?,
+            db,
             offset: config.utc_offset,
             search: None,
             store: Some(Arc::clone(store)),
@@ -177,7 +184,7 @@ fn called(config: &Config, store: &Arc<Store>) -> Result<service::Context> {
         work: None,
         call_time: Duration::from_secs(config.limits.call_time_secs),
         poster: None,
-    })
+    }
 }
 
 /// Dispatches incoming VM [`Signal`]s: executes normal tool calls against

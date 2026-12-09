@@ -20,9 +20,8 @@ Do not commit if any of them fails. `nix flake check --impure` runs these
 and the rest of CI's checks: cargo-deny, cargo-audit, cargo-machete,
 max-core's dependency allow list, max-core built alone, and the package.
 
-The dev shell's Postgres (port 5434, database `max`, role `max`) runs under
-`devenv up`, the dev shell's own: a `devenv` installed elsewhere reads some
-other project. Without a terminal, start it with `PC_TUI_ENABLED=0 devenv up`.
+The dev database is a SQLite file, `.devenv/state/max.db`, which the dev
+shell makes from the migrations when it isn't there; no server runs.
 
 ## Background agents' harness
 
@@ -70,7 +69,7 @@ max-db's queries are checked at compile time: against the dev database in
 the dev shell, and against `crates/max-db/.sqlx` in the Nix build, which has
 no database. After changing a query or a migration, run
 `scripts/prepare-queries` (it resets the dev database) and commit
-`crates/max-db/.sqlx`. To build without the database running, set
+`crates/max-db/.sqlx`. To build against `.sqlx` instead, set
 `SQLX_OFFLINE=true`.
 
 ## The chunker's proofs
@@ -156,9 +155,8 @@ the design might want has a stable alternative.
   actor is tested with a real database, a scripted model and a sender that
   only records, in real time; timeouts and graces elsewhere with tokio's
   `start_paused`.
-- Database tests use `#[sqlx::test]`, a temporary database each. Locally
-  they use the dev shell's Postgres (`devenv up`, port 5434, role and
-  database `max`); the flake's nextest check starts its own, on TCP only.
+- Database tests use `#[sqlx::test]`, a temporary SQLite file each, under
+  the crate's `target/sqlx`.
 - Prompt rendering uses insta snapshots.
 - The codemode runner runs with Node locally against max's service, no VM
   needed.

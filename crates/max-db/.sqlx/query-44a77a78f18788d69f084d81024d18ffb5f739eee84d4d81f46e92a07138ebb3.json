@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select i.id, i.native_user_id, m.sender_name, m.sender_role\n        from identities i\n        join principals p on p.id = i.principal_id\n        join messages m on m.id = (\n            select max(id) from messages\n            where endpoint_id = $1 and sender_identity_id = i.id\n        )\n        where coalesce(p.merged_into, p.id) = $2\n        order by m.id desc limit 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "identities",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "native_user_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "identities",
+            "name": "native_user_id"
+          }
+        }
+      },
+      {
+        "name": "sender_name",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "sender_name"
+          }
+        }
+      },
+      {
+        "name": "sender_role",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "sender_role"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "44a77a78f18788d69f084d81024d18ffb5f739eee84d4d81f46e92a07138ebb3"
+}

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use max_core::ids::CallId;
 use max_core::item::{Item, ItemKind, ModelTag, Part, Protocol, ToolCall, ToolOutput};
 use max_core::run::{Context, FailReason, Outcome, RunRecord, RunSpec};
-use sqlx::PgPool;
+use sqlx::SqlitePool;
 
 use super::*;
 use crate::testing::{self, at};
@@ -43,7 +43,7 @@ fn result(id: &str, texts: &[&str]) -> Arc<Item> {
 /// Verifies that tool calls persisted via `turns::finish` extract into
 /// searchable plain text (handling missing results and malformed JSON arguments).
 #[sqlx::test]
-async fn a_runs_tool_calls_read_back_as_text(pool: PgPool) -> sqlx::Result<()> {
+async fn a_runs_tool_calls_read_back_as_text(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let group = testing::group(&mut conn, "group:30001").await?;
     let max = testing::sender(group.max, "Max", None);
@@ -144,7 +144,7 @@ async fn a_runs_tool_calls_read_back_as_text(pool: PgPool) -> sqlx::Result<()> {
 /// Verifies that NUL bytes in tool output and error strings are replaced with
 /// U+FFFD, including those in the arguments.
 #[sqlx::test]
-async fn a_nul_in_a_call_is_kept_as_a_replacement_character(pool: PgPool) -> sqlx::Result<()> {
+async fn a_nul_in_a_call_is_kept_as_a_replacement_character(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let group = testing::group(&mut conn, "group:30001").await?;
     let max = testing::sender(group.max, "Max", None);
@@ -200,7 +200,7 @@ async fn a_nul_in_a_call_is_kept_as_a_replacement_character(pool: PgPool) -> sql
 }
 
 async fn call_of(
-    pool: &PgPool,
+    pool: &SqlitePool,
     conversation: ConversationId,
     turn: i32,
     n: i32,

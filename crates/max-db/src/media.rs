@@ -8,12 +8,9 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, MessageId};
 use max_core::message::{MediaKind, MediaRef, Node, Sha256, media};
-use sqlx::Connection;
 use sqlx::types::Json;
 
-use crate::Conn;
-
-use crate::named;
+use crate::{Conn, at, micros, named};
 
 /// Metadata for a downloaded content-store blob.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +66,7 @@ pub async fn record(
     blob: &Blob,
     at: DateTime<Utc>,
 ) -> sqlx::Result<()> {
-    let mut tx = conn.begin().await?;
+    let mut tx = crate::begin(conn).await?;
     remember(&mut tx, blob, at).await?;
     link(&mut tx, message, ordinal, &blob.sha256).await?;
     tx.commit().await
@@ -89,7 +86,7 @@ pub async fn remember(conn: &mut Conn, blob: &Blob, at: DateTime<Utc>) -> sqlx::
         blob.height
             .map(|height| i32::try_from(height).unwrap_or(i32::MAX)),
         blob.model_sha256.as_ref().map(Sha256::as_str),
-        at
+        micros(at)
     )
     .execute(conn)
     .await?;
@@ -196,9 +193,9 @@ pub async fn for_model(
         from messages m
         left join message_media mm on mm.message_id = m.id
         left join media md on md.sha256 = mm.sha256
-        where m.id = any($1)
+        where m.id in (select value from json_each($1))
         "#,
-        &ids
+        Json(&ids)
     )
     .fetch_all(conn)
     .await?;
@@ -207,7 +204,7 @@ pub async fn for_model(
         let message = found
             .entry(MessageId::new(row.id))
             .or_insert_with(|| ForModel {
-                received: row.received_at,
+                received: at(row.received_at),
                 pictures: BTreeMap::new(),
             });
         if let (Some(ordinal), Some(sha256)) = (row.ordinal, row.model_sha256) {
@@ -224,14 +221,18 @@ pub async fn for_model(
 pub async fn pending(conn: &mut Conn, since: DateTime<Utc>) -> sqlx::Result<Vec<Pending>> {
     let rows = sqlx::query!(
         r#"
-        select m.id, m.nodes as "nodes: Json<Vec<Node>>",
-               array(select ordinal from message_media where message_id = m.id) as "done!"
+        select m.id as "id!", m.nodes as "nodes: Json<Vec<Node>>",
+               (select json_group_array(ordinal) from message_media where message_id = m.id)
+                   as "done!: Json<Vec<i64>>"
         from messages m
         where m.received_at >= $1
-          and jsonb_path_exists(m.nodes, '$[*] ? (@.type == "media" && exists(@.media.remote))')
+          and exists (
+              select 1 from json_each(m.nodes) n
+              where n.value ->> 'type' = 'media' and json_type(n.value, '$.media.remote') is not null
+          )
         order by m.id
         "#,
-        since
+        micros(since)
     )
     .fetch_all(conn)
     .await?;
@@ -239,7 +240,7 @@ pub async fn pending(conn: &mut Conn, since: DateTime<Utc>) -> sqlx::Result<Vec<
         .into_iter()
         .filter_map(|row| {
             let remote: Vec<_> = media(&row.nodes.0)
-                .filter(|(n, _, _)| !row.done.contains(&i16::try_from(*n).unwrap_or(i16::MAX)))
+                .filter(|(n, _, _)| !row.done.0.contains(&i64::from(*n)))
                 .filter_map(|(ordinal, media, meta)| match media {
                     Some(MediaRef::Remote(url)) => Some(Remote {
                         ordinal,

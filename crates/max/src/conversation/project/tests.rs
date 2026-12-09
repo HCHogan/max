@@ -1,7 +1,7 @@
 use max_core::intent::Reason;
 use max_core::message::{Draft, DraftNode};
 use max_db::ledger::Sent;
-use sqlx::PgPool;
+use sqlx::SqlitePool;
 
 use super::*;
 use crate::conversation::ingest;
@@ -24,7 +24,7 @@ fn user_text(item: &Item) -> &str {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_core_sees_the_tail_and_its_trigger(pool: PgPool) {
+async fn a_core_sees_the_tail_and_its_trigger(pool: SqlitePool) {
     let mut conn = pool.acquire().await.unwrap();
     let place = group(&mut conn).await;
     let morning = ingest::inbound(

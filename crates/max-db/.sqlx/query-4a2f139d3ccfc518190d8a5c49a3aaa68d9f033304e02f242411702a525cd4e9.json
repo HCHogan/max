@@ -1,22 +1,20 @@
 {
-  "db_name": "PostgreSQL",
+  "db_name": "SQLite",
   "query": "select max(id) from messages where conversation_id = $1",
   "describe": {
     "columns": [
       {
+        "name": "max(id)",
         "ordinal": 0,
-        "name": "max",
-        "type_info": "Int8",
+        "type_info": "Integer",
         "origin": "Expression"
       }
     ],
     "parameters": {
-      "Left": [
-        "Int8"
-      ]
+      "Right": 1
     },
     "nullable": [
-      null
+      true
     ]
   },
   "hash": "4a2f139d3ccfc518190d8a5c49a3aaa68d9f033304e02f242411702a525cd4e9"

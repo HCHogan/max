@@ -7,7 +7,7 @@ use max_core::message::{Draft, DraftNode, Message as Row, Platform, Role};
 use max_db::Db;
 use max_db::ledger::Delivery;
 use serde_json::json;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{SqliteConnection, SqlitePool};
 
 use super::*;
 
@@ -16,7 +16,7 @@ fn offset() -> FixedOffset {
 }
 
 /// Creates a test QQ group endpoint with Max registered as the bot account.
-async fn group(conn: &mut PgConnection) -> Place {
+async fn group(conn: &mut SqliteConnection) -> Place {
     let me = platform::account(conn, Platform::Qq, "BOT", "maxx")
         .await
         .unwrap();
@@ -140,7 +140,7 @@ impl Api for Recorder {
 }
 
 struct Setup {
-    pool: PgPool,
+    pool: SqlitePool,
     place: Arc<Place>,
     api: Arc<Recorder>,
     store: Arc<Store>,
@@ -154,7 +154,7 @@ impl Drop for Setup {
 }
 
 impl Setup {
-    async fn new(pool: PgPool) -> Self {
+    async fn new(pool: SqlitePool) -> Self {
         let mut conn = pool.acquire().await.unwrap();
         let place = Arc::new(group(&mut conn).await);
         let dir = std::env::temp_dir().join(format!("max-send-{:016x}", rand::random::<u64>()));
@@ -208,7 +208,7 @@ impl Setup {
         let store = Some(Arc::clone(&self.store));
         run(
             api,
-            Db::from_pool(&self.pool),
+            Db::from_pool(&self.pool).await,
             store,
             rx,
             Duration::from_secs(5),
@@ -244,7 +244,7 @@ fn said(text: &str) -> Draft {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn markdown_with_a_mention_and_a_quote(pool: PgPool) {
+async fn markdown_with_a_mention_and_a_quote(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     let heard = s.hear(0).await;
     let mut conn = s.pool.acquire().await.unwrap();
@@ -287,7 +287,7 @@ async fn markdown_with_a_mention_and_a_quote(pool: PgPool) {
 /// Verifies that an ambiguous transport/decode failure records `Delivery::Unknown`
 /// without falling back to plain text or marking the delivery failed.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_lost_answer_is_neither_resent_nor_failed(pool: PgPool) {
+async fn a_lost_answer_is_neither_resent_nor_failed(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     s.api.answers.lock().unwrap().push_back(Err(LOST));
     let (receipt, told) = tokio::sync::oneshot::channel();
@@ -305,7 +305,7 @@ async fn a_lost_answer_is_neither_resent_nor_failed(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn structured_program_notice_formats_icon_and_title(pool: PgPool) {
+async fn structured_program_notice_formats_icon_and_title(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     let mut conn = s.pool.acquire().await.unwrap();
     let with_title = ingest::said(
@@ -371,7 +371,7 @@ async fn structured_program_notice_formats_icon_and_title(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_question_s_options_go_out_numbered(pool: PgPool) {
+async fn a_question_s_options_go_out_numbered(pool: SqlitePool) {
     let s = Setup::new(pool).await;
     let draft = Draft {
         reply_to: None,

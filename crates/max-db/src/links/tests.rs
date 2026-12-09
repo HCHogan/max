@@ -1,10 +1,10 @@
-use sqlx::PgPool;
+use sqlx::SqlitePool;
 
 use super::*;
 use crate::testing::{at, group};
 
 #[sqlx::test]
-async fn an_edge_runs_one_way(pool: PgPool) -> sqlx::Result<()> {
+async fn an_edge_runs_one_way(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let here = group(&mut conn, "group:30001").await?.endpoint.conversation;
     let there = group(&mut conn, "group:30002").await?.endpoint.conversation;

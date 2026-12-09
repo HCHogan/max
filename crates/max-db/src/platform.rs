@@ -7,12 +7,9 @@ use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, EndpointId, IdentityId, MessageId, PrincipalId};
 use max_core::limits::Overrides;
 use max_core::message::{Platform, Role};
-use sqlx::Connection;
 use sqlx::types::Json;
 
-use crate::Conn;
-
-use crate::{named, unknown};
+use crate::{Conn, at, micros, named, unknown};
 
 /// Parses an optional sender role column (`None` in private chats).
 pub(crate) fn role(name: Option<String>) -> sqlx::Result<Option<Role>> {
@@ -30,9 +27,9 @@ pub struct Account {
 
 /// Looks up or creates a platform account and its backing principal.
 ///
-/// Existing accounts are read lock-free so concurrent ingestion across
-/// conversations does not contend. New accounts serialize on a per-account
-/// transaction-scoped advisory lock to prevent duplicate principals.
+/// An existing account is found without taking the write lock. A new one is
+/// looked for again and created in one transaction that holds the write lock
+/// from its start, so two callers never create the same account twice.
 pub async fn account(
     conn: &mut Conn,
     platform: Platform,
@@ -43,36 +40,29 @@ pub async fn account(
     if let Some(account) = find_account(conn, platform, native_user_id).await? {
         return Ok(account);
     }
-    let mut tx = conn.begin().await?;
-    sqlx::query!(
-        "select pg_advisory_xact_lock(hashtextextended('account:' || $1 || ':' || $2, 0))",
-        platform,
-        native_user_id
-    )
-    .execute(&mut *tx)
-    .await?;
+    let mut tx = crate::begin(conn).await?;
     if let Some(account) = find_account(&mut tx, platform, native_user_id).await? {
         return Ok(account);
     }
-    let row = sqlx::query!(
-        r#"
-        with principal as (
-            insert into principals (display_name) values ($3) returning id
-        )
-        insert into identities (principal_id, platform, native_user_id)
-        select id, $1, $2 from principal
-        returning id, principal_id
-        "#,
-        platform,
-        native_user_id,
+    let principal = sqlx::query_scalar!(
+        r#"insert into principals (display_name) values ($1) returning id as "id!""#,
         name
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let identity = sqlx::query_scalar!(
+        r#"insert into identities (principal_id, platform, native_user_id)
+         values ($1, $2, $3) returning id as "id!""#,
+        principal,
+        platform,
+        native_user_id
     )
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(Account {
-        identity: IdentityId::new(row.id),
-        principal: PrincipalId::new(row.principal_id),
+        identity: IdentityId::new(identity),
+        principal: PrincipalId::new(principal),
     })
 }
 
@@ -108,9 +98,9 @@ pub async fn principals(
         r#"
         select i.id, coalesce(p.merged_into, p.id) as "principal!"
         from identities i join principals p on p.id = i.principal_id
-        where i.id = any($1)
+        where i.id in (select value from json_each($1))
         "#,
-        &ids
+        Json(&ids)
     )
     .fetch_all(conn)
     .await?;
@@ -141,7 +131,8 @@ pub struct Endpoint {
 }
 
 /// Looks up or creates the endpoint for `(platform, native_id, me)`, creating a
-/// new conversation on first sight under a per-endpoint advisory lock.
+/// new conversation on first sight, in a transaction that holds the write lock
+/// from its start.
 pub async fn endpoint(
     conn: &mut Conn,
     platform: Platform,
@@ -151,15 +142,7 @@ pub async fn endpoint(
     title: Option<&str>,
 ) -> sqlx::Result<Endpoint> {
     let platform = platform.as_str();
-    let mut tx = conn.begin().await?;
-    sqlx::query!(
-        "select pg_advisory_xact_lock(hashtextextended('endpoint:' || $1 || ':' || $2 || ':' || $3, 0))",
-        platform,
-        me.to_string(),
-        native_id
-    )
-    .execute(&mut *tx)
-    .await?;
+    let mut tx = crate::begin(conn).await?;
     let found = sqlx::query!(
         "select id, conversation_id from endpoints
          where platform = $1 and self_identity_id = $2 and native_id = $3",
@@ -173,24 +156,24 @@ pub async fn endpoint(
         Some(row) => (row.id, row.conversation_id),
         None => {
             let kind = kind.as_str();
-            let row = sqlx::query!(
-                r#"
-                with conversation as (
-                    insert into conversations (kind, title) values ($4, $5) returning id
-                )
-                insert into endpoints (conversation_id, platform, native_id, self_identity_id)
-                select id, $1, $2, $3 from conversation
-                returning id, conversation_id
-                "#,
-                platform,
-                native_id,
-                me.get(),
+            let conversation = sqlx::query_scalar!(
+                r#"insert into conversations (kind, title) values ($1, $2) returning id as "id!""#,
                 kind,
                 title
             )
             .fetch_one(&mut *tx)
             .await?;
-            (row.id, row.conversation_id)
+            let id = sqlx::query_scalar!(
+                r#"insert into endpoints (conversation_id, platform, native_id, self_identity_id)
+                 values ($1, $2, $3, $4) returning id as "id!""#,
+                conversation,
+                platform,
+                native_id,
+                me.get()
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            (id, conversation)
         }
     };
     tx.commit().await?;
@@ -266,12 +249,12 @@ pub async fn attach(
     me: IdentityId,
     kind: ConversationKind,
 ) -> sqlx::Result<Endpoint> {
-    let mut tx = conn.begin().await?;
+    let mut tx = crate::begin(conn).await?;
     let conversation = match conversation {
         Some(conversation) => conversation.get(),
         None => {
             sqlx::query_scalar!(
-                "insert into conversations (kind) values ($1) returning id",
+                r#"insert into conversations (kind) values ($1) returning id as "id!""#,
                 kind.as_str()
             )
             .fetch_one(&mut *tx)
@@ -279,8 +262,8 @@ pub async fn attach(
         }
     };
     let id = sqlx::query_scalar!(
-        "insert into endpoints (conversation_id, platform, native_id, self_identity_id)
-         values ($1, $2, $3, $4) returning id",
+        r#"insert into endpoints (conversation_id, platform, native_id, self_identity_id)
+         values ($1, $2, $3, $4) returning id as "id!""#,
         conversation,
         platform.as_str(),
         native_id,
@@ -377,11 +360,10 @@ pub async fn speaker(
         select i.id, i.native_user_id, m.sender_name, m.sender_role
         from identities i
         join principals p on p.id = i.principal_id
-        cross join lateral (
-            select id, sender_name, sender_role from messages
+        join messages m on m.id = (
+            select max(id) from messages
             where endpoint_id = $1 and sender_identity_id = i.id
-            order by id desc limit 1
-        ) m
+        )
         where coalesce(p.merged_into, p.id) = $2
         order by m.id desc limit 1
         "#,
@@ -421,26 +403,23 @@ pub async fn roster(
     let ids: Vec<i64> = people.iter().map(|principal| principal.get()).collect();
     let rows = sqlx::query!(
         r#"
-        select p.id, coalesce(latest.sender_name, p.display_name) as "name!",
-               latest.sender_role as "role?"
+        select p.id, coalesce(latest.sender_name, p.display_name) as "name!: String",
+               latest.sender_role as "role?: String"
         from principals p
-        left join lateral (
-            select m.sender_name, m.sender_role
+        left join messages latest on latest.id = (
+            select max((
+                select max(id) from messages
+                where endpoint_id = $1 and sender_identity_id = i.id
+            ))
             from identities i
             join principals owner on owner.id = i.principal_id
-            cross join lateral (
-                select id, sender_name, sender_role from messages
-                where endpoint_id = $1 and sender_identity_id = i.id
-                order by id desc limit 1
-            ) m
             where coalesce(owner.merged_into, owner.id) = p.id
-            order by m.id desc limit 1
-        ) latest on true
-        where p.id = any($2)
+        )
+        where p.id in (select value from json_each($2))
         order by p.id
         "#,
         endpoint.get(),
-        &ids
+        Json(&ids)
     )
     .fetch_all(conn)
     .await?;
@@ -535,7 +514,7 @@ pub async fn save_gateway_session(
         session.session_id,
         seq,
         session.resume_url,
-        at
+        micros(at)
     )
     .execute(conn)
     .await?;
@@ -552,7 +531,7 @@ pub async fn latest_rows(
 ) -> sqlx::Result<Vec<(String, DateTime<Utc>)>> {
     let rows = sqlx::query!(
         r#"
-        select e.native_id, max(m.sent_at) as "at!"
+        select e.native_id as "native_id!", max(m.sent_at) as "at!: i64"
         from endpoints e join messages m on m.endpoint_id = e.id
         where e.platform = $1 and m.sender_identity_id <> e.self_identity_id
         group by e.native_id
@@ -563,7 +542,7 @@ pub async fn latest_rows(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|row| (row.native_id, row.at))
+        .map(|row| (row.native_id, at(row.at)))
         .collect())
 }
 
@@ -617,7 +596,7 @@ pub async fn settings(conn: &mut Conn, conversation: ConversationId) -> sqlx::Re
         cleared_upto: row.cleared_upto.map(MessageId::new),
         stopped: row.stopped,
         // Fall back to defaults if stored JSON contains an obsolete/unparseable schema.
-        overrides: serde_json::from_value(row.overrides).unwrap_or_default(),
+        overrides: serde_json::from_str(&row.overrides).unwrap_or_default(),
     }))
 }
 
@@ -678,7 +657,7 @@ pub async fn save_settings(
         settings.cleared_upto.map(MessageId::get),
         settings.stopped,
         Json(&settings.overrides) as _,
-        at
+        micros(at)
     )
     .execute(conn)
     .await?;

@@ -1,6 +1,6 @@
 use max_core::item::{Item, ItemKind, ModelTag, Protocol};
 use max_core::run::{Context, Run, RunSpec};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{SqliteConnection, SqlitePool};
 use std::sync::Arc;
 
 use super::*;
@@ -8,7 +8,10 @@ use crate::platform::Endpoint;
 use crate::testing::{self, at};
 
 /// Creates a group with one seed message to serve as a turn's `from_id`.
-async fn group(conn: &mut PgConnection, native_id: &str) -> sqlx::Result<(Endpoint, MessageId)> {
+async fn group(
+    conn: &mut SqliteConnection,
+    native_id: &str,
+) -> sqlx::Result<(Endpoint, MessageId)> {
     let group = testing::group(conn, native_id).await?;
     let max = testing::sender(group.max, "Max", None);
     let message = testing::commit(conn, &group, &max, &testing::said("早"), 0).await?;
@@ -42,7 +45,7 @@ fn run() -> Run {
 }
 
 #[sqlx::test]
-async fn a_turn_without_an_outcome_is_unfinished(pool: PgPool) -> sqlx::Result<()> {
+async fn a_turn_without_an_outcome_is_unfinished(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let (group, from) = group(&mut conn, "group:30001").await?;
     let conversation = group.conversation;
@@ -63,7 +66,7 @@ async fn a_turn_without_an_outcome_is_unfinished(pool: PgPool) -> sqlx::Result<(
 }
 
 #[sqlx::test]
-async fn outcomes_read_back_as_written(pool: PgPool) -> sqlx::Result<()> {
+async fn outcomes_read_back_as_written(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let (group, from) = group(&mut conn, "group:30001").await?;
     let failed = |reason| Outcome::Failed { reason };
@@ -88,7 +91,7 @@ async fn outcomes_read_back_as_written(pool: PgPool) -> sqlx::Result<()> {
 }
 
 #[sqlx::test]
-async fn a_turn_ends_once(pool: PgPool) -> sqlx::Result<()> {
+async fn a_turn_ends_once(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
     let (group, from) = group(&mut conn, "group:30001").await?;
     let turn = start(&mut conn, group.conversation, &[], from, at(1))

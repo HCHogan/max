@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select e.native_id as \"native_id!\", max(m.sent_at) as \"at!: i64\"\n        from endpoints e join messages m on m.endpoint_id = e.id\n        where e.platform = $1 and m.sender_identity_id <> e.self_identity_id\n        group by e.native_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "native_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "endpoints",
+            "name": "native_id"
+          }
+        }
+      },
+      {
+        "name": "at!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "f80abf0b7cc771aabbcdd81d1a20e59bad3e129d08db1467f1a01344d18949d0"
+}

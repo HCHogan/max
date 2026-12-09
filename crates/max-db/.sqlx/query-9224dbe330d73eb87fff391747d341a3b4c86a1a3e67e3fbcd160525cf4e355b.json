@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select id as \"id!\" from (\n            select id, nodes from messages\n            where conversation_id = $1 and kind <> 'event'\n            order by id desc limit $3\n        ) latest\n        where exists (\n            select 1 from json_each(latest.nodes) n\n            where n.value ->> 'type' = 'media' and n.value -> 'meta' ->> 'name' = $2\n        )\n        order by id desc limit 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9224dbe330d73eb87fff391747d341a3b4c86a1a3e67e3fbcd160525cf4e355b"
+}

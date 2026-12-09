@@ -1,14 +1,10 @@
 {
-  "db_name": "PostgreSQL",
+  "db_name": "SQLite",
   "query": "insert into links (from_id, to_id, made_at) values ($1, $2, $3)\n         on conflict do nothing",
   "describe": {
     "columns": [],
     "parameters": {
-      "Left": [
-        "Int8",
-        "Int8",
-        "Timestamptz"
-      ]
+      "Right": 3
     },
     "nullable": []
   },

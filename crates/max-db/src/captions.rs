@@ -5,13 +5,12 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use crate::Conn;
 use chrono::{DateTime, Utc};
 use max_core::ids::MessageId;
 use max_core::message::{MediaKind, Node, Sha256, media};
 use sqlx::types::Json;
 
-use crate::named;
+use crate::{Conn, micros, named};
 
 /// Prompt profile used to generate a media caption.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -68,7 +67,7 @@ pub async fn write(conn: &mut Conn, caption: &Caption<'_>) -> sqlx::Result<bool>
         caption.text,
         caption.skip,
         caption.model,
-        caption.at
+        micros(caption.at)
     )
     .execute(conn)
     .await?;
@@ -78,7 +77,7 @@ pub async fn write(conn: &mut Conn, caption: &Caption<'_>) -> sqlx::Result<bool>
 /// Returns `true` if `sha256` already has a caption row (including empty rows).
 pub async fn exists(conn: &mut Conn, sha256: &Sha256) -> sqlx::Result<bool> {
     let found = sqlx::query_scalar!(
-        r#"select exists (select 1 from media_captions where sha256 = $1) as "exists!""#,
+        r#"select exists (select 1 from media_captions where sha256 = $1) as "exists!: bool""#,
         sha256.as_str()
     )
     .fetch_one(conn)
@@ -111,7 +110,7 @@ pub async fn uncaptioned(conn: &mut Conn, since: DateTime<Utc>) -> sqlx::Result<
           and not exists (select 1 from media_captions c where c.sha256 = mm.sha256)
         order by mm.message_id, mm.ordinal
         "#,
-        since
+        micros(since)
     )
     .fetch_all(conn)
     .await?;
@@ -147,8 +146,8 @@ pub async fn of_messages(
     let rows = sqlx::query!(
         "select mm.message_id, mm.ordinal, c.text
          from message_media mm join media_captions c on c.sha256 = mm.sha256
-         where mm.message_id = any($1) and c.text <> ''",
-        &ids
+         where mm.message_id in (select value from json_each($1)) and c.text <> ''",
+        Json(&ids)
     )
     .fetch_all(conn)
     .await?;

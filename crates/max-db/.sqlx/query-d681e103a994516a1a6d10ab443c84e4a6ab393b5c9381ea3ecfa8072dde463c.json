@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "select t.from_id,\n                  (select min(cast(woke.value as integer))\n                     from json_each(t.trigger) as input,\n                          json_each(input.value, '$.ids') as woke\n                    where input.value ->> 'type' = 'wake') as \"woken: i64\"\n           from turns t\n           where t.conversation_id = $1 and t.from_id > $2 and t.from_id <= $3\n           order by t.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "from_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "turns",
+            "name": "from_id"
+          }
+        }
+      },
+      {
+        "name": "woken: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "d681e103a994516a1a6d10ab443c84e4a6ab393b5c9381ea3ecfa8072dde463c"
+}

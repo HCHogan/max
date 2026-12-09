@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select coalesce(m.quote_id, d.quote_id) as \"quote_id: String\"\n        from messages m\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "quote_id: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "002aa383dea1873c9f54bdf2179917e0a7760fed6021dcee33e2fadcc5971ab9"
+}

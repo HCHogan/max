@@ -1,4 +1,4 @@
-//! PostgreSQL schema, embedded migrations, `sqlx` queries, and row types.
+//! SQLite schema, embedded migrations, `sqlx` queries, and row types.
 //!
 //! Query functions take `&mut Conn` so callers control transaction boundaries
 //! (passing `&mut *tx` or a connection from [`Db`]). Multi-statement
@@ -31,11 +31,33 @@ mod testing;
 use std::borrow::Cow;
 use std::str::FromStr;
 
+use chrono::{DateTime, Utc};
 pub use db::{Conn, Db, Pooled, Tx};
 use serde_json::Value;
+use sqlx::{Connection, Sqlite, Transaction};
 
 /// Embedded SQL migrations from `migrations/`.
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
+
+/// A time as the schema stores it: microseconds since the Unix epoch, UTC.
+fn micros(at: DateTime<Utc>) -> i64 {
+    at.timestamp_micros()
+}
+
+/// A stored time read back.
+fn at(micros: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp_micros(micros).unwrap_or_default()
+}
+
+/// Opens a transaction on `conn`: one that holds the write lock from its
+/// start (`BEGIN IMMEDIATE`), or a savepoint when `conn` is already in one.
+pub async fn begin(conn: &mut Conn) -> sqlx::Result<Transaction<'_, Sqlite>> {
+    if conn.is_in_transaction() {
+        conn.begin().await
+    } else {
+        conn.begin_with("BEGIN IMMEDIATE").await
+    }
+}
 
 /// Constructs a decode error when a database column contains an unrecognized
 /// value (indicating schema/code drift).
@@ -53,12 +75,12 @@ where
         .map_err(|error: T::Err| sqlx::Error::Decode(error.into()))
 }
 
-/// Replacement character substituted for U+0000, which PostgreSQL `text` and
-/// `jsonb` columns reject (tool output, model text, or raw platform payloads
-/// may contain NUL bytes).
+/// Replacement character substituted for U+0000 (tool output, model text, or
+/// raw platform payloads may contain NUL bytes): SQLite's `LIKE`, `instr`,
+/// `length` and much of its C API stop at a NUL.
 const NUL: &str = "\u{FFFD}";
 
-/// Sanitizes `text` for PostgreSQL `text` columns by replacing NUL bytes.
+/// Sanitizes `text` for a text column by replacing NUL bytes.
 fn text(text: &str) -> Cow<'_, str> {
     if text.contains('\0') {
         Cow::Owned(text.replace('\0', NUL))
@@ -67,7 +89,7 @@ fn text(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// Sanitizes a serialized JSON value for PostgreSQL `jsonb` columns.
+/// Sanitizes a serialized JSON value for a JSON column.
 fn json(value: serde_json::Result<Value>) -> sqlx::Result<Value> {
     let mut value = value.map_err(|error| sqlx::Error::Encode(error.into()))?;
     storable(&mut value);
@@ -101,13 +123,12 @@ fn storable(value: &mut Value) {
 
 #[cfg(test)]
 mod tests {
-
-    use sqlx::PgPool;
+    use sqlx::SqlitePool;
 
     #[sqlx::test]
-    async fn the_migrations_apply(pool: PgPool) -> sqlx::Result<()> {
+    async fn the_migrations_apply(pool: SqlitePool) -> sqlx::Result<()> {
         let tables: Vec<String> = sqlx::query_scalar(
-            "select tablename::text from pg_tables where schemaname = 'public' order by 1",
+            "select name from sqlite_schema where type = 'table' and name not like 'sqlite_%' order by 1",
         )
         .fetch_all(&pool)
         .await?;
@@ -129,8 +150,6 @@ mod tests {
                 "message_media",
                 "messages",
                 "principals",
-                "summaries",
-                "summary_runs",
                 "tool_calls",
                 "turn_outcomes",
                 "turns",

@@ -9,9 +9,8 @@ use max_core::ids::{ConversationId, MessageId, TurnId};
 use max_core::item::{Item, ItemKind, Part};
 use max_core::run::{FailReason, Input, Outcome, RunRecord};
 use serde_json::Value;
-use sqlx::Connection;
 
-use crate::{Conn, json, text, unknown};
+use crate::{Conn, json, micros, text, unknown};
 
 /// Identifiers returned when inserting a new turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,12 +34,12 @@ pub async fn start(
         insert into turns (conversation_id, ordinal, trigger, from_id, started_at)
         select $1, coalesce(max(ordinal), 0) + 1, $2, $3, $4
         from turns where conversation_id = $1
-        returning id, ordinal
+        returning id as "id!", ordinal as "ordinal!: i32"
         "#,
         conversation.get(),
         trigger,
         from.get(),
-        at
+        micros(at)
     )
     .fetch_one(conn)
     .await?;
@@ -93,7 +92,7 @@ async fn insert(
     let error = error.map(text);
     let calls = run.map(|run| calls(run.transcript)).unwrap_or_default();
     let run = run.map(|run| json(serde_json::to_value(run))).transpose()?;
-    let mut tx = conn.begin().await?;
+    let mut tx = crate::begin(conn).await?;
     sqlx::query!(
         "insert into turn_outcomes (turn_id, outcome, failure, error, run, finished_at)
          values ($1, $2, $3, $4, $5, $6)",
@@ -102,7 +101,7 @@ async fn insert(
         failure,
         error.as_deref(),
         run,
-        at
+        micros(at)
     )
     .execute(&mut *tx)
     .await?;
@@ -211,8 +210,8 @@ pub async fn unfinished(
 ) -> sqlx::Result<Vec<TurnId>> {
     let ids = sqlx::query_scalar!(
         "select id from turns t
-         where ($1::bigint is null or conversation_id = $1)
-           and not exists (select from turn_outcomes o where o.turn_id = t.id)
+         where ($1 is null or conversation_id = $1)
+           and not exists (select 1 from turn_outcomes o where o.turn_id = t.id)
          order by id",
         conversation.map(ConversationId::get)
     )
@@ -243,10 +242,10 @@ pub async fn tail_ends(
     // full trigger payloads.
     let rows = sqlx::query!(
         r#"select t.from_id,
-                  (select min(woke.id::bigint)
-                     from jsonb_array_elements(t.trigger) as input(value),
-                          jsonb_array_elements_text(input.value -> 'ids') as woke(id)
-                    where input.value ->> 'type' = 'wake') as woken
+                  (select min(cast(woke.value as integer))
+                     from json_each(t.trigger) as input,
+                          json_each(input.value, '$.ids') as woke
+                    where input.value ->> 'type' = 'wake') as "woken: i64"
            from turns t
            where t.conversation_id = $1 and t.from_id > $2 and t.from_id <= $3
            order by t.id"#,

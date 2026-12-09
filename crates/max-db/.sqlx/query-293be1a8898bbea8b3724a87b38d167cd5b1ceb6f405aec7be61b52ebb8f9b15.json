@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "select mm.message_id, mm.ordinal, c.text\n         from message_media mm join media_captions c on c.sha256 = mm.sha256\n         where mm.message_id in (select value from json_each($1)) and c.text <> ''",
+  "describe": {
+    "columns": [
+      {
+        "name": "message_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "message_media",
+            "name": "message_id"
+          }
+        }
+      },
+      {
+        "name": "ordinal",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "message_media",
+            "name": "ordinal"
+          }
+        }
+      },
+      {
+        "name": "text",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media_captions",
+            "name": "text"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "293be1a8898bbea8b3724a87b38d167cd5b1ceb6f405aec7be61b52ebb8f9b15"
+}

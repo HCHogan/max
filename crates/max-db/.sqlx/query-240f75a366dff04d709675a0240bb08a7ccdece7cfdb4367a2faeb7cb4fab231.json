@@ -1,14 +1,10 @@
 {
-  "db_name": "PostgreSQL",
+  "db_name": "SQLite",
   "query": "delete from delivery_parts\n         where message_id = $1 and endpoint_id = $2 and ordinal >= $3",
   "describe": {
     "columns": [],
     "parameters": {
-      "Left": [
-        "Int8",
-        "Int8",
-        "Int4"
-      ]
+      "Right": 3
     },
     "nullable": []
   },
