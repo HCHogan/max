@@ -31,17 +31,17 @@ use qqbot::api::{Media, Refusal, Uploaded};
 use qqbot::markdown::Markdown;
 use qqbot::message::{Body, Outgoing as Message, Sent};
 use qqbot::{Chat, api};
-use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, sleep_until};
 use tracing::{info, warn};
 
 use super::chat;
+use max::adapter::{self, Unsent};
 use max::conversation::ingest::{self, By, Level};
-use max::conversation::{Outgoing, Place, Refused};
+use max::conversation::{Outgoing, Place};
 use max::media::prepare;
 use max::media::store::Store;
-use max::scope::Scope;
 
 /// Boxed future returned by [`Api`] methods.
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, api::Error>> + Send + 'a>>;
@@ -119,7 +119,7 @@ pub async fn run(
     api: Arc<dyn Api>,
     db: Db,
     store: Option<Arc<Store>>,
-    mut outbound: UnboundedReceiver<Outgoing>,
+    outbound: UnboundedReceiver<Outgoing>,
     drain: Duration,
 ) {
     let shared = Arc::new(Shared {
@@ -129,30 +129,12 @@ pub async fn run(
         sent: Mutex::default(),
         uploads: Mutex::default(),
     });
-    let mut chats = HashMap::new();
-    let mut workers = Scope::new();
-    while let Some(outgoing) = outbound.recv().await {
-        let chat = outgoing.place.native_id.clone();
-        let queue = chats.entry(chat).or_insert_with(|| {
-            let (queue, rx) = mpsc::unbounded_channel();
-            let shared = Arc::clone(&shared);
-            workers.spawn(move |_| worker(shared, rx));
-            queue
-        });
-        let _ = queue.send(outgoing);
-    }
-    drop(chats);
-    workers.close(drain).await;
+    let deliver = move |outgoing| {
+        let shared = Arc::clone(&shared);
+        async move { shared.deliver(outgoing).await }
+    };
+    adapter::dispatch(outbound, drain, deliver).await;
     info!("the QQ sender is done");
-}
-
-async fn worker(shared: Arc<Shared>, mut queue: UnboundedReceiver<Outgoing>) {
-    while let Some(outgoing) = queue.recv().await {
-        let id = outgoing.message.id;
-        if let Err(error) = shared.deliver(outgoing).await {
-            warn!(message = %id, %error, "couldn't send or record a message");
-        }
-    }
 }
 
 impl Shared {
@@ -196,7 +178,11 @@ impl Shared {
         )
         .await?;
         if let Some(receipt) = outgoing.receipt {
-            let _ = receipt.send(result.map(|_| message.id).map_err(Unsent::told));
+            let _ = receipt.send(
+                result
+                    .map(|_| message.id)
+                    .map_err(|unsent| unsent.told("QQ")),
+            );
         }
         Ok(())
     }
@@ -294,7 +280,7 @@ impl Shared {
         };
         Ok(self.api.recall(chat, &native_id).await.map_err(|error| {
             warn!(message = %id, %target, %error, "QQ didn't recall a message");
-            Unsent::from(&error).map(|_| refusal(&error))
+            unsent(&error, refusal(&error))
         }))
     }
 
@@ -322,7 +308,7 @@ impl Shared {
             };
             warn!(message = %id, %error, "QQ didn't take a message");
             // Fall back to plain text only if QQ definitively rejected Markdown.
-            body = match (qq.body, Unsent::from(&error)) {
+            body = match (qq.body, unsent(&error, error.to_string())) {
                 (Body::Markdown(text), Unsent::Refused(_)) => Body::Text(text),
                 (_, unsent) => return Err(unsent),
             };
@@ -359,7 +345,7 @@ impl Shared {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&key);
-            Unsent::from(&error)
+            unsent(&error, error.to_string())
         })
     }
 
@@ -457,42 +443,13 @@ impl Shared {
     }
 }
 
-/// Reason a QQ delivery did not complete cleanly.
-#[derive(Debug)]
-enum Unsent {
-    /// QQ explicitly rejected the request or it failed before transmission.
-    Refused(String),
-    /// Transport/decode failure after transmission; delivery status is uncertain.
-    Unknown(String),
-}
-
-impl Unsent {
-    /// Classifies an API error as [`Unsent::Unknown`] if the request may have
-    /// reached QQ, or [`Unsent::Refused`] otherwise.
-    fn from(error: &api::Error) -> Self {
-        let text = error.to_string();
-        if error.may_have_arrived() {
-            Self::Unknown(text)
-        } else {
-            Self::Refused(text)
-        }
-    }
-
-    fn map(self, f: impl FnOnce(String) -> String) -> Self {
-        match self {
-            Self::Refused(text) => Self::Refused(f(text)),
-            Self::Unknown(text) => Self::Unknown(f(text)),
-        }
-    }
-
-    /// Converts the failure into a [`Refused`] error for delivery receipt waiters.
-    fn told(self) -> Refused {
-        Refused::Unsent(match self {
-            Self::Refused(text) => text,
-            Self::Unknown(text) => {
-                format!("QQ never answered, so it isn't known whether it was sent: {text}")
-            }
-        })
+/// Classifies an API error as [`Unsent::Unknown`] if the request may have
+/// reached QQ, or [`Unsent::Refused`] otherwise, saying `text` of it.
+fn unsent(error: &api::Error, text: String) -> Unsent {
+    if error.may_have_arrived() {
+        Unsent::Unknown(text)
+    } else {
+        Unsent::Refused(text)
     }
 }
 

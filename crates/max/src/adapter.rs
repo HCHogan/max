@@ -13,11 +13,13 @@ use color_eyre::eyre::Result;
 use max_core::message::{Message, Platform};
 use max_db::platform::Speaker;
 use max_db::{Db, ledger};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
+use tracing::warn;
 
-use crate::conversation::{Outgoing, Place};
+use crate::conversation::{Outgoing, Place, Refused};
 use crate::inbound::Inbound;
+use crate::scope::Scope;
 use crate::service::Failure;
 
 /// Boxed future returned by async [`Adapter`] methods.
@@ -118,4 +120,59 @@ pub trait Adapter: Send + Sync + 'static {
 pub async fn recover(db: &Db, platform: Platform) -> sqlx::Result<u64> {
     let mut conn = db.write().await?;
     ledger::mark_unknown(&mut conn, platform, Utc::now()).await
+}
+
+/// Runs an adapter's sender: one task per chat (the place's native id) takes
+/// that chat's rows in commit order through `deliver`, which sends one row and
+/// records how it went, while distinct chats go out side by side. When
+/// `outbound` closes, waits up to `drain` for the chats' queues to empty.
+pub async fn dispatch<D, F>(mut outbound: UnboundedReceiver<Outgoing>, drain: Duration, deliver: D)
+where
+    D: Fn(Outgoing) -> F + Clone + Send + 'static,
+    F: Future<Output = sqlx::Result<()>> + Send,
+{
+    let mut chats = HashMap::new();
+    let mut workers = Scope::new();
+    while let Some(outgoing) = outbound.recv().await {
+        let chat = outgoing.place.native_id.clone();
+        let queue = chats.entry(chat).or_insert_with(|| {
+            let (queue, mut rows) = mpsc::unbounded_channel::<Outgoing>();
+            let deliver = deliver.clone();
+            workers.spawn(move |_| async move {
+                while let Some(outgoing) = rows.recv().await {
+                    let id = outgoing.message.id;
+                    if let Err(error) = deliver(outgoing).await {
+                        warn!(message = %id, %error, "couldn't send or record a message");
+                    }
+                }
+            });
+            queue
+        });
+        let _ = queue.send(outgoing);
+    }
+    drop(chats);
+    workers.close(drain).await;
+}
+
+/// Why a delivery did not go out cleanly.
+#[derive(Debug)]
+pub enum Unsent {
+    /// The platform refused the request, or it failed before it was sent.
+    Refused(String),
+    /// The request was sent and its answer lost: it isn't known whether the
+    /// platform took it.
+    Unknown(String),
+}
+
+impl Unsent {
+    /// What the row's sender is told, `platform` naming who never answered.
+    #[must_use]
+    pub fn told(self, platform: &str) -> Refused {
+        Refused::Unsent(match self {
+            Self::Refused(text) => text,
+            Self::Unknown(text) => {
+                format!("{platform} never answered, so it isn't known whether it was sent: {text}")
+            }
+        })
+    }
 }

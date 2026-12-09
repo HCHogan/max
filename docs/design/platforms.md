@@ -8,7 +8,7 @@ Every platform adapter is responsible for:
 
 1. **Startup verification**: Validate credentials and fetch the bot's identity and display name before serving.
 2. **Inbound intake**: Maintain the platform gateway connection, normalize events into `Inbound`, and send them to the conversation table. Permanent lockouts fail the listener and stop `max`.
-3. **Outbound delivery**: Consume `Outgoing` rows per chat in ledger commit order and act as the sole writer of delivery receipts. On startup, rows left without a response from a previous crash are marked `unknown` and never resent. On shutdown, queued rows drain within the 15s drain budget.
+3. **Outbound delivery**: Consume `Outgoing` rows per chat in ledger commit order and act as the sole writer of delivery receipts. The per-chat queues and the refused-or-unknown outcome are `max::adapter`'s, shared by every adapter; an adapter supplies how one row is sent and recorded. On startup, rows left without a response from a previous crash are marked `unknown` and never resent. On shutdown, queued rows drain within the 15s drain budget.
 4. **Platform capabilities**: Typing indicators (where supported), one-time chat title lookup on actor start, prompt notes (formatting rules, platform limits, and red lines), and moderation/message-mutation rules (`recall_message`, `edit_message`, `mute_member`).
 
 ### Shared Moderation and Message Mutation Rules

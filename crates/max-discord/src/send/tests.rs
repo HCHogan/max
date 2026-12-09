@@ -167,7 +167,7 @@ impl Setup {
 
     /// Runs a fresh outbound sender instance over `outgoing` until drained.
     async fn send_all(&self, outgoing: Vec<Outgoing>) {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         for outgoing in outgoing {
             tx.send(outgoing).unwrap();
         }

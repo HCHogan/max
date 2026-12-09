@@ -11,7 +11,6 @@
 //! client. Unsend rows delete all delivered parts, react rows add Unicode
 //! reactions, and edit rows update existing parts in place.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -29,7 +28,7 @@ use max_db::platform;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::Connection;
-use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::{info, warn};
 use twilight_http::request::channel::reaction::RequestReactionType;
 use twilight_model::id::Id;
@@ -37,10 +36,10 @@ use twilight_model::id::marker::{ChannelMarker, MessageMarker};
 
 use crate::Chat;
 use crate::{markdown, voice};
+use max::adapter::{self, Unsent};
 use max::conversation::ingest::{self, By, Level};
-use max::conversation::{Outgoing, Place, Refused};
+use max::conversation::{Outgoing, Place};
 use max::media::store::Store;
-use max::scope::Scope;
 
 /// Boxed future returned by [`Api`] methods.
 pub(crate) type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
@@ -340,54 +339,16 @@ pub(crate) async fn run(
     api: Arc<dyn Api>,
     db: Db,
     store: Option<Arc<Store>>,
-    mut outbound: UnboundedReceiver<Outgoing>,
+    outbound: UnboundedReceiver<Outgoing>,
     drain: Duration,
 ) {
     let shared = Arc::new(Shared { api, db, store });
-    let mut chats = HashMap::new();
-    let mut workers = Scope::new();
-    while let Some(outgoing) = outbound.recv().await {
-        let chat = outgoing.place.native_id.clone();
-        let queue = chats.entry(chat).or_insert_with(|| {
-            let (queue, rx) = mpsc::unbounded_channel();
-            let shared = Arc::clone(&shared);
-            workers.spawn(move |_| worker(shared, rx));
-            queue
-        });
-        let _ = queue.send(outgoing);
-    }
-    drop(chats);
-    workers.close(drain).await;
+    let deliver = move |outgoing| {
+        let shared = Arc::clone(&shared);
+        async move { shared.deliver(outgoing).await }
+    };
+    adapter::dispatch(outbound, drain, deliver).await;
     info!("the Discord sender is done");
-}
-
-async fn worker(shared: Arc<Shared>, mut queue: UnboundedReceiver<Outgoing>) {
-    while let Some(outgoing) = queue.recv().await {
-        let id = outgoing.message.id;
-        if let Err(error) = shared.deliver(outgoing).await {
-            warn!(message = %id, %error, "couldn't send or record a message");
-        }
-    }
-}
-
-/// Reason a Discord delivery did not complete cleanly.
-#[derive(Debug)]
-enum Unsent {
-    /// Discord explicitly rejected the request or it failed before transmission.
-    Refused(String),
-    /// Transport/decode failure after transmission; delivery status is uncertain.
-    Unknown(String),
-}
-
-impl Unsent {
-    fn told(self) -> Refused {
-        Refused::Unsent(match self {
-            Self::Refused(text) => text,
-            Self::Unknown(text) => {
-                format!("Discord never answered, so it isn't known whether it was sent: {text}")
-            }
-        })
-    }
 }
 
 impl From<Error> for Unsent {
@@ -449,7 +410,11 @@ impl Shared {
         }
         tx.commit().await?;
         if let Some(receipt) = outgoing.receipt {
-            let _ = receipt.send(result.map(|_| message.id).map_err(Unsent::told));
+            let _ = receipt.send(
+                result
+                    .map(|_| message.id)
+                    .map_err(|unsent| unsent.told("Discord")),
+            );
         }
         Ok(())
     }
