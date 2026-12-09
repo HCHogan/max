@@ -142,7 +142,7 @@ async fn a_runs_tool_calls_read_back_as_text(pool: PgPool) -> sqlx::Result<()> {
 }
 
 /// Verifies that NUL bytes in tool output and error strings are replaced with
-/// U+FFFD, while JSON-escaped `\u0000` in raw argument strings is preserved.
+/// U+FFFD, including those in the arguments.
 #[sqlx::test]
 async fn a_nul_in_a_call_is_kept_as_a_replacement_character(pool: PgPool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;
@@ -183,7 +183,7 @@ async fn a_nul_in_a_call_is_kept_as_a_replacement_character(pool: PgPool) -> sql
             turn: started.ordinal,
             n: 1,
             name: "shell".into(),
-            arguments: arguments.into(),
+            arguments: "command: printf 'a\u{FFFD}b'".into(),
             output: "a\u{FFFD}b".into(),
             started: at(1),
         })

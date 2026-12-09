@@ -1,8 +1,8 @@
 //! Indexed plain-text view of per-turn tool calls backing `history` (`tools: true`)
 //! and `t#N.n` lookups.
 //!
-//! Populated atomically alongside `turn_outcomes` by the PostgreSQL function
-//! `tool_calls_of` (see [`crate::turns::finish`]). See
+//! Written in the transaction that records `turn_outcomes` (see
+//! [`crate::turns::finish`]). See
 //! `docs/design/storage-and-context.md`.
 
 use chrono::{DateTime, Utc};

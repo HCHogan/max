@@ -4,12 +4,14 @@
 //! `turn_outcomes`; rows without an outcome represent in-progress (or crashed)
 //! turns.
 
-use crate::Conn;
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, MessageId, TurnId};
+use max_core::item::{Item, ItemKind, Part};
 use max_core::run::{FailReason, Input, Outcome, RunRecord};
+use serde_json::Value;
+use sqlx::Connection;
 
-use crate::{json, text, unknown};
+use crate::{Conn, json, text, unknown};
 
 /// Identifiers returned when inserting a new turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,8 +50,8 @@ pub async fn start(
     })
 }
 
-/// Persists a turn's terminal outcome and [`RunRecord`], extracting its tool
-/// calls into `tool_calls` in the same SQL statement (see [`crate::tool_calls`]).
+/// Persists a turn's terminal outcome and [`RunRecord`], with its tool calls
+/// in `tool_calls` in the same transaction (see [`crate::tool_calls`]).
 pub async fn finish(
     conn: &mut Conn,
     turn: TurnId,
@@ -89,17 +91,12 @@ async fn insert(
         Outcome::Lost => ("lost", None, None),
     };
     let error = error.map(text);
+    let calls = run.map(|run| calls(run.transcript)).unwrap_or_default();
     let run = run.map(|run| json(serde_json::to_value(run))).transpose()?;
+    let mut tx = conn.begin().await?;
     sqlx::query!(
-        "with outcome as (
-             insert into turn_outcomes (turn_id, outcome, failure, error, run, finished_at)
-             values ($1, $2, $3, $4, $5, $6)
-             returning turn_id, run
-         )
-         insert into tool_calls (turn_id, n, name, arguments, output)
-         select o.turn_id, c.n, c.name, c.arguments, c.output
-         from outcome o, tool_calls_of(o.run) c
-         where o.run is not null",
+        "insert into turn_outcomes (turn_id, outcome, failure, error, run, finished_at)
+         values ($1, $2, $3, $4, $5, $6)",
         turn.get(),
         outcome,
         failure,
@@ -107,9 +104,78 @@ async fn insert(
         run,
         at
     )
-    .execute(conn)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    for (n, call) in (1..).zip(calls) {
+        let (name, arguments, output) =
+            (text(&call.name), text(&call.arguments), text(&call.output));
+        sqlx::query!(
+            "insert into tool_calls (turn_id, n, name, arguments, output)
+             values ($1, $2, $3, $4, $5)",
+            turn.get(),
+            n,
+            name.as_ref(),
+            arguments.as_ref(),
+            output.as_ref()
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
+}
+
+/// A tool call as `tool_calls` keeps it, in text that `history` searches.
+struct Called {
+    name: String,
+    arguments: String,
+    output: String,
+}
+
+/// A transcript's tool calls in order. The arguments are a line `key: value`
+/// for each field of an object (a string as it is, anything else as JSON),
+/// or the text as the model wrote it where that isn't a non-empty object:
+/// the model's arguments may not be JSON at all. The output is the text parts
+/// of the call's first result, one a line, or empty for a call with none.
+fn calls(transcript: &[std::sync::Arc<Item>]) -> Vec<Called> {
+    transcript
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .map(|call| {
+            let arguments = match serde_json::from_str::<Value>(&call.arguments) {
+                Ok(Value::Object(fields)) if !fields.is_empty() => fields
+                    .iter()
+                    .map(|(key, value)| match value {
+                        Value::String(string) => format!("{key}: {string}"),
+                        value => format!("{key}: {value}"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => call.arguments.clone(),
+            };
+            let output = transcript
+                .iter()
+                .find_map(|item| match &item.kind {
+                    ItemKind::ToolResult { call: id, output } if *id == call.id => Some(output),
+                    _ => None,
+                })
+                .map(|output| {
+                    let texts = output.parts.iter().filter_map(|part| match part {
+                        Part::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    });
+                    texts.collect::<Vec<_>>().join("\n")
+                })
+                .unwrap_or_default();
+            Called {
+                name: call.name.clone(),
+                arguments,
+                output,
+            }
+        })
+        .collect()
 }
 
 /// Fetches the recorded [`Outcome`] for `turn`, or `None` if still unfinished.
