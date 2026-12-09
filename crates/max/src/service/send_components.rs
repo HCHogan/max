@@ -3,23 +3,19 @@
 
 use std::collections::HashSet;
 
-use chrono::Utc;
 use max_core::ids::{MessageId, PrincipalId};
-use max_core::limits::SENT_FILE_BYTES;
 use max_core::message::{Draft, DraftNode, Platform};
 use max_core::render::Via;
 use max_core::segment;
-use max_db::media::{self, Blob};
 use max_db::platform;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::task::spawn_blocking;
 
-use super::send_file::{keep, named};
+use super::send_file::{named, stored};
 use super::tool::Tool;
-use super::work::{beneath_work, open};
-use super::{Context, Failure, internal};
+use super::work::beneath_work;
+use super::{Context, Failure};
 use crate::conversation::SayOptions;
 
 /// Discord's limit on the components of a Components V2 message, nested ones
@@ -140,23 +136,7 @@ async fn send(
                     format!("duplicate file name {name}: attachment:// names must be unique"),
                 ));
             }
-            let work = work.clone();
-            let opened = relative.clone();
-            let (file, _) = spawn_blocking(move || open(&work, &opened, SENT_FILE_BYTES))
-                .await
-                .map_err(|_| internal())??;
-            let (sha256, size) = keep(store, file, &relative, SENT_FILE_BYTES).await?;
-            let blob = Blob {
-                sha256: sha256.clone(),
-                mime: None,
-                size,
-                width: None,
-                height: None,
-                model_sha256: None,
-            };
-            let mut conn = context.services.db.write().await?;
-            media::remember(&mut conn, &blob, Utc::now()).await?;
-            drop(conn);
+            let (sha256, size) = stored(context, work, store, &relative).await?;
             nodes.push(DraftNode::File {
                 sha256,
                 name,

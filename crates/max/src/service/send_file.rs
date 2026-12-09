@@ -104,23 +104,7 @@ async fn send(
             .unwrap_or_default(),
     };
     let name = named(&name)?;
-    let work = work.clone();
-    let opened = relative.clone();
-    let (file, _) = spawn_blocking(move || open(&work, &opened, SENT_FILE_BYTES))
-        .await
-        .map_err(|_| internal())??;
-    let (sha256, size) = keep(store, file, &relative, SENT_FILE_BYTES).await?;
-    let blob = Blob {
-        sha256: sha256.clone(),
-        mime: None,
-        size,
-        width: None,
-        height: None,
-        model_sha256: None,
-    };
-    let mut conn = context.services.db.write().await?;
-    media::remember(&mut conn, &blob, Utc::now()).await?;
-    drop(conn);
+    let (sha256, size) = stored(context, work, store, &relative).await?;
     let draft = Draft {
         reply_to: reply_to.map(MessageId::new),
         nodes: vec![DraftNode::File {
@@ -137,6 +121,33 @@ async fn send(
     Ok(Sent {
         handle: format!("file#{id}.0"),
     })
+}
+
+/// Copies the file at `relative` under `work` (at most [`SENT_FILE_BYTES`])
+/// into the content store and records its blob, for sending as a file;
+/// returns `(sha256, size)`.
+pub(super) async fn stored(
+    context: &Context,
+    work: &Path,
+    store: &Store,
+    relative: &Path,
+) -> Result<(Sha256, u64), Failure> {
+    let (work, opened) = (work.to_owned(), relative.to_owned());
+    let (file, _) = spawn_blocking(move || open(&work, &opened, SENT_FILE_BYTES))
+        .await
+        .map_err(|_| internal())??;
+    let (sha256, size) = keep(store, file, relative, SENT_FILE_BYTES).await?;
+    let blob = Blob {
+        sha256: sha256.clone(),
+        mime: None,
+        size,
+        width: None,
+        height: None,
+        model_sha256: None,
+    };
+    let mut conn = context.services.db.write().await?;
+    media::remember(&mut conn, &blob, Utc::now()).await?;
+    Ok((sha256, size))
 }
 
 /// Streams `file` (`relative` under `/work`) into the content store, enforcing
