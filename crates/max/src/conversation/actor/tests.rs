@@ -154,6 +154,19 @@ impl Harness {
             other => panic!("{other:?}"),
         }
     }
+
+    /// Returns the text of every user item of the `n`-th scripted model
+    /// request, joined.
+    fn request_text(&self, n: usize) -> String {
+        self.script.requests.lock().unwrap()[n]
+            .items
+            .iter()
+            .filter_map(|item| match &item.kind {
+                ItemKind::User { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 /// Conversation settings with `/proactive off`.
@@ -548,14 +561,7 @@ async fn a_wake_is_a_row_later_cores_read(pool: SqlitePool) {
     h.script.push(Answer::says("还没好"));
     h.send(at_max(2, " 修好了吗"));
     assert_eq!(h.said().await.1, "还没好");
-    let shown: String = h.script.requests.lock().unwrap()[1]
-        .items
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ItemKind::User { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let shown = h.request_text(1);
     let woken = shown.find(&line).unwrap_or_else(|| panic!("{shown}"));
     let answered = shown.find(&format!(" #{}]: CI 挂了，我去看看", answer.id));
     assert!(answered.is_some_and(|answered| woken < answered), "{shown}");
@@ -594,14 +600,7 @@ async fn a_failed_wake_is_told_to_later_turns(pool: SqlitePool) {
     let line = format!(
         " 出错 #{failed}]: error: model request failed: the provider answered 400: nope（这一轮停在这里，没处理完的：#{wake}）\n"
     );
-    let shown: String = h.script.requests.lock().unwrap()[1]
-        .items
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ItemKind::User { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let shown = h.request_text(1);
     assert!(shown.contains(&line), "{shown}");
     h.stop().await;
 }
@@ -655,14 +654,7 @@ async fn a_program_says_things_marked_as_its_own(pool: SqlitePool) {
     h.script.push(Answer::says("嗯"));
     h.send(from_xiaoming(0, vec![me(), text(" 刚才谁说的")]));
     h.said().await;
-    let shown: String = h.script.requests.lock().unwrap()[0]
-        .items
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ItemKind::User { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let shown = h.request_text(0);
     let line = format!(" #{} sent by maxx say (nightly.service)]: 早", ids[0]);
     assert!(shown.contains(&line), "{shown}");
     h.stop().await;
@@ -705,14 +697,7 @@ async fn reactions_are_rows_that_start_nothing(pool: SqlitePool) {
         }
     );
     assert_eq!(h.said().await.1, "去");
-    let shown: String = h.script.requests.lock().unwrap()[0]
-        .items
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ItemKind::User { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let shown = h.request_text(0);
     assert!(shown.contains(" 小红 #2]: [react#1: 👍]"), "{shown}");
     assert!(shown.contains(" 小红 #3]: [unreact#1: 👍]"), "{shown}");
     let reactions = "select count(*) from messages where event in ('react', 'unreact')";
@@ -743,14 +728,7 @@ async fn uses_are_rows_that_start_nothing(pool: SqlitePool) {
     h.script.push(Answer::says("好"));
     h.send(at_max(1, " 选好了吗"));
     assert_eq!(h.said().await.1, "好");
-    let shown: String = h.script.requests.lock().unwrap()[0]
-        .items
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ItemKind::User { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let shown = h.request_text(0);
     assert!(shown.contains(" 小红 #2]: [use#1: vote:yes]"), "{shown}");
     assert!(
         shown.contains(" 小红 #3]: [use#1: toppings = cheese, ham, more]"),
@@ -815,14 +793,7 @@ async fn edits_and_deletions_are_rows_that_start_nothing(pool: SqlitePool) {
     h.send(at_max(1, " 去吗"));
     let (answer, text) = h.said().await;
     assert_eq!(text, "好");
-    let shown: String = h.script.requests.lock().unwrap()[0]
-        .items
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ItemKind::User { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let shown = h.request_text(0);
     assert!(
         shown.contains(" 小明 #2]: [edit#1] 周六去爬山？"),
         "{shown}"
