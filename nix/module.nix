@@ -27,6 +27,10 @@ let
   # The systemd whose tools max and the scripts below use: system-manager's
   # own default is a minimal one, without busctl or systemd-ssh-proxy.
   systemd = if nixos then config.systemd.package else pkgs.systemd;
+  # The oldest systemd a host of the VMs can have: the first whose service
+  # manager answers at a Varlink socket (io.systemd.Unit.List), which max
+  # asks which unit a caller is in and whether a VM's unit runs.
+  systemdAtLeast = "258";
   toml = pkgs.formats.toml { };
   max = lib.getExe' cfg.package "max";
 
@@ -107,19 +111,9 @@ let
     MemoryDenyWriteExecute = true;
     RemoveIPC = true;
     SystemCallArchitectures = "native";
-    # virtiofsd's and cloud-hypervisor's own seccomp filters and Landlock
-    # rules: by name, for a systemd older than 257, whose @system-service
-    # hasn't them.
-    SystemCallFilter = [
-      "@system-service"
-    ]
-    ++ lib.optionals forVm [
-      "@mount"
-      "seccomp"
-      "landlock_create_ruleset"
-      "landlock_add_rule"
-      "landlock_restrict_self"
-    ];
+    # @system-service has the calls of virtiofsd's and cloud-hypervisor's
+    # own seccomp filters and Landlock rules.
+    SystemCallFilter = [ "@system-service" ] ++ lib.optional forVm "@mount";
     SystemCallErrorNumber = "EPERM";
     # Netlink for getaddrinfo's address sorting; without it a
     # dual-stack host can be tried in the wrong order first.
@@ -357,6 +351,10 @@ let
         message = "${name}'s VMs need nftables.";
       }
       {
+        assertion = lib.versionAtLeast systemd.version systemdAtLeast;
+        message = "${name}'s VMs need systemd ${systemdAtLeast} or later: max asks its Varlink service about units.";
+      }
+      {
         assertion = forwards "net.ipv4.ip_forward" || forwards "net.ipv4.conf.all.forwarding";
         message = "${name}'s VMs need IPv4 forwarding: set boot.kernel.sysctl.\"net.ipv4.ip_forward\" = 1.";
       }
@@ -377,6 +375,19 @@ let
   # the module's loads the table. The rest of the host's firewall is the
   # host's own, and must let the taps' traffic through.
   systemManagerHost.config = lib.mkIf (cfg.enable && vm) {
+    # The host's systemd is the distribution's: asked before anything is
+    # changed, so that a host too old keeps what it runs.
+    system-manager.preActivationAssertions."${name}-systemd" = {
+      enable = true;
+      script = ''
+        read -r _ version _ < <(systemctl --version)
+        if [ "''${version%%[!0-9]*}" -lt ${systemdAtLeast} ]; then
+          echo "${name}'s VMs need systemd ${systemdAtLeast} or later, and this host has $version:"
+          echo "max asks systemd's Varlink service about units."
+          exit 1
+        fi
+      '';
+    };
     environment.etc."polkit-1/rules.d/60-${name}.rules".text = polkitRule;
     # In one transaction, replacing the table that is there: an empty one
     # first, so that the deletion finds one. Nothing takes the table away

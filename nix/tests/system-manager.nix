@@ -100,7 +100,7 @@ in
 {
   inherit config;
 
-  test = (ubuntu."24_04" {
+  test = (ubuntu."26_04" {
     memorySize = 4096;
     cpus = 4;
     diskSize = "+8G";

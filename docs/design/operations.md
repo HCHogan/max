@@ -46,9 +46,10 @@ Managed via `/config` or Max's `config` tool (`conversation_settings.overrides` 
 - **Config generation and build-time check**: Freeform `settings` are rendered to TOML in the Nix store and validated at build time with `max check-config` (which checks structure and cross-field constraints without reading secret files). Config changes trigger a systemd restart; secret rotations restart via sops-nix `restartUnits`.
 - **Database**: One SQLite file in max's state directory (`/var/lib/<name>/max.db`, with its `-wal` and `-shm`), which max creates and migrates when it starts; no database service. `<name>-sqlite` opens it read-only as max's user, for root. A copy for backup is taken with `VACUUM INTO` while max runs, never by copying the files.
 - **Host portability (NixOS vs `system-manager`)**:
-  - On non-NixOS hosts (Ubuntu 24.04 / Debian 12 with KVM, `/dev/net/tun`, Landlock LSM, and polkitd ≥ 0.106), the module adds `<name>-nft` for the VM NAT table, `/etc/sysctl.d` for IPv4 forwarding, `/etc/polkit-1/rules.d` for unprivileged VM unit control, and `<name>-apparmor` for `virtiofsd` under Ubuntu's unprivileged user-namespace restrictions. The host firewall must allow VM forwarding.
+  - On non-NixOS hosts (any distribution `system-manager` takes, with systemd ≥ 258, KVM, `/dev/net/tun`, Landlock LSM, and polkitd ≥ 0.106), the module adds `<name>-nft` for the VM NAT table, `/etc/sysctl.d` for IPv4 forwarding, `/etc/polkit-1/rules.d` for unprivileged VM unit control, and `<name>-apparmor` for `virtiofsd` under Ubuntu's unprivileged user-namespace restrictions. The host firewall must allow VM forwarding.
   - Because `system-manager` uses `ReloadOrRestartUnit`, VM units and `<name>-vm-check` set `restartIfChanged = false`.
-  - Non-NixOS deployment is verified by `nestedChecks.x86_64-linux.system-manager`.
+  - The systemd floor is the first release whose service manager answers at a Varlink socket, which `max` asks about units (see [vm-and-jobs.md](vm-and-jobs.md)). Activation checks it before changing anything and refuses an older host; on NixOS it is a build-time assertion.
+  - Non-NixOS deployment is verified by `nestedChecks.x86_64-linux.system-manager`, on Ubuntu 26.04.
 
 ### `max vm-check`
 
