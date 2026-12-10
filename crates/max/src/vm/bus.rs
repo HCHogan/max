@@ -338,6 +338,7 @@ async fn serve(
 mod tests {
     use std::collections::BTreeSet;
     use std::pin::pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use chrono::Utc;
@@ -355,8 +356,8 @@ mod tests {
 
     use super::turn::BEAT;
     use super::*;
-    use crate::conversation::testing::{from_xiaohong, group, shared, text};
-    use crate::conversation::{Conversation, Event, Outgoing, Place};
+    use crate::conversation::testing::{from_xiaohong, group, shared, text, text as text_node};
+    use crate::conversation::{Conversation, Event, Outgoing, Place, Shared};
     use crate::inbound::InNode;
     use crate::llm::testing::Script;
     use crate::scope::Scope;
@@ -368,6 +369,9 @@ mod tests {
     struct Served {
         mailbox: mpsc::UnboundedSender<Event>,
         place: Arc<Place>,
+        shared: Arc<Shared>,
+        /// How many times the ledger was asked to be followed.
+        follows: Arc<AtomicUsize>,
         dir: std::path::PathBuf,
         stop: CancellationToken,
         done: oneshot::Receiver<()>,
@@ -391,9 +395,12 @@ mod tests {
                 shared.guests.insert(place.conversation);
             }
             let (mailbox, events) = mpsc::unbounded_channel();
-            let actor = Conversation::new(Arc::new(shared), Arc::clone(&place), mailbox.clone())
+            let shared = Arc::new(shared);
+            let actor = Conversation::new(Arc::clone(&shared), Arc::clone(&place), mailbox.clone())
                 .await
                 .unwrap();
+            let follows = Arc::new(AtomicUsize::new(0));
+            let followed = Arc::clone(&follows);
             let mut scope = Scope::new();
             scope.spawn(move |_| async move { actor.run(events).await.unwrap() });
             // What the conversation table does with a signal: to the actor.
@@ -402,7 +409,10 @@ mod tests {
             scope.spawn(move |_| async move {
                 while let Some(signal) = asked.recv().await {
                     let event = match signal {
-                        Signal::Follow { reply, .. } => Event::Follow(reply),
+                        Signal::Follow { reply, .. } => {
+                            followed.fetch_add(1, Ordering::SeqCst);
+                            Event::Follow(reply)
+                        }
                         Signal::Turn { turning, .. } => Event::Turn(turning),
                         Signal::About { reply, .. } => Event::About(reply),
                         Signal::Typing { .. } => Event::Typing,
@@ -424,6 +434,8 @@ mod tests {
             Self {
                 mailbox,
                 place,
+                shared,
+                follows,
                 dir,
                 stop,
                 done,
@@ -726,6 +738,186 @@ mod tests {
         let lost = tokio::time::timeout(BEAT * 2, outcome(started.turn)).await;
         assert_eq!(lost.unwrap(), Outcome::Lost);
         drop(woken);
+        served.stopped().await;
+    }
+
+    /// A model's answer that calls `shell`, as Chat Completions streams it.
+    const CALLS_SHELL: &str = concat!(
+        r#"data: {"id":"a","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"shell","arguments":"{\"command\":\"echo hi\"}"}}]},"finish_reason":null}]}"#,
+        "\n\n",
+        r#"data: {"id":"a","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}"#,
+        "\n\ndata: [DONE]\n\n",
+    );
+
+    /// What `maxx jobs run` prints of a call that wrote `hi`.
+    const RAN: &str = r#"{"result":"success","code":"exited","status":"0","out":{"bytes":3,"head":"hi\n","tail":"","file":null},"err":null,"shown":[],"failed":null}"#;
+
+    /// The agent of a conversation's VM (`max-agent`), with max before it
+    /// as a VM has it: the bus at a socket, `/llm` at a port. A message
+    /// that addresses Max wakes it; it opens a turn, calls the model through
+    /// `/llm` in the turn's name, runs the tool the model calls, says what
+    /// the model says and finishes the turn. It answers its own commands.
+    #[sqlx::test(migrator = "max_db::MIGRATOR")]
+    async fn the_vm_s_agent_runs_a_turn(pool: SqlitePool) {
+        use axum::http::header::CONTENT_TYPE;
+        use axum::routing::post;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Mutex;
+        use tokio::net::TcpListener;
+
+        use crate::llm::{Selected, TurnCalls, Upstream, Upstreams};
+        use crate::service::{self, testing::serve};
+
+        let served = Served::new(&pool, true).await;
+        let conversation = served.place.conversation;
+        let mut scope = Scope::new();
+        // A provider that calls `shell` first and answers after.
+        let text = format!(
+            "{}/../max-llm/recorded/chat-deepseek-2.sse",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read(text).unwrap();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let bodies = Arc::clone(&asked);
+        let answers = move |body: String| {
+            let mut bodies = bodies.lock().unwrap();
+            let answer = match bodies.len() {
+                0 => CALLS_SHELL.as_bytes().to_vec(),
+                _ => text.clone(),
+            };
+            bodies.push(body);
+            async move { ([(CONTENT_TYPE, "text/event-stream")], answer) }
+        };
+        let provider = axum::Router::new().route("/v1/chat/completions", post(answers));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        scope.spawn(move |stop| async move {
+            let served = axum::serve(listener, provider);
+            let _ = served.with_graceful_shutdown(stop.cancelled_owned()).await;
+        });
+        let model = Arc::new(Upstream {
+            provider: "deep".into(),
+            protocol: Protocol::Chat,
+            base_url,
+            api_key: None,
+            headers: Vec::new(),
+            model: "deepseek-v4-pro".into(),
+            window: 100_000,
+            max_output: None,
+            idle: Duration::from_secs(5),
+            turns: TurnCalls {
+                video: false,
+                retries: 0,
+                // An idle turn ends soon.
+                idle_window: Duration::from_secs(1),
+                temperature: None,
+                top_p: None,
+                cache_breakpoints: false,
+                cache_ttl: max_llm::Ttl::Short,
+            },
+        });
+        let models = Upstreams {
+            job: None,
+            turn: Selected {
+                model: Arc::clone(&model),
+                effort: None,
+            },
+            all: [(model.reference(), model)].into(),
+        };
+        let services = &served.shared.services;
+        let turns = services.turns.clone();
+        let llm = service::agents(Arc::new(models), services.db.clone(), turns, &mut scope);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        scope.spawn(move |stop| serve(conversation, listener, llm, stop));
+        // The conversation's directory, with a `maxx` whose jobs all write `hi`.
+        let work = served.dir.join("work");
+        std::fs::create_dir(&work).unwrap();
+        let maxx = work.join("maxx");
+        std::fs::write(&maxx, format!("#!/bin/sh\nprintf '%s\\n' '{RAN}'\n")).unwrap();
+        std::fs::set_permissions(&maxx, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = max_agent::Config {
+            bus: served.dir.join(SOCKET),
+            host,
+            work,
+            maxx,
+        };
+        scope.spawn(move |stop| max_agent::run(config, stop));
+        // The agent starts where the ledger ends: what wakes Max comes after.
+        let follows = async {
+            while served.follows.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(PATIENCE, follows).await.unwrap();
+
+        let me = InNode::MentionMe {
+            display: "maxx".into(),
+        };
+        let wakes = Event::Inbound(from_xiaohong(
+            0,
+            vec![me.clone(), text_node("2 的 64 次方是多少")],
+        ));
+        served.mailbox.send(wakes).unwrap();
+        let mut rows = served.connect().await;
+        let rows = rows.subscribe(Some(0)).await.unwrap();
+        let mut rows = pin!(rows);
+        let mut said = async |what: &str| loop {
+            let row = tokio::time::timeout(PATIENCE, rows.next()).await;
+            let row = row.expect("no row came").unwrap().unwrap().unwrap();
+            let message = row.message.0;
+            let Content::Message { nodes, .. } = &message.content else {
+                continue;
+            };
+            let read = nodes.iter().any(|node| match node {
+                Node::Text { text } => text.contains(what),
+                _ => false,
+            });
+            if read && message.sender.identity == served.place.me.identity {
+                break message;
+            }
+        };
+        let answer = said("18446744073709551616").await;
+        let turn = answer.turn.expect("the answer is a turn's");
+        // The tool's output was before the model when it answered.
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.len(), 2, "{asked:?}");
+            assert!(asked[1].contains("exit status 0") && asked[1].contains("hi"));
+            // The call names the model as max does.
+            assert!(
+                asked[1].contains(r#""model":"deepseek-v4-pro""#),
+                "{}",
+                asked[1]
+            );
+        }
+        // Idle, the turn is finished as answered.
+        let finished = async {
+            loop {
+                let mut conn = pool.acquire().await.unwrap();
+                if let Some(outcome) = turns::outcome(&mut conn, turn).await.unwrap() {
+                    break outcome;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let outcome = tokio::time::timeout(PATIENCE, finished).await.unwrap();
+        assert_eq!(outcome, Outcome::Answered);
+        // The agent answers the commands that are its own.
+        let command = Event::Inbound(from_xiaohong(1, vec![me, text_node("/model")]));
+        served.mailbox.send(command).unwrap();
+        said("current: deep/deepseek-v4-pro").await;
+        // What the calls cost was counted as the turn's, by max.
+        scope.close(Duration::from_secs(5)).await;
+        let mut conn = pool.acquire().await.unwrap();
+        let since = Utc::now() - chrono::Duration::hours(1);
+        let used = max_db::usage::used(&mut conn, conversation, since)
+            .await
+            .unwrap();
+        let [used] = used.as_slice() else {
+            panic!("{used:?}");
+        };
+        assert_eq!((used.input, used.output), (648, 35));
         served.stopped().await;
     }
 }

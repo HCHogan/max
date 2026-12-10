@@ -76,6 +76,10 @@ where
             stopped: about.stopped,
             idle_window_secs: about.idle_window_secs,
             tools: service::tool::DECLARATIONS.clone(),
+            served: service::tool::TOOLS
+                .iter()
+                .map(|tool| tool.name.to_owned())
+                .collect(),
             platform: about.notes,
             apis: about.apis,
         })

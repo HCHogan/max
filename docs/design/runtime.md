@@ -137,6 +137,7 @@ Max does not use async drop. All resource lifecycles follow three patterns:
 | VM boot / attach / SSH | Boot 60s, attach 10s (100ms poll); SSH keepalive 30s × 3 missed; sweep every 1m for VMs to attach to or boot again |
 | `/status` VM query | `VM_WAIT = 2s` combined for the guest's systemd + host `/work` disk walk |
 | Event stream (`GET /events`) and the bus's `io.maxx.Ledger` | 10s wait for the conversation's actor to give a place in its ledger; 30s heartbeat (`maxx events` reconnects after 90s idle, 1–30s backoff) |
+| `max-agent` | Its own `sleep_until` for the idle window, the model retry backoff and the tool calls' 30s margin, as the agent inside `max` has them; 1–30s backoff before it comes again to a `max` that went away; a model's next chunk is waited for 30s longer than `/llm` waits, so that `max` is the one to give up |
 | The bus's `io.maxx.Turn` | 10s between the replies of an open turn's stream that say only that `max` is there, which is when a stream whose agent is gone is found out |
 | Model & worker calls | Stream idle timeout per provider; turn retry backoff 1/2/4/8s; intent 60s; caption 2m; download 10s connect / 60s total; keyed API 10s connect / 60s chunk |
 | Platform & shutdown | Typing 5s; QQ proactive pacing (1m window); shutdown graces: intake 5s, stop 20s, table 25s, sender drain 15s, runtime 10s |

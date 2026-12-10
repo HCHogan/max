@@ -1,0 +1,378 @@
+//! The agent: what runs Max's turns in a conversation.
+//!
+//! It learns of the chat by following the ledger, as any program of the
+//! conversation does, and it writes through max: a turn is opened there,
+//! spoken in and finished there, and max may close it under the agent
+//! (`/kill`, `/stop`, max stopping). What the agent owns is the core: the
+//! `Run` state machine, the model stream and tool calls of the open turn,
+//! and when to call the model again. See `docs/design/runtime.md`.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
+use std::future::pending;
+use std::sync::Arc;
+use std::time::Duration;
+
+use color_eyre::eyre::{Result, bail};
+use max_core::ids::{CallId, IdentityId, MessageId, TurnId};
+use max_core::item::{ModelOutput, Timing, ToolOutput};
+use max_core::message::Draft;
+use max_core::run::{FailReason, Run};
+use max_core::segment::Segment;
+use max_proto::Opaque;
+use max_proto::chat::{About, Chat as _};
+use max_proto::ledger::{Ledger as _, Row};
+use max_proto::turn::{Sent, Turn as _};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
+use tokio::task::{AbortHandle, JoinSet};
+use tokio::time::{Instant, sleep_until};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, warn};
+
+use self::follow_up::Voice;
+use crate::bus::{self, Closing, Conn, Hold};
+use crate::catalog::{Catalog, Chosen};
+use crate::model::ModelFailed;
+use crate::{Config, causes};
+
+mod commands;
+mod follow_up;
+mod reading;
+mod running;
+mod typing;
+
+/// Identifier of a task of the open turn: what a task reports is dropped
+/// once the core no longer waits for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct TaskId(u64);
+
+impl fmt::Display for TaskId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "task#{}", self.0)
+    }
+}
+
+/// What the tasks of the open turn report to the agent's mailbox.
+#[derive(Debug)]
+pub(crate) enum Did {
+    /// Complete message segment extracted from a streaming model call.
+    Said {
+        /// Task running the model call.
+        task: TaskId,
+        /// Extracted message segment.
+        segment: Segment,
+    },
+    /// Completion of a model call. Errors occurring after any segment was
+    /// sent are not retried.
+    ModelDone {
+        /// Task that ran the model call.
+        task: TaskId,
+        /// Model output and call timing, or failure reason.
+        out: Result<(ModelOutput, Timing), ModelFailed>,
+    },
+    /// Completion of a tool call.
+    ToolDone {
+        /// Task that ran the tool call.
+        task: TaskId,
+        /// Tool call identifier.
+        call: CallId,
+        /// Tool execution output.
+        out: ToolOutput,
+    },
+}
+
+/// How many rows' senders are remembered, to tell whether a message quotes
+/// its sender's own.
+const RECENT: usize = 256;
+
+/// The agent of one conversation, for one time with max.
+pub(crate) struct Agent {
+    config: Arc<Config>,
+    /// What max last said of the conversation.
+    about: About,
+    catalog: Catalog,
+    /// The connection the agent's calls share.
+    calls: Conn,
+    /// The ledger's rows, as they come.
+    rows: UnboundedReceiver<Row>,
+    /// The id of the last row read.
+    cursor: i64,
+    /// The agent's own mailbox, for the tasks of a turn.
+    mailbox: UnboundedSender<Did>,
+    /// Whether the conversation is stopped (`/stop`): nothing wakes Max then.
+    stopped: bool,
+    /// Whether the agent is stopping: no turn starts, and an idle one ends.
+    stopping: bool,
+    /// The conversation's own idle window, if it has one.
+    idle_window: Option<Duration>,
+    /// Highest message ID already included in a model request.
+    seen: Option<MessageId>,
+    core: Option<Active>,
+    next_task: u64,
+    /// Users who directly addressed Max within the follow-up window and their
+    /// most recent address timestamp.
+    addressed: HashMap<IdentityId, Instant>,
+    /// Who sent each of the last rows read.
+    recent: VecDeque<(MessageId, IdentityId)>,
+}
+
+struct Active {
+    turn: TurnId,
+    run: Run,
+    chosen: Chosen,
+    /// The turn's client: its calls name the turn to max's `/llm`.
+    client: Arc<max_llm::Client>,
+    /// The turn's tasks, which end with it.
+    io: JoinSet<()>,
+    live: HashSet<TaskId>,
+    /// Output segments emitted by this core and state of any in-flight model call.
+    voice: Voice,
+    /// Snapshot boundary: rows up to `from` form the base context; later
+    /// rows are shown as they are read.
+    from: MessageId,
+    idle_since: Instant,
+    /// Whether Max has emitted at least one message since the core last went idle.
+    spoke: bool,
+    /// Handle for the active typing-indicator task, if any.
+    typing: Option<AbortHandle>,
+    /// Resolves when max closes the turn.
+    closed: oneshot::Receiver<Closing>,
+    /// The stream the turn was opened on: letting go of it is letting go
+    /// of the turn.
+    hold: Hold,
+}
+
+enum End {
+    Kill(String),
+    Failed(FailReason),
+    /// Core ended cleanly after its idle window expired or on shutdown.
+    Idle,
+    /// max closed the turn for a `/stop` or because it is stopping.
+    Stopped,
+}
+
+impl fmt::Debug for Agent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Agent")
+            .field("conversation", &self.about.conversation)
+            .field("cursor", &self.cursor)
+            .field("running", &self.core.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Agent {
+    /// An agent for the conversation `about` tells of, which has read the
+    /// ledger up to the row `after` and is sent the rows after it at `rows`.
+    pub(crate) fn new(
+        config: Arc<Config>,
+        about: About,
+        catalog: Catalog,
+        calls: Conn,
+        rows: UnboundedReceiver<Row>,
+        after: i64,
+        mailbox: UnboundedSender<Did>,
+    ) -> Self {
+        Self {
+            config,
+            stopped: about.stopped,
+            idle_window: about.idle_window_secs.map(Duration::from_secs),
+            about,
+            catalog,
+            calls,
+            rows,
+            cursor: after,
+            mailbox,
+            stopping: false,
+            seen: Some(after).filter(|&id| id > 0).map(MessageId::new),
+            core: None,
+            next_task: 0,
+            addressed: HashMap::new(),
+            recent: VecDeque::new(),
+        }
+    }
+
+    /// The id of the last row read.
+    pub(crate) fn cursor(&self) -> i64 {
+        self.cursor
+    }
+
+    /// Runs the agent until `stop` is cancelled and no turn is open.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when max is gone: a call or a stream broke off. The
+    /// open turn is let go of, and max marks it as lost.
+    pub(crate) async fn serve(
+        &mut self,
+        events: &mut UnboundedReceiver<Did>,
+        stop: &CancellationToken,
+    ) -> Result<()> {
+        loop {
+            let deadline = self.deadline();
+            // Every branch is cancel safe: channels' `recv`, a oneshot's
+            // receiver by reference, a token and a sleep.
+            tokio::select! {
+                Some(did) = events.recv() => self.handle(did).await?,
+                row = self.rows.recv() => match row {
+                    Some(row) => self.take(row).await?,
+                    None => bail!("the ledger's stream ended"),
+                },
+                closing = closed(&mut self.core) => self.closed(closing).await?,
+                () = stop.cancelled(), if !self.stopping => self.stopping = true,
+                () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+                    self.timer().await?;
+                }
+            }
+            // A model call sees every row committed before it: the ledger is
+            // read to its head before the run goes on.
+            self.catch_up().await?;
+            self.advance().await?;
+            self.show_typing();
+            if self.stopping && self.core.is_none() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Asks max what the agent goes by that the ledger doesn't say:
+    /// whether the conversation is stopped, and its own idle window. max
+    /// saves a setting before it answers the command that set it.
+    async fn settle(&mut self) -> Result<()> {
+        let about = bus::sent(self.calls.about().await)?.map_err(bus::refused)?;
+        self.stopped = about.stopped;
+        self.idle_window = about.idle_window_secs.map(Duration::from_secs);
+        self.about = about;
+        Ok(())
+    }
+
+    /// Where the ledger ends now.
+    async fn head(&mut self) -> Result<i64> {
+        let head = bus::sent(self.calls.head().await)?.map_err(bus::refused)?;
+        Ok(head.id)
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        let active = self.core.as_ref()?;
+        active
+            .run
+            .is_idle()
+            .then(|| active.idle_since + self.idle_window(active))
+    }
+
+    /// Returns the idle timeout for `active` (per-conversation override, falling
+    /// back to the active model's default). Changes take effect immediately.
+    fn idle_window(&self, active: &Active) -> Duration {
+        self.idle_window.unwrap_or(active.chosen.idle_window)
+    }
+
+    async fn timer(&mut self) -> Result<()> {
+        // The window may have been set longer since the core went idle.
+        self.settle().await?;
+        let now = Instant::now();
+        if let Some(active) = &self.core
+            && active.run.is_idle()
+            && now >= active.idle_since + self.idle_window(active)
+        {
+            self.end(End::Idle).await?;
+        }
+        Ok(())
+    }
+
+    /// max closed the turn under the agent, or its stream ended without
+    /// that: max is gone, and the turn with it.
+    async fn closed(&mut self, closing: Option<Closing>) -> Result<()> {
+        match closing {
+            Some(Closing::Kill(reason)) => self.end(End::Kill(reason)).await,
+            Some(Closing::Stopped) => self.end(End::Stopped).await,
+            None => {
+                self.core = None;
+                bail!("the open turn's stream ended")
+            }
+        }
+    }
+
+    async fn handle(&mut self, did: Did) -> Result<()> {
+        match did {
+            Did::Said { task, segment } => {
+                let Some(active) = self
+                    .core
+                    .as_mut()
+                    .filter(|active| active.live.contains(&task))
+                else {
+                    debug!(%task, "dropped a stale Said");
+                    return Ok(());
+                };
+                let turn = active.turn;
+                active.voice.says(segment.source);
+                let said = self.say(turn, segment.draft).await?;
+                if said.is_some()
+                    && let Some(active) = self.core.as_mut()
+                {
+                    active.spoke = true;
+                }
+                Ok(())
+            }
+            Did::ModelDone { task, out } => {
+                if !self.finished(task) {
+                    debug!(%task, "dropped a stale ModelDone");
+                    return Ok(());
+                }
+                if let Some(active) = self.core.as_mut() {
+                    active.voice.called();
+                }
+                match out {
+                    Ok((out, _)) => {
+                        self.model_output(out);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let error = causes::chain(&error);
+                        warn!(
+                            conversation = self.about.conversation,
+                            error, "the model call failed"
+                        );
+                        self.end(End::Failed(FailReason::Model { error })).await
+                    }
+                }
+            }
+            Did::ToolDone { task, call, out } => {
+                // The call may have set the conversation's idle window.
+                self.settle().await?;
+                if self.finished(task)
+                    && let Some(active) = self.core.as_mut()
+                    && let Err(rejected) = active.run.tool_result(call, out)
+                {
+                    warn!(turn = %active.turn, %rejected, "a tool result didn't fit");
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Says `draft` in the open turn `turn` and returns the row it became,
+    /// or nothing if nothing was said: the draft was empty, or max has
+    /// closed the turn.
+    async fn say(&mut self, turn: TurnId, draft: Draft) -> Result<Option<Sent>> {
+        let said = self.calls.say(turn.get(), &Opaque(draft)).await;
+        Ok(bus::sent(said)?.ok().and_then(|said| said.sent))
+    }
+
+    /// Removes `task` from the active core's live task set, returning `true` if
+    /// it belonged to the current core.
+    fn finished(&mut self, task: TaskId) -> bool {
+        self.core
+            .as_mut()
+            .is_some_and(|active| active.live.remove(&task))
+    }
+}
+
+/// Resolves when max closes the open turn, with why, or with nothing if the
+/// turn's stream ended without that; never without a turn.
+async fn closed(core: &mut Option<Active>) -> Option<Closing> {
+    match core {
+        Some(active) => (&mut active.closed).await.ok(),
+        None => pending().await,
+    }
+}

@@ -1,0 +1,292 @@
+//! Core run lifecycle: opening a turn and starting a run in it, advancing its
+//! state machine, recording model output, and finishing the turn on
+//! completion or failure.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use color_eyre::eyre::{Result, WrapErr};
+use max_core::ids::{MessageId, TurnId};
+use max_core::item::ModelOutput;
+use max_core::limits::MEMORY_FILE_BYTES;
+use max_core::notice::{Notice, failure, unanswered};
+use max_core::project::MEMORY_FILE;
+use max_core::prompt;
+use max_core::run::{FailReason, Fill, Run, RunSpec, Step, Wake};
+use max_llm::Endpoint;
+use max_proto::Opaque;
+use max_proto::chat::Chat as _;
+use max_proto::turn::{Look, Turn as _};
+use tokio::io::AsyncReadExt;
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+use tracing::{debug, info, warn};
+
+use super::follow_up::Voice;
+use super::{Active, Agent, End, TaskId};
+use crate::settings::Settings;
+use crate::{bus, model, tokens, tools};
+
+/// The header that names the turn a model call is made in: max's `/llm`
+/// takes the call only while the turn is open, and counts it as the turn's.
+const TURN: &str = "x-max-turn";
+/// How much longer than max the agent waits for a model's next chunk, so
+/// that max is the one to give up and say why.
+const MARGIN: Duration = Duration::from_secs(30);
+
+impl Agent {
+    /// Reads the conversation's memory file, as it is shown: empty if there
+    /// is none.
+    async fn memory(&self) -> String {
+        let file = MEMORY_FILE.strip_prefix("/work/").unwrap_or(MEMORY_FILE);
+        let file = self.config.work.join(file);
+        let read = async {
+            let opened = tokio::fs::File::open(&file).await?;
+            let mut text = Vec::new();
+            let mut most = opened.take(MEMORY_FILE_BYTES + 1);
+            most.read_to_end(&mut text).await?;
+            Ok::<_, std::io::Error>(text)
+        };
+        match read.await {
+            Ok(text) if text.len() as u64 > MEMORY_FILE_BYTES => format!(
+                "（{MEMORY_FILE} 超过 {} KiB，整个没加载：整理一下。）",
+                MEMORY_FILE_BYTES >> 10
+            ),
+            Ok(text) => max_core::project::memory(&String::from_utf8_lossy(&text), tokens::count),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => {
+                warn!(file = %file.display(), %error, "couldn't read the memory file");
+                String::new()
+            }
+        }
+    }
+
+    /// Opens a turn on `wake` and starts a core in it, unless max opens
+    /// none: the conversation is stopped, max is stopping, or a turn is open
+    /// that the agent doesn't know of.
+    pub(super) async fn start_core(&mut self, wake: Wake) -> Result<()> {
+        if self.stopped || self.stopping {
+            return Ok(());
+        }
+        let conversation = self.about.conversation;
+        let settings = Settings::load(&self.config.work).await;
+        self.settle().await?;
+        let (chosen, gone) = self
+            .catalog
+            .turn_or_default(settings.model.as_deref(), settings.effort.as_deref())?;
+        if let Some(gone) = gone {
+            warn!(
+                conversation,
+                model = gone,
+                "the conversation's model is no longer max's: the turn uses the default"
+            );
+        }
+        let chosen = chosen.in_conversation(conversation);
+        let persona = settings.persona.as_deref().unwrap_or(prompt::PERSONA);
+        let about = &self.about;
+        let look = Look {
+            system: prompt::system(persona, &about.tools, &about.platform, &about.apis),
+            window: chosen.window,
+            memory: self.memory().await,
+        };
+        let held = match bus::open(&self.config.bus, vec![wake], look).await? {
+            Ok(held) => held,
+            Err(why) => {
+                debug!(conversation, ?why, "no turn was opened");
+                return Ok(());
+            }
+        };
+        let started = held.started;
+        let turn = TurnId::new(started.turn);
+        let spec = RunSpec {
+            model: chosen.tag.clone(),
+            window: chosen.window,
+            max_output: chosen.max_output,
+        };
+        let client = max_llm::Client::new(Endpoint {
+            base_url: format!("{}/llm", self.config.host),
+            api_key: None,
+            headers: vec![(TURN.to_owned(), started.turn.to_string())],
+            idle_timeout: chosen.stream_idle + MARGIN,
+        });
+        let client = client.wrap_err("making the turn's model client")?;
+        let context = started.context.0;
+        let base: u32 = context.items.iter().map(|item| item.tokens).sum();
+        info!(conversation, %turn, ordinal = started.ordinal, model = chosen.reference, base, "a core starts");
+        self.core = Some(Active {
+            turn,
+            run: Run::new(spec, context, started.inputs.0),
+            chosen,
+            client: Arc::new(client),
+            io: JoinSet::new(),
+            live: HashSet::new(),
+            voice: Voice::default(),
+            from: MessageId::new(started.from),
+            idle_since: Instant::now(),
+            spoke: false,
+            typing: None,
+            closed: held.closed,
+            hold: held.hold,
+        });
+        Ok(())
+    }
+
+    /// Advances the active core state machine when no I/O task is in flight.
+    pub(super) async fn advance(&mut self) -> Result<()> {
+        loop {
+            let Some(active) = self.core.as_mut() else {
+                return Ok(());
+            };
+            if active.run.is_busy() {
+                return Ok(());
+            }
+            // During shutdown, let active work finish within the grace period;
+            // exit immediately once idle.
+            if self.stopping && active.run.is_idle() {
+                self.end(End::Idle).await?;
+                continue;
+            }
+            // Fail if the hard context limit is reached, or end cleanly when idle
+            // near the limit so the next wake starts a fresh core from the ledger.
+            if active.run.at_limit() || (active.run.is_idle() && active.run.near_limit()) {
+                let how = if active.run.is_idle() {
+                    End::Idle
+                } else {
+                    End::Failed(FailReason::ContextExhausted)
+                };
+                self.end(how).await?;
+                continue;
+            }
+            match active.run.next_step() {
+                Step::CallModel(request) => {
+                    // The ledger was read to its head before this.
+                    let read = Some(self.cursor).filter(|&id| id > 0);
+                    self.seen = read.map(MessageId::new).max(self.seen);
+                    self.next_task += 1;
+                    let task = TaskId(self.next_task);
+                    active.live.insert(task);
+                    let calling = model::call(
+                        Arc::clone(&active.client),
+                        active.chosen.clone(),
+                        request,
+                        task,
+                        self.mailbox.clone(),
+                    );
+                    let abort = active.io.spawn(calling);
+                    active.voice.calls(task, abort);
+                    return Ok(());
+                }
+                Step::RunTools(calls) => {
+                    for call in calls {
+                        self.next_task += 1;
+                        let task = TaskId(self.next_task);
+                        active.live.insert(task);
+                        let context = tools::Context {
+                            config: Arc::clone(&self.config),
+                            served: self.about.served.clone(),
+                        };
+                        let mailbox = self.mailbox.clone();
+                        active.io.spawn(tools::call(context, call, task, mailbox));
+                    }
+                    return Ok(());
+                }
+                Step::Idle => return Ok(()),
+            }
+        }
+    }
+
+    /// Takes in a model call's output. What it cost is max's to record: the
+    /// call went through `/llm`, in the turn's name.
+    pub(super) fn model_output(&mut self, out: ModelOutput) {
+        let Some(active) = self.core.as_mut() else {
+            return;
+        };
+        active.voice.taken();
+        active.idle_since = Instant::now();
+        if let Err(rejected) = active.run.model_output(out) {
+            warn!(turn = %active.turn, %rejected, "a model output didn't fit");
+        }
+    }
+
+    pub(super) async fn end(&mut self, how: End) -> Result<()> {
+        let Some(active) = self.core.take() else {
+            return Ok(());
+        };
+        let Active {
+            turn,
+            mut run,
+            io,
+            voice,
+            hold,
+            ..
+        } = active;
+        // Abort any in-flight I/O tasks immediately without waiting for them.
+        drop(io);
+        if let Some(text) = voice.cut_off() {
+            let tokens = tokens::count(&text);
+            if let Err(rejected) = run.partial_output(text, tokens) {
+                warn!(%turn, %rejected, "the partial output didn't fit");
+            }
+        }
+        let applied = match &how {
+            End::Kill(reason) => {
+                info!(%turn, reason, "killed");
+                run.interrupt()
+            }
+            End::Stopped => run.interrupt(),
+            End::Failed(reason) => run.fail(reason.clone()),
+            End::Idle => Ok(()),
+        };
+        if let Err(rejected) = applied {
+            warn!(%turn, %rejected, "the ending didn't fit");
+        }
+        let outcome = run.outcome();
+        info!(%turn, ?outcome, rounds = run.round(), warned = run.is_warned(), "the core ends");
+        let fill = run.fill();
+        let unhandled = run.unhandled().to_vec();
+        // max writes the turn's record: it closes there. A turn max has
+        // ended already, having waited too long, is refused, and stays as
+        // max ended it.
+        let record = Opaque(run.into_record());
+        let outcome = Opaque(outcome);
+        let finished = self.calls.finish(turn.get(), &record, &outcome).await;
+        if let Err(refused) = bus::sent(finished)? {
+            warn!(%turn, ?refused, "max didn't take the turn's end");
+        }
+        // The turn is over: its stream is let go of.
+        drop(hold);
+        let why = match how {
+            End::Failed(FailReason::Model { error }) => failure("model request failed", &error),
+            End::Failed(FailReason::ContextExhausted) => {
+                let Fill { tokens, limit } = fill;
+                format!("error: context limit reached ({tokens}/{limit} tokens)")
+            }
+            End::Stopped => failure("interrupted", "server is restarting"),
+            End::Kill(_) | End::Idle => return Ok(()),
+        };
+        self.report_unanswered(&unhandled, &why).await
+    }
+
+    /// Reports a failed run with error line `why` to those of `unhandled`
+    /// it left without an answer.
+    ///
+    /// If an unhandled direct trigger exists, replies to the latest one visibly
+    /// in the chat. Otherwise, has max keep a failure row listing the
+    /// remaining wake IDs for future turns without triggering a new wake.
+    async fn report_unanswered(&mut self, unhandled: &[Wake], why: &str) -> Result<()> {
+        let told = match unanswered(unhandled, why) {
+            Some(Notice::Reply { to, text }) => self.calls.notice(Some(to.get()), &text).await,
+            Some(Notice::Kept { text }) => self.calls.notice(None, &text).await,
+            None => return Ok(()),
+        };
+        if let Err(refused) = bus::sent(told)? {
+            debug!(
+                conversation = self.about.conversation,
+                ?refused,
+                "couldn't tell of a failed turn"
+            );
+        }
+        Ok(())
+    }
+}

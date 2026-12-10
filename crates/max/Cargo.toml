@@ -40,4 +40,5 @@ zlink.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+max-agent.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

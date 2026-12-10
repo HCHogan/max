@@ -1,0 +1,27 @@
+[package]
+name = "max-agent"
+description = "The agent that runs Max's turns, as a program of a conversation's VM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+color-eyre.workspace = true
+futures-util.workspace = true
+max-core.workspace = true
+max-llm.workspace = true
+max-proto.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tiktoken-rs.workspace = true
+tokio = { workspace = true, features = ["rt", "signal", "macros", "time", "sync", "process", "fs", "io-util"] }
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zlink.workspace = true

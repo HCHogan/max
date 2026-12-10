@@ -32,6 +32,9 @@ pub struct About {
     /// The declarations of the tools a turn's program calls, for the
     /// system prompt.
     pub tools: String,
+    /// The names of every tool the host serves a program, which the
+    /// `run_code` runner is given to put on `tools`.
+    pub served: Vec<String>,
     /// What the system prompt says of the platform.
     pub platform: String,
     /// The APIs the host calls with its keys, as the system prompt lists
