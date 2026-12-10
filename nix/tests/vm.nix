@@ -118,6 +118,9 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("maxx.service")
     machine.wait_until_succeeds("ip -br address show maxx-vm1 | grep -q 10.235.0.5/30")
     machine.succeed("systemctl start maxx-vm-check.service")
+    # vm-check prints what it found as it ends: the journal has all of it
+    # only once journald has caught up.
+    machine.succeed("journalctl --sync")
     shown = machine.succeed("journalctl -u maxx-vm-check.service -o cat")
     assert "exit status 0" in shown and "Linux max" in shown, shown
     assert '"history":"not_found"' in shown, shown
@@ -166,6 +169,7 @@ pkgs.testers.runNixOSTest {
     assert "后台起了\n1\nvm-check 收到了" in shown and "叫醒：vm-check 叫醒了自己" in shown, shown
     # The next boot starts it before vm-check runs maxx units apply.
     machine.succeed("systemctl start maxx-vm-check.service")
+    machine.succeed("journalctl --sync")
     again = machine.succeed("journalctl -u maxx-vm-check.service -o cat")
     assert "开机时：active" in again and "记下了 2 次开机" in again, again
     # vm-check's VM was a unit of its own, and vm-check stopped it.
