@@ -529,7 +529,7 @@ async fn a_wake_for_rows_a_model_has_seen_wakes_nobody(pool: SqlitePool) {
     let source = Some(max_core::intent::SOURCE.to_owned());
     let poster = h.poster();
     let woke = poster.wake("[判定：在叫 Max]".into(), source, rows).await;
-    assert_eq!(woke, Ok("Max has seen those rows".to_owned()));
+    assert_eq!(woke, Ok("woke Max".to_owned()));
     h.stop().await;
     assert_eq!(h.script.calls(), 1);
     assert_eq!(h.turns().await.len(), 1);
@@ -657,7 +657,7 @@ async fn a_failed_wake_is_told_to_later_turns(pool: SqlitePool) {
     let deadline = Instant::now() + PATIENCE;
     // Wait for both the turn outcome and the subsequent failure row to commit.
     let told = "select count(*) from messages where raw->>'said_by' = 'failed'";
-    while h.turns().await[0].1.is_none() || h.count(told).await == 0 {
+    while h.turns().await.first().is_none_or(|turn| turn.1.is_none()) || h.count(told).await == 0 {
         assert!(Instant::now() < deadline, "the core didn't end");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

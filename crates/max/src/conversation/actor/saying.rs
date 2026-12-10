@@ -7,12 +7,11 @@ use chrono::{DateTime, Utc};
 use color_eyre::eyre::Result;
 use max_core::ids::{MessageId, TurnId};
 use max_core::message::{Draft, DraftNode, Message};
-use max_core::render::{Mark, Via};
+use max_core::render::Via;
 use tracing::warn;
 
 use super::{Conversation, Does, Outgoing};
 use crate::conversation::ingest::{self, By};
-use crate::conversation::project;
 use crate::conversation::{Act, Post, Receipt, Refused};
 
 impl Conversation {
@@ -103,8 +102,8 @@ impl Conversation {
     /// Commits a draft emitted by `by` and enqueues it for outbound delivery,
     /// returning the committed row ID and timestamp if anything was sent.
     ///
-    /// Host and VM-program messages are fed into any active core so it stays in
-    /// sync with chat output; the core's own model output is already in its transcript.
+    /// A running core reads host and VM-program messages in the ledger, so it
+    /// stays in sync with chat output; its own model output is in its transcript.
     pub(super) async fn say(
         &mut self,
         draft: Draft,
@@ -112,8 +111,6 @@ impl Conversation {
         by: By,
         receipt: Option<Receipt>,
     ) -> Result<Option<(MessageId, DateTime<Utc>)>> {
-        // Feed host and VM-program rows to the active core like inbound chat rows.
-        let fed = matches!(by, By::Program { .. } | By::Host).then(|| project::by_mark(&by));
         let (reactions, draft) = reactions(draft);
         let mut receipt = receipt;
         if !reactions.is_empty() {
@@ -133,9 +130,6 @@ impl Conversation {
                 let Some(message) = self.hand_over(row, told, Refused::NoSuchMessage) else {
                     continue;
                 };
-                if let Some(mark) = fed {
-                    self.feed(&[(&message, mark)]).await?;
-                }
                 first.get_or_insert((message.id, message.at));
             }
             if alone {
@@ -157,14 +151,10 @@ impl Conversation {
         let Some(message) = self.hand_over(said, receipt, Refused::NothingToSay) else {
             return Ok(None);
         };
-        if let Some(mark) = fed {
-            self.feed(&[(&message, mark)]).await?;
-        }
         Ok(Some((message.id, message.at)))
     }
 
-    /// Commits a recall for `target`, dispatches it to the outbound sender, and
-    /// feeds the recall row into any active core.
+    /// Commits a recall for `target` and dispatches it to the outbound sender.
     pub(super) async fn unsend(
         &mut self,
         target: MessageId,
@@ -184,13 +174,11 @@ impl Conversation {
         let Some(message) = self.hand_over(unsend, receipt, Refused::NoSuchMessage) else {
             return Ok(None);
         };
-        // Feed the recall row so the active core observes the deletion.
-        self.feed(&[(&message, Mark::None)]).await?;
         Ok(Some((message.id, message.at)))
     }
 
-    /// Commits an edit to `target` (one of Max's messages) from a VM program,
-    /// dispatches it to the outbound sender, and feeds the edit row to any active core.
+    /// Commits an edit to `target` (one of Max's messages) from a VM program
+    /// and dispatches it to the outbound sender.
     async fn edit(
         &mut self,
         target: MessageId,
@@ -198,14 +186,11 @@ impl Conversation {
         by: By,
         receipt: Option<Receipt>,
     ) -> Result<()> {
-        let fed = project::by_mark(&by);
         let mut conn = self.shared.services.db.write().await?;
         let (now, offset) = (Utc::now(), self.shared.services.offset);
         let edited = ingest::edited(&mut conn, &self.place, target, draft, by, now, offset).await?;
         drop(conn);
-        if let Some(message) = self.hand_over(edited, receipt, Refused::NoSuchMessage) {
-            self.feed(&[(&message, fed)]).await?;
-        }
+        self.hand_over(edited, receipt, Refused::NoSuchMessage);
         Ok(())
     }
 

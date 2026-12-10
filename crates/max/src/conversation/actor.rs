@@ -14,8 +14,7 @@ use chrono::{DateTime, Utc};
 use color_eyre::eyre::{Report, Result};
 use max_core::ids::{ConversationId, IdentityId, MessageId, PrincipalId, TurnId};
 use max_core::message::{Message, Platform};
-use max_core::render::Mark;
-use max_core::run::{FailReason, Input, Outcome, Reason, Run, Wake};
+use max_core::run::{FailReason, Outcome, Run};
 use max_db::platform::{self, Settings};
 use max_db::{ledger, turns};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -28,7 +27,6 @@ use crate::media::pictures::Seen;
 
 use self::follow_up::Voice;
 use super::ingest::{self, By};
-use super::project;
 use super::{Event, Follow, Place, Poster, Receipt, Refusal, TaskId, intent};
 use crate::bind::Binds;
 use crate::causes;
@@ -141,6 +139,8 @@ pub struct Conversation {
     /// The id of the latest committed row, 0 before the first, for those who
     /// follow the ledger: they read the rows themselves, and this says when.
     heads: watch::Sender<i64>,
+    /// The core's place in the ledger, which it reads as a follower does.
+    reading: Follow,
 }
 
 impl fmt::Debug for Conversation {
@@ -204,6 +204,9 @@ impl Conversation {
         let mut conn = shared.services.db.read().await?;
         let head = ledger::head(&mut conn, place.conversation).await?;
         let settings = platform::settings(&mut conn, place.conversation).await?;
+        let heads = watch::Sender::new(head.map_or(0, MessageId::get));
+        let services = Arc::clone(&shared.services);
+        let reading = Follow::new(Arc::clone(&place), services, heads.subscribe());
         Ok(Self {
             shared,
             place,
@@ -217,7 +220,8 @@ impl Conversation {
             mailbox,
             addressed: HashMap::new(),
             woken: woken::Woken::default(),
-            heads: watch::Sender::new(head.map_or(0, MessageId::get)),
+            heads,
+            reading,
         })
     }
 
@@ -293,6 +297,7 @@ impl Conversation {
                     self.timer().await?;
                 }
             }
+            self.catch_up().await?;
             self.advance().await?;
             self.show_typing();
             if self.stopping.is_some() && self.core.is_none() {
@@ -455,48 +460,19 @@ impl Conversation {
         .await?;
         drop(conn);
         self.committed(&committed.message);
+        // What the row does to the core, the core reads in the ledger: a
+        // command is shown to it with its answer, and only executed here.
         let command = committed.command.take();
         if bound {
             self.bound().await?;
-        } else {
-            // Commands are also fed to the active core alongside their replies,
-            // though only the actor executes them.
-            let mark = committed
-                .direct
-                .map_or(Mark::None, super::ingest::Direct::mark);
-            self.feed(&[(&committed.message, mark)]).await?;
-            match command {
-                Some(command) => self.command(&committed, command).await?,
-                None => self.follow_up(&committed).await?,
-            }
+        } else if let Some(command) = command {
+            self.command(&committed, command).await?;
         }
-        // A row that addresses Max wakes him, unless the conversation is
-        // stopped: the row remains in the ledger for future context.
-        if committed.message.wake.is_none() || self.settings.stopped {
-            return Ok(());
-        }
-        let wake = Wake {
-            ids: vec![committed.message.id],
-            reason: Reason::Direct,
-        };
-        self.wake(wake).await
+        Ok(())
     }
 
-    /// Wakes Max: the running core takes the wake in, or a core starts on it.
-    pub(super) async fn wake(&mut self, wake: Wake) -> Result<()> {
-        match self.core.as_mut() {
-            Some(active) => {
-                if let Err(rejected) = active.run.input(Input::Wake(wake)) {
-                    warn!(turn = %active.turn, %rejected, "a wake didn't fit the core");
-                }
-                Ok(())
-            }
-            None => self.start_core(wake).await,
-        }
-    }
-
-    /// Commits a non-message timeline event (such as a reaction) and feeds it to
-    /// any running core without triggering wakes.
+    /// Commits a non-message timeline event (such as a reaction), which wakes
+    /// nobody.
     async fn event(&mut self, inbound: Inbound, event: InEvent) -> Result<()> {
         let mut conn = self.shared.services.db.write().await?;
         let (now, offset) = (Utc::now(), self.shared.services.offset);
@@ -507,49 +483,6 @@ impl Conversation {
             return Ok(());
         };
         self.committed(&message);
-        self.feed(&[(&message, Mark::None)]).await
-    }
-
-    /// Projects and feeds newly committed timeline rows into the running core.
-    async fn feed(&mut self, rows: &[(&Message, Mark)]) -> Result<()> {
-        let Some(active) = self.core.as_mut() else {
-            return Ok(());
-        };
-        let mut conn = self.shared.services.db.read().await?;
-        let mut input = project::follow_up(
-            &mut conn,
-            &self.place,
-            rows,
-            active.run.roster(),
-            active.last_at,
-            active.chosen.window,
-            self.shared.services.offset,
-        )
-        .await?;
-        // Attach images from quoted messages committed before the core snapshot
-        // (`from`), since earlier messages were likely projected as captions only.
-        let mut quoted = Vec::new();
-        for id in rows
-            .iter()
-            .filter_map(|(message, _)| project::quotes(message))
-        {
-            if id <= active.from
-                && let Some(row) = ledger::row(&mut conn, self.place.conversation, id).await?
-            {
-                quoted.push(row.message);
-            }
-        }
-        if let Input::Messages { item, .. } = &mut input {
-            let messages = rows.iter().map(|(message, _)| *message).chain(&quoted);
-            max_core::project::attach(item, messages);
-        }
-        active.last_at = rows
-            .last()
-            .map(|(message, _)| message.at)
-            .or(active.last_at);
-        if let Err(rejected) = active.run.input(input) {
-            warn!(turn = %active.turn, %rejected, "rows didn't fit the core");
-        }
         Ok(())
     }
 
@@ -595,6 +528,7 @@ mod commands;
 mod follow_up;
 mod links;
 mod program;
+mod reading;
 mod requests;
 mod running;
 mod saying;

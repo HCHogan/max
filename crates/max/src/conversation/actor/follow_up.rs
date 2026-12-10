@@ -7,14 +7,14 @@
 use std::time::Duration;
 
 use color_eyre::eyre::Result;
-use max_core::message::{Content, Node};
+use max_core::message::{self, Content, Message, Node};
 use max_db::ledger;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
 use super::Conversation;
-use crate::conversation::{TaskId, ingest};
+use crate::conversation::TaskId;
 
 /// Window after a direct address during which a follow-up from the same user
 /// can retract and restart an in-flight model call.
@@ -92,19 +92,20 @@ impl Voice {
 }
 
 impl Conversation {
-    /// Retracts and restarts an in-flight model call when `committed` appears to
+    /// Retracts and restarts an in-flight model call when `message` appears to
     /// continue a recent direct request from the same user (within [`FOLLOW_UP`],
     /// unanswered so far, and not addressed to someone else).
     ///
     /// Retracting is lossless because no output has been sent, tools only execute
     /// after the call completes, and the re-issued request reuses the provider's
     /// prompt cache prefix. Program and classifier wakes wait for the next round.
-    pub(super) async fn follow_up(&mut self, committed: &ingest::Committed) -> Result<()> {
+    pub(super) async fn follow_up(&mut self, message: &Message) -> Result<()> {
         let now = Instant::now();
-        let sender = committed.sender.identity;
+        let sender = message.sender.identity;
+        let direct = message.wake.as_deref() == Some(message::DIRECT);
         self.addressed.retain(|_, at| now < *at + FOLLOW_UP);
         let since = self.addressed.get(&sender).copied();
-        if committed.direct.is_some() {
+        if direct {
             self.addressed.insert(sender, now);
         }
         let Some(since) = since else {
@@ -113,9 +114,7 @@ impl Conversation {
         let Some(active) = &self.core else {
             return Ok(());
         };
-        if !active.voice.may_start_over(since)
-            || (committed.direct.is_none() && !self.own_words(committed).await?)
-        {
+        if !active.voice.may_start_over(since) || (!direct && !self.own_words(message).await?) {
             return Ok(());
         }
         self.start_over();
@@ -124,8 +123,8 @@ impl Conversation {
 
     /// Returns `true` if a non-direct message mentions no one and quotes at most
     /// the sender's own message.
-    async fn own_words(&self, committed: &ingest::Committed) -> Result<bool> {
-        let Content::Message { reply_to, nodes } = &committed.message.content else {
+    async fn own_words(&self, message: &Message) -> Result<bool> {
+        let Content::Message { reply_to, nodes } = &message.content else {
             return Ok(false);
         };
         if nodes
@@ -139,7 +138,7 @@ impl Conversation {
         };
         let mut conn = self.shared.services.db.read().await?;
         let row = ledger::row(&mut conn, self.place.conversation, *target).await?;
-        Ok(row.is_some_and(|row| row.message.sender.identity == committed.sender.identity))
+        Ok(row.is_some_and(|row| row.message.sender.identity == message.sender.identity))
     }
 
     /// Aborts and retracts the in-flight model call so the next tick re-issues it.
