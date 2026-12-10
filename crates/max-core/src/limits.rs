@@ -82,9 +82,6 @@ pub const MEMORY_FILE_BYTES: u64 = 256 << 10;
 /// Maximum historical rows returned by `maxx events --after` during catch-up.
 pub const EVENTS_CAUGHT_UP: i64 = 1000;
 
-/// Default character limit (`--max`) for the guest `webread` utility.
-pub const WEBREAD_CHARS: usize = 12_000;
-
 /// Maximum classifier-triggered wakes per hour per conversation. Guards against
 /// runaway wakeups from the small classifier model; direct triggers (mentions,
 /// replies, DMs) do not count toward this cap.

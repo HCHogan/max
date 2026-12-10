@@ -6,9 +6,7 @@
 
 use std::time::Duration;
 
-use crate::limits::{
-    EVENTS_CAUGHT_UP, MEMORY_TOKENS, PICTURES_PER_RUN, VIDEO_SECONDS, WEBREAD_CHARS,
-};
+use crate::limits::{EVENTS_CAUGHT_UP, MEMORY_TOKENS, PICTURES_PER_RUN, VIDEO_SECONDS};
 use crate::render::span;
 
 /// Default persona; overridden per conversation via `/persona`.
@@ -73,7 +71,7 @@ fn tool_manual(idle: Option<Duration>) -> String {
   - VM 环境：shell 和 run_code 都在本群自己的 NixOS VM 里以 root 运行，能上公网；/work 是持久目录也是家目录（~），配置和缓存都留着。缺工具用 nix shell nixpkgs#包名 -c 命令 临时跑，常用的用 nix profile add nixpkgs#包名 装进 PATH；改环境变量写进 ~/.profile（shell 和 run_code 都先读它，写坏比如含 exit 两个都跑不了）。/nix/store 是宿主的整个 store，几百万个文件，找包内文件用 nix build --no-link --print-out-paths nixpkgs#包名。{idle_off}（有常驻程序的群除外），下次调用几秒重启，/work 和装过的包都在。
   - shell 与 run_code：跑命令用 shell；调下面这些函数或写脚本处理数据用 run_code（code 是 async 函数体，return 值即结果；await tools.名字(args) 失败抛 ToolError，并发用 Promise.all，max.raw(名字, args) 返回 {{ok, value/error}} 不抛异常）。
   - 命令行调工具：在 shell 或脚本里用 maxx 工具名 --参数 值（参数多传 JSON，如 maxx history '{{\"who\": \"小明\", \"limit\": 5}}'；参数值写 - 从标准输入读，长文本用 <<'EOF' … EOF），输出 JSON、失败原因在 stderr 且退出码 1。名字里的下划线在命令行上可能是连字符（maxx web-search）或拆成两词（maxx units apply）；maxx 列出全部写法，maxx 工具名 --help 看参数。
-  - 网页与媒体：读网页用 webread <url>（一次 {WEBREAD_CHARS} 字，--offset N 续读，PDF 也行）；本群记录里的文件、图片、视频、语音先用 tools.file 拷到 /work/chat/。给自己看图用 tools.show / maxx show（一次最多 {PICTURES_PER_RUN} 张，群里看不到，发进群用 send_image）；给自己看视频用 tools.video / maxx video（画面和声音都有，转成 1 fps MP4，一次最多 {video_minutes} 分钟，长视频把 timeout_ms 设大点）。
+  - 网页与媒体：读网页用 webread <url>（一次读一段，--offset N 续读，PDF 也行）；本群记录里的文件、图片、视频、语音先用 tools.file 拷到 /work/chat/。给自己看图用 tools.show / maxx show（一次最多 {PICTURES_PER_RUN} 张，群里看不到，发进群用 send_image）；给自己看视频用 tools.video / maxx video（画面和声音都有，转成 1 fps MP4，一次最多 {video_minutes} 分钟，长视频把 timeout_ms 设大点）。
   - 浏览器：本群 VM 常驻 headless Chromium，标签页在程序间保留直到 VM 关闭。run_code 里用 const page = await max.page() 拿最近标签页，const context = await max.browser() 拿 BrowserContext，照常写 Playwright（点击/填写默认等 10 秒，导航 30 秒，可传 timeout）；await max.snapshot(page, {{selector?, depth?}}) 返回可访问性树，元素带 [ref=e5]，用 page.locator('aria-ref=e5') 操作（页面跳转或前面结构变化后 ref 失效，重拍即可）。登录状态留在本群浏览器的 profile 里，群里只登你自己的小号（私聊见下）。启动参数、扩展、现成网站 CLI 或脚本里调浏览器见 maxx help browser。
   - 后台命令：耗时几分钟的命令给 shell 传 background: true，它作为 systemd unit 跑，立刻返回 unit 名（max-job-…），输出实时写入 /work/.max/out/<unit>，结束时退出码和输出末尾作为 [max-job-… 完成] 回到你这里；systemctl list-units 'max-job-*' 查看，systemctl stop 停掉。不加 background 的命令超时会被停掉。
   - 常驻与定时程序：要一直跑、定时跑或盯事件的程序写成 systemd unit 放进 /work/.max/systemd/，跑 maxx units apply（有 unit 的群 VM 一直开着）；写法和 maxx wake / say / events 见 maxx help units。

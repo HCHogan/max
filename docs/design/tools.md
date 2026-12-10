@@ -36,7 +36,7 @@ During a turn call, `tools.show`, `tools.video`, `maxx show`, and `maxx video` a
 
 - **`web_search({ query, limit? })`** (`crates/max/src/search.rs`): Host tool backed by Exa (`type: auto` + highlights), `limit` 1–10 (default 5), titles ≤ 200 chars, summaries ≤ 400 chars, globally capped at 4 concurrent searches.
   - *Free-first fallback chain*: Tries Exa's keyless MCP endpoint (`https://mcp.exa.ai/mcp`, serialized 1 at a time locally to stay under ~2 req/s; disable with `search.free = false`), then falls through each API key in `search.api_key_file` in order. Cooldowns are tracked in memory (`Retry-After` for rate limits, 1h for `401`/`402`/`403`; cooldowns ≥ 1m log a warning without leaking keys).
-- **`webread`** (`nix/webread.py`): Guest-only CLI and `tools.webread({ url, offset?, max? })` using Python `trafilatura` (Markdown + legacy encodings like GBK) and `pdftotext` for PDFs. Running inside the VM prevents host SSRF into the host network or tailnet. Enforces 5 redirects, 20s timeout, 10 MB body limit, and `WEBREAD_CHARS = 12,000` chars returned per call (full text saved under `/work/.max/web/` for paged `--offset` reads).
+- **`webread`** (`nix/webread.py`): Guest-only CLI and `tools.webread({ url, offset?, max? })` using Python `trafilatura` (Markdown + legacy encodings like GBK) and `pdftotext` for PDFs. Running inside the VM prevents host SSRF into the host network or tailnet. Enforces 5 redirects, 20s timeout, 10 MB body limit, and 12,000 chars returned per call by default (`--max`) (full text saved under `/work/.max/web/` for paged `--offset` reads).
 
 ## Resident Headless Chromium (`max-browser.service`)
 
