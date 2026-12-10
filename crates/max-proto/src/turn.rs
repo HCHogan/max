@@ -62,6 +62,14 @@ pub struct Closed {
     pub killed_by: Option<String>,
 }
 
+/// A row as an open turn's model reads it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, introspect::Type)]
+pub struct Shown {
+    /// What the turn's run takes in; nothing if the conversation has no
+    /// such row.
+    pub input: Option<Opaque<Input>>,
+}
+
 /// What became of something said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
 pub struct Said {
@@ -119,6 +127,12 @@ pub trait Turn {
         turn: i64,
         draft: &Opaque<Draft>,
     ) -> zlink::Result<Result<Said, Refused>>;
+
+    /// Renders the row `id`, committed since `turn` began, as the turn's
+    /// model reads it: marked, with a roster line for whoever the turn
+    /// hasn't met and the pictures of what it quotes. The caller shows the
+    /// rows in the order it reads them in the ledger, each once.
+    async fn show(&mut self, turn: i64, id: i64) -> zlink::Result<Result<Shown, Refused>>;
 
     /// Finishes `turn` with its run's record and what it came to.
     async fn finish(

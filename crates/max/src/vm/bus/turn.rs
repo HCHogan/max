@@ -11,11 +11,11 @@
 use std::future::pending;
 use std::time::Duration;
 
-use max_core::ids::{ConversationId, TurnId};
+use max_core::ids::{ConversationId, MessageId, TurnId};
 use max_core::message::Draft;
 use max_core::run::{Outcome, Record, Wake};
 use max_proto::Opaque;
-use max_proto::turn::{Closed, Frame, Look, Refused, Said, Sent, Started};
+use max_proto::turn::{Closed, Frame, Look, Refused, Said, Sent, Shown, Started};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio::time::sleep;
@@ -225,6 +225,28 @@ where
             at: at.timestamp_micros(),
         });
         Ok(Said { sent })
+    }
+
+    /// Renders the row `id` for the caller's conversation's open turn
+    /// `turn`.
+    async fn show(
+        &self,
+        turn: i64,
+        id: i64,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Shown, Refused> {
+        let conversation = self.calling(&mut peer).await?;
+        let (reply, answer) = oneshot::channel();
+        let turning = Turning::Show {
+            turn: TurnId::new(turn),
+            id: MessageId::new(id),
+            reply,
+        };
+        let shown = self.ask(conversation, turning, answer).await?;
+        let input = shown.map_err(|_| Refused::Closed)?;
+        Ok(Shown {
+            input: input.map(Opaque),
+        })
     }
 
     /// Finishes the caller's conversation's open turn `turn`.

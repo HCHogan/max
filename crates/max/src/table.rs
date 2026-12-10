@@ -256,11 +256,20 @@ impl Table {
             // agent is in its VM: where the agent is the actor's own, a
             // program of the VM opens no turn and answers no command.
             // Dropped, the call is answered `Unavailable`.
-            Signal::Turn { conversation, .. } | Signal::Post { conversation, .. }
+            Signal::Turn { conversation, .. }
+            | Signal::Post { conversation, .. }
+            | Signal::Typing { conversation }
                 if !self.shared.guests.contains(&conversation) =>
             {
                 return Ok(());
             }
+            Signal::Typing { conversation } => (conversation, Event::Typing),
+            // Any conversation's VM may ask: the answer says whose the
+            // turns are.
+            Signal::About {
+                conversation,
+                reply,
+            } => (conversation, Event::About(reply)),
             Signal::Post {
                 conversation,
                 post,

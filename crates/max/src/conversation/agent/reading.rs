@@ -11,15 +11,16 @@
 //! committed before a call is in it. See `docs/design/runtime.md`.
 
 use color_eyre::eyre::Result;
+use max_core::ids::MessageId;
 use max_core::message::{self, Content, Message, Order};
-use max_core::render::Mark;
 use max_core::run::{Input, Reason, Wake};
-use max_db::ledger::{self, Row};
+use max_db::ledger::Row;
+use tokio::sync::oneshot;
 use tracing::{debug, warn};
 
-use super::Agent;
+use super::{Agent, Turning};
+use crate::conversation::Event;
 use crate::conversation::ingest::{self, By};
-use crate::conversation::project;
 
 impl Agent {
     /// Reads the rows committed since the core last read, up to the ledger's
@@ -82,8 +83,7 @@ impl Agent {
             debug!(row = %message.id, "a wake for rows a model has seen wakes nobody");
             return Ok(());
         }
-        let mark = self.mark(row).await?;
-        self.feed(&[(message, mark)]).await?;
+        self.show(message.id).await;
         if theirs && !row.command && ingest::chat_message(message) {
             self.follow_up(message).await?;
         }
@@ -120,18 +120,6 @@ impl Agent {
         Some(Wake { ids, reason })
     }
 
-    /// How a row is marked when it is shown to a running core: as later
-    /// turns will read it, and a message of a group's by how it addresses
-    /// Max.
-    async fn mark(&self, row: &Row) -> Result<Mark> {
-        let mark = project::own_mark(row);
-        if mark != Mark::None || self.place.kind == max_db::platform::ConversationKind::Direct {
-            return Ok(mark);
-        }
-        let mut conn = self.shared.services.db.read().await?;
-        Ok(project::direct_mark(&mut conn, &self.place, &row.message).await?)
-    }
-
     /// Wakes Max: the running core takes the wake in, or a core starts on it.
     async fn wake(&mut self, wake: Wake) -> Result<()> {
         match self.core.as_mut() {
@@ -145,46 +133,26 @@ impl Agent {
         }
     }
 
-    /// Projects and feeds newly committed timeline rows into the running core.
-    async fn feed(&mut self, rows: &[(&Message, Mark)]) -> Result<()> {
-        let Some(active) = self.core.as_mut() else {
-            return Ok(());
+    /// Shows the row `id` to the running core. The actor, which projects
+    /// what a turn reads, renders it for the open turn: marked as later
+    /// turns will read it, with the people it brings and the pictures of
+    /// what it quotes.
+    async fn show(&mut self, id: MessageId) {
+        let Some(turn) = self.core.as_ref().map(|active| active.turn) else {
+            return;
         };
-        let mut conn = self.shared.services.db.read().await?;
-        let mut input = project::follow_up(
-            &mut conn,
-            &self.place,
-            rows,
-            active.run.roster(),
-            active.last_at,
-            active.chosen.window,
-            self.shared.services.offset,
-        )
-        .await?;
-        // Attach images from quoted messages committed before the core snapshot
-        // (`from`), since earlier messages were likely projected as captions only.
-        let mut quoted = Vec::new();
-        for id in rows
-            .iter()
-            .filter_map(|(message, _)| project::quotes(message))
+        let (reply, shown) = oneshot::channel();
+        let show = Turning::Show { turn, id, reply };
+        if self.host.send(Event::Turn(show)).is_err() {
+            return;
+        }
+        let Ok(Ok(Some(input))) = shown.await else {
+            return;
+        };
+        if let Some(active) = self.core.as_mut()
+            && let Err(rejected) = active.run.input(input)
         {
-            if id <= active.from
-                && let Some(row) = ledger::row(&mut conn, self.place.conversation, id).await?
-            {
-                quoted.push(row.message);
-            }
+            warn!(turn = %active.turn, %rejected, "a row didn't fit the core");
         }
-        if let Input::Messages { item, .. } = &mut input {
-            let messages = rows.iter().map(|(message, _)| *message).chain(&quoted);
-            max_core::project::attach(item, messages);
-        }
-        active.last_at = rows
-            .last()
-            .map(|(message, _)| message.at)
-            .or(active.last_at);
-        if let Err(rejected) = active.run.input(input) {
-            warn!(turn = %active.turn, %rejected, "rows didn't fit the core");
-        }
-        Ok(())
     }
 }

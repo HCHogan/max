@@ -6,7 +6,6 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use chrono::Utc;
 use color_eyre::eyre::Result;
 use max_core::ids::MessageId;
 use max_core::item::{ModelOutput, Timing, Usage};
@@ -128,7 +127,6 @@ impl Agent {
             live: HashSet::new(),
             voice: Voice::default(),
             from: started.from,
-            last_at: Some(Utc::now()),
             idle_since: Instant::now(),
             spoke: false,
             typing: None,

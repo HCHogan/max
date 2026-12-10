@@ -3,7 +3,8 @@
 //! its `Poster`, put on the wire.
 
 use max_core::ids::MessageId;
-use max_proto::chat::Refused;
+use max_core::message::ConversationKind;
+use max_proto::chat::{About, Refused};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use zlink::connection::PeerInfo;
@@ -12,7 +13,7 @@ use zlink::interface;
 
 use super::calling;
 use crate::conversation::{Act, Notice, Post, Signal};
-use crate::service::Whose;
+use crate::service::{self, Whose};
 
 /// `io.maxx.Chat`, for whichever conversation calls.
 pub(super) struct Chat {
@@ -50,6 +51,48 @@ impl<Sock> Chat
 where
     Sock::ReadHalf: FetchPeerCredentials,
 {
+    /// What an agent in the caller's VM goes by.
+    async fn about(
+        &self,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<About, Refused> {
+        let conversation = calling(&self.whose, &mut peer)
+            .await
+            .ok_or(Refused::NoConversation)?;
+        let (reply, answer) = oneshot::channel();
+        let signal = Signal::About {
+            conversation,
+            reply,
+        };
+        self.signals
+            .send(signal)
+            .map_err(|_| Refused::Unavailable)?;
+        let about = answer.await.map_err(|_| Refused::Unavailable)?;
+        Ok(About {
+            conversation: conversation.get(),
+            group: about.place.kind == ConversationKind::Group,
+            me: about.place.me.identity.get(),
+            agent: about.agent,
+            stopped: about.stopped,
+            idle_window_secs: about.idle_window_secs,
+            tools: service::tool::DECLARATIONS.clone(),
+            platform: about.notes,
+            apis: about.apis,
+        })
+    }
+
+    /// Shows the chat that Max is typing.
+    async fn typing(
+        &self,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<(), Refused> {
+        let conversation = calling(&self.whose, &mut peer)
+            .await
+            .ok_or(Refused::NoConversation)?;
+        let signal = Signal::Typing { conversation };
+        self.signals.send(signal).map_err(|_| Refused::Unavailable)
+    }
+
     /// Posts `text` as the answer to a command.
     async fn answer(
         &self,

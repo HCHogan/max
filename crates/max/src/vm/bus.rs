@@ -342,10 +342,10 @@ mod tests {
 
     use chrono::Utc;
     use futures_util::{FutureExt, StreamExt};
-    use max_core::ids::TurnId;
-    use max_core::item::{ModelTag, Protocol};
+    use max_core::ids::{MessageId, TurnId};
+    use max_core::item::{ItemKind, ModelTag, Protocol};
     use max_core::message::{Content, Draft, DraftNode, Node, Order};
-    use max_core::run::{Outcome, Reason, Record, RunSpec, Wake};
+    use max_core::run::{Input, Outcome, Reason, Record, RunSpec, Wake};
     use max_db::{platform, turns};
     use max_proto::chat::Chat as _;
     use max_proto::ledger::Ledger as _;
@@ -356,7 +356,7 @@ mod tests {
     use super::turn::BEAT;
     use super::*;
     use crate::conversation::testing::{from_xiaohong, group, shared, text};
-    use crate::conversation::{Conversation, Event, Outgoing};
+    use crate::conversation::{Conversation, Event, Outgoing, Place};
     use crate::inbound::InNode;
     use crate::llm::testing::Script;
     use crate::scope::Scope;
@@ -367,6 +367,7 @@ mod tests {
     /// directory of its own, where every caller is the conversation's.
     struct Served {
         mailbox: mpsc::UnboundedSender<Event>,
+        place: Arc<Place>,
         dir: std::path::PathBuf,
         stop: CancellationToken,
         done: oneshot::Receiver<()>,
@@ -403,6 +404,8 @@ mod tests {
                     let event = match signal {
                         Signal::Follow { reply, .. } => Event::Follow(reply),
                         Signal::Turn { turning, .. } => Event::Turn(turning),
+                        Signal::About { reply, .. } => Event::About(reply),
+                        Signal::Typing { .. } => Event::Typing,
                         Signal::Post { post, taken, .. } => {
                             let _ = taken.send(());
                             Event::Post(post)
@@ -420,6 +423,7 @@ mod tests {
             let done = start(&dir, signals, whose, stop.clone()).unwrap();
             Self {
                 mailbox,
+                place,
                 dir,
                 stop,
                 done,
@@ -583,6 +587,35 @@ mod tests {
             .await
             .unwrap();
         assert!(said.unwrap().sent.is_some());
+        // A row that comes while the turn is open is rendered for it, on
+        // asking.
+        let before = calls.head().await.unwrap().unwrap().id;
+        let more = Event::Inbound(from_xiaohong(50, vec![text("还有一件事")]));
+        served.mailbox.send(more).unwrap();
+        let came = async {
+            loop {
+                let head = calls.head().await.unwrap().unwrap().id;
+                if head > before {
+                    break head;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let came = tokio::time::timeout(PATIENCE, came).await.unwrap();
+        let shown = calls.show(started.turn, came).await.unwrap().unwrap();
+        let Some(Opaque(Input::Messages { ids, item, .. })) = shown.input else {
+            panic!("{shown:?}");
+        };
+        assert_eq!(ids, [MessageId::new(came)]);
+        let ItemKind::User { text: read, .. } = &item.kind else {
+            panic!("{item:?}");
+        };
+        assert!(read.contains("还有一件事"), "{read}");
+        // What the agent goes by besides the ledger.
+        let about = calls.about().await.unwrap().unwrap();
+        assert!(about.agent && about.group && !about.stopped);
+        assert_eq!(about.me, served.place.me.identity.get());
+        calls.typing().await.unwrap().unwrap();
         let spec = RunSpec {
             model: ModelTag {
                 protocol: Protocol::Chat,

@@ -15,6 +15,7 @@ pub(crate) mod testing;
 mod tool;
 
 use std::fmt;
+use std::sync::Arc;
 
 use max_core::ids::{ConversationId, EndpointId, MessageId};
 use max_core::limits::Setting;
@@ -61,6 +62,11 @@ pub enum Event {
     },
     /// A request to follow the conversation's ledger.
     Follow(oneshot::Sender<Follow>),
+    /// What an agent in the conversation's VM asks of the conversation.
+    About(oneshot::Sender<About>),
+    /// An agent in the conversation's VM is working on an answer: the chat
+    /// is shown that Max is typing.
+    Typing,
     /// Graceful shutdown signal: finish or abort the active core within the grace period, then exit.
     Stop,
 }
@@ -122,6 +128,17 @@ pub enum Signal {
         conversation: ConversationId,
         /// Channel for returning the place in the ledger.
         reply: oneshot::Sender<Follow>,
+    },
+    /// What an agent in a conversation's VM asks of the conversation.
+    About {
+        /// Conversation of the VM the agent runs in.
+        conversation: ConversationId,
+        reply: oneshot::Sender<About>,
+    },
+    /// An agent in a conversation's VM is working on an answer.
+    Typing {
+        /// Conversation of the VM the agent runs in.
+        conversation: ConversationId,
     },
     /// What an agent in a conversation's VM says outside a turn.
     Post {
@@ -217,6 +234,24 @@ impl Request {
             Self::Wake { reply, .. } => drop(reply.send(Err(why))),
         }
     }
+}
+
+/// What an agent in a conversation's VM goes by, besides the ledger.
+#[derive(Clone, Debug)]
+pub struct About {
+    /// The chat, and Max's account in it.
+    pub place: Arc<Place>,
+    /// Whether the conversation's turns are run by the agent in its VM.
+    pub agent: bool,
+    /// Whether the conversation is stopped (`/stop`).
+    pub stopped: bool,
+    /// The conversation's own idle window, if it has one.
+    pub idle_window_secs: Option<u64>,
+    /// What the platform's adapter has the system prompt say of it.
+    pub notes: String,
+    /// The APIs the host calls with its keys, as the system prompt lists
+    /// them.
+    pub apis: String,
 }
 
 /// Out-of-band message or action requested by a VM tool.

@@ -14,7 +14,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use color_eyre::config::{HookBuilder, Theme};
 use color_eyre::eyre::{Result, WrapErr, bail};
-use max_core::ids::PrincipalId;
+use max_core::ids::{ConversationId, PrincipalId};
 use max_db::Db;
 use max_db::platform;
 use tokio::signal::unix::{SignalKind, signal};
@@ -291,6 +291,14 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
     };
     let mut services = Scope::new();
     let vm_dir = config.vm.as_ref().map(|vm| vm.dir.clone());
+    let guests: HashSet<ConversationId> = config
+        .vm
+        .iter()
+        .flat_map(|vm| vm.agents.iter().copied().map(ConversationId::new))
+        .collect();
+    if !guests.is_empty() {
+        info!(conversations = ?guests, "the turns of these are their VM's agent's");
+    }
     // Channel for VM-originated signals (tool calls, wakes, subscriptions) to conversations.
     let (signals, signals_rx) = mpsc::unbounded_channel();
     // Host-proxied external APIs and LLM upstreams exposed to guest VMs and background agents.
@@ -363,7 +371,7 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
         links: Arc::default(),
         rows,
         vms,
-        guests: HashSet::new(),
+        guests,
         vm_dir,
         pictures,
         started: tokio::time::Instant::now(),

@@ -687,6 +687,11 @@ pub struct Vm {
     /// Size in GiB of the ext4 disk backing guest Nix store additions.
     #[serde(default = "disk")]
     pub disk_gib: u32,
+    /// The conversations, by id, whose turns are run by the agent in their
+    /// VM: `max` starts no agent for them and takes the turns the VM's
+    /// agent opens over the bus.
+    #[serde(default)]
+    pub agents: Vec<i64>,
     /// Git commit author populated from `[github]`.
     #[serde(skip)]
     pub author: Option<Author>,

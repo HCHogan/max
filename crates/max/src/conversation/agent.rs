@@ -91,6 +91,14 @@ pub enum Turning {
         draft: Draft,
         reply: oneshot::Sender<Result<Option<Said>, Closed>>,
     },
+    /// Render the row `id`, committed since the open turn `turn` began, as
+    /// the turn's model reads it: nothing if the conversation has no such
+    /// row.
+    Show {
+        turn: TurnId,
+        id: MessageId,
+        reply: oneshot::Sender<Result<Option<Input>, Closed>>,
+    },
     /// Finish `turn` with what its run came to.
     Finish {
         turn: TurnId,
@@ -194,9 +202,6 @@ struct Active {
     /// Snapshot boundary: rows up to `from` form the base context; subsequent
     /// rows are fed incrementally with their images.
     from: MessageId,
-    /// Timestamp of the last row observed by the core (used to insert date
-    /// separators); initialized when the core starts.
-    last_at: Option<DateTime<Utc>>,
     idle_since: Instant,
     /// Whether Max has emitted at least one message since the core last went idle.
     spoke: bool,
@@ -370,10 +375,9 @@ impl Agent {
                 let turn = active.turn;
                 active.voice.says(segment.source);
                 let said = self.say(turn, segment.draft).await;
-                if let Some((_, at)) = said
+                if said.is_some()
                     && let Some(active) = self.core.as_mut()
                 {
-                    active.last_at = Some(at);
                     active.spoke = true;
                 }
                 Ok(())

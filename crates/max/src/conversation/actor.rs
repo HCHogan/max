@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use color_eyre::eyre::{Report, Result, eyre};
 use max_core::ids::{ConversationId, MessageId, PrincipalId, TurnId};
 use max_core::message::{Message, Platform};
@@ -28,7 +28,7 @@ use tracing::{debug, warn};
 
 use super::agent::{Agent, Closing};
 use super::ingest;
-use super::{Event, Follow, Place, Poster, Receipt, Refusal, failure, intent, unanswered};
+use super::{About, Event, Follow, Place, Poster, Receipt, Refusal, failure, intent, unanswered};
 use crate::bind::Binds;
 use crate::causes;
 use crate::code::Codes;
@@ -162,6 +162,17 @@ pub(super) struct Open {
     wakes: Vec<Wake>,
     /// Whether anything was said in the turn.
     said: bool,
+    /// The last row the turn's base has: a row after it is shown to the
+    /// turn as it comes.
+    from: MessageId,
+    /// The window of the turn's model, which a shown row is cut for.
+    window: u32,
+    /// Whom the turn has roster lines of: the base's, and those the rows
+    /// shown since brought.
+    roster: BTreeSet<PrincipalId>,
+    /// When the last row the turn read or said was, for the date between
+    /// rows of different days.
+    last_at: Option<DateTime<Utc>>,
     /// How to tell the agent the turn is closed under it; `None` once it has
     /// been told: nothing more is said in the turn then.
     close: Option<oneshot::Sender<Closing>>,
@@ -280,6 +291,31 @@ impl Conversation {
         ended
     }
 
+    /// What an agent in the conversation's VM goes by.
+    fn about(&self) -> About {
+        let services = &self.shared.services;
+        let platform = services.platforms.get(&self.place.platform);
+        let vms = self.shared.vms.as_ref();
+        About {
+            place: Arc::clone(&self.place),
+            agent: self.shared.guests.contains(&self.place.conversation),
+            stopped: self.settings.stopped,
+            idle_window_secs: self.settings.overrides.idle_window_secs,
+            notes: platform.map_or("", |adapter| adapter.notes()).to_owned(),
+            apis: vms.map_or("", |vms| vms.apis()).to_owned(),
+        }
+    }
+
+    /// Shows the chat that Max is typing, where the platform has that.
+    fn typing(&mut self) {
+        let Some(adapter) = self.shared.services.platforms.get(&self.place.platform) else {
+            return;
+        };
+        let (adapter, place) = (Arc::clone(adapter), Arc::clone(&self.place));
+        self.side
+            .spawn(move |_| async move { adapter.typing(&place).await });
+    }
+
     /// A place in this conversation's ledger, at its head.
     fn follow(&self) -> Follow {
         let place = Arc::clone(&self.place);
@@ -381,6 +417,14 @@ impl Conversation {
             } => self.program_call(tool, args, unit, reply).await,
             Event::Follow(reply) => {
                 let _ = reply.send(self.follow());
+                Ok(())
+            }
+            Event::About(reply) => {
+                let _ = reply.send(self.about());
+                Ok(())
+            }
+            Event::Typing => {
+                self.typing();
                 Ok(())
             }
             Event::Stop => {
