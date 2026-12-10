@@ -559,6 +559,8 @@ mod tests {
                 .unwrap(),
             content,
             turn: None,
+            wake: None,
+            internal: false,
             raw: Value::Null,
         }
     }

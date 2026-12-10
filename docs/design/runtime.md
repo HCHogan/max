@@ -81,7 +81,7 @@ Classifier and program wakes never restart an in-flight call.
   - `error: context limit reached (<tokens>/<limit> tokens)`
   - `error: interrupted: server is restarting`
   - `error: internal error: <cause>`
-  If no unhandled direct trigger exists (classifier or program wake), nothing is posted to the chat; an internal unsent row (`said_by: "failed"`) is committed so future turns see what failed.
+  If no unhandled direct trigger exists (classifier or program wake), nothing is posted to the chat; an internal row (`said_by: "failed"`) is committed so future turns see what failed.
 - **Host attribution**: Error notices and command replies are stored with `raw.said_by = "host"` and rendered to future turns as `sent by the system` so the model does not mimic their log tone.
 - **Restarts and crashes**:
   - *Graceful restart (`SIGTERM`)*: Active turns get a **20s** grace period; unfinished turns end as `Interrupted` with partial output preserved. VM jobs and resident units continue running.

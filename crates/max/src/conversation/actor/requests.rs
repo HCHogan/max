@@ -19,8 +19,12 @@ impl Conversation {
                 self.configure(&changes, "Max").await?;
                 let _ = reply.send(Ok(self.configured()));
             }
-            Request::Wake { text, reply } => {
-                let woke = self.woken(&text).await?;
+            Request::Wake {
+                text,
+                source,
+                reply,
+            } => {
+                let woke = self.woken(&text, source).await?;
                 let _ = reply.send(Ok(woke));
             }
             Request::Act { reply } => {

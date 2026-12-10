@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use max_core::ids::PrincipalId;
+use max_core::message;
 use max_core::project;
 use max_core::render::Via;
 use max_core::segment::{self, Segmenter};
@@ -180,6 +181,11 @@ pub(super) struct WakeArgs {
         description = "what Max is shown: what happened"
     )]
     text: String,
+    #[schemars(
+        length(min = 1, max = 64),
+        description = "what the wake is from, as the records name it; the calling unit's name if left out"
+    )]
+    source: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -201,12 +207,23 @@ impl Tool for Wake {
         "Wakes Max and shows it some text.".to_owned()
     }
 
-    async fn run(context: &Context, WakeArgs { text }: WakeArgs) -> Result<Woken, Failure> {
+    async fn run(context: &Context, WakeArgs { text, source }: WakeArgs) -> Result<Woken, Failure> {
         let Some(poster) = &context.poster else {
             return Err(Failure::new("unavailable", "Max can't be woken from here"));
         };
+        // The host's own sources say what only the host knows.
+        if let Some(source) = &source
+            && (source.is_empty()
+                || source.chars().count() > 64
+                || [message::DIRECT, message::VM].contains(&source.as_str()))
+        {
+            return Err(Failure::new(
+                "bad_source",
+                "a wake's source is 1 to 64 characters, and not `direct` or `vm`, which are the host's",
+            ));
+        }
         let said = poster
-            .wake(text)
+            .wake(text, source)
             .await
             .map_err(|why| Failure::new("not_woken", why.to_string()))?;
         Ok(Woken { said })

@@ -154,7 +154,7 @@ async fn deliveries_and_platform_ids(pool: SqlitePool) -> sqlx::Result<()> {
     record_delivery(&mut conn, failed, endpoint, &refused, at(1)).await?;
     // Internal wake rows are never sent to platforms and must not be marked unknown.
     let woke = commit(&mut conn, &group, &max, &said("CI 挂了"), 4).await?;
-    sqlx::query(r#"update messages set raw = '{"said_by": "wake"}' where id = $1"#)
+    sqlx::query("update messages set internal = 1 where id = $1")
         .bind(woke.get())
         .execute(&mut *conn)
         .await?;

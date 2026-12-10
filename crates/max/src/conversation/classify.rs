@@ -25,7 +25,7 @@ use tracing::warn;
 
 use super::project::{direct_mark, people, shown_line};
 use super::report::Report;
-use super::{Event, Place, ingest};
+use super::{Event, Place};
 use crate::causes;
 use crate::llm::Chosen;
 
@@ -89,7 +89,7 @@ async fn run(job: &Job) -> Result<Option<Verdict>> {
             .await?
             .into_iter()
             // Exclude internal rows (wakes, VM notices, failures) not visible in chat.
-            .filter(|row| ingest::by(&row.message).sends())
+            .filter(|row| !row.message.internal)
             .map(|row| (row.message, Mark::None))
             .collect();
     let messages = context.iter().chain(&new).map(|(message, _)| message);

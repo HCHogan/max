@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        insert into deliveries (message_id, endpoint_id, status, at)\n        select m.id, m.endpoint_id, 'unknown', $2\n        from messages m join endpoints e on e.id = m.endpoint_id\n        where e.platform = $1 and m.sender_identity_id = e.self_identity_id\n          and m.native_id is null\n          and not m.internal\n          and not exists (\n              select 1 from deliveries d where d.message_id = m.id and d.endpoint_id = m.endpoint_id\n          )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "68b991257cff7f9850140134566caa474068aae6dd0dd3c36973e182edff14e7"
+}

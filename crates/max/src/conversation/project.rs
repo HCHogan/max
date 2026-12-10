@@ -307,7 +307,7 @@ pub fn by_mark(by: &By) -> Mark {
         By::Max => Mark::None,
         By::Program { via, .. } => Mark::Program(via),
         By::Host => Mark::Host,
-        By::Wake => Mark::Wake,
+        By::Wake { .. } => Mark::Wake,
         By::Vm => Mark::Vm,
         By::Failed => Mark::Failed,
     }

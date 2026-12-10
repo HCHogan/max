@@ -540,7 +540,7 @@ async fn kill_stops_the_core_quietly(pool: SqlitePool) {
 async fn a_wake_is_a_row_later_cores_read(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.script.push(Answer::says("CI 挂了，我去看看"));
-    let woke = h.poster().wake("CI 挂了".into()).await;
+    let woke = h.poster().wake("CI 挂了".into(), None).await;
     assert_eq!(woke, Ok("woke Max".to_owned()));
     // First outbound message is Max's reply; the wake row itself is never sent.
     let (answer, said) = h.said().await;
@@ -565,6 +565,18 @@ async fn a_wake_is_a_row_later_cores_read(pool: SqlitePool) {
     let woken = shown.find(&line).unwrap_or_else(|| panic!("{shown}"));
     let answered = shown.find(&format!(" #{}]: CI 挂了，我去看看", answer.id));
     assert!(answered.is_some_and(|answered| woken < answered), "{shown}");
+    // What wakes is on the row: the program's wake under its name and out
+    // of the chat, the message that addressed Max as `direct`, and the
+    // command, which addressed Max too, as nothing.
+    let programs = "select count(*) from messages where wake = 'program' and internal";
+    assert_eq!(h.count(programs).await, 1);
+    let direct = "select count(*) from messages where wake = 'direct' and not internal";
+    assert_eq!(h.count(direct).await, 1);
+    assert_eq!(
+        h.count("select count(*) from messages where wake is not null")
+            .await,
+        2
+    );
     h.stop().await;
 }
 
@@ -577,7 +589,7 @@ async fn a_failed_wake_is_told_to_later_turns(pool: SqlitePool) {
         status: 400,
         body: "nope".into(),
     }));
-    let woke = h.poster().wake("agent 做完了".into()).await;
+    let woke = h.poster().wake("agent 做完了".into(), None).await;
     assert_eq!(woke, Ok("woke Max".to_owned()));
     let deadline = Instant::now() + PATIENCE;
     // Wait for both the turn outcome and the subsequent failure row to commit.
@@ -869,7 +881,7 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
     h.mailbox.send(Event::Post(say)).unwrap();
     assert_eq!(sent.await.unwrap(), Err(stopped.clone()));
     assert_eq!(
-        h.poster().wake("CI 挂了".into()).await,
+        h.poster().wake("CI 挂了".into(), None).await,
         Err(stopped.clone())
     );
     h.mailbox.send(Event::Vm("VM 起不来了".into())).unwrap();

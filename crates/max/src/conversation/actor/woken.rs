@@ -46,10 +46,10 @@ impl Woken {
 
 impl Conversation {
     /// Handles a `maxx wake` request from a guest VM program and returns the reply.
-    pub(super) async fn woken(&mut self, text: &str) -> Result<String> {
+    pub(super) async fn woken(&mut self, text: &str, source: String) -> Result<String> {
         let count = self.woken.count(Instant::now());
-        info!(conversation = %self.place.conversation, count, "a program wakes Max");
-        self.wake(By::Wake, text).await?;
+        info!(conversation = %self.place.conversation, count, source, "a program wakes Max");
+        self.wake(By::Wake { source }, text).await?;
         Ok("woke Max".to_owned())
     }
 

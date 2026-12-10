@@ -10,7 +10,8 @@ use std::sync::Arc;
 use chrono::{DateTime, FixedOffset, Utc};
 use max_core::ids::{IdentityId, MessageId, PrincipalId, TurnId};
 use max_core::message::{
-    Content, Draft, DraftNode, MediaKind, MediaMeta, MediaRef, MentionTarget, Message, Node, Sender,
+    self, Content, Draft, DraftNode, MediaKind, MediaMeta, MediaRef, MentionTarget, Message, Node,
+    Sender,
 };
 use max_core::render::{self, Mark, Render, Via};
 use max_db::Conn;
@@ -112,6 +113,8 @@ pub async fn inbound(
     } else {
         None
     };
+    // A command is the host's to answer, whoever it addresses.
+    let wake = (direct.is_some() && command.is_none()).then_some(message::DIRECT);
     let content = Content::Message { reply_to, nodes };
     let sender_snapshot = Sender {
         identity: sender.identity,
@@ -138,6 +141,8 @@ pub async fn inbound(
             raw: &inbound.raw,
             text: &rendered,
             turn: None,
+            wake,
+            internal: false,
         },
     )
     .await?;
@@ -150,6 +155,8 @@ pub async fn inbound(
             at: inbound.at,
             content,
             turn: None,
+            wake: wake.map(str::to_owned),
+            internal: false,
             // `raw` attribution metadata is only populated for Max's own rows;
             // the full inbound payload remains persisted in the ledger.
             raw: serde_json::Value::Null,
@@ -266,6 +273,8 @@ pub async fn event(
             raw: &inbound.raw,
             text: &rendered,
             turn: None,
+            wake: None,
+            internal: false,
         },
     )
     .await?;
@@ -277,6 +286,8 @@ pub async fn event(
         at: inbound.at,
         content,
         turn: None,
+        wake: None,
+        internal: false,
         raw: serde_json::Value::Null,
     })))
 }
@@ -437,8 +448,8 @@ pub enum By {
     /// kept distinct from Max's own model prose.
     Host,
     /// Guest `maxx wake` row shown to the woken turn and subsequent turns, never
-    /// delivered to the chat.
-    Wake,
+    /// delivered to the chat. `source` is the name the program gave its wake.
+    Wake { source: String },
     /// VM service status notice, stored and shown like [`By::Wake`].
     Vm,
     /// Internal failure summary for a turn with no direct user trigger to reply
@@ -447,10 +458,19 @@ pub enum By {
 }
 
 impl By {
-    /// Returns `true` if rows from this source are delivered to the chat platform.
-    #[must_use]
-    pub fn sends(&self) -> bool {
-        !matches!(self, Self::Wake | Self::Vm | Self::Failed)
+    /// Whether rows from this source stay in the ledger, for turns to read,
+    /// and are never delivered to the chat platform.
+    fn internal(&self) -> bool {
+        matches!(self, Self::Wake { .. } | Self::Vm | Self::Failed)
+    }
+
+    /// What a row from this source wakes Max as, if it does.
+    fn wake(&self) -> Option<&str> {
+        match self {
+            Self::Wake { source } => Some(source),
+            Self::Vm => Some(message::VM),
+            _ => None,
+        }
     }
 }
 
@@ -472,7 +492,9 @@ pub fn by(message: &Message) -> By {
                 .cloned(),
         },
         Some(HOST) => By::Host,
-        Some(WAKE) => By::Wake,
+        Some(WAKE) => By::Wake {
+            source: message.wake.clone().unwrap_or_default(),
+        },
         Some(VM) => By::Vm,
         Some(FAILED) => By::Failed,
         _ => By::Max,
@@ -587,11 +609,15 @@ pub async fn said(
         ),
         ask.as_deref(),
     );
+    let kept = Kept {
+        wake: by.wake().map(str::to_owned),
+        internal: by.internal(),
+    };
     let mut raw = raw(by);
     if let Some(options) = ask {
         raw[ledger::ASK] = options.into();
     }
-    let message = mine(&mut tx, place, content, &rendered, raw, turn, now).await?;
+    let message = mine(&mut tx, place, content, &rendered, raw, turn, kept, now).await?;
     for (ordinal, sha256) in (0..).zip(&files) {
         media::link(&mut tx, message.id, ordinal, sha256).await?;
     }
@@ -633,7 +659,7 @@ fn raw(by: By) -> serde_json::Value {
             raw
         }
         By::Host => serde_json::json!({ ledger::SAID_BY: HOST }),
-        By::Wake => serde_json::json!({ ledger::SAID_BY: WAKE }),
+        By::Wake { .. } => serde_json::json!({ ledger::SAID_BY: WAKE }),
         By::Vm => serde_json::json!({ ledger::SAID_BY: VM }),
         By::Failed => serde_json::json!({ ledger::SAID_BY: FAILED }),
     }
@@ -643,7 +669,7 @@ fn raw(by: By) -> serde_json::Value {
 /// or recall, nor a row only the model reads (a wake, a VM notice, a failure).
 #[must_use]
 pub fn chat_message(message: &Message) -> bool {
-    matches!(message.content, Content::Message { .. }) && by(message).sends()
+    matches!(message.content, Content::Message { .. }) && !message.internal
 }
 
 /// Commits a reaction row from Max's account targeting `target` with `emoji`.
@@ -698,7 +724,7 @@ pub async fn react(
         },
         by => by,
     };
-    let message = mine(conn, place, content, &rendered, raw(by), turn, now).await?;
+    let message = mine(conn, place, content, &rendered, raw(by), turn, SENT, now).await?;
     Ok(Some(message))
 }
 
@@ -746,7 +772,7 @@ pub async fn edited(
         offset,
     }
     .content(&content);
-    let message = mine(&mut tx, place, content, &rendered, raw(by), None, now).await?;
+    let message = mine(&mut tx, place, content, &rendered, raw(by), None, SENT, now).await?;
     tx.commit().await?;
     Ok(Some(message))
 }
@@ -778,11 +804,25 @@ pub async fn unsend(
     }
     .content(&content);
     let raw = serde_json::Value::Null;
-    let message = mine(conn, place, content, &rendered, raw, turn, now).await?;
+    let message = mine(conn, place, content, &rendered, raw, turn, SENT, now).await?;
     Ok(Some(message))
 }
 
+/// Whether a row of Max's account wakes Max and whether it stays out of the
+/// chat.
+struct Kept {
+    wake: Option<String>,
+    internal: bool,
+}
+
+/// A row that goes to the chat and wakes nothing.
+const SENT: Kept = Kept {
+    wake: None,
+    internal: false,
+};
+
 /// Inserts a ledger row authored by Max's bot account.
+#[expect(clippy::too_many_arguments, reason = "the columns of a row")]
 async fn mine(
     conn: &mut Conn,
     place: &Place,
@@ -790,6 +830,7 @@ async fn mine(
     rendered: &str,
     raw: serde_json::Value,
     turn: Option<TurnId>,
+    kept: Kept,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Message> {
     let sender = Sender {
@@ -812,6 +853,8 @@ async fn mine(
             raw: &raw,
             text: rendered,
             turn,
+            wake: kept.wake.as_deref(),
+            internal: kept.internal,
         },
     )
     .await?;
@@ -822,6 +865,8 @@ async fn mine(
         at: now,
         content,
         turn,
+        wake: kept.wake,
+        internal: kept.internal,
         raw,
     })
 }

@@ -19,7 +19,7 @@ use max_core::intent::{BatchId, Verdict};
 use max_core::item::{ModelOutput, Timing, ToolOutput, Usage};
 use max_core::limits::Setting;
 use max_core::message::{Draft, Message, Platform};
-use max_core::render::Via;
+use max_core::render::{PROGRAM, Via};
 use max_core::segment::Segment;
 use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc::UnboundedSender;
@@ -231,6 +231,8 @@ pub enum Request {
     Wake {
         /// Message text from the program.
         text: String,
+        /// The name the program gives its wake.
+        source: String,
         /// Reply channel receiving the acknowledgment message.
         reply: Reply<String>,
     },
@@ -356,13 +358,23 @@ impl Poster {
         Self { mailbox, unit }
     }
 
-    /// Wakes the conversation with `text` from a VM program and returns the reply.
+    /// Wakes the conversation with `text` from a VM program and returns the
+    /// reply. The wake is named `source`, or else after the unit that called,
+    /// or `program` for a call of a turn's own.
     ///
     /// # Errors
     ///
     /// Returns [`Refused`] if the actor is stopped, shutting down, or gone.
-    pub async fn wake(&self, text: String) -> Result<String, Refused> {
-        self.request(|reply| Request::Wake { text, reply }).await
+    pub async fn wake(&self, text: String, source: Option<String>) -> Result<String, Refused> {
+        let source = source
+            .or_else(|| self.unit.clone())
+            .unwrap_or_else(|| PROGRAM.to_owned());
+        self.request(|reply| Request::Wake {
+            text,
+            source,
+            reply,
+        })
+        .await
     }
 
     /// Submits `draft` attributed to tool `via` for asynchronous delivery and returns

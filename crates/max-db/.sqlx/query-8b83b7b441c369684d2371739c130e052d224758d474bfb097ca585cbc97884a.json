@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,\n               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,\n               m.nodes as \"nodes: Json<Vec<Node>>\",\n               case when m.turn_id is not null or m.raw ->> 'said_by' is not null\n                    then m.raw end as \"raw?: Json<serde_json::Value>\",\n               m.turn_id,\n               d.status as \"delivery?\"\n        from messages m\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.conversation_id = $1 and m.id in (select value from json_each($2))\n        order by m.id\n        ",
+  "query": "\n        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,\n               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,\n               m.nodes as \"nodes: Json<Vec<Node>>\",\n               case when m.turn_id is not null or m.raw ->> 'said_by' is not null\n                    then m.raw end as \"raw?: Json<serde_json::Value>\",\n               m.turn_id, m.wake, m.internal as \"internal: bool\",\n               d.status as \"delivery?\"\n        from messages m\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.conversation_id = $1 and m.id in (select value from json_each($2))\n        order by m.id\n        ",
   "describe": {
     "columns": [
       {
@@ -164,8 +164,30 @@
         }
       },
       {
-        "name": "delivery?",
+        "name": "wake",
         "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "wake"
+          }
+        }
+      },
+      {
+        "name": "internal: bool",
+        "ordinal": 16,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "internal"
+          }
+        }
+      },
+      {
+        "name": "delivery?",
+        "ordinal": 17,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -194,8 +216,10 @@
       false,
       true,
       true,
+      true,
+      false,
       true
     ]
   },
-  "hash": "14510881ff7610333b3c791aff5c0aa1dd4ed757fb9ca4552a2c327dfa53a2b9"
+  "hash": "8b83b7b441c369684d2371739c130e052d224758d474bfb097ca585cbc97884a"
 }
