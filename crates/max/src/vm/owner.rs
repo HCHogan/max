@@ -1,11 +1,11 @@
 //! Background owner task for the VM service.
 //!
-//! Manages VM lifecycle transitions: booting on demand, attaching to VMs from
-//! a previous Max instance that match the current guest image, lending leases
-//! to callers, evicting idle VMs when slots are full, and keeping VMs with
-//! resident systemd units running.
+//! Manages VM lifecycle transitions: booting the VMs that are to be on,
+//! attaching to VMs from a previous Max instance that match the current guest
+//! image, handing callers a running VM, and booting again one that ended. A
+//! VM that is on stays on: nothing stops it for being idle.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,13 +20,18 @@ use tracing::{info, warn};
 
 use super::machine::{self, BOOT, Boot, Booted, Guest, Machine};
 use super::ssh::{self, Closes, Connection};
-use super::{NoVm, Request, Vm, busy, idle, units, with_units, work};
+use super::{NoVm, Request, Vm, with_units, work};
 use crate::config;
 use crate::conversation::Signal;
 use crate::scope::Scope;
 
-/// Interval between sweeps for idle/dead VMs and restarting downed kept VMs.
+/// Interval between sweeps for VMs whose connection closed and VMs that are
+/// to be on and aren't.
 const SWEEP: Duration = Duration::from_secs(60);
+/// Cold boots that nobody waits for, at most at a time: after a deploy that
+/// changes the guest image every VM boots again, and a boot is a few seconds
+/// of several cores.
+const BOOTS_AT_ONCE: usize = 4;
 /// Window in which two boot failures or unexpected exits trigger a recovery
 /// boot with resident units disabled (`max.units=off`).
 const FAILING: Duration = Duration::from_secs(30 * 60);
@@ -46,43 +51,26 @@ enum State {
 
 struct Running {
     slot: usize,
-    machine: Machine,
     connection: Arc<Connection>,
     closes: Closes,
-    /// Owns the SSH channel-closer and background-job probe tasks; cancelled
-    /// when this VM handle is dropped.
+    /// Owns the SSH channel-closer task; cancelled when this VM handle is
+    /// dropped.
     _tasks: Scope,
     work: Arc<Path>,
     /// Host path to the VM's hybrid vsock socket.
     vsock: Arc<Path>,
-    lent: Arc<()>,
-    idle_since: Instant,
-    /// Timestamp of the last probe reporting active background jobs in the guest.
-    busy: Option<Instant>,
     /// Whether this VM was booted with resident units enabled.
     units: bool,
 }
 
 impl Running {
-    fn lend(&mut self) -> Vm {
-        self.idle_since = Instant::now();
+    fn lend(&self) -> Vm {
         Vm {
             connection: Arc::clone(&self.connection),
             closes: self.closes.clone(),
             work: Arc::clone(&self.work),
             vsock: Arc::clone(&self.vsock),
-            _lent: Arc::clone(&self.lent),
         }
-    }
-
-    fn lent(&self) -> bool {
-        Arc::strong_count(&self.lent) > 1
-    }
-
-    /// Returns whether the guest reported an active background job within the
-    /// last two sweep intervals.
-    fn busy(&self) -> bool {
-        self.busy.is_some_and(|said| said.elapsed() < 2 * SWEEP)
     }
 
     /// Returns whether the SSH connection has closed.
@@ -113,7 +101,6 @@ struct Service {
     config: Arc<config::Vm>,
     guest: Arc<Guest>,
     signals: UnboundedSender<Signal>,
-    idle: Duration,
     vms: HashMap<ConversationId, State>,
     /// Stack of unoccupied slot indices.
     free: Vec<usize>,
@@ -122,10 +109,13 @@ struct Service {
     /// Pending non-blocking `systemctl stop` calls; a new boot for the same
     /// conversation awaits its entry first so the stop cannot cancel the start.
     stopping: HashMap<ConversationId, BoxFuture<'static, ()>>,
-    /// Channel receiving busy heartbeats from per-VM background-job probes.
-    busy: UnboundedSender<ConversationId>,
-    /// Conversations kept running because they have resident systemd units.
-    kept: BTreeSet<ConversationId>,
+    /// Conversations whose VM is to be on: those max was told to keep on,
+    /// those with resident systemd units, and those a caller asked a VM of.
+    on: BTreeSet<ConversationId>,
+    /// Conversations in `on` waiting for their turn to boot.
+    queued: VecDeque<ConversationId>,
+    /// Cold boots in flight.
+    cold: usize,
     /// Recent boot/exit failure timestamps per conversation.
     failed: HashMap<ConversationId, Vec<Instant>>,
 }
@@ -137,10 +127,8 @@ pub(super) async fn run(
     mut requests: UnboundedReceiver<Request>,
 ) {
     let (booted, mut booted_rx) = mpsc::unbounded_channel();
-    let (busy, mut busy_rx) = mpsc::unbounded_channel();
     let dir = config.dir.clone();
     let mut service = Service {
-        idle: idle(&config),
         free: (0..config.slots.len()).rev().collect(),
         config,
         guest: Arc::new(guest),
@@ -149,8 +137,9 @@ pub(super) async fn run(
         boots: Scope::new(),
         booted,
         stopping: HashMap::new(),
-        busy,
-        kept: BTreeSet::new(),
+        on: BTreeSet::new(),
+        queued: VecDeque::new(),
+        cold: 0,
         failed: HashMap::new(),
     };
     // Re-attach to compatible VMs left running by a previous Max instance and
@@ -160,15 +149,13 @@ pub(super) async fn run(
     for conversation in running {
         service.attach(conversation).await;
     }
-    // Restore kept-alive VMs for conversations with resident units.
+    // The VMs of conversations with resident units are on whether or not
+    // max serves a chat of theirs.
     let had = tokio::task::spawn_blocking(move || with_units(&dir))
         .await
         .unwrap_or_default();
-    for conversation in had.into_iter().take(service.config.kept) {
-        service.kept.insert(conversation);
-        if !service.vms.contains_key(&conversation) {
-            service.start(conversation, Vec::new());
-        }
+    for conversation in had {
+        service.keep(conversation);
     }
     let mut sweep = interval(SWEEP);
     sweep.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -178,6 +165,7 @@ pub(super) async fn run(
                 Some(Request::Vm { conversation, boot, reply }) => {
                     service.get(conversation, boot, reply);
                 }
+                Some(Request::Keep { conversation }) => service.keep(conversation),
                 Some(Request::Shut { reply }) => {
                     service.shut().await;
                     let _ = reply.send(());
@@ -185,7 +173,6 @@ pub(super) async fn run(
                 None => break,
             },
             Some((conversation, result)) = booted_rx.recv() => service.booted(conversation, result),
-            Some(conversation) = busy_rx.recv() => service.busy(conversation),
             _ = sweep.tick() => service.sweep(),
         }
     }
@@ -200,6 +187,9 @@ impl Service {
         boot: bool,
         reply: oneshot::Sender<Result<Vm, NoVm>>,
     ) {
+        if boot {
+            self.on.insert(conversation);
+        }
         match self.vms.get_mut(&conversation) {
             Some(State::Running(running)) => {
                 if !running.dead() {
@@ -222,28 +212,43 @@ impl Service {
         }
     }
 
-    /// Marks `conversation`'s VM as active due to running background jobs.
-    fn busy(&mut self, conversation: ConversationId) {
-        if let Some(State::Running(running)) = self.vms.get_mut(&conversation) {
-            let now = Instant::now();
-            running.idle_since = now;
-            running.busy = Some(now);
+    /// Has `conversation`'s VM on from now: boots it when its turn comes, and
+    /// again whenever it has ended.
+    fn keep(&mut self, conversation: ConversationId) {
+        self.on.insert(conversation);
+        self.queue(conversation);
+        self.pump();
+    }
+
+    fn queue(&mut self, conversation: ConversationId) {
+        if !self.vms.contains_key(&conversation) && !self.queued.contains(&conversation) {
+            self.queued.push_back(conversation);
+        }
+    }
+
+    /// Boots queued VMs while fewer than [`BOOTS_AT_ONCE`] cold boots run.
+    fn pump(&mut self) {
+        while self.cold < BOOTS_AT_ONCE {
+            let Some(conversation) = self.queued.pop_front() else {
+                return;
+            };
+            if !self.vms.contains_key(&conversation) {
+                self.start(conversation, Vec::new());
+            }
         }
     }
 
     /// Boots `conversation`'s VM for `waiting`, disabling resident units if it
     /// has failed twice within [`FAILING`].
     fn start(&mut self, conversation: ConversationId, waiting: Waiting) {
-        let Some(slot) = self
-            .free
-            .pop()
-            .or_else(|| evict(&mut self.vms, &self.kept, &mut self.stopping))
-        else {
+        let Some(slot) = self.free.pop() else {
+            warn!(%conversation, slots = self.config.slots.len(), "no slot is free for a VM");
             for waiter in waiting {
                 let _ = waiter.reply.send(Err(NoVm::Full));
             }
             return;
         };
+        self.cold += 1;
         let units = !self.failing(conversation);
         if !units {
             warn!(%conversation, "booting a VM without Max's units: it failed twice lately");
@@ -379,6 +384,9 @@ impl Service {
         std::mem::replace(&mut self.boots, Scope::new())
             .close(Duration::ZERO)
             .await;
+        self.on.clear();
+        self.queued.clear();
+        self.cold = 0;
         for (conversation, state) in std::mem::take(&mut self.vms) {
             let slot = match state {
                 State::Booting { slot, .. } => slot,
@@ -399,6 +407,10 @@ impl Service {
         else {
             return;
         };
+        if !attached {
+            self.cold -= 1;
+            self.pump();
+        }
         let Booted {
             machine,
             connection,
@@ -409,9 +421,9 @@ impl Service {
                 self.free.push(slot);
                 self.fail(conversation);
                 if !units {
-                    // Recovery boot without units also failed; stop auto-restarting
-                    // on sweeps and wait for an explicit tool demand instead.
-                    self.kept.remove(&conversation);
+                    // Recovery boot without units also failed; stop booting it
+                    // on sweeps and wait for a caller to ask for it instead.
+                    self.on.remove(&conversation);
                 }
                 match unusable {
                     Unusable::Failed(error) => {
@@ -424,7 +436,7 @@ impl Service {
                     Unusable::Gone => {
                         // The unit already exited. Cold-boot for waiters that
                         // requested a boot and return `NotRunning` to the rest;
-                        // kept VMs restart on the next sweep.
+                        // a VM that is to be on boots at the next sweep.
                         machine.unroot();
                         let (boot, rest): (Waiting, Waiting) =
                             waiting.into_iter().partition(|waiter| waiter.boot);
@@ -443,35 +455,14 @@ impl Service {
         let (closes, closed) = mpsc::unbounded_channel();
         let mut tasks = Scope::new();
         tasks.spawn(move |_| ssh::closer(closed));
-        // Background jobs do not hold a `Vm` lease, so poll the guest to keep
-        // it from being treated as idle. Resident units under
-        // `/work/.max/systemd` are handled separately via `self.kept`.
-        let (asked, said) = (Arc::clone(&connection), self.busy.clone());
-        tasks.spawn(move |stop| async move {
-            let mut every = interval(SWEEP);
-            every.set_missed_tick_behavior(MissedTickBehavior::Delay);
-            loop {
-                tokio::select! {
-                    () = stop.cancelled() => return,
-                    _ = every.tick() => {}
-                }
-                if busy(&asked).await && said.send(conversation).is_err() {
-                    return;
-                }
-            }
-        });
         let vsock = machine.dir.join(machine::VSOCK).into();
-        let mut running = Running {
+        let running = Running {
             slot,
-            machine,
             connection,
             closes,
             _tasks: tasks,
             work: work(&self.config.dir, conversation).into(),
             vsock,
-            lent: Arc::new(()),
-            idle_since: Instant::now(),
-            busy: None,
             units,
         };
         for waiter in waiting {
@@ -486,66 +477,31 @@ impl Service {
         }
     }
 
-    /// Refreshes the `kept` set from `/work/.max/systemd`, stops idle non-kept
-    /// VMs, re-attaches to VMs with closed SSH connections, and starts downed
-    /// kept VMs.
+    /// Re-attaches to VMs with closed SSH connections and queues the VMs that
+    /// are to be on and aren't.
     fn sweep(&mut self) {
-        let now = Instant::now();
-        // `/work/.max/systemd` only changes while the VM runs; scan directly.
-        for (&conversation, state) in &self.vms {
-            if let State::Running(running) = state {
-                let has = !units(&running.work).is_empty();
-                let was = self.kept.contains(&conversation);
-                match (
-                    was,
-                    keep(&mut self.kept, self.config.kept, conversation, has),
-                ) {
-                    (false, true) => info!(%conversation, "a VM is kept on for its units"),
-                    (true, false) => info!(%conversation, "a VM is no longer kept on"),
-                    _ => {}
-                }
-            }
-        }
         // Drop completed `systemctl stop --no-block` futures.
         self.stopping
             .retain(|_, stopping| stopping.as_mut().now_or_never().is_none());
-        let mut lost = Vec::new();
-        self.vms.retain(|conversation, state| {
-            let State::Running(running) = state else {
-                return true;
-            };
-            let kept = self.kept.contains(conversation);
-            let keep = if running.dead() {
-                lost.push(*conversation);
-                return true;
-            } else if running.lent() {
-                running.idle_since = now;
-                true
-            } else if !kept && now >= running.idle_since + self.idle {
-                info!(%conversation, "stopped an idle VM");
-                false
-            } else {
-                true
-            };
-            if !keep {
-                self.stopping
-                    .insert(*conversation, running.machine.stop().boxed());
-                self.free.push(running.slot);
-            }
-            keep
-        });
+        let lost: Vec<ConversationId> = self
+            .vms
+            .iter()
+            .filter(|(_, state)| matches!(state, State::Running(running) if running.dead()))
+            .map(|(&conversation, _)| conversation)
+            .collect();
         for conversation in lost {
             self.reattach(conversation, Vec::new());
         }
         let down: Vec<ConversationId> = self
-            .kept
+            .on
             .iter()
             .filter(|conversation| !self.vms.contains_key(conversation))
             .copied()
             .collect();
         for conversation in down {
-            self.start(conversation, Vec::new());
+            self.queue(conversation);
         }
+        self.pump();
     }
 
     fn fail(&mut self, conversation: ConversationId) {
@@ -563,49 +519,4 @@ impl Service {
         times.retain(|at| at.elapsed() < FAILING);
         times.len() >= 2
     }
-}
-
-/// Updates `kept` for `conversation` based on whether it `has` resident units,
-/// respecting the `most` cap. Returns whether `conversation` is now kept.
-/// Conversations beyond `most` are not kept and stop when idle.
-fn keep(
-    kept: &mut BTreeSet<ConversationId>,
-    most: usize,
-    conversation: ConversationId,
-    has: bool,
-) -> bool {
-    if !has {
-        kept.remove(&conversation);
-        false
-    } else if kept.contains(&conversation) || kept.len() < most {
-        kept.insert(conversation);
-        true
-    } else {
-        false
-    }
-}
-
-/// Evicts the least-recently-used VM that is neither lent, busy, nor kept,
-/// returning its freed slot index.
-fn evict(
-    vms: &mut HashMap<ConversationId, State>,
-    kept: &BTreeSet<ConversationId>,
-    stopping: &mut HashMap<ConversationId, BoxFuture<'static, ()>>,
-) -> Option<usize> {
-    let (&conversation, _) = vms
-        .iter()
-        .filter(|(conversation, _)| !kept.contains(conversation))
-        .filter_map(|(conversation, state)| match state {
-            State::Running(running) if !running.lent() && !running.busy() => {
-                Some((conversation, running.idle_since))
-            }
-            _ => None,
-        })
-        .min_by_key(|(_, idle_since)| *idle_since)?;
-    let Some(State::Running(running)) = vms.remove(&conversation) else {
-        return None;
-    };
-    info!(%conversation, "stopped a VM to make room");
-    stopping.insert(conversation, running.machine.stop().boxed());
-    Some(running.slot)
 }

@@ -73,6 +73,9 @@ impl Table {
         mut signals: UnboundedReceiver<Signal>,
         grace: Duration,
     ) {
+        if let Err(error) = self.keep_on().await {
+            error!(%error, "couldn't list the conversations whose VMs are to be on");
+        }
         loop {
             tokio::select! {
                 inbound = inbound.recv() => {
@@ -163,6 +166,21 @@ impl Table {
         Ok(())
     }
 
+    /// Has the VM of every conversation Max serves a chat of on, whether or
+    /// not anything comes for it: a conversation and its VM are there together.
+    async fn keep_on(&self) -> Result<()> {
+        let Some(vms) = &self.shared.vms else {
+            return Ok(());
+        };
+        let mut conn = self.shared.services.db.read().await?;
+        for (&platform, me) in &self.me {
+            for conversation in platform::served(&mut conn, platform, me.account.identity).await? {
+                vms.keep(conversation);
+            }
+        }
+        Ok(())
+    }
+
     /// Spawns a conversation actor for `endpoint` under `key` and returns its
     /// mailbox sender.
     async fn start(
@@ -186,6 +204,10 @@ impl Table {
         let (mailbox, rx) = mpsc::unbounded_channel();
         let actor = Conversation::new(Arc::clone(&self.shared), place, mailbox.clone()).await?;
         let conversation = endpoint.conversation;
+        // A conversation made just now has its VM from here on.
+        if let Some(vms) = &self.shared.vms {
+            vms.keep(conversation);
+        }
         self.scope.spawn(move |_| async move {
             if let Err(error) = actor.run(rx).await {
                 error!(%conversation, %error, "a conversation stopped on an error");

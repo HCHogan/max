@@ -1,7 +1,7 @@
-//! Per-conversation VMs, started on demand by tool calls and stopped after an
-//! idle timeout unless kept alive by resident systemd units. The VM service
-//! owns all VM lifecycles; tool calls borrow an SSH connection to a running VM.
-//! See `docs/design/vm-and-jobs.md`.
+//! Per-conversation VMs, each on for as long as max serves its conversation:
+//! booted when max starts or a caller first asks for it, and booted again
+//! when it has ended. The VM service owns all VM lifecycles; tool calls share
+//! an SSH connection to a running VM. See `docs/design/vm-and-jobs.md`.
 
 mod about;
 mod enter;
@@ -15,7 +15,6 @@ use std::fmt;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use color_eyre::eyre::{Result, WrapErr};
 use futures_util::FutureExt;
@@ -46,14 +45,6 @@ const SOCKET: &str = "max.sock";
 /// Pattern matching background job units in the guest (`nix/max-jobs.sh`).
 /// Foreground call units (`max-call-…`) stop when their caller disconnects.
 const JOBS: &str = "'max-job-*.service'";
-
-/// Returns whether any background job unit is active in the guest on
-/// `connection`, determined solely by `systemctl`'s exit status. Returns
-/// `false` if the guest is unreachable.
-async fn busy(connection: &Connection) -> bool {
-    let asked = format!("systemctl is-active --quiet {JOBS}");
-    ssh::ask(connection, &asked).await.is_ok()
-}
 
 /// Host path to `conversation`'s `/work` directory under `dir`, whether or not
 /// the VM is running.
@@ -93,17 +84,11 @@ fn given(socket: &Path) -> Option<std::io::Result<UnixListener>> {
     })
 }
 
-/// Configured idle timeout before an unused VM is stopped.
-fn idle(config: &config::Vm) -> Duration {
-    Duration::from_secs(config.idle_minutes * 60)
-}
-
 /// Handle to the VM service. The service stops when all handles are dropped.
 #[derive(Clone, Debug)]
 pub struct Vms {
     requests: UnboundedSender<Request>,
     apis: Arc<Apis>,
-    idle: Duration,
     /// Cancels the guest-facing HTTP listener on shutdown.
     listening: CancellationToken,
 }
@@ -116,6 +101,8 @@ enum Request {
         boot: bool,
         reply: oneshot::Sender<Result<Vm, NoVm>>,
     },
+    /// Have a conversation's VM on from now.
+    Keep { conversation: ConversationId },
     /// Stop all VMs and acknowledge once stopped.
     Shut { reply: oneshot::Sender<()> },
 }
@@ -129,15 +116,15 @@ pub enum NoVm {
     /// The caller requested an already-running VM (`boot == false`) and none is running.
     #[error("the VM isn't running")]
     NotRunning,
-    /// All VM slots are occupied by active, busy, or kept-alive VMs.
-    #[error("too many VMs are running at once; try again in a while")]
+    /// Every VM slot is taken by another conversation's VM.
+    #[error("every slot for a VM is taken; the host needs more of them")]
     Full,
     /// Boot or SSH login failed; carries the formatted error chain for all waiters.
     #[error("the VM didn't start: {0}")]
     Failed(String),
 }
 
-/// Lease on a running VM. While any clone is held, the VM is not considered idle.
+/// A running VM, as a caller holds it: its SSH connection and its paths.
 #[derive(Clone)]
 pub struct Vm {
     connection: Arc<Connection>,
@@ -145,7 +132,6 @@ pub struct Vm {
     work: Arc<Path>,
     /// Host path to the VM's hybrid vsock socket.
     vsock: Arc<Path>,
-    _lent: Arc<()>,
 }
 
 /// Formats `Vm` using its `/work` directory path.
@@ -178,7 +164,6 @@ impl Vms {
     ) -> Result<Self> {
         let guest = Guest::load(&config.guest)?;
         std::fs::create_dir_all(&config.dir)?;
-        let idle = idle(&config);
         // Shared Unix socket serving tools, timeline events, LLM proxies, keyed
         // APIs, and cross-VM SSH upgrades. Peer identity is resolved from the
         // connecting process's systemd unit.
@@ -200,7 +185,6 @@ impl Vms {
         let vms = Self {
             requests,
             apis,
-            idle,
             listening,
         };
         // Cross-VM SSH tunneling (`/connect/{to}`) and its active proxy tasks.
@@ -234,12 +218,6 @@ impl Vms {
         self.listening.cancel();
     }
 
-    /// Configured idle timeout before an unused, non-kept VM is stopped.
-    #[must_use]
-    pub fn idle(&self) -> Duration {
-        self.idle
-    }
-
     /// Formatted list of host-proxied HTTP APIs for inclusion in the system
     /// prompt.
     #[must_use]
@@ -247,18 +225,25 @@ impl Vms {
         self.apis.prompt()
     }
 
-    /// Returns a lease on `conversation`'s VM, booting it if not running.
+    /// Has `conversation`'s VM on from now: it boots when its turn comes, and
+    /// again whenever it has ended.
+    pub fn keep(&self, conversation: ConversationId) {
+        let _ = self.requests.send(Request::Keep { conversation });
+    }
+
+    /// Returns `conversation`'s VM, booting it if not running; it is on from
+    /// then.
     ///
     /// # Errors
     ///
-    /// Returns [`NoVm`] if the VM cannot be started or the service is full or
-    /// stopped.
+    /// Returns [`NoVm`] if the VM cannot be started, no slot is free for it,
+    /// or the service has stopped.
     pub async fn get(&self, conversation: ConversationId) -> Result<Vm, NoVm> {
         self.ask(conversation, true).await
     }
 
-    /// Returns a lease on `conversation`'s VM if it is already running; never
-    /// boots a VM.
+    /// Returns `conversation`'s VM if it is already running; never boots a
+    /// VM.
     pub async fn running(&self, conversation: ConversationId) -> Option<Vm> {
         self.ask(conversation, false).await.ok()
     }

@@ -48,7 +48,7 @@ and runs on tank.
 A VM outlives max, and max attaches only to a VM that booted the image
 max boots itself: a deploy that changes the guest's image stops the VMs
 that run, with the background commands and agents in them, and each boots
-the new image when it is next needed (see
+the new image right after, a few at a time (see
 [docs/design/vm-and-jobs.md](docs/design/vm-and-jobs.md#boot-attach-resets-and-deploy-restarts)).
 So both ends of what a guest and max say to each
 other change together: the arguments of what max runs with `maxx`, the

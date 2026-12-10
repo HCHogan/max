@@ -160,7 +160,7 @@ These decisions shape the whole repository. Subsystem-level trade-offs are docum
 ### Per-Chat NixOS microVMs Managed by Host systemd
 - **Choice**: Each conversation gets its own `cloud-hypervisor` microVM launched as a host systemd template unit (`maxx-vm@<id>`), communicating with `max` directly over vsock without a broker daemon.
 - **Why**: Chat groups cannot share a filesystem, browser session, or background processes. Delegating VM lifetimes to systemd lets microVMs and their resident services outlive `max` deploys while keeping the `max` process unprivileged (no root at runtime). Direct vsock HTTP with systemd socket activation (`maxx.socket`) queues guest requests seamlessly across `max` restarts.
-- **Cost**: Requires Linux with KVM and pre-configured TAP slots on the host, plus a fixed slot budget for concurrent running VMs.
+- **Cost**: Requires Linux with KVM and pre-configured TAP slots on the host, plus a slot and the memory of an idle VM for every conversation, since a VM is always on.
 
 ### Plain Failure for Rare Edge Cases
 - **Choice**: Turns interrupted by a deploy or hitting the context limit are not checkpointed, resumed, or handed off to a fresh core — they fail plainly with a one-line error, and the user can re-ask.

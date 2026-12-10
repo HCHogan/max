@@ -25,7 +25,7 @@ use crate::conversation::ingest::{self, By};
 use crate::conversation::project::Projection;
 use crate::conversation::{TaskId, model, tool};
 use crate::scope::Scope;
-use crate::vm::{self, Vms};
+use crate::vm;
 use crate::{llm, service, tokens};
 
 impl Conversation {
@@ -89,7 +89,6 @@ impl Conversation {
                 &service::tool::DECLARATIONS,
                 platform.map_or("", |adapter| adapter.notes()),
                 apis,
-                vms.map(Vms::idle),
             ),
             window: chosen.window,
             cleared_upto: settings.cleared_upto,

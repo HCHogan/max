@@ -205,6 +205,24 @@ pub async fn find_endpoint(
     }))
 }
 
+/// Lists the conversations with an endpoint that `me` sees on `platform`:
+/// those the account serves a chat of.
+pub async fn served(
+    conn: &mut Conn,
+    platform: Platform,
+    me: IdentityId,
+) -> sqlx::Result<Vec<ConversationId>> {
+    let ids = sqlx::query_scalar!(
+        "select distinct conversation_id from endpoints
+         where platform = $1 and self_identity_id = $2 order by 1",
+        platform.as_str(),
+        me.get()
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(ids.into_iter().map(ConversationId::new).collect())
+}
+
 /// Returns the platform `native_id` of `conversation`'s endpoint on `platform`,
 /// if any. Each conversation has at most one active endpoint per adapter to
 /// prevent concurrent timeline writers.

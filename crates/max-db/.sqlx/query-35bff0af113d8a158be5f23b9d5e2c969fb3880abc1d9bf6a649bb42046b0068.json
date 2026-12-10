@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "select distinct conversation_id from endpoints\n         where platform = $1 and self_identity_id = $2 order by 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "conversation_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "endpoints",
+            "name": "conversation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "35bff0af113d8a158be5f23b9d5e2c969fb3880abc1d9bf6a649bb42046b0068"
+}

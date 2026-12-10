@@ -671,7 +671,8 @@ pub struct Vm {
     pub roots: Option<PathBuf>,
     /// Base directory containing per-conversation VM state directories.
     pub dir: PathBuf,
-    /// Pre-allocated network TAP slots; its length caps concurrent VMs.
+    /// Pre-allocated network TAP slots, one for each VM that is on: a
+    /// conversation beyond them has no VM.
     pub slots: Vec<Slot>,
     /// DNS resolver IP addresses configured inside guest VMs.
     pub dns: Vec<IpAddr>,
@@ -682,13 +683,6 @@ pub struct Vm {
     /// Size in GiB of the ext4 disk backing guest Nix store additions.
     #[serde(default = "disk")]
     pub disk_gib: u32,
-    /// Idle timeout in minutes before stopping a VM without resident units.
-    #[serde(default = "vm_idle")]
-    pub idle_minutes: u64,
-    /// Maximum number of group VMs kept running continuously for resident
-    /// background units. See `docs/design/vm-and-jobs.md`.
-    #[serde(default = "kept")]
-    pub kept: usize,
     /// Git commit author populated from `[github]`.
     #[serde(skip)]
     pub author: Option<Author>,
@@ -712,14 +706,6 @@ fn memory() -> u32 {
 
 fn disk() -> u32 {
     64
-}
-
-fn vm_idle() -> u64 {
-    120
-}
-
-fn kept() -> usize {
-    4
 }
 
 /// Pre-configured host TAP interface and guest IP assignment for one VM slot.

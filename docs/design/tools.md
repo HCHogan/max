@@ -42,7 +42,7 @@ During a turn call, `tools.show`, `tools.video`, `maxx show`, and `maxx video` a
 
 Each VM ships nixpkgs Chromium (`--headless=new`, `1280×900`, `2 GiB` RAM, Chinese locale/`Asia/Shanghai`, Noto Sans CJK) listening on CDP `127.0.0.1:9222` with a persistent profile at `/work/.max/chromium`.
 
-- **Lazy start & flags**: Started on first browser call (`max-browser.service`), auto-restarted on crash, and does not pin the VM awake. Extra flags (such as `--load-extension=<dir>` for MV3 extensions) are loaded from `/work/.max/chromium-flags`.
+- **Lazy start & flags**: Started on first browser call (`max-browser.service`), and auto-restarted on crash. Extra flags (such as `--load-extension=<dir>` for MV3 extensions) are loaded from `/work/.max/chromium-flags`.
 - **Playwright SDK (`playwright-core`, `/run/max/browser.js`)**: `max.browser()` connects to the single `BrowserContext`, `max.page()` returns the most recently active tab via `/json/list`, and disconnecting leaves tabs open (10s action timeout, 30s navigation timeout).
 - **Cross-process snapshot refs**: Because each `run_code` runs in a fresh Node process, `max.snapshot(page, { selector?, depth? })` captures Playwright's AI ARIA snapshot (`[ref=e5]`, `f1e2` in iframes) and stores the tree on `window`. On the next program call, tabs with saved snapshots are re-snapshotted and diffed line-by-line (ignoring ref IDs and transient `[active]`/`[checked]` flags) up to the first structural change; wrapped `page.locator("aria-ref=...")` translates old refs to current ones or fails immediately if stale.
 
