@@ -251,6 +251,20 @@ in
     };
   };
 
+  # max asks the guest's systemd how the guest and its units are, and has
+  # it stop the background commands, at systemd's own Varlink socket: the
+  # hybrid vsock's port 7778 leads to it. What is trusted is the way, as
+  # with sshd below: on the host only root and max's user can open the VM's
+  # socket.
+  systemd.sockets.max-pid1 = {
+    wantedBy = [ "sockets.target" ];
+    listenStreams = [ "vsock::7778" ];
+  };
+  systemd.services.max-pid1 = {
+    unitConfig.DefaultDependencies = false;
+    serviceConfig.ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd /run/systemd/io.systemd.Manager";
+  };
+
   # The browser run_code's programs share (browser.js): Chromium, driven
   # over CDP at 127.0.0.1:9222. The first program that wants it starts it,
   # and it keeps its tabs from one program to the next until the VM stops.

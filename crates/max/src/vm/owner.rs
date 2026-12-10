@@ -61,6 +61,9 @@ struct Running {
     vsock: Arc<Path>,
     /// Whether this VM was booted with resident units enabled.
     units: bool,
+    /// NixOS version of the image the VM booted: max's own guest's, since it
+    /// attaches to no VM of another image.
+    version: Arc<str>,
 }
 
 impl Running {
@@ -70,6 +73,7 @@ impl Running {
             closes: self.closes.clone(),
             work: Arc::clone(&self.work),
             vsock: Arc::clone(&self.vsock),
+            version: Arc::clone(&self.version),
         }
     }
 
@@ -464,6 +468,7 @@ impl Service {
             work: work(&self.config.dir, conversation).into(),
             vsock,
             units,
+            version: self.guest.version.as_str().into(),
         };
         for waiter in waiting {
             let _ = waiter.reply.send(Ok(running.lend()));

@@ -15,6 +15,7 @@ use std::fmt;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use color_eyre::eyre::{Result, WrapErr};
 use futures_util::FutureExt;
@@ -44,7 +45,7 @@ const UNIT_KINDS: [&str; 5] = ["service", "socket", "timer", "path", "target"];
 const SOCKET: &str = "max.sock";
 /// Pattern matching background job units in the guest (`nix/max-jobs.sh`).
 /// Foreground call units (`max-call-…`) stop when their caller disconnects.
-const JOBS: &str = "'max-job-*.service'";
+const JOBS: &str = "max-job-*.service";
 
 /// Host path to `conversation`'s `/work` directory under `dir`, whether or not
 /// the VM is running.
@@ -132,6 +133,8 @@ pub struct Vm {
     work: Arc<Path>,
     /// Host path to the VM's hybrid vsock socket.
     vsock: Arc<Path>,
+    /// NixOS version of the image the VM booted.
+    version: Arc<str>,
 }
 
 /// Formats `Vm` using its `/work` directory path.
@@ -293,26 +296,29 @@ impl Vm {
         ssh::ask(&self.connection, line).await
     }
 
-    /// Queries the guest for system metrics and the status of `units` (used by
-    /// `/status`).
+    /// Asks the guest's service manager for system metrics and the status of
+    /// `units` (used by `/status`).
     ///
     /// # Errors
     ///
-    /// Returns an error if [`Vm::ask`] fails or the guest output cannot be
-    /// parsed.
+    /// Returns an error if the guest's service manager can't be reached or
+    /// answers without what is read of it.
     pub async fn about(&self, units: &[String]) -> Result<About> {
-        about::read(&self.ask(&about::line(units)).await?)
+        let mut guest = systemd::guest(&self.vsock).await?;
+        about::read(&mut guest, &self.version, units, SystemTime::now()).await
     }
 
-    /// Stops all background job units in the guest and waits for `systemctl
-    /// stop` to finish. Explicitly stopped jobs do not emit completion notices.
+    /// Has the guest's service manager stop all background job units, and
+    /// returns once it has taken the order, before they have stopped.
+    /// Explicitly stopped jobs do not emit completion notices.
     ///
     /// # Errors
     ///
-    /// Returns an error if [`Vm::ask`] fails.
+    /// Returns an error if the guest's service manager can't be reached or
+    /// refuses.
     pub async fn stop_jobs(&self) -> Result<()> {
-        self.ask(&format!("systemctl stop {JOBS}")).await?;
-        Ok(())
+        let mut guest = systemd::guest(&self.vsock).await?;
+        systemd::stop(&mut guest, &[JOBS]).await
     }
 
     #[must_use]

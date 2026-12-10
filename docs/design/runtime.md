@@ -125,7 +125,7 @@ Max does not use async drop. All resource lifecycles follow three patterns:
 | VM tool calls | Guest `RuntimeMaxSec` (120s default / 600s max; background 6h / 24h) + 30s host margin (`GUEST_MARGIN`) |
 | Host tool calls from VM | Per-chat `call_time_secs` (default 60s, range 10–600s); HTTP service outer cap 600s |
 | VM boot / attach / SSH | Boot 60s, attach 10s (100ms poll); SSH keepalive 30s × 3 missed; sweep every 1m for VMs to attach to or boot again |
-| `/status` VM query | `VM_WAIT = 2s` combined for guest SSH + host `/work` disk walk |
+| `/status` VM query | `VM_WAIT = 2s` combined for the guest's systemd + host `/work` disk walk |
 | Event stream (`GET /events`) | 10s subscribe wait; 30s heartbeat (`maxx events` reconnects after 90s idle, 1–30s backoff) |
 | Model & worker calls | Stream idle timeout per provider; turn retry backoff 1/2/4/8s; intent 60s; caption 2m; download 10s connect / 60s total; keyed API 10s connect / 60s chunk |
 | Platform & shutdown | Typing 5s; QQ proactive pacing (1m window); shutdown graces: intake 5s, stop 20s, table 25s, sender drain 15s, runtime 10s |

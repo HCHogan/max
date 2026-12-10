@@ -177,6 +177,8 @@
                 cmdline = "${
                   if x86 then "earlyprintk=ttyS0 console=ttyS0" else "console=ttyAMA0"
                 } reboot=t panic=-1 ${toString guest.microvm.kernelParams}";
+                # What /status says the guest is, without asking it.
+                version = guest.system.nixos.version;
               }
             );
 

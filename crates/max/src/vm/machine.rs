@@ -45,6 +45,8 @@ pub(super) struct Guest {
     pub kernel: PathBuf,
     pub initrd: PathBuf,
     pub cmdline: String,
+    /// The image's NixOS version, which `/status` shows.
+    pub version: String,
 }
 
 impl Guest {

@@ -1,60 +1,240 @@
-//! The host's systemd, asked at its Varlink socket.
+//! systemd, asked at its Varlink socket: the host's and a guest's.
 //!
-//! `io.systemd.Unit.List` answers max's own user, so max learns which unit a
-//! process is in and whether a unit is active without a `systemctl` for each
-//! question. Starting and stopping a unit stay with `systemctl` (`machine`):
-//! systemd's Varlink has no method for them. See `docs/design/vm-and-jobs.md`.
+//! The host's `io.systemd.Unit.List` answers max's own user, so max learns
+//! which unit a process is in and whether a unit is active without a
+//! `systemctl` for each question. Starting and stopping a host unit stay with
+//! `systemctl` (`machine`): systemd's Varlink has no method for them.
+//!
+//! A guest's service manager is reached at the VM's vsock port 7778, which
+//! the guest forwards to the same socket (`nix/guest.nix`). There max is
+//! root: it reads how the guest and its units are (`about`), and starts a
+//! transient unit to stop the guest's background jobs.
+//! See `docs/design/vm-and-jobs.md`.
 
+use std::collections::HashMap;
 use std::path::Path;
 
+use color_eyre::eyre::{Result, eyre};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tracing::warn;
 use zlink::{ReplyError, proxy};
 
+use super::ssh;
+
+/// The vsock port at which a guest forwards to its service manager's socket.
+const GUEST_PORT: u32 = 7778;
+/// `systemctl` in a guest.
+const SYSTEMCTL: &str = "/run/current-system/sw/bin/systemctl";
+
+/// A connection to a service manager's Varlink socket.
+pub(super) type Connection = zlink::tokio::unix::Connection;
+
 /// How `io.systemd.Unit.List` is told a process.
 #[derive(Debug, Serialize)]
-struct ProcessId {
+pub(super) struct ProcessId {
     pid: i32,
 }
 
 /// What max reads of a unit; systemd sends far more.
 #[derive(Debug, Deserialize)]
-struct Listed {
-    context: Context,
-    runtime: Runtime,
+pub(super) struct Listed {
+    pub context: Context,
+    pub runtime: Runtime,
 }
 
 #[derive(Debug, Deserialize)]
-struct Context {
+pub(super) struct Context {
     #[serde(rename = "ID")]
-    id: String,
+    pub id: String,
 }
 
 #[derive(Debug, Deserialize)]
-struct Runtime {
+pub(super) struct Runtime {
+    #[serde(rename = "LoadState")]
+    pub load_state: Option<String>,
     #[serde(rename = "ActiveState")]
-    active_state: Option<String>,
+    pub active_state: Option<String>,
+    #[serde(rename = "SubState")]
+    pub sub_state: Option<String>,
+    #[serde(rename = "StateChangeTimestamp")]
+    pub state_change: Option<Timestamp>,
+    #[serde(rename = "CGroup")]
+    pub cgroup: Option<CGroup>,
+    /// The rest, among it the object of the unit's own type (`Service`,
+    /// `Timer`, …), which has its `Result` and `NRestarts`.
+    #[serde(flatten)]
+    pub rest: HashMap<String, Value>,
 }
 
-/// The errors of `io.systemd.Unit` that `List` answers with.
+impl Runtime {
+    /// A field of the unit's own type's object, whichever type that is.
+    pub(super) fn of_type(&self, field: &str) -> Option<&Value> {
+        self.rest.values().find_map(|value| value.get(field))
+    }
+}
+
+/// A point in time as systemd gives one; `realtime` is microseconds since the
+/// Unix epoch, and 0 when it never was.
+#[derive(Debug, Deserialize)]
+pub(super) struct Timestamp {
+    pub realtime: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct CGroup {
+    #[serde(rename = "MemoryCurrent")]
+    pub memory_current: Option<u64>,
+    #[serde(rename = "EffectiveMemoryMax")]
+    pub effective_memory_max: Option<u64>,
+}
+
+/// What max reads of `io.systemd.Manager.Describe`.
+#[derive(Debug, Deserialize)]
+pub(super) struct Described {
+    pub runtime: ManagerRuntime,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct ManagerRuntime {
+    /// When the kernel started.
+    #[serde(rename = "KernelTimestamp")]
+    pub kernel: Timestamp,
+}
+
+/// A transient service to start: a command run once.
+#[derive(Debug, Serialize)]
+pub(super) struct Transient<'a> {
+    #[serde(rename = "ID")]
+    id: &'a str,
+    #[serde(rename = "Service")]
+    service: Service<'a>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct Service<'a> {
+    #[serde(rename = "Type")]
+    kind: &'a str,
+    #[serde(rename = "ExecStart")]
+    exec_start: [Exec<'a>; 1],
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct Exec<'a> {
+    path: &'a str,
+    arguments: &'a [&'a str],
+}
+
+/// `StartTransient`'s reply, of which max reads nothing: the unit's job is
+/// enqueued when it comes.
+#[derive(Debug, Deserialize)]
+pub(super) struct Enqueued {}
+
+/// The errors of `io.systemd.Unit`.
 #[derive(Debug, Clone, PartialEq, ReplyError)]
 #[zlink(interface = "io.systemd.Unit")]
-enum Refused {
+pub(super) enum Refused {
     /// No unit of that name, or none that holds the process.
-    NoSuchUnit { parameter: Option<String> },
+    NoSuchUnit {
+        parameter: Option<String>,
+    },
+    UnitMasked,
+    UnitError,
+    PropertyNotSupported {
+        property: Option<String>,
+    },
+    OnlyByDependency,
+    DBusShuttingDown,
+    UnitExists,
+    UnitTypeNotSupported,
+    BadUnitSetting,
+}
+
+/// The errors of `io.systemd.Manager` that `Describe` could answer with.
+#[derive(Debug, Clone, PartialEq, ReplyError)]
+#[zlink(interface = "io.systemd.Manager")]
+pub(super) enum ManagerRefused {
+    RateLimitReached,
 }
 
 #[proxy("io.systemd.Unit")]
-trait Units {
+pub(super) trait Units {
     async fn list(
         &mut self,
         name: Option<&str>,
         pid: Option<ProcessId>,
     ) -> zlink::Result<Result<Listed, Refused>>;
+
+    async fn start_transient(
+        &mut self,
+        context: Transient<'_>,
+    ) -> zlink::Result<Result<Enqueued, Refused>>;
 }
 
-/// Asks systemd at `socket` for one unit, by `name` or by `pid`. `None` when
-/// there is no such unit, and when systemd couldn't be asked, which is logged.
+#[proxy("io.systemd.Manager")]
+pub(super) trait Manager {
+    async fn describe(&mut self) -> zlink::Result<Result<Described, ManagerRefused>>;
+}
+
+/// Connects to the service manager of the guest behind the VM socket `vsock`.
+///
+/// # Errors
+///
+/// Returns an error if the VM's socket can't be connected to or nothing in
+/// the guest listens at the port.
+pub(super) async fn guest(vsock: &Path) -> Result<Connection> {
+    let stream = ssh::port(vsock, GUEST_PORT).await?;
+    let stream = zlink::tokio::unix::Stream::try_from(stream)?;
+    Ok(Connection::new(stream))
+}
+
+/// Asks the service manager on `connection` for the unit `name`; `None` when
+/// it has none loaded by that name.
+///
+/// # Errors
+///
+/// Returns an error if the manager couldn't be asked.
+pub(super) async fn named(connection: &mut Connection, name: &str) -> Result<Option<Listed>> {
+    match connection.list(Some(name), None).await? {
+        Ok(unit) => Ok(Some(unit)),
+        Err(Refused::NoSuchUnit { .. }) => Ok(None),
+        Err(refused) => Err(eyre!("systemd refused to list {name}: {refused:?}")),
+    }
+}
+
+/// Stops every unit that matches one of `patterns` in the guest on
+/// `connection`, by a transient unit that runs `systemctl stop` there: the
+/// manager's Varlink has no method to stop a unit. Returns when the unit's
+/// job is enqueued, before the units have stopped.
+///
+/// # Errors
+///
+/// Returns an error if the manager couldn't be asked or refused the unit.
+pub(super) async fn stop(connection: &mut Connection, patterns: &[&str]) -> Result<()> {
+    // A name of its own each time: a unit left from an earlier call, as one
+    // whose command failed is, would refuse the name.
+    let id = format!("max-stop-{:016x}.service", rand::random::<u64>());
+    let mut arguments = vec!["systemctl", "stop"];
+    arguments.extend_from_slice(patterns);
+    let context = Transient {
+        id: &id,
+        service: Service {
+            kind: "oneshot",
+            exec_start: [Exec {
+                path: SYSTEMCTL,
+                arguments: &arguments,
+            }],
+        },
+    };
+    match connection.start_transient(context).await? {
+        Ok(Enqueued {}) => Ok(()),
+        Err(refused) => Err(eyre!("systemd refused to start {id}: {refused:?}")),
+    }
+}
+
+/// Asks the host's systemd at `socket` for one unit, by `name` or by `pid`.
+/// `None` when there is no such unit, and when systemd couldn't be asked,
+/// which is logged.
 async fn unit(socket: &Path, name: Option<&str>, pid: Option<i32>) -> Option<Listed> {
     let asked = async {
         let mut connection = zlink::tokio::unix::connect(socket).await?;
@@ -65,6 +245,10 @@ async fn unit(socket: &Path, name: Option<&str>, pid: Option<i32>) -> Option<Lis
     match asked.await {
         Ok(Ok(unit)) => Some(unit),
         Ok(Err(Refused::NoSuchUnit { .. })) => None,
+        Ok(Err(refused)) => {
+            warn!(socket = %socket.display(), ?refused, "systemd refused to list a unit");
+            None
+        }
         Err(error) => {
             warn!(socket = %socket.display(), %error, "couldn't ask systemd about a unit");
             None
@@ -89,15 +273,16 @@ pub(super) async fn active(socket: &Path, name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
 
     use super::*;
 
-    /// A Varlink service that answers each call with the next of `replies`
-    /// and hands back the calls it was sent.
-    async fn answered(
+    /// A Varlink service that answers each call with the next of `replies`,
+    /// on however many connections they come, and hands back the calls it was
+    /// sent.
+    pub(in crate::vm) async fn answered(
         replies: &'static [&'static str],
         asking: impl AsyncFnOnce(&Path),
     ) -> Vec<String> {
@@ -107,15 +292,20 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         let serving = async {
             let mut calls = Vec::new();
-            for reply in replies {
+            while calls.len() < replies.len() {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut stream = BufReader::new(stream);
-                let mut call = Vec::new();
-                stream.read_until(0, &mut call).await.unwrap();
-                call.pop();
-                calls.push(String::from_utf8(call).unwrap());
-                stream.write_all(reply.as_bytes()).await.unwrap();
-                stream.write_all(&[0]).await.unwrap();
+                while calls.len() < replies.len() {
+                    let mut call = Vec::new();
+                    if stream.read_until(0, &mut call).await.unwrap() == 0 {
+                        break;
+                    }
+                    call.pop();
+                    let reply = replies[calls.len()];
+                    calls.push(String::from_utf8(call).unwrap());
+                    stream.write_all(reply.as_bytes()).await.unwrap();
+                    stream.write_all(&[0]).await.unwrap();
+                }
             }
             calls
         };
@@ -156,6 +346,30 @@ mod tests {
         .await;
         let call: serde_json::Value = serde_json::from_str(&calls[2]).unwrap();
         assert_eq!(call["parameters"]["name"], "maxx-vm@8.service");
+    }
+
+    #[tokio::test]
+    async fn stopping_units_starts_a_unit_that_runs_systemctl() {
+        const ENQUEUED: &str = r#"{"parameters":{"job":{"Id":12712,"Unit":"max-stop-1.service","JobType":"start","State":"waiting"}}}"#;
+        const EXISTS: &str = r#"{"error":"io.systemd.Unit.UnitExists","parameters":{}}"#;
+        let calls = answered(&[ENQUEUED, EXISTS], async |socket| {
+            let mut connection = zlink::tokio::unix::connect(socket).await.unwrap();
+            stop(&mut connection, &["max-job-*.service"]).await.unwrap();
+            let refused = stop(&mut connection, &["max-job-*.service"]).await;
+            assert!(refused.unwrap_err().to_string().contains("UnitExists"));
+        })
+        .await;
+        let call: serde_json::Value = serde_json::from_str(&calls[0]).unwrap();
+        assert_eq!(call["method"], "io.systemd.Unit.StartTransient");
+        let context = &call["parameters"]["context"];
+        assert!(context["ID"].as_str().unwrap().starts_with("max-stop-"));
+        assert_eq!(context["Service"]["Type"], "oneshot");
+        let exec = &context["Service"]["ExecStart"][0];
+        assert_eq!(exec["path"], "/run/current-system/sw/bin/systemctl");
+        assert_eq!(
+            exec["arguments"],
+            serde_json::json!(["systemctl", "stop", "max-job-*.service"])
+        );
     }
 
     #[tokio::test]
