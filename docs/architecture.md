@@ -85,7 +85,7 @@ flowchart TD
 
 | Crate | Responsibility |
 | --- | --- |
-| `max-core` | Pure domain logic: message/item types, turn (`Run`) and intent (`Intent`) state machines, context projection, prompt builder, reply parser, and streaming chunker. Locked in CI to 4 dependencies (`serde`, `serde_json`, `thiserror`, `chrono` without `clock`). |
+| `max-core` | Pure domain logic: message/item types, turn (`Run`) and intent (`Intent`) state machines, context projection, prompt builder, reply parser, streaming chunker, and the slash commands' table and parser. Locked in CI to 4 dependencies (`serde`, `serde_json`, `thiserror`, `chrono` without `clock`). |
 | `max-db` | SQLite schema, sqlx migrations, compile-time checked queries, and offline `.sqlx` metadata. |
 | `max-llm` | Translates `max-core` requests/outputs to and from [`avouch`](https://github.com/HCHogan/avouch) (OpenAI Responses, Chat Completions, and Anthropic Messages). |
 | `max-proto` | The Varlink interfaces `max` serves on its bus to the programs of a conversation (`io.maxx.Ledger`, `io.maxx.Turn`, `io.maxx.Chat`): the calls' types, their errors, and the proxy a Rust client calls them by. |

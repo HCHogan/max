@@ -6,6 +6,7 @@
 //! `chrono` (without its `clock` feature), enforced by the flake's
 //! `max-core-deps` check.
 
+pub mod command;
 pub mod ids;
 pub mod intent;
 pub mod item;

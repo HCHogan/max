@@ -28,7 +28,7 @@ impl Agent {
         if command.handler() != Handler::Agent && command != Command::Status {
             return Ok(());
         }
-        let rank = command::rank_of(&self.shared, &self.place, &message.sender).await?;
+        let rank = self.reading.rank(&message.sender).await?;
         let needs = command.rank();
         let answer = if rank < needs {
             command::answer(&command::denied(needs))

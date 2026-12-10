@@ -11,11 +11,13 @@
 use std::fmt;
 use std::sync::Arc;
 
+use max_core::command::{self, Rank};
+use max_core::message::Sender;
 use max_db::ledger::{self, Row};
+use max_db::platform;
 use tokio::sync::watch;
 
-use super::Place;
-use crate::service::Services;
+use super::{Place, Shared};
 
 /// Rows read from the database at once.
 const PAGE: i64 = 100;
@@ -24,8 +26,9 @@ const PAGE: i64 = 100;
 pub struct Follow {
     /// Conversation endpoint metadata.
     pub place: Arc<Place>,
-    /// Shared database and tool services.
-    pub services: Arc<Services>,
+    /// What the conversation's actor shares: the database the rows are
+    /// read from, and the bot's owners.
+    pub shared: Arc<Shared>,
     /// The id of the conversation's last committed row, 0 before the first.
     head: watch::Receiver<i64>,
     /// The id of the last row given out, or the one to start after.
@@ -45,11 +48,11 @@ impl Follow {
     /// Follows the ledger of the conversation at `place` from its head as
     /// `head` has it now.
     #[must_use]
-    pub fn new(place: Arc<Place>, services: Arc<Services>, head: watch::Receiver<i64>) -> Self {
+    pub fn new(place: Arc<Place>, shared: Arc<Shared>, head: watch::Receiver<i64>) -> Self {
         let cursor = *head.borrow();
         Self {
             place,
-            services,
+            shared,
             head,
             cursor,
         }
@@ -85,7 +88,7 @@ impl Follow {
     pub async fn next(&mut self) -> sqlx::Result<Option<Vec<Row>>> {
         loop {
             let conversation = self.place.conversation;
-            let mut conn = self.services.db.read().await?;
+            let mut conn = self.shared.services.db.read().await?;
             let rows = ledger::after(&mut conn, conversation, self.cursor, PAGE).await?;
             drop(conn);
             if let Some(last) = rows.last() {
@@ -97,5 +100,23 @@ impl Follow {
                 return Ok(None);
             }
         }
+    }
+
+    /// The [`Rank`] of `sender` in this conversation: a bot owner anywhere,
+    /// the peer of a direct chat, or what the platform says the sender is
+    /// in a group. One who reads a command in the ledger answers it by
+    /// this.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the sender's principal can't be read.
+    pub async fn rank(&self, sender: &Sender) -> sqlx::Result<Rank> {
+        let mut conn = self.shared.services.db.read().await?;
+        let principals = platform::principals(&mut conn, &[sender.identity]).await?;
+        drop(conn);
+        let owner = principals
+            .get(&sender.identity)
+            .is_some_and(|principal| self.shared.owners.contains(principal));
+        Ok(command::rank(owner, self.place.kind, sender.role))
     }
 }

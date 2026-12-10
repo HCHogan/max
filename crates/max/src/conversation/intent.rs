@@ -24,7 +24,7 @@ use tracing::{debug, warn};
 use super::classify;
 use super::{Follow, Place, Poster, Shared};
 use crate::causes;
-use crate::command::{self, Command};
+use crate::command::{self, Command, Rank};
 use crate::scope::Scope;
 
 /// A classifier's answer about a batch, `None` when it had none.
@@ -69,7 +69,11 @@ pub(super) async fn run(shared: Arc<Shared>, mut follow: Follow, poster: Poster)
             rows = follow.next() => match rows {
                 Ok(Some(rows)) => {
                     for row in rows {
-                        if let Err(error) = judge.row(&row).await {
+                        let rank = match row.command {
+                            true => follow.rank(&row.message.sender).await.ok(),
+                            false => None,
+                        };
+                        if let Err(error) = judge.row(&row, rank).await {
                             warn!(%conversation, error = causes::chain(&*error), "the classifier couldn't take a row in");
                         }
                     }
@@ -100,7 +104,9 @@ impl Judge {
         Ok(())
     }
 
-    async fn row(&mut self, row: &Row) -> Result<()> {
+    /// Takes in a row of the ledger; `rank` is its sender's, for a row
+    /// that is a command.
+    async fn row(&mut self, row: &Row, rank: Option<Rank>) -> Result<()> {
         let message = &row.message;
         match &message.content {
             Content::Order { order, .. } => match order {
@@ -113,7 +119,7 @@ impl Judge {
                 Order::Start => self.stopped = false,
                 Order::Kill => {}
             },
-            Content::Message { .. } if row.command => self.command(message).await?,
+            Content::Message { .. } if row.command => self.command(message, rank).await?,
             Content::Message { .. } if self.chatter(message) && !self.stopped => {
                 let decision = self.machine.observe(message.id);
                 self.decide(decision.into_iter().collect()).await;
@@ -167,12 +173,13 @@ impl Judge {
     }
 
     /// Answers `/proactive`, the one command that is the classifier's.
-    async fn command(&mut self, message: &Message) -> Result<()> {
+    async fn command(&mut self, message: &Message, rank: Option<Rank>) -> Result<()> {
         let Some(Command::Proactive(on)) = command::of_row(message, self.place.me.identity) else {
             return Ok(());
         };
         let asked = Command::Proactive(on);
-        let rank = command::rank_of(&self.shared, &self.place, &message.sender).await?;
+        // A sender whose rank couldn't be read is taken for anyone.
+        let rank = rank.unwrap_or(Rank::Anyone);
         let answer = match on {
             _ if rank < asked.rank() => command::denied(asked.rank()),
             None => state(self.machine.is_proactive()),

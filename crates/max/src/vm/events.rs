@@ -169,7 +169,7 @@ fn asked(query: Option<&str>) -> Option<Asked> {
 /// `after` is sent the latest [`EVENTS_CAUGHT_UP`] of them at most: `after`
 /// itself unless more than that have come since.
 async fn caught_up(follow: &Follow, after: i64) -> sqlx::Result<i64> {
-    let mut conn = follow.services.db.read().await?;
+    let mut conn = follow.shared.services.db.read().await?;
     let from = Some(MessageId::new(after.saturating_add(1)));
     let conversation = follow.place.conversation;
     let latest = ledger::stretch(
@@ -241,13 +241,13 @@ impl Following {
     /// Serializes `rows` into newline-delimited JSON bytes.
     async fn written(&self, rows: &[Row]) -> sqlx::Result<Bytes> {
         let place = &self.follow.place;
-        let mut conn = self.follow.services.db.read().await?;
+        let mut conn = self.follow.shared.services.db.read().await?;
         let messages = rows.iter().map(|row| &row.message);
         let people = project::people(&mut conn, messages, place).await?;
         drop(conn);
         let render = Render {
             people: &people,
-            offset: self.follow.services.offset,
+            offset: self.follow.shared.services.offset,
         };
         let mut out = Vec::new();
         for row in rows {

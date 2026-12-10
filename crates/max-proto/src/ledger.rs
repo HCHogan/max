@@ -23,6 +23,10 @@ pub struct Row {
     pub message: Opaque<Message>,
     /// Whether the row is a command to the host.
     pub command: bool,
+    /// For a command, the rank of whoever sent it (`anyone`, `admin`,
+    /// `group_owner`, `chat_owner`, `owner`): what its reader checks the
+    /// command against.
+    pub rank: Option<String>,
     /// What became of a row of Max's account that was sent to the chat, once
     /// that is known: `sent`, `failed` or `unknown`.
     pub delivery: Option<String>,

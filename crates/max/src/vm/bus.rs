@@ -182,9 +182,16 @@ impl Rows {
             }
         };
         self.ended = !self.more;
+        // A sender whose rank can't be read is sent without one, and is
+        // anyone to the reader.
+        let rank = match row.command {
+            true => self.follow.rank(&row.message.sender).await.ok(),
+            false => None,
+        };
         let row = Row {
             id: row.message.id.get(),
             command: row.command,
+            rank: rank.map(|rank| rank.as_str().to_owned()),
             delivery: row.delivery.map(|delivery| delivery.as_str().to_owned()),
             message: Opaque(row.message),
         };
@@ -485,6 +492,8 @@ mod tests {
         mailbox.send(Event::Inbound(kill)).unwrap();
         let command = next().await.unwrap();
         assert!(command.command, "{command:?}");
+        // With the rank of whoever sent it, for its reader to check.
+        assert_eq!(command.rank.as_deref(), Some("admin"));
         let ordered = next().await.unwrap();
         assert_eq!(
             ordered.message.0.content,

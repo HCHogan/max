@@ -283,8 +283,8 @@ impl Conversation {
     /// A place in this conversation's ledger, at its head.
     fn follow(&self) -> Follow {
         let place = Arc::clone(&self.place);
-        let services = Arc::clone(&self.shared.services);
-        Follow::new(place, services, self.heads.subscribe())
+        let shared = Arc::clone(&self.shared);
+        Follow::new(place, shared, self.heads.subscribe())
     }
 
     async fn serve(

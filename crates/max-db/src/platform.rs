@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, EndpointId, IdentityId, MessageId, PrincipalId};
 use max_core::limits::Overrides;
+pub use max_core::message::ConversationKind;
 use max_core::message::{Platform, Role};
 use sqlx::types::Json;
 
@@ -109,19 +110,6 @@ pub async fn principals(
         .map(|row| (IdentityId::new(row.id), PrincipalId::new(row.principal)))
         .collect())
 }
-
-/// Chat topology of a conversation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConversationKind {
-    Group,
-    /// Direct/private one-on-one chat.
-    Direct,
-}
-
-max_core::names!(ConversationKind, "conversation kind", {
-    Group => "group",
-    Direct => "direct",
-});
 
 /// Platform endpoint bound to a conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

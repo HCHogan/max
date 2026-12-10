@@ -465,6 +465,19 @@ pub enum DraftNode {
     },
 }
 
+/// Chat topology of a conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConversationKind {
+    Group,
+    /// Direct/private one-on-one chat.
+    Direct,
+}
+
+crate::names!(ConversationKind, "conversation kind", {
+    Group => "group",
+    Direct => "direct",
+});
+
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
