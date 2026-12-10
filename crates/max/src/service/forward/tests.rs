@@ -8,6 +8,7 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::conversation::testing::group;
+use crate::llm::{Selected, TurnCalls};
 use crate::service::testing::serve;
 
 /// A provider at a local port that answers every call with `answer`, and
@@ -39,14 +40,35 @@ async fn proxied(
         window: 100_000,
         max_output: None,
         idle: Duration::from_secs(5),
+        turns: TurnCalls {
+            video: false,
+            retries: 2,
+            idle_window: Duration::from_secs(300),
+            temperature: None,
+            top_p: None,
+            cache_breakpoints: false,
+            cache_ttl: max_llm::Ttl::Short,
+        },
     });
-    let models = Upstreams {
-        default: Arc::clone(&upstream),
+    let selected = Selected {
+        model: Arc::clone(&upstream),
         effort: None,
-        all: BTreeMap::from([(upstream.reference(), upstream)]),
+    };
+    // A model of the protocol `fx` doesn't speak, which a turn may be on.
+    let other = Arc::new(Upstream {
+        provider: "claude".into(),
+        protocol: Protocol::Messages,
+        model: "opus".into(),
+        ..Upstream::clone(&upstream)
+    });
+    let all = [upstream, other].map(|upstream| (upstream.reference(), upstream));
+    let models = Upstreams {
+        job: Some(selected.clone()),
+        turn: selected,
+        all: BTreeMap::from(all),
     };
     let db = Db::from_pool(pool).await;
-    let app = router(Some(Arc::new(models)), db, turns, scope);
+    let app = router(Arc::new(models), db, turns, scope);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     scope.spawn(move |stop| serve(conversation, listener, app, stop));
@@ -122,4 +144,44 @@ async fn a_passed_answer_is_metered(pool: SqlitePool) {
         ("deep", "deepseek-v4-pro")
     );
     assert_eq!((used.input, used.output), (638, 30));
+}
+
+/// `GET /llm` tells `fx` the models it can call, and an agent every model
+/// with how a turn calls it.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn the_catalog_is_fx_s_and_an_agent_s(pool: SqlitePool) {
+    let mut scope = Scope::new();
+    let mut conn = pool.acquire().await.unwrap();
+    let conversation = group(&mut conn).await.conversation;
+    let url = proxied(
+        &mut scope,
+        &pool,
+        conversation,
+        Turns::default(),
+        Body::empty,
+    )
+    .await;
+    let url = url.strip_suffix("/chat/completions").unwrap();
+    let about: serde_json::Value = reqwest::get(url).await.unwrap().json().await.unwrap();
+    assert_eq!(about["model"], "deep/deepseek-v4-pro");
+    let named = |models: &serde_json::Value| -> Vec<String> {
+        let models = models.as_array().unwrap().iter();
+        models
+            .map(|model| model["model"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(named(&about["models"]), ["deep/deepseek-v4-pro"]);
+    let about: max_proto::llm::About = serde_json::from_value(about).unwrap();
+    assert_eq!(about.turn.model, "deep/deepseek-v4-pro");
+    let [claude, deep] = about.turn.models.as_slice() else {
+        panic!("{about:?}");
+    };
+    assert_eq!(
+        (claude.model.as_str(), claude.protocol),
+        ("claude/opus", Protocol::Messages)
+    );
+    assert_eq!(
+        (deep.window, deep.retries, deep.idle_window_secs),
+        (100_000, 2, 300)
+    );
 }

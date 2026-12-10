@@ -1,12 +1,13 @@
-//! LLM proxy (`/llm` and `/llm/{*path}`) for background agents (`fx`) running
-//! inside VMs.
+//! LLM proxy (`/llm` and `/llm/{*path}`) for what calls a model from inside
+//! a VM: background agents (`fx`), and an agent that runs Max's turns.
 //!
 //! Forwards request bodies verbatim except for rewriting `model` to the
 //! upstream provider's model ID and attaching host-held API keys. Responses
 //! stream back with the upstream's idle timeout; timeouts or Max restarts close
 //! the stream so `fx` retries (queuing on the systemd-held socket across
-//! restarts). `GET /llm` exposes the default `llm.job` model and all
-//! configured `provider/model` targets to `nix/fx.sh`.
+//! restarts). `GET /llm` tells `nix/fx.sh` the default `llm.job` model and
+//! the models `fx` can call, and under `turn` an agent every configured
+//! model with how a turn calls it (`max_proto::llm`).
 //!
 //! A streamed answer is also kept as it passes, and when it has ended the
 //! meter reads what it cost from it and records that for the caller's
@@ -112,8 +113,8 @@ impl Drop for Opened {
 
 #[derive(Clone)]
 struct Forward {
-    /// Configured upstream models available to VM agents.
-    models: Option<Arc<Upstreams>>,
+    /// The configured models.
+    models: Arc<Upstreams>,
     client: reqwest::Client,
     /// Where an answer that has passed goes to be metered.
     passed: UnboundedSender<Passed>,
@@ -128,7 +129,7 @@ struct Forward {
 ///
 /// Panics if constructing the `reqwest::Client` fails (unexpected with only a
 /// connect timeout configured).
-pub fn router(models: Option<Arc<Upstreams>>, db: Db, turns: Turns, scope: &mut Scope) -> Router {
+pub fn router(models: Arc<Upstreams>, db: Db, turns: Turns, scope: &mut Scope) -> Router {
     let client = reqwest::Client::builder()
         .connect_timeout(CONNECT)
         .build()
@@ -256,8 +257,9 @@ async fn record(db: &Db, passed: Passed) {
     llm::record(db, &call).await;
 }
 
-/// Error message returned when no `llm.job` model is configured.
-const NONE: &str = "no model is configured for background agents";
+/// What a call that names no configured model is told when no `llm.job`
+/// model is configured to take it.
+const NONE: &str = "the call names no model max has, and none is configured for background agents";
 
 /// Serializes an upstream's `fx`-compatible protocol name, reference, context
 /// window, and max output tokens.
@@ -275,18 +277,49 @@ fn described(name: &str, upstream: &Upstream) -> serde_json::Value {
     })
 }
 
-/// Returns the default agent model, effort level, and full `models` list for `GET /llm`.
-async fn about(State(forward): State<Forward>) -> Response {
-    let Some(upstreams) = &forward.models else {
-        return refuse(StatusCode::NOT_FOUND, NONE);
+/// What `GET /llm` says under `turn`: every model, as a turn calls it.
+fn turn(upstreams: &Upstreams) -> max_proto::llm::Turn {
+    let model = |(name, upstream): (&String, &Arc<Upstream>)| max_proto::llm::Model {
+        model: name.clone(),
+        protocol: upstream.protocol,
+        window: upstream.window,
+        max_output: upstream.max_output,
+        video: upstream.turns.video,
+        retries: upstream.turns.retries,
+        idle_window_secs: upstream.turns.idle_window.as_secs(),
+        stream_idle_timeout_secs: upstream.idle.as_secs(),
+        temperature: upstream.turns.temperature,
+        top_p: upstream.turns.top_p,
+        cache_breakpoints: upstream.turns.cache_breakpoints,
+        cache_hour: upstream.turns.cache_ttl == max_llm::Ttl::Hour,
     };
-    let mut about = described(&upstreams.default.reference(), &upstreams.default);
-    about["effort"] = json!(upstreams.effort);
-    about["models"] = upstreams
-        .all
-        .iter()
-        .map(|(name, upstream)| described(name, upstream))
-        .collect();
+    max_proto::llm::Turn {
+        model: upstreams.turn.model.reference(),
+        effort: upstreams.turn.effort.clone(),
+        models: upstreams.all.iter().map(model).collect(),
+    }
+}
+
+/// `GET /llm`: for `fx`, the background agents' own model with its effort
+/// and under `models` those it can call, which are the ones of the two
+/// protocols it speaks; for an agent, `turn`.
+async fn about(State(forward): State<Forward>) -> Response {
+    let upstreams = &forward.models;
+    let mut about = match &upstreams.job {
+        Some(job) => {
+            let mut about = described(&job.model.reference(), &job.model);
+            about["effort"] = json!(job.effort);
+            about["models"] = upstreams
+                .all
+                .iter()
+                .filter(|(_, upstream)| upstream.protocol != Protocol::Messages)
+                .map(|(name, upstream)| described(name, upstream))
+                .collect();
+            about
+        }
+        None => json!({}),
+    };
+    about["turn"] = serde_json::to_value(turn(upstreams)).expect("the models are JSON");
     let json = [(header::CONTENT_TYPE, "application/json")];
     (json, about.to_string()).into_response()
 }
@@ -298,9 +331,7 @@ async fn call(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(models) = &forward.models else {
-        return refuse(StatusCode::NOT_FOUND, NONE);
-    };
+    let models = &forward.models;
     // A turn's call is made only while the turn is open: one that comes
     // after, such as a retry of a call that was cut, is refused.
     let named = |name| headers.get(name).and_then(|value| value.to_str().ok());
@@ -325,7 +356,9 @@ async fn call(
         return refuse(StatusCode::BAD_REQUEST, "the request isn't a JSON object");
     };
     let named: Option<String> = field(&fields, "model");
-    let upstream = models.named(named.as_deref());
+    let Some(upstream) = models.named(named.as_deref()) else {
+        return refuse(StatusCode::NOT_FOUND, NONE);
+    };
     let endpoint = match upstream.protocol {
         Protocol::Chat => "chat/completions",
         Protocol::Responses => "responses",
@@ -362,6 +395,11 @@ async fn call(
             Protocol::Messages => sending.header("x-api-key", key),
             Protocol::Chat | Protocol::Responses => sending.bearer_auth(key),
         };
+    }
+    // A conversation's turns are one session to a gateway that keeps a
+    // prompt cache by it.
+    if let (Some(_), Some(conversation)) = (turn, conversation) {
+        sending = sending.header("x-session-id", format!("max-{conversation}"));
     }
     for (name, value) in &upstream.headers {
         sending = sending.header(name, value);

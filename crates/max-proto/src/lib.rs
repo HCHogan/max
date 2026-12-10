@@ -1,6 +1,7 @@
 //! The Varlink interfaces max serves on its bus, where the programs of a
 //! conversation reach it: the types of each call, its errors, and the proxy
-//! a client in Rust calls it by.
+//! a client in Rust calls it by. Beside them, what `/llm` tells an agent of
+//! the models ([`llm`]).
 //!
 //! The service is in `max` (`vm/bus.rs`). A client that isn't in Rust speaks
 //! Varlink itself: a JSON object and a NUL for each message, as
@@ -12,6 +13,7 @@ use zlink::introspect::Type;
 
 pub mod chat;
 pub mod ledger;
+pub mod llm;
 pub mod turn;
 
 /// A value as `max-core` has it, which an interface describes as an object

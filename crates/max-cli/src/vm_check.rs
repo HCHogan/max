@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use color_eyre::eyre::{Result, bail, eyre};
+use color_eyre::eyre::{Result, bail};
 use max_core::ids::{ConversationId, EndpointId, IdentityId, PrincipalId};
 use max_core::item::{Part, ToolOutput};
 use max_core::message::Platform;
@@ -47,8 +47,7 @@ fn with_provider(mut llm: config::Llm, base_url: &str) -> Result<Upstreams> {
         model: "vm-check/vm-check".parse()?,
         effort: None,
     });
-    let agents = Models::new(&llm)?.job().transpose()?;
-    agents.ok_or_else(|| eyre!("failed to configure vm-check agent model"))
+    Models::new(&llm)?.upstreams()
 }
 
 /// Runs the VM smoke check on the last configured VM slot, printing each
@@ -108,7 +107,7 @@ async fn checked(config: Config, vm: config::Vm, command: String) -> Result<Vec<
     let store = Arc::new(Store::open(&stored).await?);
     let reached = Reached {
         db: db.clone(),
-        agents: Some(agents),
+        agents,
         apis: Arc::default(),
         store: Some(Arc::clone(&store)),
         turns: service::Turns::default(),

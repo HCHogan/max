@@ -155,7 +155,7 @@ pub struct Reached {
     /// Checks cross-VM SSH links and records what model calls cost.
     pub db: Db,
     /// The models `/llm` passes calls to.
-    pub agents: Option<Arc<Upstreams>>,
+    pub agents: Arc<Upstreams>,
     /// The external APIs called with the host's keys.
     pub apis: Arc<Apis>,
     /// Keeps the files guest tools send and fetch.

@@ -295,8 +295,8 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
     let (signals, signals_rx) = mpsc::unbounded_channel();
     // Host-proxied external APIs and LLM upstreams exposed to guest VMs and background agents.
     let apis = Arc::new(service::api::Apis::load(&config.api)?);
-    let agents = models.job().transpose()?.map(Arc::new);
-    if agents.is_none() {
+    let agents = Arc::new(models.upstreams()?);
+    if agents.job.is_none() {
         info!("no model for background agents: fx in a VM has none of max's");
     }
     // Outbound media attachments are read from the content store, where a

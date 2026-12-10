@@ -111,6 +111,23 @@ pub struct Upstream {
     pub max_output: Option<u32>,
     /// Stream idle timeout before first byte and between chunks.
     pub idle: Duration,
+    /// How a turn calls the model, which `/llm` tells the agent.
+    pub turns: TurnCalls,
+}
+
+/// How a turn calls a model: the agent's to go by, not the proxy's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnCalls {
+    /// Whether the model takes video.
+    pub video: bool,
+    /// Retries after a failed attempt that said nothing yet.
+    pub retries: u32,
+    /// How long an idle turn stays open.
+    pub idle_window: Duration,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub cache_breakpoints: bool,
+    pub cache_ttl: max_llm::Ttl,
 }
 
 /// Omits `api_key` and `headers` to avoid logging secrets.
@@ -133,25 +150,34 @@ impl Upstream {
     }
 }
 
-/// Configured upstream models available to VM background agents, plus the
-/// default `llm.job` model.
+/// The configured models as `/llm` passes calls to them, with the two a
+/// caller in a VM gets without naming one.
 #[derive(Clone, Debug)]
 pub struct Upstreams {
-    /// Default model for background agents (`llm.job`).
-    pub default: Arc<Upstream>,
-    /// Reasoning effort for the default agent model.
-    pub effort: Option<String>,
-    /// All VM-accessible models keyed by `provider/model`, including `default`.
+    /// The background agents' own (`llm.job`), if one is configured.
+    pub job: Option<Selected>,
+    /// The one a turn is on when its conversation chose none
+    /// (`llm.default`).
+    pub turn: Selected,
+    /// Every configured model keyed by `provider/model`.
     pub all: BTreeMap<String, Arc<Upstream>>,
 }
 
+/// A model with the reasoning effort chosen for it.
+#[derive(Clone, Debug)]
+pub struct Selected {
+    pub model: Arc<Upstream>,
+    pub effort: Option<String>,
+}
+
 impl Upstreams {
-    /// Looks up a model by `provider/model` name, falling back to `default`
-    /// when omitted or unknown so VM programs need not know host model names.
+    /// Looks up a model by `provider/model` name, falling back to the
+    /// background agents' own when omitted or unknown, so VM programs need
+    /// not know host model names; `None` if there is neither.
     #[must_use]
-    pub fn named(&self, name: Option<&str>) -> &Arc<Upstream> {
-        name.and_then(|name| self.all.get(name))
-            .unwrap_or(&self.default)
+    pub fn named(&self, name: Option<&str>) -> Option<&Arc<Upstream>> {
+        let own = self.job.as_ref().map(|job| &job.model);
+        name.and_then(|name| self.all.get(name)).or(own)
     }
 }
 
@@ -326,21 +352,16 @@ impl Models {
         Some(self.chosen(&caption.model, caption.effort.as_deref()))
     }
 
-    /// Builds VM upstream targets for background agents (`llm.job`), if
-    /// configured, reading provider API keys.
-    #[must_use]
-    pub fn job(&self) -> Option<Result<Upstreams>> {
-        let job = self.llm.job.as_ref()?;
-        Some(self.upstreams(job))
-    }
-
-    fn upstreams(&self, job: &config::Selection) -> Result<Upstreams> {
+    /// Builds the targets `/llm` passes a VM's calls to: every configured
+    /// model, reading provider API keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a provider's API key can't be read, or
+    /// `llm.default` or `llm.job` names a model that isn't configured.
+    pub fn upstreams(&self) -> Result<Upstreams> {
         let mut all = BTreeMap::new();
         for (name, provider) in &self.llm.providers {
-            // Guest fx only supports Responses and Chat protocols (see nix/fx.sh).
-            if provider.protocol == config::ProtocolName::Messages {
-                continue;
-            }
             let api_key = provider.api_key()?;
             for (model, settings) in &provider.models {
                 let upstream = Upstream {
@@ -357,16 +378,32 @@ impl Models {
                     window: settings.context_window,
                     max_output: settings.max_output,
                     idle: Duration::from_secs(provider.stream_idle_timeout_secs),
+                    turns: TurnCalls {
+                        video: settings.video,
+                        retries: provider.retries,
+                        idle_window: Duration::from_secs(provider.idle_window_secs),
+                        temperature: settings.temperature,
+                        top_p: settings.top_p,
+                        cache_breakpoints: provider.cache_breakpoints,
+                        cache_ttl: provider.cache_ttl.into(),
+                    },
                 };
                 all.insert(upstream.reference(), Arc::new(upstream));
             }
         }
-        let default = all
-            .get(&job.model.to_string())
-            .ok_or_else(|| eyre!("llm.job references unknown model: {}", job.model))?;
+        let selected = |what: &str, selection: &config::Selection| {
+            let model = all
+                .get(&selection.model.to_string())
+                .ok_or_else(|| eyre!("{what} references unknown model: {}", selection.model))?;
+            Ok::<_, color_eyre::eyre::Report>(Selected {
+                model: Arc::clone(model),
+                effort: selection.effort.clone(),
+            })
+        };
+        let job = self.llm.job.as_ref();
         Ok(Upstreams {
-            default: Arc::clone(default),
-            effort: job.effort.clone(),
+            job: job.map(|job| selected("llm.job", job)).transpose()?,
+            turn: selected("llm.default", &self.llm.default)?,
             all,
         })
     }
