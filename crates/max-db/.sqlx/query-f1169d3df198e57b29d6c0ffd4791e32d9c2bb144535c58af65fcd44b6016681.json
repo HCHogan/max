@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into conversation_settings (conversation_id, model, effort, persona, updated_at)\n         values ($1, $2, $3, $4, $5)\n         on conflict (conversation_id) do update set\n            model = excluded.model, effort = excluded.effort, persona = excluded.persona,\n            updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "f1169d3df198e57b29d6c0ffd4791e32d9c2bb144535c58af65fcd44b6016681"
+}

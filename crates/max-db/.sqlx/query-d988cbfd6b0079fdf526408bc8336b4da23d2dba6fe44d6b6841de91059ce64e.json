@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        insert into conversation_settings\n            (conversation_id, cleared_upto, stopped, overrides, updated_at)\n        values ($1, $2, $3, $4, $5)\n        on conflict (conversation_id) do update set\n            cleared_upto = excluded.cleared_upto,\n            stopped = excluded.stopped, overrides = excluded.overrides,\n            updated_at = excluded.updated_at\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "d988cbfd6b0079fdf526408bc8336b4da23d2dba6fe44d6b6841de91059ce64e"
+}

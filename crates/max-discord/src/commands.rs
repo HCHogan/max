@@ -20,7 +20,7 @@ use max_core::message::{Node, Platform, Role};
 use max_db::Db;
 use max_db::ledger::{self, AskCard};
 use max_db::links::{self, Peer};
-use max_db::platform::{self, Endpoint, Settings};
+use max_db::platform::{self, AgentSettings, Endpoint, Settings};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{info, warn};
@@ -282,7 +282,7 @@ impl Commands {
             match data.name.as_str() {
                 // Fall through to the text command when the model list exceeds Discord's select-menu limits.
                 "model" => {
-                    let settings = self.settings(place.endpoint).await?;
+                    let settings = self.agent_settings(place.endpoint).await?;
                     if let Some(response) = interactive::model_card(
                         &self.models,
                         &self.default_model,
@@ -292,7 +292,7 @@ impl Commands {
                     }
                 }
                 "effort" => {
-                    let settings = self.settings(place.endpoint).await?;
+                    let settings = self.agent_settings(place.endpoint).await?;
                     let response = interactive::effort_card(settings.effort.as_deref());
                     return self.respond(interaction, &response).await;
                 }
@@ -317,7 +317,7 @@ impl Commands {
                 }
                 // Fall through to the text command if the current persona exceeds Discord's modal input limit.
                 "persona" if can_edit(interaction, place.owner) => {
-                    let settings = self.settings(place.endpoint).await?;
+                    let settings = self.agent_settings(place.endpoint).await?;
                     let persona = settings.persona.as_deref();
                     if persona.is_none_or(|persona| {
                         persona.chars().count() <= interactive::MAX_MODAL_TEXT
@@ -555,7 +555,7 @@ impl Commands {
         match data.custom_id.as_str() {
             interactive::PERSONA_MODAL => {
                 let command = interactive::persona_submit(data);
-                let current = self.settings(place.endpoint).await?.persona;
+                let current = self.agent_settings(place.endpoint).await?.persona;
                 let current = format!("/persona {}", current.as_deref().unwrap_or("default"));
                 if command == current {
                     return self.tell(interaction, "No change.").await;
@@ -614,6 +614,16 @@ impl Commands {
         };
         let mut conn = self.db.read().await?;
         Ok(platform::settings(&mut conn, endpoint.conversation).await?)
+    }
+
+    /// What the conversation's agent is set to, which a card shows as the
+    /// current choice.
+    async fn agent_settings(&self, endpoint: Option<Endpoint>) -> Result<AgentSettings> {
+        let Some(endpoint) = endpoint else {
+            return Ok(AgentSettings::default());
+        };
+        let mut conn = self.db.read().await?;
+        Ok(platform::agent_settings(&mut conn, endpoint.conversation).await?)
     }
 
     async fn linked_peers(&self, endpoint: Option<Endpoint>) -> Result<Vec<Peer>> {

@@ -229,19 +229,23 @@ async fn an_at_wakes_a_core_that_answers(pool: SqlitePool) {
 /// falls back to the default model and reports the fallback in `/status`.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_model_that_is_gone_gives_way_to_the_default(pool: SqlitePool) {
-    let settings = Settings {
-        model: Some("test/gone".into()),
-        ..Settings::default()
-    };
-    let mut h = Harness::start(pool, 300, false, Some(settings)).await;
+    let mut h = Harness::unprompted(pool, 300).await;
+    // The agent reads its settings when a turn starts.
+    sqlx::query("update conversation_settings set model = 'test/gone'")
+        .execute(&h.pool)
+        .await
+        .unwrap();
     h.script.push(Answer::says("在"));
     h.send(at_max(0, " 在吗"));
     assert_eq!(h.said().await.1, "在");
     assert_eq!(h.script.requests.lock().unwrap()[0].model.model, "big");
+    // The host answers `/status` with its part, and the agent with its own.
     h.send(from_xiaoming(1, vec![me(), text("/status")]));
-    let status = h.said().await.1;
-    let line = "**model**: `big · high` · default (fallback from `gone`)\n";
-    assert!(status.contains(line), "{status}");
+    let host = h.said().await.1;
+    assert!(host.contains("**core**: t#1"), "{host}");
+    let agent = h.said().await.1;
+    let line = "**model**: `big · high` · default (fallback from `gone`)\n**turn**: round 1";
+    assert!(agent.starts_with(line), "{agent}");
     h.stop().await;
     assert_eq!(h.outcome(0).await, Outcome::Answered);
 }
@@ -320,6 +324,8 @@ async fn a_command_and_its_answer_reach_the_running_core(pool: SqlitePool) {
     assert_eq!(h.said().await.1, "嗯");
     h.send(from_xiaoming(1, vec![me(), text("/status")]));
     let (answer, _) = h.said().await;
+    // The agent's part of the answer, which it reads as any row.
+    let (own, _) = h.said().await;
     h.send(at_max(2, " 第二句"));
     assert_eq!(h.said().await.1, "看到了");
     let tail = h.request_tail(1);
@@ -329,6 +335,8 @@ async fn a_command_and_its_answer_reach_the_running_core(pool: SqlitePool) {
         answered.is_some_and(|answered| command < answered),
         "{tail}"
     );
+    let owned = format!(" #{} sent by the system]: **model**: ", own.id);
+    assert!(tail.contains(&owned), "{tail}");
     assert!(tail.ends_with(" 第二句"), "{tail}");
     h.stop().await;
     assert_eq!(h.script.calls(), 2);
@@ -937,6 +945,8 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
     h.send(from_xiaohong(4, vec![me(), text("/status")]));
     let status = h.said().await.1;
     assert!(status.contains("**state**: stopped"), "{status}");
+    // The agent answers under `/stop` too.
+    assert_eq!(h.said().await.1, "**model**: `big · high`\n**idle**: 5m");
     // VM programs cannot post, wake, or mute while stopped; read operations remain allowed.
     let draft = Draft {
         reply_to: None,

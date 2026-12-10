@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
 use color_eyre::eyre::Result;
+use max_core::limits::Setting;
 use max_core::message::{Draft, DraftNode, Order};
 use max_db::platform::{self, ConversationKind};
 use max_db::usage;
@@ -18,10 +19,9 @@ use tokio::time::{Instant, timeout};
 use tracing::warn;
 
 use super::Conversation;
-use crate::command::{self, Choice, Command, Persona};
+use crate::command::{self, Command, Handler};
 use crate::conversation::agent::Closing;
 use crate::conversation::ingest::{self, By, Committed};
-use crate::llm::Chosen;
 use crate::vm;
 
 mod spent;
@@ -45,9 +45,9 @@ enum Guest {
 
 impl Conversation {
     pub(super) async fn command(&mut self, committed: &Committed, command: Command) -> Result<()> {
-        // The classifier's own command: it reads the row in the ledger and
-        // answers it.
-        if matches!(command, Command::Proactive(_)) {
+        // The agent's and the classifier's own commands: each reads the row
+        // in the ledger and answers it.
+        if command.handler() != Handler::Host {
             return Ok(());
         }
         let owner = self.shared.owners.contains(&committed.sender.principal);
@@ -69,15 +69,15 @@ impl Conversation {
             }
             Command::Stop => self.stop_replying(committed).await?,
             Command::Start => self.start_replying(committed).await?,
-            Command::Model(argument) => self.model(argument).await?,
-            Command::Effort(argument) => self.effort(argument).await?,
+            Command::Model(_) | Command::Effort(_) | Command::Persona(_) => {
+                unreachable!("the agent's, left to it above")
+            }
             Command::Proactive(_) => unreachable!("the classifier's, left to it above"),
-            Command::Persona(persona) => self.persona(persona).await?,
             Command::Clear => {
                 self.settings.cleared_upto = Some(committed.message.id);
                 self.save_settings().await?;
                 let how = command::how(self.place.kind, &self.place.my_name, "/unclear");
-                let when = self.takes_effect();
+                let when = self.takes_effect().await?;
                 format!("context cleared ({when})\nrun {how} to undo")
             }
             Command::Unclear => self.unclear().await?,
@@ -167,7 +167,7 @@ impl Conversation {
             return Ok("nothing to restore".to_owned());
         }
         self.save_settings().await?;
-        let when = self.takes_effect();
+        let when = self.takes_effect().await?;
         Ok(format!("context restored ({when})"))
     }
 
@@ -206,25 +206,10 @@ impl Conversation {
         let settings = &self.settings;
         let mut sections = Vec::new();
 
-        // Section 1: version, model (own line), and compact chat state.
+        // Section 1: version and compact chat state. The model is the
+        // agent's to tell.
         let mut head = Vec::new();
         head.push(format!("**maxx**: `{}`", crate::VERSION));
-        // Resolve the model for the next turn (an open turn keeps the model it
-        // started with). If the saved override was removed from config, note the fallback.
-        let (next, gone) = self
-            .shared
-            .models
-            .turn_or_default(settings.model.as_deref(), settings.effort.as_deref())
-            .map_or((None, None), |(chosen, gone)| (Some(model(&chosen)), gone));
-        let mut shown_model = match &next {
-            Some(next) => format!("`{next}`"),
-            None => "`default` (not configured)".to_owned(),
-        };
-        if let Some(gone) = gone {
-            let gone = short_model(gone);
-            let _ = write!(shown_model, " · default (fallback from `{gone}`)");
-        }
-        head.push(format!("**model**: {shown_model}"));
 
         let mut state_line = Vec::new();
         let core = match &self.open {
@@ -372,87 +357,16 @@ impl Conversation {
         Ok(spent)
     }
 
-    async fn model(&mut self, argument: Option<Choice>) -> Result<String> {
-        let models = &self.shared.models;
-        let list = models.references().join(", ");
-        let current = self.settings.model.clone();
-        let Some(choice) = argument else {
-            let current = match models.turn(current.as_deref(), None) {
-                Ok(chosen) => chosen.reference(),
-                Err(_) => current.unwrap_or_default(),
-            };
-            return Ok(format!("current: {current}\navailable: {list}"));
-        };
-        let answer = match choice {
-            // Clear the per-conversation override to follow the configured default.
-            Choice::Default => {
-                self.settings.model = None;
-                format!("model: {} (default)", models.default_model())
-            }
-            Choice::To(reference) => {
-                if let Err(error) = models.choose(&reference, None) {
-                    return Ok(format!("error: {error}\navailable: {list}"));
-                }
-                let answer = format!("model: {reference}");
-                self.settings.model = Some(reference);
-                answer
-            }
-        };
-        self.save_settings().await?;
-        Ok(format!("{answer}; {}", self.takes_effect()))
-    }
-
-    async fn effort(&mut self, argument: Option<Choice>) -> Result<String> {
-        let Some(choice) = argument else {
-            let effort = self.settings.effort.as_deref().unwrap_or("default");
-            return Ok(format!("effort: {effort}"));
-        };
-        let level = match &choice {
-            Choice::Default => "default",
-            Choice::To(level) => level,
-        };
-        let answer = format!("effort: {level}; {}", self.takes_effect());
-        self.settings.effort = match choice {
-            Choice::Default => None,
-            Choice::To(level) => Some(level),
-        };
-        self.save_settings().await?;
-        Ok(answer)
-    }
-
-    async fn persona(&mut self, persona: Persona) -> Result<String> {
-        let answer = match persona {
-            Persona::Show => {
-                return Ok(match &self.settings.persona {
-                    Some(persona) => format!("persona:\n{persona}"),
-                    None => "persona: default".to_owned(),
-                });
-            }
-            Persona::Reset => {
-                self.settings.persona = None;
-                "persona: default"
-            }
-            Persona::Set(text) => {
-                self.settings.persona = Some(text);
-                "persona updated"
-            }
-        };
-        self.save_settings().await?;
-        Ok(format!("{answer}; {}", self.takes_effect()))
-    }
-
-    /// Describes when a setting change (model, effort, persona, or `/clear`)
-    /// takes effect: immediately for the next turn, or after the active core ends.
-    fn takes_effect(&self) -> String {
+    /// Describes when `/clear` or `/unclear` takes effect: immediately for
+    /// the next turn, or after the open turn ends.
+    async fn takes_effect(&self) -> Result<String> {
         if self.open.is_none() {
-            return "applies to next turn".to_owned();
+            return Ok("applies to next turn".to_owned());
         }
-        let idle = self.idle_window().as_secs();
-        let idle = match (idle / 60, idle % 60) {
-            (minutes, 0) => format!("{minutes}m"),
-            _ => format!("{idle}s"),
-        };
-        format!("applies after current turn ends (idle timeout: {idle})")
+        let idle = command::minutes(self.value(Setting::IdleWindowSecs).await?);
+        Ok(format!(
+            "applies after current turn ends (idle timeout: {idle})"
+        ))
     }
 
     /// Confirms a `/bind <code>` action that was already executed by the
@@ -478,21 +392,6 @@ impl Conversation {
             "bind code: {code} (valid 10m, single-use)\nrun in target group: {how} {code}"
         ))
     }
-}
-
-/// Formats a model choice for `/status` using its short name (after the last `/`)
-/// and optional reasoning effort.
-fn model(chosen: &Chosen) -> String {
-    let reference = chosen.reference();
-    let short = short_model(&reference);
-    match &chosen.options.effort {
-        Some(effort) => format!("{short} · {effort}"),
-        None => short.to_owned(),
-    }
-}
-
-fn short_model(reference: &str) -> &str {
-    reference.rsplit('/').next().unwrap_or(reference)
 }
 
 /// Formats `duration` using the two largest units (e.g., `3d 4h`, `2h 13m`, `5m 12s`, `12s`).

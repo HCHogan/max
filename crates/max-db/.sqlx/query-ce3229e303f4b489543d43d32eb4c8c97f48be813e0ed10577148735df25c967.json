@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "select cleared_upto, stopped, overrides\n         from conversation_settings where conversation_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "name": "cleared_upto",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "conversation_settings",
+            "name": "cleared_upto"
+          }
+        }
+      },
+      {
+        "name": "stopped",
+        "ordinal": 1,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "conversation_settings",
+            "name": "stopped"
+          }
+        }
+      },
+      {
+        "name": "overrides",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "conversation_settings",
+            "name": "overrides"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "ce3229e303f4b489543d43d32eb4c8c97f48be813e0ed10577148735df25c967"
+}

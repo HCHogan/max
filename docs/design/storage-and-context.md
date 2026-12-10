@@ -10,7 +10,7 @@ Max keeps everything in one SQLite file, built into the binary (`/var/lib/<name>
 
 | Group | Tables | Notes |
 | --- | --- | --- |
-| Platform & Identity | `conversations`, `endpoints`, `principals`, `identities`, `conversation_settings`, `links` | `conversations` holds `kind`, `title`, and `tail_after`; `conversation_settings` holds per-chat overrides; `links` stores directional VM access edges. |
+| Platform & Identity | `conversations`, `endpoints`, `principals`, `identities`, `conversation_settings`, `links` | `conversations` holds `kind`, `title`, and `tail_after`; `conversation_settings` holds per-chat overrides, each column written by the one whose setting it is: the host (`stopped`, `cleared_upto`, `overrides`), the agent (`model`, `effort`, `persona`) or the classifier (`proactive`); `links` stores directional VM access edges. |
 | Ledger | `messages`, `deliveries`, `delivery_parts` | Append-only message timeline. `deliveries` tracks outbound status (`sent`, `failed`, `unknown`); `delivery_parts` stores secondary platform IDs for split messages. |
 | Media | `media`, `message_media`, `media_captions` | Content-addressed by SHA-256. |
 | Turns & Usage | `turns`, `turn_outcomes`, `tool_calls`, `llm_usage` | `turns` records start marker (`ordinal` `t#N`, trigger, `from`); `turn_outcomes` stores final snapshot (`RunRecord`) and outcome; `tool_calls` (`t#N.n`) is written from the run in the outcome's transaction; `llm_usage` logs `turn`/`intent`/`caption` calls with `first_ms`, `took_ms`, `quiet_ms`. |

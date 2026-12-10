@@ -37,6 +37,7 @@ use crate::llm::Chosen;
 use crate::media::pictures::Seen;
 use crate::scope::Scope;
 
+mod commands;
 mod follow_up;
 mod reading;
 mod running;

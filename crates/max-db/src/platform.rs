@@ -516,15 +516,11 @@ pub async fn save_gateway_session(
     Ok(())
 }
 
-/// Persisted per-conversation settings configured via slash commands or tools.
+/// Persisted per-conversation settings of the host's, configured via slash
+/// commands or tools. What the agent and the classifier go by is theirs:
+/// [`AgentSettings`] and [`proactive`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
-    /// Model override from `/model`.
-    pub model: Option<String>,
-    /// Reasoning effort override from `/effort`.
-    pub effort: Option<String>,
-    /// Custom persona text from `/persona`.
-    pub persona: Option<String>,
     /// Last ledger row excluded from context by `/clear`.
     pub cleared_upto: Option<MessageId>,
     /// When `true` (`/stop`), messages are still recorded but no turns start.
@@ -536,16 +532,13 @@ pub struct Settings {
 /// Loads [`Settings`] for `conversation`, returning defaults if no row exists.
 pub async fn settings(conn: &mut Conn, conversation: ConversationId) -> sqlx::Result<Settings> {
     let row = sqlx::query!(
-        "select model, effort, persona, cleared_upto, stopped, overrides
+        "select cleared_upto, stopped, overrides
          from conversation_settings where conversation_id = $1",
         conversation.get()
     )
     .fetch_optional(conn)
     .await?;
     Ok(row.map_or_else(Settings::default, |row| Settings {
-        model: row.model,
-        effort: row.effort,
-        persona: row.persona,
         cleared_upto: row.cleared_upto.map(MessageId::new),
         stopped: row.stopped,
         // Fall back to defaults if stored JSON contains an obsolete/unparseable schema.
@@ -593,22 +586,70 @@ pub async fn save_settings(
     sqlx::query!(
         r#"
         insert into conversation_settings
-            (conversation_id, model, effort, persona, cleared_upto, stopped,
-             overrides, updated_at)
-        values ($1, $2, $3, $4, $5, $6, $7, $8)
+            (conversation_id, cleared_upto, stopped, overrides, updated_at)
+        values ($1, $2, $3, $4, $5)
         on conflict (conversation_id) do update set
-            model = excluded.model, effort = excluded.effort, persona = excluded.persona,
             cleared_upto = excluded.cleared_upto,
             stopped = excluded.stopped, overrides = excluded.overrides,
             updated_at = excluded.updated_at
         "#,
         conversation.get(),
-        settings.model,
-        settings.effort,
-        settings.persona,
         settings.cleared_upto.map(MessageId::get),
         settings.stopped,
         Json(&settings.overrides) as _,
+        micros(at)
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// What the agent goes by in a conversation, set with `/model`, `/effort`
+/// and `/persona`. It is the agent's own: nothing else writes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentSettings {
+    /// Model override from `/model`.
+    pub model: Option<String>,
+    /// Reasoning effort override from `/effort`.
+    pub effort: Option<String>,
+    /// Custom persona text from `/persona`.
+    pub persona: Option<String>,
+}
+
+/// Loads the agent's settings for `conversation`, the defaults if none are
+/// saved.
+pub async fn agent_settings(
+    conn: &mut Conn,
+    conversation: ConversationId,
+) -> sqlx::Result<AgentSettings> {
+    let row = sqlx::query_as!(
+        AgentSettings,
+        "select model, effort, persona from conversation_settings where conversation_id = $1",
+        conversation.get()
+    )
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.unwrap_or_default())
+}
+
+/// Saves the agent's settings for `conversation`, and nothing else of its
+/// row.
+pub async fn save_agent_settings(
+    conn: &mut Conn,
+    conversation: ConversationId,
+    settings: &AgentSettings,
+    at: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "insert into conversation_settings (conversation_id, model, effort, persona, updated_at)
+         values ($1, $2, $3, $4, $5)
+         on conflict (conversation_id) do update set
+            model = excluded.model, effort = excluded.effort, persona = excluded.persona,
+            updated_at = excluded.updated_at",
+        conversation.get(),
+        settings.model,
+        settings.effort,
+        settings.persona,
         micros(at)
     )
     .execute(conn)

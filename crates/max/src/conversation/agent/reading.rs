@@ -52,6 +52,10 @@ impl Agent {
             }
             return Ok(());
         }
+        let theirs = message.sender.identity != self.place.me.identity;
+        if row.command && theirs {
+            self.command(message).await?;
+        }
         // The host's answer to a command may be to one that changed what the
         // agent goes by.
         if ingest::by(message) == By::Host {
@@ -80,7 +84,6 @@ impl Agent {
         }
         let mark = self.mark(row).await?;
         self.feed(&[(message, mark)]).await?;
-        let theirs = message.sender.identity != self.place.me.identity;
         if theirs && !row.command && ingest::chat_message(message) {
             self.follow_up(message).await?;
         }

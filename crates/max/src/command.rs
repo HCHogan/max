@@ -232,7 +232,39 @@ pub enum Command {
     Unlink(Option<String>),
 }
 
+/// Who acts on a command and answers it. Every command is a row of the
+/// ledger; the one whose setting it is reads it there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handler {
+    /// The conversation's actor.
+    Host,
+    /// The agent, which runs Max's turns.
+    Agent,
+    /// The classifier.
+    Classifier,
+}
+
 impl Command {
+    /// Who acts on this command. `/status` is the host's, and the agent
+    /// answers it too, with its own part.
+    #[must_use]
+    pub fn handler(&self) -> Handler {
+        match self {
+            Self::Model(_) | Self::Effort(_) | Self::Persona(_) => Handler::Agent,
+            Self::Proactive(_) => Handler::Classifier,
+            Self::Status
+            | Self::Kill
+            | Self::Stop
+            | Self::Start
+            | Self::Clear
+            | Self::Unclear
+            | Self::Config(_)
+            | Self::Bind(_)
+            | Self::Link(_)
+            | Self::Unlink(_) => Handler::Host,
+        }
+    }
+
     /// Returns the minimum [`Rank`] required to execute this command.
     #[must_use]
     pub fn rank(&self) -> Rank {
@@ -406,6 +438,15 @@ pub fn denied(needs: Rank) -> String {
         Rank::Anyone | Rank::ChatOwner | Rank::Owner => "bot owner",
     };
     format!("permission denied: {who} only")
+}
+
+/// Formats `secs` as whole minutes when it is, else as seconds (`5m`, `90s`).
+#[must_use]
+pub fn minutes(secs: u64) -> String {
+    match (secs / 60, secs % 60) {
+        (minutes, 0) => format!("{minutes}m"),
+        _ => format!("{secs}s"),
+    }
 }
 
 /// Formats how to invoke `command` in a chat of `kind` (prefixing `@<me>` in groups).

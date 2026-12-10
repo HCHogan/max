@@ -6,8 +6,6 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use std::time::Duration;
-
 use chrono::Utc;
 use color_eyre::eyre::Result;
 use max_core::ids::MessageId;
@@ -72,9 +70,9 @@ impl Agent {
         }
         let conversation = self.place.conversation;
         let mut conn = self.shared.services.db.read().await?;
-        let settings = platform::settings(&mut conn, conversation).await?;
+        let settings = platform::agent_settings(&mut conn, conversation).await?;
         drop(conn);
-        self.idle_window = settings.overrides.idle_window_secs.map(Duration::from_secs);
+        self.settle().await?;
         let (chosen, gone) = self
             .shared
             .models

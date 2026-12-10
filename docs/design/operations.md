@@ -57,7 +57,7 @@ Managed via `/config` or Max's `config` tool (`conversation_settings.overrides` 
 
 ## Chat Commands
 
-Commands are handled directly by the conversation actor (never by `max-core`), recorded in the ledger, and visible to any running turn. `max::command::SPECS` and `Command::rank` (`crates/max/src/command.rs`) are the single source of truth for parsing, tests, and Discord slash-command registration.
+Commands never reach `max-core`. The conversation actor parses every command, records it in the ledger as a command row, visible to any running turn, and acts on its own. A command follows the setting it changes (`Command::handler`): `/model`, `/effort` and `/persona` are the agent's and `/proactive` the classifier's, and each reads the command row in the ledger as any follower does, checks the sender's rank, changes its own settings, which nothing else writes, and answers through the actor. `max::command::SPECS` and `Command::rank` (`crates/max/src/command.rs`) are the single source of truth for parsing, tests, and Discord slash-command registration.
 
 - **Syntax**: `/` or full-width `／` followed by a known command name. In groups, commands must `@` Max (replies do not count); in DMs, no `@` is needed. Discord exposes all commands as global slash commands with interactive cards/modals; QQ uses an externally configured command panel (`/v2/panels`).
 - **Reply style**: Replies render in a fenced `text` code block (brief English, marked `sent by the system`), except `/status`, which uses native Markdown (`**key**: value` so QQ does not swallow spaces after bold). Changes that do not affect an active turn state `applies to next turn` or `applies after current turn ends (idle timeout: <dur>)`.
@@ -76,11 +76,11 @@ Ranks are cumulative (higher ranks include all lower ones):
 
 Key command behaviors:
 
-- `/status`: Shows 4 Markdown blocks — (1) `maxx` version, the model and effort the next turn uses (or fallback), the open turn and how long it has run / `/stop` / `/clear` watermark / hourly wakes, VM links (`→c#N` / `←c#N`), and `/config` overrides; (2) 24h and 7d conversation LLM spend/tokens/cache rate (excluding background agents); (3) VM OS/arch, memory, host-counted `/work` disk usage, and systemd units (failed first with `✗`, then running, then other; max 12 lines; off VMs are not started; actor waits at most **2s** total); (4) `maxx`, `vm`, and `host` uptimes.
+- `/status`: Answered twice, each by the one who knows. The agent's reply has the model and effort the next turn uses (or fallback), the running turn's round (with its model, if that differs), whether the persona is the conversation's own, and the idle window. The host's reply shows 4 Markdown blocks — (1) `maxx` version, the open turn and how long it has run / `/stop` / `/clear` watermark / hourly wakes, VM links (`→c#N` / `←c#N`), and `/config` overrides; (2) 24h and 7d conversation LLM spend/tokens/cache rate (excluding background agents); (3) VM OS/arch, memory, host-counted `/work` disk usage, and systemd units (failed first with `✗`, then running, then other; max 12 lines; off VMs are not started; actor waits at most **2s** total); (4) `maxx`, `vm`, and `host` uptimes.
 - `/kill`: Quietly cancels the running turn and asynchronously has the guest's systemd stop the transient `max-job-*.service` units in the VM (resident units continue running). Sends no reply.
 - `/stop` / `/start`: Pause and resume replies while still recording all messages in the ledger.
 - `/clear` / `/unclear`: Set or remove the context watermark (`cleared_upto`).
-- `/model`, `/effort`, `/proactive`, `/persona`, `/config`: Inspect or update per-conversation settings. `/proactive` is the classifier's: it keeps the setting and answers, and `/status` doesn't show it.
+- `/model`, `/effort`, `/proactive`, `/persona`, `/config`: Inspect or update per-conversation settings. `/model`, `/effort` and `/persona` are the agent's and `/proactive` is the classifier's: each keeps its setting and answers. `/status` doesn't show `/proactive`.
 - `/bind`: Issued in DM and redeemed in an unbound group within 10 minutes; the group becomes a new conversation.
 - `/link` / `/unlink`: Manage one-way cross-chat VM access (see [VM and Jobs](vm-and-jobs.md#cross-chat-vm-links-link-and-unlink)).
 

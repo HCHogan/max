@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use color_eyre::eyre::Result;
 use serde_json::Value;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -22,17 +23,17 @@ impl Conversation {
     /// Execution is bounded by the conversation's `call_time` limit and is
     /// cancelled early if the caller drops `reply` (for example, when its guest
     /// unit is stopped).
-    pub(super) fn program_call(
+    pub(super) async fn program_call(
         &mut self,
         tool: String,
         args: Value,
         unit: Option<String>,
         mut reply: oneshot::Sender<Result<Value, service::Failure>>,
-    ) {
+    ) -> Result<()> {
         // Side-effecting actions within the tool are checked separately when posted.
         if let Some(refused) = self.refuses(Does::RUNS) {
             let _ = reply.send(Err(service::Failure::new("refused", refused.to_string())));
-            return;
+            return Ok(());
         }
         let work = self
             .shared
@@ -42,7 +43,7 @@ impl Conversation {
         let context = service::Context {
             services: Arc::clone(&self.shared.services),
             place: Arc::clone(&self.place),
-            page_tokens: self.single(),
+            page_tokens: self.single().await?,
             work,
             call_time: self.call_time(),
             poster: Some(Poster::new(self.mailbox.clone(), unit)),
@@ -70,5 +71,6 @@ impl Conversation {
                 let _ = reply.send(outcome);
             }
         });
+        Ok(())
     }
 }

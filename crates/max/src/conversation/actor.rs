@@ -354,10 +354,7 @@ impl Conversation {
                 args,
                 unit,
                 reply,
-            } => {
-                self.program_call(tool, args, unit, reply);
-                Ok(())
-            }
+            } => self.program_call(tool, args, unit, reply).await,
             Event::Follow(reply) => {
                 let _ = reply.send(self.follow());
                 Ok(())

@@ -17,7 +17,7 @@ impl Conversation {
         match request {
             Request::Configure { changes, reply } => {
                 self.configure(&changes, "Max").await?;
-                let _ = reply.send(Ok(self.configured()));
+                let _ = reply.send(Ok(self.configured().await?));
             }
             Request::Wake {
                 text,

@@ -15,6 +15,7 @@ use max_core::ids::MessageId;
 use max_core::limits::HOUR;
 use max_core::message::{Draft, DraftNode};
 use max_core::project::Budgets;
+use max_db::platform;
 use tokio::time::Instant;
 use tracing::info;
 
@@ -90,15 +91,17 @@ impl Conversation {
         Ok(())
     }
 
-    /// Returns the single-item token budget for the model the conversation
-    /// is set to (or the configured default model).
-    pub(super) fn single(&self) -> u32 {
-        let settings = &self.settings;
+    /// Returns the single-item token budget for the model the agent is set
+    /// to here (or the configured default model), read from its settings.
+    pub(super) async fn single(&self) -> Result<u32> {
+        let mut conn = self.shared.services.db.read().await?;
+        let agent = platform::agent_settings(&mut conn, self.place.conversation).await?;
+        drop(conn);
         let chosen = self
             .shared
             .models
-            .turn_or_default(settings.model.as_deref(), settings.effort.as_deref());
+            .turn_or_default(agent.model.as_deref(), agent.effort.as_deref());
         let window = chosen.map_or(0, |(chosen, _)| chosen.window);
-        Budgets::for_window(window).single
+        Ok(Budgets::for_window(window).single)
     }
 }
