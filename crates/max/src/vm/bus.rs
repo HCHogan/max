@@ -308,7 +308,7 @@ mod tests {
     use chrono::Utc;
     use futures_util::{FutureExt, StreamExt};
     use max_core::message::{Content, Node, Order};
-    use max_db::platform::{self, Settings};
+    use max_db::platform;
     use max_proto::ledger::Ledger as _;
     use sqlx::SqlitePool;
     use tokio::sync::mpsc;
@@ -329,11 +329,7 @@ mod tests {
     async fn a_program_follows_its_conversation_s_rows(pool: SqlitePool) {
         let mut conn = pool.acquire().await.unwrap();
         let place = Arc::new(group(&mut conn).await);
-        let quiet = Settings {
-            proactive: false,
-            ..Settings::default()
-        };
-        platform::save_settings(&mut conn, place.conversation, &quiet, Utc::now())
+        platform::set_proactive(&mut conn, place.conversation, false, Utc::now())
             .await
             .unwrap();
         drop(conn);

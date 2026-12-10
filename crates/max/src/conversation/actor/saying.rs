@@ -20,6 +20,19 @@ impl Conversation {
     /// turn's program or a background unit), enforcing stop/shutdown rules.
     pub(super) async fn post(&mut self, post: Post) -> Result<()> {
         let Post { act, receipt } = post;
+        // A command is answered under `/stop` too, whoever answers it.
+        let act = match act {
+            Act::Answer { text } => {
+                let nodes = vec![DraftNode::Text { text }];
+                let draft = Draft {
+                    reply_to: None,
+                    nodes,
+                };
+                self.say(draft, None, By::Host, receipt).await?;
+                return Ok(());
+            }
+            act => act,
+        };
         if let Some(refused) = self.refuses(Does::ACTS) {
             if let Some(receipt) = receipt {
                 let _ = receipt.send(Err(refused.into()));
@@ -63,6 +76,7 @@ impl Conversation {
                     let _ = receipt.send(row.ok_or(Refused::NothingToSay));
                 }
             }
+            Act::Answer { .. } => unreachable!("answered above"),
             Act::Unsend(target) => {
                 self.unsend(target, receipt).await?;
             }

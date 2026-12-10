@@ -517,7 +517,7 @@ pub async fn save_gateway_session(
 }
 
 /// Persisted per-conversation settings configured via slash commands or tools.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     /// Model override from `/model`.
     pub model: Option<String>,
@@ -525,8 +525,6 @@ pub struct Settings {
     pub effort: Option<String>,
     /// Custom persona text from `/persona`.
     pub persona: Option<String>,
-    /// Whether proactive classifier wakes are enabled.
-    pub proactive: bool,
     /// Last ledger row excluded from context by `/clear`.
     pub cleared_upto: Option<MessageId>,
     /// When `true` (`/stop`), messages are still recorded but no turns start.
@@ -535,24 +533,10 @@ pub struct Settings {
     pub overrides: Overrides,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            model: None,
-            effort: None,
-            persona: None,
-            proactive: true,
-            cleared_upto: None,
-            stopped: false,
-            overrides: Overrides::default(),
-        }
-    }
-}
-
 /// Loads [`Settings`] for `conversation`, returning defaults if no row exists.
 pub async fn settings(conn: &mut Conn, conversation: ConversationId) -> sqlx::Result<Settings> {
     let row = sqlx::query!(
-        "select model, effort, persona, proactive, cleared_upto, stopped, overrides
+        "select model, effort, persona, cleared_upto, stopped, overrides
          from conversation_settings where conversation_id = $1",
         conversation.get()
     )
@@ -562,7 +546,6 @@ pub async fn settings(conn: &mut Conn, conversation: ConversationId) -> sqlx::Re
         model: row.model,
         effort: row.effort,
         persona: row.persona,
-        proactive: row.proactive,
         cleared_upto: row.cleared_upto.map(MessageId::new),
         stopped: row.stopped,
         // Fall back to defaults if stored JSON contains an obsolete/unparseable schema.
@@ -610,12 +593,12 @@ pub async fn save_settings(
     sqlx::query!(
         r#"
         insert into conversation_settings
-            (conversation_id, model, effort, persona, proactive, cleared_upto, stopped,
+            (conversation_id, model, effort, persona, cleared_upto, stopped,
              overrides, updated_at)
-        values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        values ($1, $2, $3, $4, $5, $6, $7, $8)
         on conflict (conversation_id) do update set
             model = excluded.model, effort = excluded.effort, persona = excluded.persona,
-            proactive = excluded.proactive, cleared_upto = excluded.cleared_upto,
+            cleared_upto = excluded.cleared_upto,
             stopped = excluded.stopped, overrides = excluded.overrides,
             updated_at = excluded.updated_at
         "#,
@@ -623,10 +606,46 @@ pub async fn save_settings(
         settings.model,
         settings.effort,
         settings.persona,
-        settings.proactive,
         settings.cleared_upto.map(MessageId::get),
         settings.stopped,
         Json(&settings.overrides) as _,
+        micros(at)
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Whether the classifier may wake Max in `conversation` (`/proactive`),
+/// which it may where nothing is saved.
+///
+/// The setting is the classifier's own: it alone reads and writes it, and
+/// [`save_settings`] leaves it as it is.
+pub async fn proactive(conn: &mut Conn, conversation: ConversationId) -> sqlx::Result<bool> {
+    let saved = sqlx::query_scalar!(
+        r#"select proactive as "proactive: bool" from conversation_settings
+           where conversation_id = $1"#,
+        conversation.get()
+    )
+    .fetch_optional(conn)
+    .await?;
+    Ok(saved.unwrap_or(true))
+}
+
+/// Saves whether the classifier may wake Max in `conversation`.
+pub async fn set_proactive(
+    conn: &mut Conn,
+    conversation: ConversationId,
+    on: bool,
+    at: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "insert into conversation_settings (conversation_id, proactive, updated_at)
+         values ($1, $2, $3)
+         on conflict (conversation_id) do update set
+            proactive = excluded.proactive, updated_at = excluded.updated_at",
+        conversation.get(),
+        on,
         micros(at)
     )
     .execute(conn)

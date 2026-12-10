@@ -22,9 +22,10 @@ impl Conversation {
             Request::Wake {
                 text,
                 source,
+                rows,
                 reply,
             } => {
-                let woke = self.woken(&text, source).await?;
+                let woke = self.woken(&text, source, rows).await?;
                 let _ = reply.send(Ok(woke));
             }
             Request::Act { reply } => {

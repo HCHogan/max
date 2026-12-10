@@ -1,30 +1,28 @@
 //! Drop guard ensuring an I/O task always delivers exactly one completion event
-//! to its actor mailbox, sending a fallback event if the task is aborted or panics.
+//! to the mailbox of the one that started it, sending a fallback event if the task is aborted or panics.
 
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::Event;
-
-pub(super) struct Report<F: FnOnce() -> Event> {
-    mailbox: UnboundedSender<Event>,
+pub(super) struct Report<E, F: FnOnce() -> E> {
+    mailbox: UnboundedSender<E>,
     fallback: Option<F>,
 }
 
-impl<F: FnOnce() -> Event> Report<F> {
-    pub(super) fn new(mailbox: UnboundedSender<Event>, fallback: F) -> Self {
+impl<E, F: FnOnce() -> E> Report<E, F> {
+    pub(super) fn new(mailbox: UnboundedSender<E>, fallback: F) -> Self {
         Self {
             mailbox,
             fallback: Some(fallback),
         }
     }
 
-    pub(super) fn send(mut self, event: Event) {
+    pub(super) fn send(mut self, event: E) {
         self.fallback = None;
         let _ = self.mailbox.send(event);
     }
 }
 
-impl<F: FnOnce() -> Event> Drop for Report<F> {
+impl<E, F: FnOnce() -> E> Drop for Report<E, F> {
     fn drop(&mut self) {
         if let Some(fallback) = self.fallback.take() {
             let _ = self.mailbox.send(fallback());

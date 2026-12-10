@@ -1,68 +1,37 @@
-//! Pure state machine deciding when to wake the conversation core.
+//! Pure state machine deciding when the classifier is asked and when its
+//! answer wakes Max.
 //!
-//! Every committed ledger row passes through [`Intent`]: direct triggers wake
-//! the core immediately, while other group chatter is batched for a small
-//! classifier model.
+//! The chat's rows that neither address Max nor are his pass through
+//! [`Intent`], which batches them for a small classifier model and caps how
+//! often its verdicts wake him. A row that addresses Max wakes him by
+//! itself and never comes here.
 //!
-//! All time values are passed in by the conversation actor. State is held in
-//! memory only and resets on restart.
+//! All time values are passed in by the caller. State is held in memory only
+//! and resets on restart.
 
 use std::collections::VecDeque;
 use std::time::Instant;
-
-use serde::{Deserialize, Serialize};
 
 use crate::ids::MessageId;
 use crate::limits::{HOUR, JUDGED_WAKES_PER_HOUR};
 
 pub mod classify;
 
-/// Reason the core was woken.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Reason {
-    /// Direct trigger: `@` mention, reply to Max, or private message.
-    Direct,
-    /// Classifier judged that Max should respond.
-    Judged {
-        /// Short classifier explanation shown to the core.
-        note: String,
-    },
-    /// Programmatic wake from `maxx wake` (background command/agent completion)
-    /// or a VM service notice.
-    Program,
-}
+/// What a wake of the classifier's is called: the `wake` of its rows.
+pub const SOURCE: &str = "intent";
 
 /// Maximum number of messages included in a single classifier batch.
 const BATCH: usize = 30;
 
-/// A committed ledger row as observed by [`Intent`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
-    pub id: MessageId,
-    /// Classification of how this row relates to Max.
-    pub kind: EntryKind,
-}
-
-/// Relevance category of a committed ledger row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EntryKind {
-    /// `@` mention of Max, reply to Max, or private message.
-    Direct,
-    /// Slash command handled directly by the conversation actor.
-    Command,
-    /// General chat message or event.
-    Chatter,
-}
-
-/// Action returned by [`Intent`] for the conversation actor to execute.
+/// Action returned by [`Intent`] for its caller to execute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
-    /// Wake the core (send `Input::Wake` or spawn a new core).
+    /// Wake Max: the classifier judged that he should consider answering.
     Wake {
-        /// Triggering message rows.
+        /// The rows that were judged, oldest first.
         ids: Vec<MessageId>,
-        reason: Reason,
+        /// The classifier's short explanation, shown to Max.
+        note: String,
     },
     /// Run the classifier on `batch` (ordered oldest to newest).
     Classify {
@@ -122,23 +91,21 @@ impl Intent {
         }
     }
 
-    /// Processes a committed ledger row and returns any resulting decisions.
-    ///
-    /// Direct triggers wake immediately (if the sender keeps typing, the actor
-    /// preempts the in-flight model call instead of debouncing here). Chatter
-    /// is queued for the next classifier batch when proactivity is enabled.
-    pub fn observe(&mut self, entry: &Entry) -> Vec<Decision> {
-        match entry.kind {
-            EntryKind::Direct => vec![Decision::Wake {
-                ids: vec![entry.id],
-                reason: Reason::Direct,
-            }],
-            EntryKind::Chatter if self.proactive => {
-                self.waiting.push(entry.id);
-                self.classify().into_iter().collect()
-            }
-            EntryKind::Chatter | EntryKind::Command => Vec::new(),
+    /// Takes in the row `id`, a message of the chat that neither addresses
+    /// Max nor is his, and says whether to ask the classifier now: the row
+    /// waits for the next batch when proactivity is enabled.
+    pub fn observe(&mut self, id: MessageId) -> Option<Decision> {
+        if !self.proactive {
+            return None;
         }
+        self.waiting.push(id);
+        self.classify()
+    }
+
+    /// Whether proactive classifier wakes are enabled.
+    #[must_use]
+    pub fn is_proactive(&self) -> bool {
+        self.proactive
     }
 
     /// Handles a classifier result for batch `id` (`None` on classifier error).
@@ -167,9 +134,7 @@ impl Intent {
             self.judged.push_back(now);
             decisions.push(Decision::Wake {
                 ids: batch,
-                reason: Reason::Judged {
-                    note: verdict.reason,
-                },
+                note: verdict.reason,
             });
         }
         decisions.extend(self.classify());

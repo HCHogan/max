@@ -5,6 +5,7 @@ mod actor;
 pub mod classify;
 pub mod follow;
 pub mod ingest;
+mod intent;
 pub mod model;
 pub mod project;
 mod report;
@@ -15,7 +16,6 @@ mod tool;
 use std::fmt;
 
 use max_core::ids::{CallId, ConversationId, EndpointId, MessageId};
-use max_core::intent::{BatchId, Verdict};
 use max_core::item::{ModelOutput, Timing, ToolOutput, Usage};
 use max_core::limits::Setting;
 use max_core::message::{Draft, Platform};
@@ -66,13 +66,6 @@ pub enum Event {
         call: CallId,
         /// Tool execution output.
         out: ToolOutput,
-    },
-    /// Intent classifier verdict for a pending batch.
-    Verdict {
-        /// Batch evaluated by the classifier.
-        batch: BatchId,
-        /// Classifier verdict, or `None` if classification failed.
-        verdict: Option<Verdict>,
     },
     /// Synchronous request from a tool awaiting a reply from the actor.
     Request(Request),
@@ -209,6 +202,9 @@ pub enum Request {
         text: String,
         /// The name the program gives its wake.
         source: String,
+        /// The rows the wake is for, if it says: one for rows a model has
+        /// all seen wakes nobody.
+        rows: Vec<MessageId>,
         /// Reply channel receiving the acknowledgment message.
         reply: Reply<String>,
     },
@@ -277,6 +273,9 @@ pub enum Act {
         quiet: bool,
         unit: Option<String>,
     },
+    /// Commit and send the answer to a command, from the one whose command
+    /// it is.
+    Answer { text: String },
     /// Recall an earlier message from this conversation's timeline.
     Unsend(MessageId),
     /// Edit an earlier message sent by Max's account with `draft`, or with
@@ -336,21 +335,38 @@ impl Poster {
 
     /// Wakes the conversation with `text` from a VM program and returns the
     /// reply. The wake is named `source`, or else after the unit that called,
-    /// or `program` for a call of a turn's own.
+    /// or `program` for a call of a turn's own. A wake for `rows` that a
+    /// model has all seen by then is recorded and wakes nobody.
     ///
     /// # Errors
     ///
     /// Returns [`Refused`] if the actor is stopped, shutting down, or gone.
-    pub async fn wake(&self, text: String, source: Option<String>) -> Result<String, Refused> {
+    pub async fn wake(
+        &self,
+        text: String,
+        source: Option<String>,
+        rows: Vec<MessageId>,
+    ) -> Result<String, Refused> {
         let source = source
             .or_else(|| self.unit.clone())
             .unwrap_or_else(|| PROGRAM.to_owned());
         self.request(|reply| Request::Wake {
             text,
             source,
+            rows,
             reply,
         })
         .await
+    }
+
+    /// Submits `text` as the answer to a command, said as the host's answers
+    /// are: under `/stop` too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refused::Gone`] if the conversation actor has stopped.
+    pub fn answer(&self, text: String) -> Result<Sending, Refused> {
+        self.act(Act::Answer { text })
     }
 
     /// Submits `draft` attributed to tool `via` for asynchronous delivery and returns

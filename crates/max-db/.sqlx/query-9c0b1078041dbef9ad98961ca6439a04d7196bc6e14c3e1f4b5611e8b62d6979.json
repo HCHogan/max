@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into conversation_settings (conversation_id, proactive, updated_at)\n         values ($1, $2, $3)\n         on conflict (conversation_id) do update set\n            proactive = excluded.proactive, updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "9c0b1078041dbef9ad98961ca6439a04d7196bc6e14c3e1f4b5611e8b62d6979"
+}

@@ -223,7 +223,7 @@ impl Tool for Wake {
             ));
         }
         let said = poster
-            .wake(text, source)
+            .wake(text, source, Vec::new())
             .await
             .map_err(|why| Failure::new("not_woken", why.to_string()))?;
         Ok(Woken { said })

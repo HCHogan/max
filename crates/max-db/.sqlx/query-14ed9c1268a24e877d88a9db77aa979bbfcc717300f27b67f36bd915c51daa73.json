@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "select proactive as \"proactive: bool\" from conversation_settings\n           where conversation_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "name": "proactive: bool",
+        "ordinal": 0,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "conversation_settings",
+            "name": "proactive"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "14ed9c1268a24e877d88a9db77aa979bbfcc717300f27b67f36bd915c51daa73"
+}

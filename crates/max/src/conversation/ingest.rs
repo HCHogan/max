@@ -448,8 +448,12 @@ pub enum By {
     /// kept distinct from Max's own model prose.
     Host,
     /// Guest `maxx wake` row shown to the woken turn and subsequent turns, never
-    /// delivered to the chat. `source` is the name the program gave its wake.
-    Wake { source: String },
+    /// delivered to the chat. `source` is the name the program gave its wake,
+    /// and `rows` the rows it says the wake is for.
+    Wake {
+        source: String,
+        rows: Vec<MessageId>,
+    },
     /// VM service status notice, stored and shown like [`By::Wake`].
     Vm,
     /// Internal failure summary for a turn with no direct user trigger to reply
@@ -467,7 +471,7 @@ impl By {
     /// What a row from this source wakes Max as, if it does.
     fn wake(&self) -> Option<&str> {
         match self {
-            Self::Wake { source } => Some(source),
+            Self::Wake { source, .. } => Some(source),
             Self::Vm => Some(message::VM),
             _ => None,
         }
@@ -494,6 +498,10 @@ pub fn by(message: &Message) -> By {
         Some(HOST) => By::Host,
         Some(WAKE) => By::Wake {
             source: message.wake.clone().unwrap_or_default(),
+            rows: raw
+                .get(ledger::FOR)
+                .and_then(|rows| serde_json::from_value(rows.clone()).ok())
+                .unwrap_or_default(),
         },
         Some(VM) => By::Vm,
         Some(FAILED) => By::Failed,
@@ -659,7 +667,13 @@ fn raw(by: By) -> serde_json::Value {
             raw
         }
         By::Host => serde_json::json!({ ledger::SAID_BY: HOST }),
-        By::Wake { .. } => serde_json::json!({ ledger::SAID_BY: WAKE }),
+        By::Wake { rows, .. } => {
+            let mut raw = serde_json::json!({ ledger::SAID_BY: WAKE });
+            if !rows.is_empty() {
+                raw[ledger::FOR] = serde_json::json!(rows);
+            }
+            raw
+        }
         By::Vm => serde_json::json!({ ledger::SAID_BY: VM }),
         By::Failed => serde_json::json!({ ledger::SAID_BY: FAILED }),
     }

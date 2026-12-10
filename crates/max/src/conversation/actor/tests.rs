@@ -33,27 +33,32 @@ struct Harness {
 
 impl Harness {
     async fn new(pool: SqlitePool, idle_window_secs: u64) -> Self {
-        Self::start(pool, idle_window_secs, false, Settings::default()).await
+        Self::start(pool, idle_window_secs, false, None).await
     }
 
     /// Starts the harness with proactive replies disabled so background chatter
     /// does not spawn classifier calls that race with scripted core responses.
     async fn unprompted(pool: SqlitePool, idle_window_secs: u64) -> Self {
-        Self::start(pool, idle_window_secs, false, unprompted()).await
+        Self::start(pool, idle_window_secs, false, Some(Settings::default())).await
     }
 
-    /// Starts the harness in a group with `settings`, optionally making `小明`
-    /// a bot owner when `xiaoming_owns` is `true`.
+    /// Starts the harness in a group, optionally making `小明` a bot owner
+    /// when `xiaoming_owns` is `true`. With `settings` the group has them
+    /// saved and `/proactive off`; without, nothing is saved.
     async fn start(
         pool: SqlitePool,
         idle_window_secs: u64,
         xiaoming_owns: bool,
-        settings: Settings,
+        settings: Option<Settings>,
     ) -> Self {
         let mut conn = pool.acquire().await.unwrap();
         let place = Arc::new(group(&mut conn).await);
-        if settings != Settings::default() {
-            platform::save_settings(&mut conn, place.conversation, &settings, Utc::now())
+        if let Some(settings) = settings {
+            let (conversation, now) = (place.conversation, Utc::now());
+            platform::save_settings(&mut conn, conversation, &settings, now)
+                .await
+                .unwrap();
+            platform::set_proactive(&mut conn, conversation, false, now)
                 .await
                 .unwrap();
         }
@@ -169,14 +174,6 @@ impl Harness {
     }
 }
 
-/// Conversation settings with `/proactive off`.
-fn unprompted() -> Settings {
-    Settings {
-        proactive: false,
-        ..Settings::default()
-    }
-}
-
 /// Mention node addressing Max (required for group commands).
 fn me() -> InNode {
     InNode::MentionMe {
@@ -220,9 +217,9 @@ async fn an_at_wakes_a_core_that_answers(pool: SqlitePool) {
 async fn a_model_that_is_gone_gives_way_to_the_default(pool: SqlitePool) {
     let settings = Settings {
         model: Some("test/gone".into()),
-        ..unprompted()
+        ..Settings::default()
     };
-    let mut h = Harness::start(pool, 300, false, settings).await;
+    let mut h = Harness::start(pool, 300, false, Some(settings)).await;
     h.script.push(Answer::says("在"));
     h.send(at_max(0, " 在吗"));
     assert_eq!(h.said().await.1, "在");
@@ -492,6 +489,8 @@ async fn stopping_interrupts_a_call_that_outlasts_the_grace(pool: SqlitePool) {
     );
 }
 
+/// The classifier follows the ledger as a program does and wakes Max with
+/// a row only he reads, which says which rows it is for.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_judged_wake_starts_a_core(pool: SqlitePool) {
     let mut h = Harness::new(pool, 300).await;
@@ -501,8 +500,10 @@ async fn a_judged_wake_starts_a_core(pool: SqlitePool) {
     h.send(from_xiaoming(0, vec![text("max 你怎么看")]));
     assert_eq!(h.said().await.1, "来了");
     let volatile = h.request_tail(1);
+    let (asked, woke) = volatile.rsplit_once("\n--- ").unwrap();
+    assert!(asked.ends_with(" 小明 #1]: max 你怎么看"), "{volatile}");
     assert!(
-        volatile.ends_with("max 你怎么看\n[判定：在叫 Max]\n"),
+        woke.ends_with(" max-wake #2 (intent)]: [判定：在叫 Max]\n"),
         "{volatile}"
     );
     h.stop().await;
@@ -510,6 +511,61 @@ async fn a_judged_wake_starts_a_core(pool: SqlitePool) {
         .count("select count(*) from llm_usage where purpose = 'intent'")
         .await;
     assert_eq!(intent, 1);
+    let row = "select count(*) from messages where id = 2 and wake = 'intent' and internal
+               and raw->>'for' = '[1]'";
+    assert_eq!(h.count(row).await, 1);
+}
+
+/// A verdict about rows a model has seen by the time it comes wakes nobody:
+/// someone addressed Max meanwhile. Its row stays, for later turns.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_wake_for_rows_a_model_has_seen_wakes_nobody(pool: SqlitePool) {
+    let mut h = Harness::unprompted(pool, 300).await;
+    h.send(from_xiaohong(0, vec![text("max 怎么看")]));
+    h.script.push(Answer::says("我看行"));
+    h.send(at_max(1, " 你说呢"));
+    assert_eq!(h.said().await.1, "我看行");
+    let rows = vec![MessageId::new(1)];
+    let source = Some(max_core::intent::SOURCE.to_owned());
+    let poster = h.poster();
+    let woke = poster.wake("[判定：在叫 Max]".into(), source, rows).await;
+    assert_eq!(woke, Ok("Max has seen those rows".to_owned()));
+    h.stop().await;
+    assert_eq!(h.script.calls(), 1);
+    assert_eq!(h.turns().await.len(), 1);
+    let kept = "select count(*) from messages where wake = 'intent' and internal";
+    assert_eq!(h.count(kept).await, 1);
+}
+
+/// `/proactive` is the classifier's command: it reads the row in the ledger,
+/// keeps the setting and answers, and the conversation's actor does neither.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn proactive_is_the_classifier_s_to_answer(pool: SqlitePool) {
+    let mut h = Harness::new(pool, 300).await;
+    // `小明` is nobody in the group, `小红` an admin of it; neither owns the bot.
+    h.send(from_xiaoming(0, vec![me(), text("/proactive")]));
+    assert_eq!(h.said().await.1, command::answer("proactive: on"));
+    h.send(from_xiaoming(1, vec![me(), text("/proactive off")]));
+    let denied = command::answer("permission denied: bot owner only");
+    assert_eq!(h.said().await.1, denied);
+    h.stop().await;
+    assert_eq!(h.script.calls(), 0);
+
+    let mut h = Harness::start(h.pool.clone(), 300, true, None).await;
+    h.send(from_xiaoming(2, vec![me(), text("/proactive off")]));
+    let (answer, said) = h.said().await;
+    assert_eq!(said, command::answer("proactive: off"));
+    assert_eq!(ingest::by(&answer), By::Host);
+    // Nothing is asked about the chat from here on.
+    h.send(from_xiaohong(3, vec![text("max 怎么看")]));
+    h.script.push(Answer::says("在"));
+    h.send(at_max(4, " 在吗"));
+    assert_eq!(h.said().await.1, "在");
+    h.stop().await;
+    assert_eq!(h.script.calls(), 1);
+    let mut conn = h.pool.acquire().await.unwrap();
+    let conversation = ConversationId::new(1);
+    assert!(!platform::proactive(&mut conn, conversation).await.unwrap());
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
@@ -544,7 +600,7 @@ async fn kill_stops_the_core_quietly(pool: SqlitePool) {
 async fn a_wake_is_a_row_later_cores_read(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
     h.script.push(Answer::says("CI 挂了，我去看看"));
-    let woke = h.poster().wake("CI 挂了".into(), None).await;
+    let woke = h.poster().wake("CI 挂了".into(), None, Vec::new()).await;
     assert_eq!(woke, Ok("woke Max".to_owned()));
     // First outbound message is Max's reply; the wake row itself is never sent.
     let (answer, said) = h.said().await;
@@ -593,7 +649,10 @@ async fn a_failed_wake_is_told_to_later_turns(pool: SqlitePool) {
         status: 400,
         body: "nope".into(),
     }));
-    let woke = h.poster().wake("agent 做完了".into(), None).await;
+    let woke = h
+        .poster()
+        .wake("agent 做完了".into(), None, Vec::new())
+        .await;
     assert_eq!(woke, Ok("woke Max".to_owned()));
     let deadline = Instant::now() + PATIENCE;
     // Wait for both the turn outcome and the subsequent failure row to commit.
@@ -845,7 +904,7 @@ async fn edits_and_deletions_are_rows_that_start_nothing(pool: SqlitePool) {
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
     // `小明` is a bot owner here; disable proactive mode to avoid classifier races.
-    let mut h = Harness::start(pool, 300, true, unprompted()).await;
+    let mut h = Harness::start(pool, 300, true, Some(Settings::default())).await;
     h.script.push(Answer::Hangs);
     h.send(at_max(0, " 写篇长文"));
     calls_reach(&h, 1).await;
@@ -885,7 +944,7 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
     h.mailbox.send(Event::Post(say)).unwrap();
     assert_eq!(sent.await.unwrap(), Err(stopped.clone()));
     assert_eq!(
-        h.poster().wake("CI 挂了".into(), None).await,
+        h.poster().wake("CI 挂了".into(), None, Vec::new()).await,
         Err(stopped.clone())
     );
     h.mailbox.send(Event::Vm("VM 起不来了".into())).unwrap();
@@ -965,7 +1024,7 @@ async fn one_rule_says_what_is_refused(pool: SqlitePool) {
 /// left that the chat never saw, and what a command ordered.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn one_who_follows_the_ledger_reads_every_row_in_order(pool: SqlitePool) {
-    let mut h = Harness::start(pool, 300, true, unprompted()).await;
+    let mut h = Harness::start(pool, 300, true, Some(Settings::default())).await;
     let follow = async |h: &Harness| {
         let (reply, followed) = oneshot::channel();
         h.mailbox.send(Event::Follow(reply)).unwrap();
@@ -980,7 +1039,12 @@ async fn one_who_follows_the_ledger_reads_every_row_in_order(pool: SqlitePool) {
     // Another follows from the head as it is then, and reads what comes after.
     let mut live = follow(&h).await;
     h.script.push(Answer::says("我去看看"));
-    assert!(h.poster().wake("CI 挂了".into(), None).await.is_ok());
+    assert!(
+        h.poster()
+            .wake("CI 挂了".into(), None, Vec::new())
+            .await
+            .is_ok()
+    );
     assert_eq!(h.said().await.1, "我去看看");
     h.send(from_xiaoming(1200, vec![me(), text("/stop")]));
     h.said().await;

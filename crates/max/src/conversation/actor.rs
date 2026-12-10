@@ -4,7 +4,7 @@
 //! The loop awaits only database I/O; model and tool calls run asynchronously in
 //! the core's `io` scope and deliver results back as mailbox events.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,11 +13,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::{Report, Result};
 use max_core::ids::{ConversationId, IdentityId, MessageId, PrincipalId, TurnId};
-use max_core::intent::{BatchId, Decision, Entry, EntryKind, Intent, Reason};
-use max_core::item::{Item, ItemKind};
 use max_core::message::{Message, Platform};
 use max_core::render::Mark;
-use max_core::run::{FailReason, Input, Outcome, Run, Wake};
+use max_core::run::{FailReason, Input, Outcome, Reason, Run, Wake};
 use max_db::platform::{self, Settings};
 use max_db::{ledger, turns};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -31,7 +29,7 @@ use crate::media::pictures::Seen;
 use self::follow_up::Voice;
 use super::ingest::{self, By};
 use super::project;
-use super::{Event, Follow, Place, Receipt, Refusal, TaskId, classify};
+use super::{Event, Follow, Place, Poster, Receipt, Refusal, TaskId, intent};
 use crate::bind::Binds;
 use crate::causes;
 use crate::code::Codes;
@@ -41,7 +39,6 @@ use crate::llm::{Chosen, Models};
 use crate::media::pictures::Pictures;
 use crate::scope::Scope;
 use crate::service;
-use crate::tokens;
 use crate::vm::Vms;
 use crate::worker::Rows;
 
@@ -130,8 +127,8 @@ pub struct Conversation {
     /// Highest message ID already included in a model request.
     seen: Option<MessageId>,
     core: Option<Active>,
-    intent: Intent,
-    /// Background task scope for the intent classifier and VM program tool calls.
+    /// Background task scope for the classifier that follows the ledger and
+    /// VM program tool calls.
     side: Scope,
     stopping: Option<Instant>,
     next_task: u64,
@@ -207,8 +204,6 @@ impl Conversation {
         let mut conn = shared.services.db.read().await?;
         let head = ledger::head(&mut conn, place.conversation).await?;
         let settings = platform::settings(&mut conn, place.conversation).await?;
-        let mut intent = Intent::new();
-        intent.set_proactive(settings.proactive);
         Ok(Self {
             shared,
             place,
@@ -216,7 +211,6 @@ impl Conversation {
             head,
             seen: head,
             core: None,
-            intent,
             side: Scope::new(),
             stopping: None,
             next_task: 0,
@@ -235,6 +229,7 @@ impl Conversation {
     /// turns are marked as lost before returning.
     pub async fn run(mut self, mut mailbox: UnboundedReceiver<Event>) -> Result<()> {
         self.learn_title();
+        self.classify();
         let served = self.serve(&mut mailbox).await;
         if let Err(error) = &served {
             self.give_up(error).await;
@@ -267,6 +262,23 @@ impl Conversation {
                 warn!(%conversation, %error, "couldn't learn what the chat is called");
             }
         });
+    }
+
+    /// Starts the classifier, which follows the ledger from here on as any
+    /// program of the conversation does and wakes Max with a row.
+    fn classify(&mut self) {
+        let shared = Arc::clone(&self.shared);
+        let follow = self.follow();
+        let poster = Poster::new(self.mailbox.clone(), None);
+        self.side
+            .spawn(move |_| intent::run(shared, follow, poster));
+    }
+
+    /// A place in this conversation's ledger, at its head.
+    fn follow(&self) -> Follow {
+        let place = Arc::clone(&self.place);
+        let services = Arc::clone(&self.shared.services);
+        Follow::new(place, services, self.heads.subscribe())
     }
 
     async fn serve(&mut self, mailbox: &mut UnboundedReceiver<Event>) -> Result<()> {
@@ -378,11 +390,6 @@ impl Conversation {
                 }
                 Ok(())
             }
-            Event::Verdict { batch, verdict } => {
-                let now = std::time::Instant::now();
-                let decisions = self.intent.verdict(batch, verdict, now);
-                self.decide(decisions).await
-            }
             Event::Request(request) => self.request(request).await,
             Event::Vm(text) => self.vm_notice(&text).await,
             Event::Call {
@@ -395,9 +402,7 @@ impl Conversation {
                 Ok(())
             }
             Event::Follow(reply) => {
-                let place = Arc::clone(&self.place);
-                let services = Arc::clone(&self.shared.services);
-                let _ = reply.send(Follow::new(place, services, self.heads.subscribe()));
+                let _ = reply.send(self.follow());
                 Ok(())
             }
             Event::Stop => {
@@ -451,13 +456,6 @@ impl Conversation {
         drop(conn);
         self.committed(&committed.message);
         let command = committed.command.take();
-        let kind = if command.is_some() {
-            EntryKind::Command
-        } else if committed.direct.is_some() {
-            EntryKind::Direct
-        } else {
-            EntryKind::Chatter
-        };
         if bound {
             self.bound().await?;
         } else {
@@ -472,17 +470,29 @@ impl Conversation {
                 None => self.follow_up(&committed).await?,
             }
         }
-        // When stopped, bypass intent classification and wakes; the row remains
-        // in the ledger for future context.
-        if self.settings.stopped {
+        // A row that addresses Max wakes him, unless the conversation is
+        // stopped: the row remains in the ledger for future context.
+        if committed.message.wake.is_none() || self.settings.stopped {
             return Ok(());
         }
-        let entry = Entry {
-            id: committed.message.id,
-            kind,
+        let wake = Wake {
+            ids: vec![committed.message.id],
+            reason: Reason::Direct,
         };
-        let decisions = self.intent.observe(&entry);
-        self.decide(decisions).await
+        self.wake(wake).await
+    }
+
+    /// Wakes Max: the running core takes the wake in, or a core starts on it.
+    pub(super) async fn wake(&mut self, wake: Wake) -> Result<()> {
+        match self.core.as_mut() {
+            Some(active) => {
+                if let Err(rejected) = active.run.input(Input::Wake(wake)) {
+                    warn!(turn = %active.turn, %rejected, "a wake didn't fit the core");
+                }
+                Ok(())
+            }
+            None => self.start_core(wake).await,
+        }
     }
 
     /// Commits a non-message timeline event (such as a reaction) and feeds it to
@@ -541,61 +551,6 @@ impl Conversation {
             warn!(turn = %active.turn, %rejected, "rows didn't fit the core");
         }
         Ok(())
-    }
-
-    async fn decide(&mut self, decisions: Vec<Decision>) -> Result<()> {
-        let mut decisions = VecDeque::from(decisions);
-        while let Some(decision) = decisions.pop_front() {
-            match decision {
-                Decision::Wake { ids, reason } => {
-                    if ids.iter().all(|id| Some(*id) <= self.seen) {
-                        debug!(?ids, "dropped a wake for rows a model has seen");
-                        continue;
-                    }
-                    let item = match &reason {
-                        // Synthetic classifier note visible only to the model, not written to the ledger.
-                        Reason::Judged { note } => {
-                            let text = format!("[判定：{note}]");
-                            let tokens = tokens::count(&text);
-                            Some(Item::new(ItemKind::user(text), tokens))
-                        }
-                        _ => None,
-                    };
-                    let wake = Wake { ids, item, reason };
-                    match self.core.as_mut() {
-                        Some(active) => {
-                            if let Err(rejected) = active.run.input(Input::Wake(wake)) {
-                                warn!(turn = %active.turn, %rejected, "a wake didn't fit the core");
-                            }
-                        }
-                        None => self.start_core(wake).await?,
-                    }
-                }
-                Decision::Classify { id, batch } => match self.shared.models.intent() {
-                    Ok(chosen) => self.classify(chosen, id, batch),
-                    Err(error) => {
-                        warn!(%error, "no model to classify with");
-                        let now = std::time::Instant::now();
-                        decisions.extend(self.intent.verdict(id, None, now));
-                    }
-                },
-            }
-        }
-        Ok(())
-    }
-
-    fn classify(&mut self, chosen: Chosen, id: BatchId, batch: Vec<MessageId>) {
-        let job = classify::Job {
-            db: self.shared.services.db.clone(),
-            place: Arc::clone(&self.place),
-            chosen,
-            id,
-            batch,
-            context_lines: classify::CONTEXT_LINES,
-            offset: self.shared.services.offset,
-        };
-        let mailbox = self.mailbox.clone();
-        self.side.spawn(move |_| classify::classify(job, mailbox));
     }
 
     async fn timer(&mut self) -> Result<()> {

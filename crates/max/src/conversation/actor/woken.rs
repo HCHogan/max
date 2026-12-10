@@ -10,14 +10,14 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use color_eyre::eyre::Result;
-use max_core::intent::Reason;
+use max_core::ids::MessageId;
 use max_core::limits::HOUR;
 use max_core::message::{Draft, DraftNode};
 use max_core::project::Budgets;
 use max_core::render::Mark;
-use max_core::run::{Input, Wake};
+use max_core::run::{Reason, Wake};
 use tokio::time::Instant;
-use tracing::{info, warn};
+use tracing::info;
 
 use super::{Conversation, Does};
 use crate::conversation::ingest::{self, By};
@@ -45,12 +45,30 @@ impl Woken {
 }
 
 impl Conversation {
-    /// Handles a `maxx wake` request from a guest VM program and returns the reply.
-    pub(super) async fn woken(&mut self, text: &str, source: String) -> Result<String> {
+    /// Handles a wake from a program of the conversation, a guest's `maxx
+    /// wake` or the classifier's verdict, and returns the reply.
+    ///
+    /// A wake that says which `rows` it is for wakes nobody once a model has
+    /// seen them all: someone addressed Max meanwhile, and he has answered
+    /// what the wake is about. Its row is committed all the same, for later
+    /// turns to read.
+    pub(super) async fn woken(
+        &mut self,
+        text: &str,
+        source: String,
+        rows: Vec<MessageId>,
+    ) -> Result<String> {
         let count = self.woken.count(Instant::now());
-        info!(conversation = %self.place.conversation, count, source, "a program wakes Max");
-        self.wake(By::Wake { source }, text).await?;
-        Ok("woke Max".to_owned())
+        let stale = !rows.is_empty() && rows.iter().all(|id| Some(*id) <= self.seen);
+        info!(conversation = %self.place.conversation, count, source, stale, "a program wakes Max");
+        self.wake_with(By::Wake { source, rows }, text, !stale)
+            .await?;
+        Ok(if stale {
+            "Max has seen those rows"
+        } else {
+            "woke Max"
+        }
+        .to_owned())
     }
 
     /// Handles a VM service notice, ignoring it if the conversation is stopped
@@ -59,12 +77,13 @@ impl Conversation {
         if self.refuses(Does::STARTS).is_some() {
             return Ok(());
         }
-        self.wake(By::Vm, text).await
+        self.wake_with(By::Vm, text, true).await
     }
 
-    /// Commits an unsent wake row with `text` attributed to `by`, feeds it to
-    /// any running core, and triggers a wake (starting a new core if idle).
-    async fn wake(&mut self, by: By, text: &str) -> Result<()> {
+    /// Commits an unsent wake row with `text` attributed to `by` and, if it
+    /// `wakes`, feeds it to any running core and triggers a wake (starting a
+    /// new core if idle).
+    async fn wake_with(&mut self, by: By, text: &str, wakes: bool) -> Result<()> {
         let draft = Draft {
             reply_to: None,
             nodes: vec![DraftNode::Text {
@@ -85,21 +104,19 @@ impl Conversation {
         };
         let message = Arc::new(message);
         self.committed(&message);
-        self.feed(&[(&message, mark)]).await?;
-        let wake = Wake {
-            ids: vec![message.id],
-            reason: Reason::Program,
-            item: None,
-        };
-        match self.core.as_mut() {
-            Some(active) => {
-                if let Err(rejected) = active.run.input(Input::Wake(wake)) {
-                    warn!(turn = %active.turn, %rejected, "a wake didn't fit the core");
-                }
-            }
-            None => self.start_core(wake).await?,
+        if !wakes {
+            return Ok(());
         }
-        Ok(())
+        self.feed(&[(&message, mark)]).await?;
+        // The rows a wake is for start the turn with it, as the row that
+        // addresses Max starts his.
+        let mut ids = match ingest::by(&message) {
+            By::Wake { rows, .. } => rows,
+            _ => Vec::new(),
+        };
+        ids.push(message.id);
+        let reason = Reason::Program;
+        self.wake(Wake { ids, reason }).await
     }
 
     /// Returns the single-item token budget for the active core's model (or the

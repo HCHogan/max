@@ -1,8 +1,8 @@
-//! Intent classifier background task (at most one active per conversation in
-//! the actor's `side` scope).
+//! A call of the intent classifier (at most one at a time for a conversation,
+//! started by the one in `intent` that follows its ledger).
 //!
 //! Reads recent ledger context, invokes the configured classifier model, records
-//! token usage, and sends back a single `Event::Verdict` (`None` on failure).
+//! token usage, and sends back a single answer (`None` on failure).
 //! Prompt construction and response parsing live in `max-core`.
 
 use std::collections::BTreeMap;
@@ -23,9 +23,10 @@ use max_db::{Db, ledger, platform, usage};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::warn;
 
+use super::Place;
+use super::intent::Answered;
 use super::project::{direct_mark, people, shown_line};
 use super::report::Report;
-use super::{Event, Place};
 use crate::causes;
 use crate::llm::Chosen;
 
@@ -46,7 +47,7 @@ pub struct Job {
     pub place: Arc<Place>,
     /// Classifier model configuration.
     pub chosen: Chosen,
-    /// Batch identifier echoed back in `Event::Verdict`.
+    /// Batch identifier echoed back with the answer.
     pub id: BatchId,
     /// Message IDs to evaluate.
     pub batch: Vec<MessageId>,
@@ -56,10 +57,10 @@ pub struct Job {
     pub offset: FixedOffset,
 }
 
-/// Evaluates `job.batch` and sends `Event::Verdict` to `mailbox` (`None` on error).
-pub async fn classify(job: Job, mailbox: UnboundedSender<Event>) {
+/// Evaluates `job.batch` and sends the answer to `mailbox` (`None` on error).
+pub(super) async fn classify(job: Job, mailbox: UnboundedSender<Answered>) {
     let batch = job.id;
-    let answer = move |verdict| Event::Verdict { batch, verdict };
+    let answer = move |verdict| (batch, verdict);
     // Send `None` on drop if the task panics or is cancelled before replying.
     let report = Report::new(mailbox, move || answer(None));
     match run(&job).await {

@@ -76,11 +76,11 @@ Ranks are cumulative (higher ranks include all lower ones):
 
 Key command behaviors:
 
-- `/status`: Shows 4 Markdown blocks — (1) `maxx` version, active/next model and effort (or fallback), core state / `/stop` / `/clear` watermark / hourly wakes, proactive flag, VM links (`→c#N` / `←c#N`), and `/config` overrides; (2) 24h and 7d conversation LLM spend/tokens/cache rate (excluding background agents); (3) VM OS/arch, memory, host-counted `/work` disk usage, and systemd units (failed first with `✗`, then running, then other; max 12 lines; off VMs are not started; actor waits at most **2s** total); (4) `maxx`, `vm`, and `host` uptimes.
+- `/status`: Shows 4 Markdown blocks — (1) `maxx` version, active/next model and effort (or fallback), core state / `/stop` / `/clear` watermark / hourly wakes, VM links (`→c#N` / `←c#N`), and `/config` overrides; (2) 24h and 7d conversation LLM spend/tokens/cache rate (excluding background agents); (3) VM OS/arch, memory, host-counted `/work` disk usage, and systemd units (failed first with `✗`, then running, then other; max 12 lines; off VMs are not started; actor waits at most **2s** total); (4) `maxx`, `vm`, and `host` uptimes.
 - `/kill`: Quietly cancels the running turn and asynchronously has the guest's systemd stop the transient `max-job-*.service` units in the VM (resident units continue running). Sends no reply.
 - `/stop` / `/start`: Pause and resume replies while still recording all messages in the ledger.
 - `/clear` / `/unclear`: Set or remove the context watermark (`cleared_upto`).
-- `/model`, `/effort`, `/proactive`, `/persona`, `/config`: Inspect or update per-conversation settings.
+- `/model`, `/effort`, `/proactive`, `/persona`, `/config`: Inspect or update per-conversation settings. `/proactive` is the classifier's: it keeps the setting and answers, and `/status` doesn't show it.
 - `/bind`: Issued in DM and redeemed in an unbound group within 10 minutes; the group becomes a new conversation.
 - `/link` / `/unlink`: Manage one-way cross-chat VM access (see [VM and Jobs](vm-and-jobs.md#cross-chat-vm-links-link-and-unlink)).
 

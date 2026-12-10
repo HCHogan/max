@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use max_core::intent::Reason;
+use max_core::run::Reason;
 use tokio::time::interval;
 
 use super::Conversation;

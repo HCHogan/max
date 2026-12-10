@@ -7,13 +7,12 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use color_eyre::eyre::{Result, eyre};
-use max_core::intent::Reason;
 use max_core::item::{ModelOutput, Timing, Usage};
 use max_core::limits::MEMORY_FILE_BYTES;
 use max_core::message::{Draft, DraftNode};
 use max_core::project::MEMORY_FILE;
 use max_core::prompt;
-use max_core::run::{FailReason, Fill, Run, RunSpec, Step, Wake};
+use max_core::run::{FailReason, Fill, Reason, Run, RunSpec, Step, Wake};
 use max_db::{turns, usage};
 use tokio::time::Instant;
 use tracing::{info, warn};

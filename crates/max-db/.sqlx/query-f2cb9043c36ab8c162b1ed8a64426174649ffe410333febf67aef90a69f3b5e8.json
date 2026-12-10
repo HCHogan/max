@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "select model, effort, persona, proactive, cleared_upto, stopped, overrides\n         from conversation_settings where conversation_id = $1",
+  "query": "select model, effort, persona, cleared_upto, stopped, overrides\n         from conversation_settings where conversation_id = $1",
   "describe": {
     "columns": [
       {
@@ -37,19 +37,8 @@
         }
       },
       {
-        "name": "proactive",
-        "ordinal": 3,
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "conversation_settings",
-            "name": "proactive"
-          }
-        }
-      },
-      {
         "name": "cleared_upto",
-        "ordinal": 4,
+        "ordinal": 3,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -60,7 +49,7 @@
       },
       {
         "name": "stopped",
-        "ordinal": 5,
+        "ordinal": 4,
         "type_info": "Bool",
         "origin": {
           "Table": {
@@ -71,7 +60,7 @@
       },
       {
         "name": "overrides",
-        "ordinal": 6,
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -88,11 +77,10 @@
       true,
       true,
       true,
-      false,
       true,
       false,
       false
     ]
   },
-  "hash": "015a6b0ae504914a09f106cb76761ad6947bf9b2afa32fa27385786f01b2017f"
+  "hash": "f2cb9043c36ab8c162b1ed8a64426174649ffe410333febf67aef90a69f3b5e8"
 }

@@ -31,7 +31,6 @@ fn wake(id: i64) -> Wake {
     Wake {
         ids: vec![MessageId::new(id)],
         reason: Reason::Direct,
-        item: None,
     }
 }
 
@@ -263,7 +262,6 @@ fn a_wake_during_an_answer_leaves_what_was_answered_handled() {
     let program = Wake {
         ids: vec![MessageId::new(2)],
         reason: Reason::Program,
-        item: None,
     };
     run.input(Input::Wake(program.clone())).unwrap();
     run.model_output(says("好")).unwrap();

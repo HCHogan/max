@@ -11,14 +11,14 @@ use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
 use color_eyre::eyre::Result;
-use max_core::message::{Draft, DraftNode, Order, Role};
+use max_core::message::{Draft, DraftNode, Order};
 use max_db::platform::{self, ConversationKind};
 use max_db::usage;
 use tokio::time::{Instant, timeout};
 use tracing::warn;
 
 use super::{Conversation, End};
-use crate::command::{self, Choice, Command, Persona, Rank};
+use crate::command::{self, Choice, Command, Persona};
 use crate::conversation::ingest::{self, By, Committed};
 use crate::llm::Chosen;
 use crate::vm;
@@ -44,25 +44,16 @@ enum Guest {
 
 impl Conversation {
     pub(super) async fn command(&mut self, committed: &Committed, command: Command) -> Result<()> {
-        let rank = if self.shared.owners.contains(&committed.sender.principal) {
-            Rank::Owner
-        } else if self.place.kind == ConversationKind::Direct {
-            Rank::ChatOwner
-        } else {
-            match committed.message.sender.role {
-                Some(Role::Owner) => Rank::GroupOwner,
-                Some(Role::Admin) => Rank::Admin,
-                _ => Rank::Anyone,
-            }
-        };
+        // The classifier's own command: it reads the row in the ledger and
+        // answers it.
+        if matches!(command, Command::Proactive(_)) {
+            return Ok(());
+        }
+        let owner = self.shared.owners.contains(&committed.sender.principal);
+        let rank = command::rank(owner, self.place.kind, committed.message.sender.role);
         let needs = command.rank();
         if rank < needs {
-            let who = match needs {
-                Rank::Admin => "group admins",
-                Rank::GroupOwner => "group owner",
-                Rank::Anyone | Rank::ChatOwner | Rank::Owner => "bot owner",
-            };
-            return self.answer(&format!("permission denied: {who} only")).await;
+            return self.answer(&command::denied(needs)).await;
         }
         let answer = match command {
             Command::Status => {
@@ -78,7 +69,7 @@ impl Conversation {
             Command::Start => self.start_replying(committed).await?,
             Command::Model(argument) => self.model(argument).await?,
             Command::Effort(argument) => self.effort(argument).await?,
-            Command::Proactive(on) => self.proactive(on).await?,
+            Command::Proactive(_) => unreachable!("the classifier's, left to it above"),
             Command::Persona(persona) => self.persona(persona).await?,
             Command::Clear => {
                 self.settings.cleared_upto = Some(committed.message.id);
@@ -150,9 +141,8 @@ impl Conversation {
         }
         self.settings.stopped = true;
         self.save_settings().await?;
+        // The classifier reads the order and forgets what it was asking.
         self.order(committed, Order::Stop).await?;
-        // Discard queued chatter and any in-flight classifier batch.
-        self.intent.forget();
         self.kill(committed, "stop").await?;
         let how = command::how(self.place.kind, &self.place.my_name, "/start");
         Ok(format!("stopped; run {how} to resume"))
@@ -266,8 +256,6 @@ impl Conversation {
         head.push(state_line.join(" · "));
 
         let mut flags_line = Vec::new();
-        let proactive = if settings.proactive { "on" } else { "off" };
-        flags_line.push(format!("**proactive**: {proactive}"));
         let mut link_parts = Vec::new();
         if let Some(peers) = may_enter {
             link_parts.push(format!("→{peers}"));
@@ -281,7 +269,9 @@ impl Conversation {
         if let Some(set) = self.config_status() {
             flags_line.push(format!("**config**: {set}"));
         }
-        head.push(flags_line.join(" · "));
+        if !flags_line.is_empty() {
+            head.push(flags_line.join(" · "));
+        }
         sections.push(head.join("\n"));
 
         // Section 2: 24h and 7d usage.
@@ -440,18 +430,6 @@ impl Conversation {
         };
         self.save_settings().await?;
         Ok(answer)
-    }
-
-    async fn proactive(&mut self, on: Option<bool>) -> Result<String> {
-        let Some(on) = on else {
-            let state = if self.settings.proactive { "on" } else { "off" };
-            return Ok(format!("proactive: {state}"));
-        };
-        self.settings.proactive = on;
-        self.intent.set_proactive(on);
-        self.save_settings().await?;
-        let state = if on { "on" } else { "off" };
-        Ok(format!("proactive: {state}"))
     }
 
     async fn persona(&mut self, persona: Persona) -> Result<String> {

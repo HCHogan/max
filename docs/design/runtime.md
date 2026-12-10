@@ -88,15 +88,16 @@ Classifier and program wakes never restart an in-flight call.
   - *Crash*: On startup, any turn in `turns` lacking a `turn_outcomes` row is closed as `Lost`.
   - *Actor error (e.g., DB outage)*: The actor closes unfinished turns as `Lost`, notifies unhandled direct triggers if possible, and exits; the conversation table spawns a fresh actor on the next message.
 
-## Intent Classification (`crates/max-core/src/intent.rs`)
+## Waking and Intent Classification
 
-`Intent` is a synchronous, in-memory state machine (reset on restart) deciding whether inbound messages wake Max:
+What wakes Max is a property of a row: its `wake` names the source, and a row without one is context.
 
-- **Direct triggers (`EntryKind::Direct`)**: `@` mentions, replies to Max, and all DM messages wake Max immediately and are never rate-limited or classified.
-- **Commands (`EntryKind::Command`)**: Handled directly by the actor; never wake `Run`.
-- **Group chatter (`EntryKind::Chatter`)**: When `/proactive` is on, chatter is classified in `side` by `[llm.intent]` (a fast ~4B model). At most one classification runs per conversation at a time; messages arriving meanwhile batch up to **30** rows.
+- **Direct triggers (`wake = "direct"`)**: `@` mentions, replies to Max, and all DM messages. Ingest decides it in the transaction that commits the row, and the actor wakes on it at once; these are never rate-limited or classified.
+- **Commands**: Committed as command rows and answered by whoever owns what they are about; never wake `Run`.
+- **Program wakes**: A program's `maxx wake`, the classifier's verdict and VM notices are rows only Max reads, each with its source as `wake`. A wake may say which rows it is for: once a model has seen them all, the row is committed and wakes nobody.
+- **The classifier (`conversation/intent.rs`, `max-core/src/intent.rs`)**: It is no part of the actor. It follows the conversation's ledger as any program of the conversation does, asks `[llm.intent]` (a fast ~4B model) about the chat's messages that neither address Max nor are his, and wakes him through the same request a guest's `maxx wake` makes, as the source `intent`. It owns `/proactive`: it reads the command row in the ledger, checks the sender's rank, keeps the setting and answers. `/stop` and `/start` reach it as the rows they order: on `stop` it forgets what waits and what is in flight. Its state (`Intent`, a synchronous state machine) is in memory and resets on restart. At most one classification runs per conversation at a time; messages arriving meanwhile batch up to **30** rows.
   - *Prompt*: Shows the latest **15** messages plus the candidate batch, with a 1-line capability summary and **no persona** (including persona caused the small model to chime in on jokes). Uses positive and negative examples covering only two wake cases: calling Max without an `@` (including hand-typed `@maxx`), or an unanswered whole-chat factual/how-to question.
-  - *Output and cap*: Requests one-line JSON with `reason` first (≤ 40 chars, shown as `[判定：...]`) followed by `trigger: bool` (`MAX_OUTPUT = 1000` tokens). Positive verdicts are capped at **20 judged wakes/hour** per conversation (`JUDGED_WAKES_PER_HOUR`) and voided if all batch IDs are already `<= seen`.
+  - *Output and cap*: Requests one-line JSON with `reason` first (≤ 40 chars) followed by `trigger: bool` (`MAX_OUTPUT = 1000` tokens). A positive verdict becomes an internal row `[判定：...]` whose `raw.for` lists the batch's rows; the turn it starts shows those rows and the verdict last. Positive verdicts are capped at **20 judged wakes/hour** per conversation (`JUDGED_WAKES_PER_HOUR`), and one for rows that are all already `<= seen` wakes nobody.
 - **Reply restraint in groups**: The group system prompt specifies a casual, concise register (three selectable lengths — brief, ordinary, detailed — with no hard character cap) and frames `[判定：...]` as an error-prone small-model guess so Max answers `[silence]` to most false wakes.
 
 ## Lifetimes, Cancellation Safety, and Timeouts

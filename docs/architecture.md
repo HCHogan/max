@@ -55,7 +55,7 @@ flowchart LR
 
 1. **Ingest**: A platform adapter normalizes an inbound gateway event (message, reaction, edit, recall, or component click) into an `Inbound` event and sends it to the conversation table. Unbound groups are ignored except for `@maxx /bind <code>`.
 2. **Commit**: The conversation actor is the single writer for its conversation. It writes the event to the append-only `messages` ledger, tells the derived-data workers of it, moves the head that those who follow the ledger wait on, and feeds it to the active turn (if one is running).
-3. **Wake decision**: Slash commands are executed directly by the actor and never enter the agent loop. For ordinary messages, direct triggers (DMs, `@` mentions, replies to Max) wake a turn immediately. Group chatter is batched and judged by a small classifier model (capped per hour) when `/proactive` is on. Programs inside the VM can also wake Max via `maxx wake`.
+3. **Wake decision**: Slash commands are executed directly by the actor and never enter the agent loop. For ordinary messages, direct triggers (DMs, `@` mentions, replies to Max) wake a turn immediately. Group chatter is batched and judged by a small classifier model (capped per hour) when `/proactive` is on: the classifier follows the ledger like a program of the conversation and wakes Max with a row only he reads. Programs inside the VM wake Max the same way via `maxx wake`.
 4. **Context projection**: When no turn is running, the actor projects a fixed base context from the database: system prompt (persona, rules, tool TypeScript declarations, configured API docs), fixed two-tool schema, turn-aligned raw chat tail, and a volatile block (clock, participant roster, `/work/.max/memory.md`, quotes, recent images, and the wake trigger).
 5. **Agent loop (`max-core`)**: The actor drives `Run`, a synchronous state machine. Each `Step::CallModel` streams tokens through `max-llm` / `avouch` and the Lean-verified streaming chunker; completed reply segments are committed to the ledger and queued to the platform's outbound sender while the model is still streaming. Each `Step::RunTools` executes `shell` or `run_code` over vsock SSH inside the chat's microVM.
 6. **Host callbacks**: Programs, background `fx` agents, and resident systemd units inside the VM call host tools (`POST /tools/<name>`), host-keyed APIs (`/api/<name>/...`), and LLM upstreams (`/llm/...`) over plain HTTP via a vsock-forwarded Unix socket (`max.sock`). The host identifies the calling VM from the peer PID's systemd unit (`systemctl whoami`), injects credentials, and routes chat actions back through the conversation actor.
@@ -107,7 +107,7 @@ root
 ├── intake            platform gateway listeners (QQ, Discord)
 ├── conversations     conversation table + one actor per active chat
 │     ├── io          active turn's model stream and tool calls (dropped when turn ends)
-│     └── side        intent classifier, VM tool calls, title lookup
+│     └── side        the classifier that follows the ledger, VM tool calls, title lookup
 ├── senders           per-platform outbound delivery queues
 ├── workers           derived-data workers (media download, image captioning)
 └── services          VM supervisor and host HTTP service on max.sock

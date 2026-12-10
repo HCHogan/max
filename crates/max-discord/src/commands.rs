@@ -297,8 +297,14 @@ impl Commands {
                     return self.respond(interaction, &response).await;
                 }
                 "proactive" => {
-                    let settings = self.settings(place.endpoint).await?;
-                    let response = interactive::proactive_card(settings.proactive);
+                    let on = match place.endpoint {
+                        Some(endpoint) => {
+                            let mut conn = self.db.read().await?;
+                            platform::proactive(&mut conn, endpoint.conversation).await?
+                        }
+                        None => true,
+                    };
+                    let response = interactive::proactive_card(on);
                     return self.respond(interaction, &response).await;
                 }
                 "unlink" => {

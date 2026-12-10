@@ -1,5 +1,5 @@
-use max_core::intent::Reason;
 use max_core::message::{Draft, DraftNode};
+use max_core::run::Reason;
 use max_db::ledger::Sent;
 use sqlx::SqlitePool;
 
@@ -12,7 +12,6 @@ fn direct(id: MessageId) -> Wake {
     Wake {
         ids: vec![id],
         reason: Reason::Direct,
-        item: None,
     }
 }
 

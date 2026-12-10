@@ -140,17 +140,7 @@ impl Projection<'_> {
             first_lines.push((&row.message, line));
         }
         let last_shown = lines.last().map(|(message, _)| message.at);
-        let mut first_text = render.joined(&first_lines, last_shown);
-        for wake in &wakes {
-            if let Some(Item {
-                kind: ItemKind::User { text, .. },
-                ..
-            }) = &wake.item
-            {
-                first_text.push_str(text);
-                first_text.push('\n');
-            }
-        }
+        let first_text = render.joined(&first_lines, last_shown);
 
         let quoted_lines: Vec<(&Message, String)> = quoted
             .iter()

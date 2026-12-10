@@ -10,7 +10,6 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{CallId, MessageId, PrincipalId};
-use crate::intent::Reason;
 use crate::item::{Item, ItemKind, ModelOutput, ModelTag, ToolOutput};
 use crate::segment;
 use crate::tools::{self, Call, TOOLS, ToolSpec};
@@ -69,15 +68,24 @@ pub enum Input {
     Wake(Wake),
 }
 
-/// Wake signal emitted by [`crate::intent::Intent`] or a VM program.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Wake signal: a row that wakes Max, by what its `wake` says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wake {
     /// Ledger rows associated with this wake.
     pub ids: Vec<MessageId>,
     pub reason: Reason,
-    /// Optional rendered annotation (such as `[判定：在追问]`); `None` for
-    /// direct triggers whose message rows are already annotated.
-    pub item: Option<Item>,
+}
+
+/// Reason the core was woken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Reason {
+    /// Someone addressed Max: an `@`, a reply to him, or a private message.
+    /// A turn that fails owes this one an answer.
+    Direct,
+    /// A wake that is itself a row only Max reads: a program's `maxx wake`,
+    /// the classifier's verdict, or a notice of the VM service.
+    Program,
 }
 
 /// Cause of a failed turn.
@@ -581,7 +589,7 @@ impl Run {
             .iter()
             .filter_map(|input| match input {
                 Input::Messages { item, .. } => Some(item),
-                Input::Wake(wake) => wake.item.as_ref(),
+                Input::Wake(_) => None,
             })
             .collect();
         if !items.is_empty() {
@@ -647,7 +655,7 @@ impl Run {
         let after = after.iter().map(|item| item.tokens);
         let pending = self.pending.iter().map(|input| match input {
             Input::Messages { item, .. } => item.tokens,
-            Input::Wake(wake) => wake.item.as_ref().map_or(0, |item| item.tokens),
+            Input::Wake(_) => 0,
         });
         total([measured].into_iter().chain(after).chain(pending))
     }

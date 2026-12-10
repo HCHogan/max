@@ -6,7 +6,9 @@
 //! there is no `/help` command because platform command panels list available
 //! commands.
 //!
-//! Commands are handled directly by the conversation actor and never reach the
+//! The host commits a command as a row marked so, and whoever owns what it
+//! is about answers it: the conversation actor most, the classifier
+//! `/proactive`, which it reads in the ledger ([`of_row`]). None reaches the
 //! core state machine. Replies are formatted in English inside a fenced code
 //! block (see [`answer`]).
 //!
@@ -15,8 +17,11 @@
 
 use std::str::FromStr;
 
-use max_db::platform::ConversationKind;
+use max_core::ids::IdentityId;
+use max_core::message::{Content, MentionTarget, Message, Node, Role, Sender};
+use max_db::platform::{self, ConversationKind};
 
+use crate::conversation::{Place, Shared};
 use crate::inbound::Inbound;
 
 /// Command metadata used for parsing and platform command menus.
@@ -333,6 +338,74 @@ pub fn in_text(kind: ConversationKind, mentions_me: bool, text: &str) -> Option<
         return None;
     }
     text.parse().ok()
+}
+
+/// Parses the command in `message`, a row the host committed as a command,
+/// for one who reads it in the ledger: `me` is the identity of Max's account
+/// there, whose mention isn't part of the command.
+#[must_use]
+pub fn of_row(message: &Message, me: IdentityId) -> Option<Command> {
+    let Content::Message { nodes, .. } = &message.content else {
+        return None;
+    };
+    let mut text = String::new();
+    for node in nodes {
+        match node {
+            Node::Text { text: piece } => text.push_str(piece),
+            Node::Mention { target, .. } if *target == MentionTarget::Identity(me) => {}
+            Node::Mention { display, .. } => {
+                text.push('@');
+                text.push_str(display);
+            }
+            _ => {}
+        }
+    }
+    text.parse().ok()
+}
+
+/// The [`Rank`] of `sender` in the conversation at `place`: a bot owner
+/// anywhere, the peer of a direct chat, or what the platform says the
+/// sender is in a group.
+///
+/// # Errors
+///
+/// Returns an error if the sender's principal can't be read.
+pub async fn rank_of(shared: &Shared, place: &Place, sender: &Sender) -> sqlx::Result<Rank> {
+    let mut conn = shared.services.db.read().await?;
+    let principals = platform::principals(&mut conn, &[sender.identity]).await?;
+    drop(conn);
+    let owner = principals
+        .get(&sender.identity)
+        .is_some_and(|principal| shared.owners.contains(principal));
+    Ok(rank(owner, place.kind, sender.role))
+}
+
+/// The [`Rank`] of a sender who is or isn't a bot `owner`, in a chat of
+/// `kind`, with the `role` the platform gives.
+#[must_use]
+pub fn rank(owner: bool, kind: ConversationKind, role: Option<Role>) -> Rank {
+    if owner {
+        Rank::Owner
+    } else if kind == ConversationKind::Direct {
+        Rank::ChatOwner
+    } else {
+        match role {
+            Some(Role::Owner) => Rank::GroupOwner,
+            Some(Role::Admin) => Rank::Admin,
+            _ => Rank::Anyone,
+        }
+    }
+}
+
+/// What one who lacks the rank a command `needs` is answered.
+#[must_use]
+pub fn denied(needs: Rank) -> String {
+    let who = match needs {
+        Rank::Admin => "group admins",
+        Rank::GroupOwner => "group owner",
+        Rank::Anyone | Rank::ChatOwner | Rank::Owner => "bot owner",
+    };
+    format!("permission denied: {who} only")
 }
 
 /// Formats how to invoke `command` in a chat of `kind` (prefixing `@<me>` in groups).

@@ -73,7 +73,7 @@ max_core::names!(Delivery, "delivery status", {
 });
 
 // Keys of the `raw` JSON Max writes on its own rows, defined in `max_core::render`.
-pub use max_core::render::{ASK, COMPONENTS, LEVEL, QUIET, SAID_BY, TITLE, TOOL, UNIT};
+pub use max_core::render::{ASK, COMPONENTS, FOR, LEVEL, QUIET, SAID_BY, TITLE, TOOL, UNIT};
 
 /// Relational column decomposition of a [`Content`] variant.
 struct Columns<'a> {
