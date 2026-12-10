@@ -478,6 +478,7 @@ impl Models {
                 cache_breakpoints: provider.cache_breakpoints,
                 cache_ttl: provider.cache_ttl.into(),
                 session: None,
+                named: None,
             },
             retries: provider.retries,
             idle_window: Duration::from_secs(provider.idle_window_secs),

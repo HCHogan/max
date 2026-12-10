@@ -45,10 +45,10 @@ impl Lowered {
     pub(crate) fn request<'a>(
         &'a self,
         request: &'a Request,
-        options: &Options,
+        options: &'a Options,
     ) -> avouch::Request<'a> {
         avouch::Request {
-            model: &request.model.model,
+            model: options.named.as_deref().unwrap_or(&request.model.model),
             items: &self.items,
             tools: &self.tools,
             breakpoints: &self.breakpoints,

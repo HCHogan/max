@@ -37,6 +37,11 @@ pub struct Options {
     /// Session affinity key sent via `X-Session-Id` (and `prompt_cache_key` in
     /// Responses) to improve cache/account locality across turns.
     pub session: Option<String>,
+    /// The name the endpoint knows the model by, when it isn't the
+    /// request's: a proxy before several providers names each model
+    /// `provider/model`, and the request keeps the provider's own name,
+    /// which is what a turn's record says it ran on.
+    pub named: Option<String>,
 }
 
 /// Preloaded media payloads referenced by a request.

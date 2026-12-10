@@ -13,6 +13,7 @@ pub mod item;
 pub mod limits;
 pub mod message;
 pub mod names;
+pub mod notice;
 pub mod project;
 pub mod prompt;
 pub mod render;
