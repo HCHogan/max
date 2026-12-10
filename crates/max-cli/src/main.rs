@@ -299,6 +299,11 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
     if agents.is_none() {
         info!("no model for background agents: fx in a VM has none of max's");
     }
+    // Outbound media attachments are read from the content store, where a
+    // guest's tools put the files they send.
+    let store = pictures
+        .as_ref()
+        .map(|pictures| Arc::clone(&pictures.store));
     let vms = match config.vm {
         Some(vm) => Some(Vms::start(
             vm,
@@ -307,16 +312,13 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
             db.clone(),
             agents,
             apis,
+            store.clone(),
         )?),
         None => {
             info!("no VMs: the tools can't run");
             None
         }
     };
-    // Outbound media attachments are read from the content store.
-    let store = pictures
-        .as_ref()
-        .map(|pictures| Arc::clone(&pictures.store));
     let mut platforms = Adapters::new();
     if let Some(qq) = &on.qq {
         let qq = Qq::connect(qq, db.clone(), store.clone());

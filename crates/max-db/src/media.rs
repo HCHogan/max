@@ -73,11 +73,17 @@ pub async fn record(
 }
 
 /// Inserts `blob` into `media` if not already present (for later linking).
+/// One that is present learns what `blob` knows of it and it didn't: the
+/// same bytes may have come first as a plain file and then as a picture.
 pub async fn remember(conn: &mut Conn, blob: &Blob, at: DateTime<Utc>) -> sqlx::Result<()> {
     sqlx::query!(
         "insert into media (sha256, mime, size, width, height, model_sha256, first_seen_at)
          values ($1, $2, $3, $4, $5, $6, $7)
-         on conflict (sha256) do nothing",
+         on conflict (sha256) do update set
+            mime = coalesce(media.mime, excluded.mime),
+            width = coalesce(media.width, excluded.width),
+            height = coalesce(media.height, excluded.height),
+            model_sha256 = coalesce(media.model_sha256, excluded.model_sha256)",
         blob.sha256.as_str(),
         blob.mime,
         i64::try_from(blob.size).unwrap_or(i64::MAX),
@@ -91,6 +97,24 @@ pub async fn remember(conn: &mut Conn, blob: &Blob, at: DateTime<Utc>) -> sqlx::
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// Looks up the blob `sha256` names, if the store has it.
+pub async fn blob(conn: &mut Conn, sha256: &Sha256) -> sqlx::Result<Option<Blob>> {
+    let row = sqlx::query!(
+        "select mime, size, width, height, model_sha256 from media where sha256 = $1",
+        sha256.as_str()
+    )
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.map(|row| Blob {
+        sha256: sha256.clone(),
+        mime: row.mime,
+        size: u64::try_from(row.size).unwrap_or(0),
+        width: row.width.and_then(|width| u32::try_from(width).ok()),
+        height: row.height.and_then(|height| u32::try_from(height).ok()),
+        model_sha256: row.model_sha256.and_then(|sha256| sha256.parse().ok()),
+    }))
 }
 
 /// Links `(message, ordinal)` to an existing content-store blob `sha256`.

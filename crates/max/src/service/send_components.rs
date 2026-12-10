@@ -11,10 +11,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::send_file::{named, stored};
+use super::send_file::{file_name, named};
 use super::tool::Tool;
-use super::work::beneath_work;
-use super::{Context, Failure};
+use super::{Context, Failure, media};
 use crate::adapter::OWN_CONTROLS;
 use crate::conversation::SayOptions;
 use max_db::platform;
@@ -49,6 +48,12 @@ pub(super) struct Args {
     reply_to: Option<i64>,
     #[schemars(description = "true: suppress push notifications (SUPPRESS_NOTIFICATIONS)")]
     quiet: Option<bool>,
+    /// The hashes `POST /media` gave for the bytes of `files`, in their
+    /// order: the guest's client uploads the files and adds this. No part of
+    /// the tool as it is called.
+    #[schemars(skip)]
+    #[serde(default)]
+    uploaded: Vec<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -81,6 +86,7 @@ async fn send(
         files,
         reply_to,
         quiet,
+        uploaded,
     }: Args,
 ) -> Result<Sent, Failure> {
     if context.place.platform != Platform::Discord {
@@ -106,17 +112,9 @@ async fn send(
         ));
     }
     if !files.is_empty() {
-        let (Some(work), Some(store)) = (&context.work, &context.services.store) else {
-            return Err(Failure::new("unavailable", "files can't be sent from here"));
-        };
         let mut seen_names = HashSet::with_capacity(files.len());
-        for path in files {
-            let relative = beneath_work(&path)?;
-            let raw_name = relative
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let name = named(&raw_name)?;
+        for (at, path) in files.iter().enumerate() {
+            let name = named(&file_name(path))?;
             // Discord rewrites filenames containing other characters, which
             // would break `attachment://<name>` references in components.
             let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
@@ -134,11 +132,12 @@ async fn send(
                     format!("duplicate file name {name}: attachment:// names must be unique"),
                 ));
             }
-            let (sha256, size) = stored(context, work, store, &relative).await?;
+            let hash = uploaded.get(at).map(String::as_str);
+            let blob = media::uploaded(context, hash, path).await?;
             nodes.push(DraftNode::File {
-                sha256,
+                sha256: blob.sha256,
                 name,
-                size,
+                size: blob.size,
                 spoiler: false,
             });
         }

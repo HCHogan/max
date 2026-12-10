@@ -103,6 +103,9 @@ async fn checked(config: Config, vm: config::Vm, command: String) -> Result<Vec<
     let (base_url, asked) = provider(&mut services).await?;
     let agents = Arc::new(with_provider(config.llm.clone(), &base_url)?);
     let db = Db::open(&config.database.path).await?;
+    // Temporary content store for media outputs returned by guest calls.
+    let stored = std::env::temp_dir().join(format!("maxx-vm-check-{}", std::process::id()));
+    let store = Arc::new(Store::open(&stored).await?);
     let vms = Vms::start(
         vm,
         &mut services,
@@ -110,10 +113,8 @@ async fn checked(config: Config, vm: config::Vm, command: String) -> Result<Vec<
         db.clone(),
         Some(agents),
         Arc::default(),
+        Some(Arc::clone(&store)),
     )?;
-    // Temporary content store for media outputs returned by guest calls.
-    let stored = std::env::temp_dir().join(format!("maxx-vm-check-{}", std::process::id()));
-    let store = Arc::new(Store::open(&stored).await?);
     let called = called(&config, &store, db);
     let (woken, told) = hearing(&mut services, heard, called);
     let mut check = Check {
@@ -181,7 +182,6 @@ fn called(config: &Config, store: &Arc<Store>, db: Db) -> service::Context {
             my_name: "maxx".into(),
         }),
         page_tokens: 2000,
-        work: None,
         call_time: Duration::from_secs(config.limits.call_time_secs),
         poster: None,
     }

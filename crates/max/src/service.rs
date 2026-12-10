@@ -10,6 +10,7 @@ mod help;
 mod history;
 mod http;
 mod keywords;
+mod media;
 mod mute_member;
 mod program;
 mod recall_message;
@@ -24,13 +25,13 @@ pub(crate) mod work;
 
 pub use forward::{api, router as agents};
 pub use http::{Caller, Calling, Waited, Whose, router, serve};
+pub use media::router as media;
 pub use mute_member::MuteMember;
 
 #[cfg(test)]
 mod runner_tests;
 
 use std::fmt;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -84,8 +85,6 @@ pub struct Context {
     pub place: Arc<Place>,
     /// Per-page token budget matching the active model's item cap.
     pub page_tokens: u32,
-    /// Host path to the conversation VM's `/work` directory.
-    pub work: Option<PathBuf>,
     /// Per-call wall-clock timeout in effect when the call started.
     pub call_time: Duration,
     /// Handle for posting or mutating messages in the conversation; `None` in
@@ -117,7 +116,6 @@ impl Context {
             services: Arc::new(services),
             place,
             page_tokens: 2000,
-            work: None,
             call_time: max_core::limits::CALL_TIME,
             poster: None,
         }

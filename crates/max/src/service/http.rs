@@ -296,7 +296,7 @@ async fn list() -> Response {
     answer(StatusCode::OK, &json!({ "tools": tools }))
 }
 
-fn answer(status: StatusCode, body: &Value) -> Response {
+pub(super) fn answer(status: StatusCode, body: &Value) -> Response {
     let json = [(header::CONTENT_TYPE, "application/json")];
     let body = serde_json::to_vec(body).expect("an answer is JSON");
     (status, json, body).into_response()
@@ -366,7 +366,7 @@ fn named(encoded: &[u8]) -> Option<String> {
 }
 
 /// Wraps a tool result into the `{ ok, value | error }` JSON envelope.
-fn outcome(done: Result<Value, Failure>) -> Value {
+pub(super) fn outcome(done: Result<Value, Failure>) -> Value {
     match done {
         Ok(value) => json!({ "ok": true, "value": value }),
         Err(Failure { code, message, .. }) => {

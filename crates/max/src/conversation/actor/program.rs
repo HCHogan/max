@@ -15,7 +15,7 @@ use tracing::info;
 
 use super::{Conversation, Does};
 use crate::conversation::Poster;
-use crate::{service, vm};
+use crate::service;
 
 impl Conversation {
     /// Dispatches a tool call from the VM and sends the result to `reply`.
@@ -35,16 +35,10 @@ impl Conversation {
             let _ = reply.send(Err(service::Failure::new("refused", refused.to_string())));
             return Ok(());
         }
-        let work = self
-            .shared
-            .vm_dir
-            .as_deref()
-            .map(|dir| vm::work(dir, self.place.conversation));
         let context = service::Context {
             services: Arc::clone(&self.shared.services),
             place: Arc::clone(&self.place),
             page_tokens: self.single().await?,
-            work,
             call_time: self.call_time(),
             poster: Some(Poster::new(self.mailbox.clone(), unit)),
         };

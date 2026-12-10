@@ -83,21 +83,27 @@ Media flows through a content-addressed store under `<media.dir>/objects/<sha256
 - **Caption worker (`media/caption.rs`)**: Uses `[llm.caption]` (2 concurrent, 2 min timeout, 2 attempts max) to write a 1–2 sentence Chinese caption (≤ 300 chars) once per SHA-256 in `media_captions`. Startup scan covers the last **14 days**. Non-sticker images evaluated under the sticker prompt are marked `SKIP` so they stay out of `find_stickers`.
 - **In context**: Historical messages show captions (`[image#123.0: ...]`). Trigger, quoted, and follow-up images are attached as base64 vision inputs (~1,200 estimated tokens each), waiting up to **10s** for images less than 10s old to finish downloading.
 
-### Outbound Media and `/work` Safety
+### Outbound Media and `/media`
 
 | Operation | Limits & Delivery Behavior |
 | --- | --- |
 | Inline `[sticker#id.idx]` / `[image#id.idx]` | Split by segmenter into its own message; permits current chat's images/stickers and any chat's stickers. |
 | `send_image` | PNG/JPEG/GIF/WebP from `/work`, ≤ **10 MiB** (`PICTURE_BYTES`), caption ≤ 4,000 chars; optional `reply_to` and `quiet`; waits for delivery. |
-| `send_file` | Non-empty file from `/work`, ≤ **200 MiB** (`SENT_FILE_BYTES`), streamed 1 MiB/chunk; optional `reply_to` and `quiet`; queued asynchronously (`Act::Queue`). |
+| `send_file` | Non-empty file from `/work`, ≤ **200 MiB** (`SENT_FILE_BYTES`); optional `reply_to` and `quiet`; queued asynchronously (`Act::Queue`). |
 | `send_voice` | Non-empty audio from `/work`, ≤ **16 MiB** (`SENT_VOICE_BYTES`); optional `reply_to` and `quiet`; queued asynchronously (`Act::Queue`). |
-| `file` | Copies a downloaded attachment (≤ 64 MiB) from this chat into `/work/chat/`. |
+| `file` | Brings a downloaded attachment (≤ 64 MiB) of this chat to `/work/chat/`. |
 | `find_stickers` | Trigram search over sticker captions (1–10 results, default 5; up to 8 keywords; excludes `SKIP`). |
 
-All host-side `/work` reads and writes go through `max::service::work`, opening directories component-by-component with `O_NOFOLLOW` so guest symlinks cannot escape `/work`.
+The host does not open `/work` for these tools: a file's bytes cross between guest and host over HTTP (`service/media.rs`), and the guest's client (`nix/tools.js`), which `tools.<name>` and `maxx` call through, does the crossing under the tool's name.
+
+- **`POST /media`**: The client streams the file a `send_*` call names, after checking that it exists, is a regular file, is not empty and is within the tool's limit. The host streams the body into the content store (≤ 200 MiB), hashes it as it comes, and answers `{sha256, mime, size}`. A picture of at most 10 MiB is decoded there and gets its copy for the model, so `send_image` finds it ready. The client adds the hash to the call's arguments as `uploaded` (a list, in the order of `files`, for `send_components`), a field the tool's declared schema leaves out. A call without it is refused (`not_uploaded`).
+- **`GET /media/{handle}`**: Streams a stored file of the caller's own conversation by its handle (`file#123.0`). The `file` tool answers where the file goes in `/work/chat/` with its name and size, and the client downloads it there, replacing what was there.
+
+The host's remaining reads of `/work` (pictures left by `show`, the memory file, unit files, disk usage) go through `max::service::work`, opening directories component-by-component with `O_NOFOLLOW` so guest symlinks cannot escape `/work`.
 
 ## Design Rationale
 
+- **Files cross by upload, not by the host reading `/work`**: A host that opens files in a directory the guest controls needs symlink-proof traversal for every read and write, and can only serve a guest whose disk it can mount. With the bytes sent over the same socket as the call, the guest's programs read and write their own files, a tool's limits are checked on both sides, and the host's part is the same wherever the caller runs. The cost is one more request per file and a store entry for an upload whose call is then refused.
 - **Separate adapter crates (`max-qq`, `max-discord`)**: Prevents platform types and quirks from leaking into `max`, while keeping `qqbot` reusable and Max-agnostic. Putting adapters inside `max` would lose compiler enforcement.
 - **Official QQ Bot API over OneBot/NapCat**: Avoids personal account bans, QR maintenance, and reverse-engineered protocols at the cost of missing reactions, edits, and cross-group user IDs.
 - **Discord via `twilight` without in-memory cache**: Avoids maintaining Discord's fast-changing API and per-route rate limits by hand while skipping `serenity`'s framework overhead and `twilight-cache-inmemory`'s extra dependencies.

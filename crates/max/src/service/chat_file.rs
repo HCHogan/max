@@ -1,16 +1,15 @@
-//! `file` tool: copies a stored attachment from the conversation's history
-//! into `/work/chat/` by handle so guest programs can read it. See
-//! `docs/design/tools.md`.
+//! `file` tool: a stored attachment from the conversation's history comes to
+//! `/work/chat/` by its handle, so guest programs can read it. The host says
+//! where it goes and the guest's client downloads it (`service/media.rs`).
+//! See `docs/design/tools.md`.
 
 use max_core::ids::MessageId;
 use max_db::media::{self, Stored};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tokio::task::spawn_blocking;
 
 use super::tool::Tool;
-use super::work::put;
-use super::{Context, Failure, internal};
+use super::{Context, Failure};
 use max_core::limits::KEPT_FILE_BYTES;
 
 /// Subdirectory under `/work` where fetched chat files are placed.
@@ -57,34 +56,23 @@ impl Tool for File {
     }
 }
 
+/// Says where the stored file `handle` names goes in `/work/chat`, with its
+/// name and size. The host writes nothing there: the guest's client, which
+/// the tool is called through, downloads the bytes (`GET /media/{handle}`)
+/// to that path.
 async fn fetch(context: &Context, handle: &str) -> Result<Fetched, Failure> {
-    let (Some(work), Some(store)) = (&context.work, &context.services.store) else {
+    if context.services.store.is_none() {
         return Err(Failure::new("unavailable", "files can't be fetched here"));
-    };
-    let Some((message, ordinal)) = parse(handle) else {
-        return Err(Failure::new(
-            "bad_handle",
-            format!("{handle} isn't a handle: write it like file#123.0"),
-        ));
-    };
+    }
+    let (message, ordinal) = parse(handle).ok_or_else(|| bad_handle(handle))?;
     let mut conn = context.services.db.read().await?;
     let stored = media::stored(&mut conn, message, ordinal).await?;
     drop(conn);
     let Some(stored) = stored.filter(|stored| stored.conversation == context.place.conversation)
     else {
-        return Err(Failure::new(
-            "not_found",
-            format!(
-                "this chat's records hold no stored {handle}: the handle is wrong, or it wasn't downloaded (over {} MiB, or the download failed)",
-                KEPT_FILE_BYTES >> 20
-            ),
-        ));
+        return Err(not_stored(handle));
     };
     let name = file_name(message, ordinal, &stored);
-    let (work, from, to) = (work.clone(), store.path(&stored.sha256), name.clone());
-    spawn_blocking(move || put(&work, DIR, &to, &from))
-        .await
-        .map_err(|_| internal())??;
     Ok(Fetched {
         path: format!("/work/{DIR}/{name}"),
         name: stored.name,
@@ -92,9 +80,26 @@ async fn fetch(context: &Context, handle: &str) -> Result<Fetched, Failure> {
     })
 }
 
+pub(super) fn bad_handle(handle: &str) -> Failure {
+    Failure::new(
+        "bad_handle",
+        format!("{handle} isn't a handle: write it like file#123.0"),
+    )
+}
+
+pub(super) fn not_stored(handle: &str) -> Failure {
+    Failure::new(
+        "not_found",
+        format!(
+            "this chat's records hold no stored {handle}: the handle is wrong, or it wasn't downloaded (over {} MiB, or the download failed)",
+            KEPT_FILE_BYTES >> 20
+        ),
+    )
+}
+
 /// Parses a media handle (`file#123.0`, or bracketed/annotated forms such as
 /// `[image#123.0: ...]`) into `(message_id, ordinal)`.
-fn parse(handle: &str) -> Option<(MessageId, u16)> {
+pub(super) fn parse(handle: &str) -> Option<(MessageId, u16)> {
     let handle = handle.trim().trim_start_matches('[');
     let handle = handle.split([':', ']']).next()?.trim();
     let (word, numbers) = handle.split_once('#')?;

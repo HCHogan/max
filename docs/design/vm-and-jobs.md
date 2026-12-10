@@ -50,6 +50,7 @@ Guests reach `max` over plain HTTP via `http://127.0.0.1:7777` (socket-activated
 - **Routes**:
   - `GET /tools`, `POST /tools/<name>` — host tool schemas and execution (limit **64** concurrent calls/VM).
   - `GET /events` — NDJSON live chat event stream.
+  - `POST /media`, `GET /media/<handle>` — the bytes of a file a tool sends, and of a stored file of the chat's records (see [Outbound Media and `/media`](platforms.md#outbound-media-and-media)).
   - `GET /llm`, `POST /llm/<endpoint>` — upstream LLM proxy for background agents.
   - `/api/<name>/<path>` — host-keyed external API proxy.
   - `/connect/<id>` — HTTP upgrade (`Upgrade: ssh`) for cross-chat VM links.

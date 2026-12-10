@@ -34,6 +34,7 @@ use self::ssh::{Closes, Command, Connection};
 use crate::config;
 use crate::conversation::Signal;
 use crate::llm::Upstreams;
+use crate::media::store::Store;
 use crate::scope::Scope;
 use crate::service;
 use crate::service::api::Apis;
@@ -152,7 +153,8 @@ impl Vms {
     ///
     /// Guest tool calls and events are routed to `signals`, cross-VM SSH links
     /// are checked against `db`, background agent LLM requests use `agents`,
-    /// and host-authenticated external HTTP calls use `apis`.
+    /// host-authenticated external HTTP calls use `apis`, and the files guest
+    /// tools send and fetch are kept in `store`.
     ///
     /// # Errors
     ///
@@ -165,6 +167,7 @@ impl Vms {
         db: Db,
         agents: Option<Arc<Upstreams>>,
         apis: Arc<Apis>,
+        store: Option<Arc<Store>>,
     ) -> Result<Self> {
         let guest = Guest::load(&config.guest)?;
         std::fs::create_dir_all(&config.dir)?;
@@ -195,9 +198,11 @@ impl Vms {
         // Cross-VM SSH tunneling (`/connect/{to}`) and its active proxy tasks.
         let (joins, joining) = mpsc::unbounded_channel();
         scope.spawn(move |stop| enter::join(joining, stop));
+        let media = service::media(db.clone(), store);
         let entering = enter::router(db, vms.clone(), joins);
         let carried = service::agents(agents)
             .merge(service::api::router(Arc::clone(&vms.apis)))
+            .merge(media)
             .merge(entering);
         scope.spawn(move |stop| async move {
             let host = events::router(calls.clone(), ends.clone());

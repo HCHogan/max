@@ -1,22 +1,15 @@
 //! `send_image` tool: sends an image from `/work` to the conversation with an
 //! optional caption. See `docs/design/platforms.md`.
 
-use chrono::Utc;
-use image::ImageFormat;
 use max_core::ids::MessageId;
 use max_core::message::{Draft, DraftNode};
 use max_core::render::Via;
-use max_db::media::{self, Blob};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tokio::task::spawn_blocking;
-use tracing::warn;
 
 use super::tool::Tool;
-use super::work::{beneath_work, read};
-use super::{Context, Failure, internal};
+use super::{Context, Failure, media};
 use crate::conversation::SayOptions;
-use crate::media::prepare::prepare;
 use max_core::limits::PICTURE_BYTES;
 
 /// Maximum caption length in characters, matching `say`.
@@ -50,6 +43,11 @@ pub(super) struct Args {
         description = "true: the chat isn't notified of it, where the platform can do that (Discord); elsewhere it goes as any message"
     )]
     quiet: Option<bool>,
+    /// The hash `POST /media` gave for the file's bytes: the guest's client
+    /// uploads the file and adds this. No part of the tool as it is called.
+    #[schemars(skip)]
+    #[serde(default)]
+    uploaded: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -66,7 +64,7 @@ impl Tool for SendImage {
 
     fn guide() -> String {
         format!(
-            "Sends an image under /work (PNG/JPEG/GIF/WebP, max {} MiB, no symlinks) to this chat with optional caption. For images/stickers already in records, write the handle directly in your reply instead.",
+            "Sends an image under /work (PNG/JPEG/GIF/WebP, max {} MiB) to this chat with optional caption. For images/stickers already in records, write the handle directly in your reply instead.",
             PICTURE_BYTES >> 20
         )
     }
@@ -84,59 +82,30 @@ async fn send(
         spoiler,
         reply_to,
         quiet,
+        uploaded,
     }: Args,
 ) -> Result<Sent, Failure> {
-    let (Some(work), Some(store), Some(poster)) = (
-        &context.work,
-        &context.services.store,
-        context.poster.as_ref(),
-    ) else {
+    let blob = media::uploaded(context, uploaded.as_deref(), &path).await?;
+    if blob.size > PICTURE_BYTES {
+        return Err(media::too_big(&path, PICTURE_BYTES));
+    }
+    // A picture was decoded when it was uploaded.
+    let (Some(mime), Some(_)) = (blob.mime, blob.width) else {
+        return Err(Failure::new(
+            "not_a_picture",
+            format!("{path} isn't a PNG, JPEG, GIF or WebP that decodes"),
+        ));
+    };
+    let Some(poster) = context.poster.as_ref() else {
         return Err(Failure::new(
             "unavailable",
             "pictures can't be sent from here",
         ));
     };
-    let relative = beneath_work(&path)?;
-    let work = work.clone();
-    let read = spawn_blocking(move || read(&work, &relative, PICTURE_BYTES));
-    let bytes = read.await.map_err(|_| internal())??;
-    let mime = picture(&bytes)?;
-    let (prepared, bytes) = spawn_blocking(move || (prepare(&bytes), bytes))
-        .await
-        .map_err(|_| internal())?;
-    let Ok(Some(prepared)) = prepared else {
-        return Err(Failure::new(
-            "not_a_picture",
-            format!("{path} doesn't decode"),
-        ));
-    };
-    let size = bytes.len() as u64;
-    let stored = async {
-        let sha256 = store.put(bytes).await?;
-        let model_sha256 = match prepared.copy {
-            Some(copy) => store.put(copy).await?,
-            None => sha256.clone(),
-        };
-        Ok::<_, std::io::Error>((sha256, model_sha256))
-    };
-    let (sha256, model_sha256) = stored.await.map_err(|error| {
-        warn!(%error, "couldn't store a picture to send");
-        internal()
-    })?;
-    let blob = Blob {
-        sha256: sha256.clone(),
-        mime: Some(mime.to_owned()),
-        size,
-        width: Some(prepared.width),
-        height: Some(prepared.height),
-        model_sha256: Some(model_sha256),
-    };
-    let mut conn = context.services.db.write().await?;
-    media::remember(&mut conn, &blob, Utc::now()).await?;
-    drop(conn);
+    let (sha256, size) = (blob.sha256, blob.size);
     let mut nodes = vec![DraftNode::Made {
         sha256,
-        mime: mime.to_owned(),
+        mime,
         size,
         spoiler: spoiler.unwrap_or(false),
     }];
@@ -163,17 +132,4 @@ async fn send(
     Ok(Sent {
         handle: format!("image#{id}.0"),
     })
-}
-
-/// Detects supported image formats (PNG, JPEG, GIF, WebP) and returns the MIME
-/// type; platforms requiring another format convert during delivery.
-fn picture(bytes: &[u8]) -> Result<&'static str, Failure> {
-    let not_one = || Failure::new("not_a_picture", "only PNG, JPEG, GIF and WebP can be sent");
-    match image::guess_format(bytes).map_err(|_| not_one())? {
-        ImageFormat::Png => Ok("image/png"),
-        ImageFormat::Jpeg => Ok("image/jpeg"),
-        ImageFormat::Gif => Ok("image/gif"),
-        ImageFormat::WebP => Ok("image/webp"),
-        _ => Err(not_one()),
-    }
 }

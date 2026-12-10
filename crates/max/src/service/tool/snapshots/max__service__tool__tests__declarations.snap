@@ -16,13 +16,13 @@ web_search(args: { query: string; limit?: number }): Promise<{ results: { title:
 /** Copies an attachment from this chat's records into /work/chat/ by handle (file#123.0, image#123.0, etc.; up to 64 MiB). */
 file(args: { handle: string }): Promise<{ path: string; name: string | null; size: number }>;
 
-/** Sends an image under /work (PNG/JPEG/GIF/WebP, max 10 MiB, no symlinks) to this chat with optional caption. For images/stickers already in records, write the handle directly in your reply instead. */
+/** Sends an image under /work (PNG/JPEG/GIF/WebP, max 10 MiB) to this chat with optional caption. For images/stickers already in records, write the handle directly in your reply instead. */
 send_image(args: { path: string; caption?: string; spoiler?: boolean; reply_to?: number; quiet?: boolean }): Promise<{ handle: string }>;
 
-/** Sends a file under /work (max 200 MiB, non-empty, no symlinks) as a downloadable attachment; name defaults to the filename. Queues upload asynchronously (images for inline display should use send_image). */
+/** Sends a file under /work (max 200 MiB, non-empty) as a downloadable attachment; name defaults to the filename. Queues upload asynchronously (images for inline display should use send_image). */
 send_file(args: { path: string; name?: string; spoiler?: boolean; reply_to?: number; quiet?: boolean }): Promise<{ handle: string }>;
 
-/** Sends an audio file under /work (max 16 MiB, no symlinks; MP3/WAV/Ogg or converted by ffmpeg) as a voice message; records keep [audio#…] without transcript. */
+/** Sends an audio file under /work (max 16 MiB; MP3/WAV/Ogg or converted by ffmpeg) as a voice message; records keep [audio#…] without transcript. */
 send_voice(args: { path: string; reply_to?: number; quiet?: boolean }): Promise<{ handle: string }>;
 
 /** Recalls message #id (your own, or others' in a group if admin; platform limits apply). Multi-segment replies are recalled one message at a time. */

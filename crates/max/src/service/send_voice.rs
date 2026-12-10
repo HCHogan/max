@@ -1,20 +1,15 @@
 //! `send_voice` tool: sends an audio file from `/work` to the conversation as
 //! a voice message. See `docs/design/platforms.md`.
 
-use chrono::Utc;
 use max_core::ids::MessageId;
 use max_core::limits::SENT_VOICE_BYTES;
 use max_core::message::{Draft, DraftNode};
 use max_core::render::Via;
-use max_db::media::{self, Blob};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tokio::task::spawn_blocking;
 
-use super::send_file::keep;
 use super::tool::Tool;
-use super::work::{beneath_work, open};
-use super::{Context, Failure, internal};
+use super::{Context, Failure, media};
 
 pub(super) struct SendVoice;
 
@@ -35,6 +30,11 @@ pub(super) struct Args {
         description = "true: the chat isn't notified of it, where the platform can do that (Discord); elsewhere it goes as any message"
     )]
     quiet: Option<bool>,
+    /// The hash `POST /media` gave for the file's bytes: the guest's client
+    /// uploads the file and adds this. No part of the tool as it is called.
+    #[schemars(skip)]
+    #[serde(default)]
+    uploaded: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -52,7 +52,7 @@ impl Tool for SendVoice {
 
     fn guide() -> String {
         format!(
-            "Sends an audio file under /work (max {} MiB, no symlinks; MP3/WAV/Ogg or converted by ffmpeg) as a voice message; records keep [audio#…] without transcript.",
+            "Sends an audio file under /work (max {} MiB; MP3/WAV/Ogg or converted by ffmpeg) as a voice message; records keep [audio#…] without transcript.",
             SENT_VOICE_BYTES >> 20
         )
     }
@@ -68,36 +68,20 @@ async fn send(
         path,
         reply_to,
         quiet,
+        uploaded,
     }: Args,
 ) -> Result<Sent, Failure> {
-    let (Some(work), Some(store), Some(poster)) = (
-        &context.work,
-        &context.services.store,
-        context.poster.as_ref(),
-    ) else {
+    let blob = media::uploaded(context, uploaded.as_deref(), &path).await?;
+    if blob.size > SENT_VOICE_BYTES {
+        return Err(media::too_big(&path, SENT_VOICE_BYTES));
+    }
+    let Some(poster) = context.poster.as_ref() else {
         return Err(Failure::new(
             "unavailable",
             "voice messages can't be sent from here",
         ));
     };
-    let relative = beneath_work(&path)?;
-    let work = work.clone();
-    let opened = relative.clone();
-    let (file, _) = spawn_blocking(move || open(&work, &opened, SENT_VOICE_BYTES))
-        .await
-        .map_err(|_| internal())??;
-    let (sha256, size) = keep(store, file, &relative, SENT_VOICE_BYTES).await?;
-    let blob = Blob {
-        sha256: sha256.clone(),
-        mime: None,
-        size,
-        width: None,
-        height: None,
-        model_sha256: None,
-    };
-    let mut conn = context.services.db.write().await?;
-    media::remember(&mut conn, &blob, Utc::now()).await?;
-    drop(conn);
+    let (sha256, size) = (blob.sha256, blob.size);
     let draft = Draft {
         reply_to: reply_to.map(MessageId::new),
         nodes: vec![DraftNode::Voice { sha256, size }],

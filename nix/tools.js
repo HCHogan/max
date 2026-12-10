@@ -1,12 +1,20 @@
 // Unified guest tool client used by `runner.js` (`tools.<name>`), `maxx`, and
 // standalone Node scripts. Dispatches host tools via `client.js` and guest-local
-// tools (`show`, `video`, `webread`, `units apply`) from `local.json`. See
+// tools (`show`, `video`, `webread`, `units apply`) from `local.json`. A host
+// tool that sends a file takes its bytes by an upload first, and `file` brings
+// its bytes by a download: the host doesn't read or write /work. See
 // docs/design/tools.md.
 "use strict";
 
 const { execFile, spawn } = require("node:child_process");
+const { randomUUID } = require("node:crypto");
+const { createReadStream, createWriteStream } = require("node:fs");
+const { mkdir, rename, stat, unlink } = require("node:fs/promises");
+const { dirname } = require("node:path");
+const { Readable } = require("node:stream");
+const { pipeline } = require("node:stream/promises");
 const { MAX, ToolError, connect, events } = require("./client.js");
-const { failed, image } = require("./shown.js");
+const { failed, image, local: at } = require("./shown.js");
 const { watch } = require("./video.js");
 // The guest's own, as the command line and the system prompt read them
 // too: {name, words, run, turn, description, guide, inputSchema,
@@ -54,6 +62,73 @@ const OWN = {
   },
 };
 
+// The host's tools that send files of the guest's: the paths among a
+// call's arguments, the most bytes one may have, and whether the call names
+// one file or a list. The file's bytes go to the host before the call (POST
+// /media), which then knows them by their hash.
+const SENDS = {
+  send_image: { paths: args => [args.path], most: 10 << 20, one: true },
+  send_file: { paths: args => [args.path], most: 200 << 20, one: true },
+  send_voice: { paths: args => [args.path], most: 16 << 20, one: true },
+  send_components: { paths: args => args.files ?? [], most: 200 << 20, one: false },
+};
+
+// What max answered a /media request with, as a call's outcome.
+async function answered(response) {
+  const text = await response.text();
+  try {
+    const outcome = JSON.parse(text);
+    if (outcome?.ok === true) return { ok: true, value: outcome.value };
+    if (outcome?.ok === false && outcome.error) return { ok: false, error: outcome.error };
+  } catch {}
+  return failed("refused", `max answered ${response.status}: ${text.slice(0, 200)}`);
+}
+
+// Gives max the bytes of the file at path, at most `most` of them: its
+// outcome's value is their hash.
+async function upload(url, work, path, most) {
+  const file = at(work, path);
+  let about;
+  try {
+    about = await stat(file);
+  } catch (error) {
+    return error.code === "ENOENT" ? failed("not_found", `${path} doesn't exist`) : failed("unreadable", `can't read ${path}: ${error.message}`);
+  }
+  if (!about.isFile()) return failed("bad_path", `${path} isn't a regular file`);
+  if (about.size > most) return failed("too_big", `${path} is over ${most >> 20} MiB`);
+  if (about.size === 0) return failed("empty", `${path} is empty`);
+  try {
+    const response = await fetch(new URL("/media", url), {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: Readable.toWeb(createReadStream(file)),
+      duplex: "half",
+    });
+    const outcome = await answered(response);
+    return outcome.ok ? { ok: true, value: outcome.value.sha256 } : outcome;
+  } catch (error) {
+    return failed("unreachable", `${path} didn't reach max (${error.cause?.message ?? error.message})`);
+  }
+}
+
+// Brings the stored file handle names to the path under /work that max
+// said it goes to, in place of what was there.
+async function download(url, work, handle, path) {
+  const file = at(work, path);
+  const partial = `${file}.${randomUUID()}.part`;
+  try {
+    const response = await fetch(new URL(`/media/${encodeURIComponent(handle)}`, url));
+    if (!response.ok) return answered(response);
+    await mkdir(dirname(file), { recursive: true });
+    await pipeline(Readable.fromWeb(response.body), createWriteStream(partial));
+    await rename(partial, file);
+    return { ok: true };
+  } catch (error) {
+    await unlink(partial).catch(() => {});
+    return failed("unreachable", `${handle} didn't come from max (${error.cause?.message ?? error.message})`);
+  }
+}
+
 // One of the guest's commands: maxx with its words and its arguments as
 // JSON, which bin/maxx gives the tool's script. Its outcome is the JSON
 // it printed, or why it failed.
@@ -94,9 +169,34 @@ function command(tool, args) {
 function open({ url = MAX, work = "/work" } = {}) {
   const client = connect({ url });
 
+  // One of the host's tools. A file it sends is uploaded first, and one
+  // `file` fetches is downloaded after; arguments the host will refuse go
+  // to it as they are, for its word on them.
+  async function host(name, args) {
+    const sends = SENDS[name];
+    if (sends && args !== null && typeof args === "object") {
+      const paths = sends.paths(args);
+      if (Array.isArray(paths) && paths.every(path => typeof path === "string" && path !== "")) {
+        const uploaded = [];
+        for (const path of paths) {
+          const sent = await upload(url, work, path, sends.most);
+          if (!sent.ok) return sent;
+          uploaded.push(sent.value);
+        }
+        args = { ...args, uploaded: sends.one ? uploaded[0] : uploaded };
+      }
+    }
+    const outcome = await client.request(name, args);
+    if (name === "file" && outcome.ok) {
+      const fetched = await download(url, work, args.handle, outcome.value.path);
+      if (!fetched.ok) return fetched;
+    }
+    return outcome;
+  }
+
   async function request(name, args) {
     const tool = local.get(name);
-    if (!tool) return client.request(name, args);
+    if (!tool) return host(name, args);
     if (tool.stream) return failed("bad_arguments", `${name} isn't a call: it gives the rows as they come, for await (const row of tools.${name}(args))`);
     if (tool.run === "node") return OWN[name](work, args);
     return command(tool, args);

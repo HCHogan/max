@@ -1,25 +1,17 @@
 //! `send_file` tool: sends a file from `/work` to the conversation as a
 //! downloadable attachment. See `docs/design/platforms.md`.
 
-use std::fs::File;
 use std::path::Path;
 
-use chrono::Utc;
 use max_core::ids::MessageId;
 use max_core::limits::SENT_FILE_BYTES;
-use max_core::message::{Draft, DraftNode, Sha256};
+use max_core::message::{Draft, DraftNode};
 use max_core::render::Via;
-use max_db::media::{self, Blob};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncReadExt;
-use tokio::task::spawn_blocking;
-use tracing::warn;
 
 use super::tool::Tool;
-use super::work::{beneath_work, open, shown, too_big};
-use super::{Context, Failure, internal};
-use crate::media::store::Store;
+use super::{Context, Failure, media};
 
 /// Maximum filename length in characters.
 const LONGEST_NAME: usize = 100;
@@ -52,6 +44,11 @@ pub(super) struct Args {
         description = "true: the chat isn't notified of it, where the platform can do that (Discord); elsewhere it goes as any message"
     )]
     quiet: Option<bool>,
+    /// The hash `POST /media` gave for the file's bytes: the guest's client
+    /// uploads the file and adds this. No part of the tool as it is called.
+    #[schemars(skip)]
+    #[serde(default)]
+    uploaded: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -68,7 +65,7 @@ impl Tool for SendFile {
 
     fn guide() -> String {
         format!(
-            "Sends a file under /work (max {} MiB, non-empty, no symlinks) as a downloadable attachment; name defaults to the filename. Queues upload asynchronously (images for inline display should use send_image).",
+            "Sends a file under /work (max {} MiB, non-empty) as a downloadable attachment; name defaults to the filename. Queues upload asynchronously (images for inline display should use send_image).",
             SENT_FILE_BYTES >> 20
         )
     }
@@ -86,25 +83,15 @@ async fn send(
         spoiler,
         reply_to,
         quiet,
+        uploaded,
     }: Args,
 ) -> Result<Sent, Failure> {
-    let (Some(work), Some(store), Some(poster)) = (
-        &context.work,
-        &context.services.store,
-        context.poster.as_ref(),
-    ) else {
+    let name = named(&name.unwrap_or_else(|| file_name(&path)))?;
+    let blob = media::uploaded(context, uploaded.as_deref(), &path).await?;
+    let Some(poster) = context.poster.as_ref() else {
         return Err(Failure::new("unavailable", "files can't be sent from here"));
     };
-    let relative = beneath_work(&path)?;
-    let name = match name {
-        Some(name) => name,
-        None => relative
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-    };
-    let name = named(&name)?;
-    let (sha256, size) = stored(context, work, store, &relative).await?;
+    let (sha256, size) = (blob.sha256, blob.size);
     let draft = Draft {
         reply_to: reply_to.map(MessageId::new),
         nodes: vec![DraftNode::File {
@@ -126,66 +113,11 @@ async fn send(
 /// Copies the file at `relative` under `work` (at most [`SENT_FILE_BYTES`])
 /// into the content store and records its blob, for sending as a file;
 /// returns `(sha256, size)`.
-pub(super) async fn stored(
-    context: &Context,
-    work: &Path,
-    store: &Store,
-    relative: &Path,
-) -> Result<(Sha256, u64), Failure> {
-    let (work, opened) = (work.to_owned(), relative.to_owned());
-    let (file, _) = spawn_blocking(move || open(&work, &opened, SENT_FILE_BYTES))
-        .await
-        .map_err(|_| internal())??;
-    let (sha256, size) = keep(store, file, relative, SENT_FILE_BYTES).await?;
-    let blob = Blob {
-        sha256: sha256.clone(),
-        mime: None,
-        size,
-        width: None,
-        height: None,
-        model_sha256: None,
-    };
-    let mut conn = context.services.db.write().await?;
-    media::remember(&mut conn, &blob, Utc::now()).await?;
-    Ok((sha256, size))
-}
-
-/// Streams `file` (`relative` under `/work`) into the content store, enforcing
-/// non-empty content and the `most`-byte cap even if the guest appends
-/// concurrently, and returns `(sha256, size)`.
-pub(super) async fn keep(
-    store: &Store,
-    file: File,
-    relative: &Path,
-    most: u64,
-) -> Result<(Sha256, u64), Failure> {
-    let stored = |error: std::io::Error| {
-        warn!(%error, "couldn't store a file to send");
-        internal()
-    };
-    let mut partial = store.partial().await.map_err(stored)?;
-    let mut file = tokio::fs::File::from_std(file).take(most + 1);
-    let mut piece = vec![0; 1 << 20];
-    let mut size = 0;
-    loop {
-        let read = file.read(&mut piece).await.map_err(|error| {
-            let shown = shown(relative);
-            Failure::new("unreadable", format!("can't read {shown}: {error}"))
-        })?;
-        if read == 0 {
-            break;
-        }
-        size += read as u64;
-        if size > most {
-            return Err(too_big(relative, most));
-        }
-        partial.write(&piece[..read]).await.map_err(stored)?;
-    }
-    if size == 0 {
-        let shown = shown(relative);
-        return Err(Failure::new("empty", format!("{shown} is empty")));
-    }
-    partial.finish().await.map_err(stored)
+/// The last component of a guest's `path`, which names the file in the chat.
+pub(super) fn file_name(path: &str) -> String {
+    let name = Path::new(path).file_name();
+    name.map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Validates a single-component display filename with no slashes or control
