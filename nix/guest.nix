@@ -251,6 +251,25 @@ in
     };
   };
 
+  # max's bus, where a conversation's programs follow its rows over
+  # Varlink, is at /run/max/bus.sock: the hybrid vsock's port 7776, which
+  # on the host is the bus's socket. `varlinkctl call --more
+  # /run/max/bus.sock io.maxx.Ledger.Subscribe '{"after":0}'` shows the
+  # rows.
+  systemd.sockets.max-bus = {
+    wantedBy = [ "sockets.target" ];
+    listenStreams = [ "/run/max/bus.sock" ];
+    socketConfig.Accept = true;
+  };
+  systemd.services."max-bus@" = {
+    unitConfig.DefaultDependencies = false;
+    serviceConfig = {
+      ExecStart = "${pkgs.socat}/bin/socat STDIO VSOCK-CONNECT:2:7776";
+      StandardInput = "socket";
+      StandardError = "journal";
+    };
+  };
+
   # max asks the guest's systemd how the guest and its units are, and has
   # it stop the background commands, at systemd's own Varlink socket: the
   # hybrid vsock's port 7778 leads to it. What is trusted is the way, as

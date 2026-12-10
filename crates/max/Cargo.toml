@@ -19,6 +19,7 @@ hyper-util.workspace = true
 max-core.workspace = true
 max-db.workspace = true
 max-llm.workspace = true
+max-proto.workspace = true
 rustix.workspace = true
 rand.workspace = true
 reqwest.workspace = true

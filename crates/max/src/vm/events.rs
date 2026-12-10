@@ -20,7 +20,7 @@ use axum::response::Response;
 use axum::routing::get;
 use chrono::SecondsFormat;
 use futures_util::Stream;
-use max_core::ids::MessageId;
+use max_core::ids::{ConversationId, MessageId};
 use max_core::message::{Content, Message};
 use max_core::render::Render;
 use max_db::ledger::{self, Row};
@@ -102,18 +102,7 @@ async fn events(
             "only after=<number> and full=1 are taken",
         );
     };
-    let (reply, followed) = oneshot::channel();
-    if events
-        .signals
-        .send(Signal::Follow {
-            conversation,
-            reply,
-        })
-        .is_err()
-    {
-        return refuse(StatusCode::SERVICE_UNAVAILABLE, "Max is stopping");
-    }
-    let Ok(Ok(mut follow)) = timeout(WAIT, followed).await else {
+    let Some(mut follow) = follow(&events.signals, conversation).await else {
         return refuse(
             StatusCode::SERVICE_UNAVAILABLE,
             "this chat's conversation didn't answer",
@@ -144,6 +133,21 @@ async fn events(
                 "the answer couldn't be made",
             )
         })
+}
+
+/// Asks `conversation`'s actor for a place in its ledger, at its head; `None`
+/// if max is stopping or the actor doesn't answer in [`WAIT`].
+pub(super) async fn follow(
+    signals: &UnboundedSender<Signal>,
+    conversation: ConversationId,
+) -> Option<Follow> {
+    let (reply, followed) = oneshot::channel();
+    let asked = Signal::Follow {
+        conversation,
+        reply,
+    };
+    signals.send(asked).ok()?;
+    timeout(WAIT, followed).await.ok()?.ok()
 }
 
 /// Parses `?after=<id>&full=1` (in any combination); returns `None` for

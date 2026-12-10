@@ -1921,6 +1921,7 @@ dependencies = [
  "max-core",
  "max-db",
  "max-llm",
+ "max-proto",
  "rand",
  "reqwest",
  "russh",
@@ -2010,6 +2011,16 @@ dependencies = [
  "max-core",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "max-proto"
+version = "1.2.0"
+dependencies = [
+ "futures-util",
+ "max-core",
+ "serde",
+ "zlink",
 ]
 
 [[package]]
@@ -4785,9 +4796,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+ "zlink-idl",
  "zlink-macros",
  "zlink-names",
  "zocket",
+]
+
+[[package]]
+name = "zlink-idl"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae2aae54975a5bd51c182253e990392f51fde84e9709666118be29dee32136ef"
+dependencies = [
+ "zlink-names",
 ]
 
 [[package]]
@@ -4845,7 +4866,9 @@ version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8c643c762ec91aea3f6787c4b1a4d8a82af5afeac720d03a0c74b4f45d60ea5"
 dependencies = [
+ "futures-core",
  "futures-util",
+ "pin-project-lite",
  "zlink-core",
  "zruntime",
 ]

@@ -224,6 +224,14 @@ pkgs.testers.runNixOSTest {
     # 7's, which systemd says the process at the other end is of.
     assert machine.succeed("readlink /var/lib/maxx/vm/7/notify.vsock_7777").strip() == "../max.sock"
     machine.fail("journalctl -u maxx.service -u maxx-vm-check.service -o cat | grep \"that no VM's process made\"")
+    # The VM's port 7776 is max's bus, which a program reaches over Varlink.
+    # max knows the caller for conversation 7's, which is of no chat: it is
+    # told so, and not that it is nobody's.
+    assert machine.succeed("readlink /var/lib/maxx/vm/7/notify.vsock_7776").strip() == "../bus.sock"
+    bus = machine.succeed("maxx-ssh 7 'varlinkctl call /run/max/bus.sock io.maxx.Ledger.Head {} 2>&1 || true' < /dev/null")
+    assert "io.maxx.Ledger.Unavailable" in bus, bus
+    described = machine.succeed("maxx-ssh 7 'varlinkctl introspect /run/max/bus.sock io.maxx.Ledger' < /dev/null")
+    assert "method Subscribe(" in described, described
     # max restarts, as at a deploy. The socket the guests reach it at is
     # systemd's, which goes on listening: what the unit asks meanwhile
     # waits there, and the max that comes attaches to the VM and answers.

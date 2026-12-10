@@ -4,6 +4,7 @@
 //! an SSH connection to a running VM. See `docs/design/vm-and-jobs.md`.
 
 mod about;
+mod bus;
 mod enter;
 mod events;
 mod machine;
@@ -177,6 +178,7 @@ impl Vms {
             let units = Arc::clone(&units);
             async move { machine::whose(&units, pid).await }.boxed()
         });
+        let callers = Arc::clone(&whose);
         let listener = service::Waited::new(listener, whose);
         let calls = signals.clone();
         // Listener-specific token cancelled by `stop_listening` before the
@@ -209,6 +211,13 @@ impl Vms {
                     serving.await;
                 }
             }
+        });
+        // The bus serves on a thread of its own, which ends when the
+        // listening ends; the scope waits for it.
+        let ends = vms.listening.clone();
+        let bus = bus::start(&config.dir, signals.clone(), callers, ends)?;
+        scope.spawn(move |_| async move {
+            let _ = bus.await;
         });
         scope.spawn(move |_| owner::run(config, guest, signals, rx));
         Ok(vms)

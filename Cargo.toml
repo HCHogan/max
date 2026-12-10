@@ -23,6 +23,7 @@ max = { path = "crates/max" }
 max-core = { path = "crates/max-core" }
 max-db = { path = "crates/max-db" }
 max-llm = { path = "crates/max-llm" }
+max-proto = { path = "crates/max-proto" }
 max-qq = { path = "crates/max-qq" }
 max-discord = { path = "crates/max-discord" }
 # QQ's official bot API, in a repository of its own since 2026-11-03;
@@ -120,10 +121,12 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 rustix = { version = "1.1", features = ["event", "fs"] }
 # Varlink, the protocol systemd's own services speak: max asks the host's
 # systemd which unit a caller is in and whether a VM's unit runs, at its
-# socket and without a `systemctl` for each question. Only the client, on
-# tokio; zlink wants one of its two logging features, and tracing is in
-# the tree.
-zlink = { version = "0.10", default-features = false, features = ["tokio", "proxy", "tracing"] }
+# socket and without a `systemctl` for each question, and a guest's
+# systemd how the guest is. max serves Varlink too, on the bus where a
+# conversation's programs reach it (max-proto has the interfaces), which
+# is the service feature. On tokio; zlink wants one of its two logging
+# features, and tracing is in the tree.
+zlink = { version = "0.10", default-features = false, features = ["tokio", "proxy", "service", "tracing"] }
 
 # Tests only.
 insta = "1.49"

@@ -36,6 +36,8 @@ const RECORD: &str = "boot.json";
 /// Hybrid vsock port 7777 socket path used by `cloud-hypervisor` for
 /// guest-to-host calls; symlinked to Max's shared socket by [`calls`].
 const CALLS: &str = "notify.vsock_7777";
+/// Hybrid vsock port 7776 socket path: the guest's way to Max's bus.
+const BUS: &str = "notify.vsock_7776";
 /// VM hybrid vsock socket path used by Max to connect to guest ports.
 pub(super) const VSOCK: &str = "notify.vsock";
 
@@ -245,12 +247,16 @@ fn conversation(name: &str, prefix: &str) -> Option<ConversationId> {
 
 /// Symlinks the VM's vsock port-7777 path in `dir` to Max's shared parent
 /// socket (`super::SOCKET`), allowing guest requests to queue across Max
-/// restarts. Peer identity is resolved by [`whose`].
+/// restarts, and its port-7776 path to the bus's. Peer identity is resolved
+/// by [`whose`].
 async fn calls(dir: &Path) -> std::io::Result<()> {
-    let link = dir.join(CALLS);
-    // Remove any symlink left by an earlier boot.
-    let _ = fs::remove_file(&link).await;
-    fs::symlink(Path::new("..").join(super::SOCKET), &link).await
+    for (port, socket) in [(CALLS, super::SOCKET), (BUS, super::bus::SOCKET)] {
+        let link = dir.join(port);
+        // Remove any symlink left by an earlier boot.
+        let _ = fs::remove_file(&link).await;
+        fs::symlink(Path::new("..").join(socket), &link).await?;
+    }
+    Ok(())
 }
 
 /// Resolves the conversation whose VM unit holds the process `pid`.

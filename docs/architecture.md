@@ -75,8 +75,10 @@ flowchart TD
     DC --> MAX
     MAX --> DB[max-db]
     MAX --> LLM[max-llm]
+    MAX --> PROTO[max-proto]
     MAX --> CORE[max-core]
     DB --> CORE
+    PROTO --> CORE
     LLM --> CORE
     LLM --> AVOUCH[avouch\nexternal crate]
 ```
@@ -86,7 +88,8 @@ flowchart TD
 | `max-core` | Pure domain logic: message/item types, turn (`Run`) and intent (`Intent`) state machines, context projection, prompt builder, reply parser, and streaming chunker. Locked in CI to 4 dependencies (`serde`, `serde_json`, `thiserror`, `chrono` without `clock`). |
 | `max-db` | SQLite schema, sqlx migrations, compile-time checked queries, and offline `.sqlx` metadata. |
 | `max-llm` | Translates `max-core` requests/outputs to and from [`avouch`](https://github.com/HCHogan/avouch) (OpenAI Responses, Chat Completions, and Anthropic Messages). |
-| `max` | Platform-agnostic runtime: config, conversation table and actors, intent classification, media workers, VM manager, host HTTP service, tools, and slash commands. |
+| `max-proto` | The Varlink interfaces `max` serves on its bus to the programs of a conversation (`io.maxx.Ledger`): the calls' types, their errors, and the proxy a Rust client calls them by. |
+| `max` | Platform-agnostic runtime: config, conversation table and actors, intent classification, media workers, VM manager, host HTTP service and Varlink bus, tools, and slash commands. |
 | `max-qq` | Official QQ Bot API adapter on [`qqbot`](https://github.com/HCHogan/qqbot): gateway session resume, proactive rate limiting, media upload, and QQ markup. |
 | `max-discord` | Discord adapter on `twilight`: guild/DM routing, Markdown splitting, slash commands, interactive Components V2, and nonce-based delivery retries. |
 | `max-cli` | The `max` binary: CLI flags, config validation (`check-config`), server lifecycle (`run`), and end-to-end VM diagnostics (`vm-check`). |
