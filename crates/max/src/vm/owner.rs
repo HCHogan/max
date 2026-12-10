@@ -155,17 +155,10 @@ pub(super) async fn run(
     };
     // Re-attach to compatible VMs left running by a previous Max instance and
     // clean up GC roots for VMs that are no longer active.
-    match machine::running(&service.config).await {
-        Ok(running) => {
-            machine::unroot_ended(&service.config, &running);
-            for conversation in running {
-                service.attach(conversation).await;
-            }
-        }
-        Err(error) => warn!(
-            error = format!("{error:#}"),
-            "couldn't list the VMs that run"
-        ),
+    let running = machine::running(&service.config).await;
+    machine::unroot_ended(&service.config, &running);
+    for conversation in running {
+        service.attach(conversation).await;
     }
     // Restore kept-alive VMs for conversations with resident units.
     let had = tokio::task::spawn_blocking(move || with_units(&dir))

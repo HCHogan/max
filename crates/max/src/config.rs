@@ -657,6 +657,10 @@ pub struct Vm {
     pub mkfs: PathBuf,
     /// Path to `systemctl` used to start and stop VM units.
     pub systemctl: PathBuf,
+    /// The host systemd's Varlink socket, asked which unit a caller is in and
+    /// whether a VM's unit runs.
+    #[serde(default = "systemd")]
+    pub systemd: PathBuf,
     /// Systemd template unit prefix (e.g., `maxx-vm@`) whose instance names the
     /// VM directory. Running VMs as independent units lets them outlive `max`.
     pub unit: String,
@@ -692,6 +696,10 @@ pub struct Vm {
     /// `max`, `"check-"` for `vm-check`).
     #[serde(skip)]
     pub instances: String,
+}
+
+fn systemd() -> PathBuf {
+    "/run/systemd/io.systemd.Manager".into()
 }
 
 fn cpus() -> u32 {

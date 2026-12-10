@@ -9,6 +9,7 @@ mod events;
 mod machine;
 mod owner;
 pub mod ssh;
+mod systemd;
 
 use std::fmt;
 use std::os::fd::AsFd;

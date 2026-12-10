@@ -44,7 +44,7 @@ sequenceDiagram
 Guests reach `max` over plain HTTP via `http://127.0.0.1:7777` (socket-activated `max-host` socat → vsock `2:7777` → `notify.vsock_7777` → `<vm.dir>/max.sock`).
 
 - **Systemd socket activation**: `maxx.socket` owns `max.sock` (`StandardInput=socket`, `stopIfChanged = false`). During a `max` restart, new guest requests queue in the kernel backlog instead of failing (the guest client does not retry). On accept, `max` checks `POLLHUP` and drops connections whose caller already exited.
-- **Caller attribution**: On every accepted connection, `max` reads `SO_PEERCRED` PID and resolves the owning unit with `systemctl whoami` (`maxx-vm@7.service` → conversation 7). Non-VM callers get `400` on VM-scoped routes. Everything inside a VM shares one caller identity (no per-run tokens, since guest code runs as root).
+- **Caller attribution**: On every accepted connection, `max` reads `SO_PEERCRED` PID and asks the host systemd's Varlink service which unit holds it (`io.systemd.Unit.List` by PID: `maxx-vm@7.service` → conversation 7). The same call by name tells whether a VM's unit is active; both are open to `max`'s own user. Starting and stopping a unit go through `systemctl`, since systemd's Varlink service has no method for them. Non-VM callers get `400` on VM-scoped routes. Everything inside a VM shares one caller identity (no per-run tokens, since guest code runs as root).
 - **Routes**:
   - `GET /tools`, `POST /tools/<name>` — host tool schemas and execution (limit **64** concurrent calls/VM).
   - `GET /events` — NDJSON live chat event stream.

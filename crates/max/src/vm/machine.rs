@@ -2,8 +2,9 @@
 //!
 //! VMs run as independent systemd template units (`nix/module.nix`) so they
 //! outlive Max restarts. Max prepares the VM directory, store disk,
-//! `boot.env`, and `boot.json`, starts or stops the unit via `systemctl`, and
-//! connects to the guest over SSH. See `docs/design/vm-and-jobs.md`.
+//! `boot.env`, and `boot.json`, starts or stops the unit via `systemctl`, asks
+//! systemd's Varlink service about units (`systemd`), and connects to the
+//! guest over SSH. See `docs/design/vm-and-jobs.md`.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -18,6 +19,7 @@ use tokio::time::{Instant, sleep, timeout_at};
 use tracing::warn;
 
 use super::ssh::{self, Connection};
+use super::systemd;
 use crate::config::{self, Slot};
 
 /// Maximum wait for a fresh VM to boot and accept SSH login.
@@ -85,6 +87,8 @@ impl Boot {
 #[derive(Debug)]
 pub(super) struct Machine {
     systemctl: PathBuf,
+    /// The host systemd's Varlink socket.
+    systemd: PathBuf,
     unit: String,
     /// VM state directory on the host.
     pub dir: PathBuf,
@@ -97,6 +101,7 @@ impl Machine {
         let instance = format!("{}{}", config.instances, conversation.get());
         Self {
             systemctl: config.systemctl.clone(),
+            systemd: config.systemd.clone(),
             unit: format!("{}{instance}.service", config.unit),
             dir: config.dir.join(conversation.to_string()),
             root: config.roots.as_ref().map(|roots| roots.join(instance)),
@@ -152,8 +157,7 @@ impl Machine {
 
     /// Returns whether the systemd unit is currently active.
     async fn active(&self) -> bool {
-        let asked = self.systemctl(&["is-active", "--quiet"]).status().await;
-        asked.is_ok_and(|status| status.success())
+        systemd::active(&self.systemd, &self.unit).await
     }
 
     fn systemctl(&self, words: &[&str]) -> Command {
@@ -181,24 +185,26 @@ impl Machine {
     }
 }
 
-/// Lists conversations with currently active VM units matching `config`.
-pub(super) async fn running(config: &config::Vm) -> Result<Vec<ConversationId>> {
-    let pattern = format!("{}{}*", config.unit, config.instances);
-    let listed = Command::new(&config.systemctl)
-        .args(["list-units", "--type=service", "--state=active"])
-        .args(["--no-legend", "--plain", &pattern])
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .wrap_err("running systemctl")?;
-    if !listed.status.success() {
-        bail!("{}", String::from_utf8_lossy(&listed.stderr).trim());
+/// Lists the conversations whose VM unit is active: those of the VM
+/// directories under `config.dir`, each asked of systemd.
+pub(super) async fn running(config: &config::Vm) -> Vec<ConversationId> {
+    let mut found = Vec::new();
+    let Ok(mut entries) = fs::read_dir(&config.dir).await else {
+        return found;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let id = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok());
+        let Some(conversation) = id.map(ConversationId::new) else {
+            continue;
+        };
+        if Machine::of(config, conversation).active().await {
+            found.push(conversation);
+        }
     }
-    let prefix = format!("{}{}", config.unit, config.instances);
-    Ok(String::from_utf8_lossy(&listed.stdout)
-        .lines()
-        .filter_map(|line| conversation(line.split_whitespace().next()?, &prefix))
-        .collect())
+    found
 }
 
 /// Removes stale Nix GC root symlinks for VMs not in `running` (e.g. VMs that
@@ -245,23 +251,16 @@ async fn calls(dir: &Path) -> std::io::Result<()> {
     fs::symlink(Path::new("..").join(super::SOCKET), &link).await
 }
 
-/// Resolves the conversation owning `pid` via `systemctl whoami`.
+/// Resolves the conversation whose VM unit holds the process `pid`.
 ///
 /// Guest connections to `max.sock` originate from the VM's `cloud-hypervisor`
 /// process; `/proc` cannot be inspected directly because `ProtectProc=invisible`
-/// and per-unit user namespaces hide other units' processes.
+/// and per-unit user namespaces hide other units' processes, so systemd is
+/// asked.
 pub(super) async fn whose(config: &config::Vm, pid: i32) -> Option<ConversationId> {
-    let asked = Command::new(&config.systemctl)
-        .args(["whoami", &pid.to_string()])
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .ok()?;
-    if !asked.status.success() {
-        return None;
-    }
+    let unit = systemd::unit_of(&config.systemd, pid).await?;
     let prefix = format!("{}{}", config.unit, config.instances);
-    conversation(String::from_utf8_lossy(&asked.stdout).trim(), &prefix)
+    conversation(&unit, &prefix)
 }
 
 /// A ready VM handle and its established SSH connection.
