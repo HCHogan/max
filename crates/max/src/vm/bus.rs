@@ -403,7 +403,10 @@ mod tests {
                     let event = match signal {
                         Signal::Follow { reply, .. } => Event::Follow(reply),
                         Signal::Turn { turning, .. } => Event::Turn(turning),
-                        Signal::Post { post, .. } => Event::Post(post),
+                        Signal::Post { post, taken, .. } => {
+                            let _ = taken.send(());
+                            Event::Post(post)
+                        }
                         other => panic!("{other:?}"),
                     };
                     let _ = actor.send(event);

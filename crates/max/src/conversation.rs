@@ -128,6 +128,9 @@ pub enum Signal {
         /// Conversation of the VM the agent runs in.
         conversation: ConversationId,
         post: Post,
+        /// Told when the post is on its way to the conversation's actor;
+        /// dropped when the conversation takes none from its VM.
+        taken: oneshot::Sender<()>,
     },
     /// What an agent in a conversation's VM asks about a turn.
     Turn {

@@ -5,6 +5,7 @@
 use max_core::ids::MessageId;
 use max_proto::chat::Refused;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
 use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
 use zlink::interface;
@@ -31,8 +32,16 @@ impl Chat {
             .await
             .ok_or(Refused::NoConversation)?;
         let post = Post { act, receipt: None };
-        let signal = Signal::Post { conversation, post };
-        self.signals.send(signal).map_err(|_| Refused::Unavailable)
+        let (taken, told) = oneshot::channel();
+        let signal = Signal::Post {
+            conversation,
+            post,
+            taken,
+        };
+        self.signals
+            .send(signal)
+            .map_err(|_| Refused::Unavailable)?;
+        told.await.map_err(|_| Refused::Unavailable)
     }
 }
 

@@ -261,7 +261,14 @@ impl Table {
             {
                 return Ok(());
             }
-            Signal::Post { conversation, post } => (conversation, Event::Post(post)),
+            Signal::Post {
+                conversation,
+                post,
+                taken,
+            } => {
+                let _ = taken.send(());
+                (conversation, Event::Post(post))
+            }
             Signal::Turn {
                 conversation,
                 turning,
