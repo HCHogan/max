@@ -215,8 +215,8 @@ fn hearing(
                     continue;
                 }
                 Signal::Vm { text, .. } => (text, None),
-                // vm-check has no ledger to follow.
-                Signal::Follow { .. } => continue,
+                // vm-check has no ledger to follow, and no turns.
+                Signal::Follow { .. } | Signal::Turn { .. } => continue,
             };
             // Record the wake message before acknowledging `maxx wake` so subsequent
             // steps observe it immediately.

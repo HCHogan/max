@@ -11,7 +11,8 @@
 
 use chrono::Utc;
 use color_eyre::eyre::Result;
-use max_core::run::Wake;
+use max_core::ids::TurnId;
+use max_core::run::{Outcome, Wake};
 use max_db::turns;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -21,6 +22,7 @@ use super::{Conversation, Does, Open};
 use crate::conversation::agent::{Closed, Closing, Look, NotOpened, Started, Turning};
 use crate::conversation::ingest::By;
 use crate::conversation::project::Projection;
+use crate::conversation::{failure, unanswered};
 
 impl Conversation {
     pub(super) async fn turning(&mut self, turning: Turning) -> Result<()> {
@@ -47,13 +49,14 @@ impl Conversation {
             }
             Turning::Finish {
                 turn,
-                run,
+                record,
                 outcome,
                 reply,
             } => {
                 if self.open.as_ref().is_some_and(|open| open.turn == turn) {
                     let mut conn = self.shared.services.db.write().await?;
-                    turns::finish(&mut conn, turn, &run.record(), &outcome, Utc::now()).await?;
+                    turns::finish(&mut conn, turn, &record.borrowed(), &outcome, Utc::now())
+                        .await?;
                     drop(conn);
                     self.open = None;
                 } else {
@@ -61,6 +64,28 @@ impl Conversation {
                 }
                 let _ = reply.send(());
             }
+            Turning::Left { turn } => self.lose(turn).await?,
+        }
+        Ok(())
+    }
+
+    /// Ends the open turn `turn` as lost, its opener being gone: whoever it
+    /// left unanswered is told, if nothing was said in it.
+    async fn lose(&mut self, turn: TurnId) -> Result<()> {
+        let Some(open) = self.open.take_if(|open| open.turn == turn) else {
+            return Ok(());
+        };
+        warn!(%turn, "the turn's agent is gone: the turn is lost");
+        let mut conn = self.shared.services.db.write().await?;
+        turns::close(&mut conn, turn, &Outcome::Lost, Utc::now()).await?;
+        drop(conn);
+        // The actor has no run to ask what was handled: a turn that said
+        // nothing answered nobody.
+        let why = failure("internal error", "Max's agent stopped");
+        if !open.said
+            && let Some(notice) = unanswered(&open.wakes, &why)
+        {
+            self.notice(notice, None).await?;
         }
         Ok(())
     }

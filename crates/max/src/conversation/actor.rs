@@ -88,6 +88,9 @@ pub struct Shared {
     pub links: Arc<Codes<ConversationId>>,
     /// Broadcast handle notifying derived-data workers of every committed row.
     pub rows: Rows,
+    /// Conversations whose turns an agent in their VM runs, over the bus
+    /// (`io.maxx.Turn`): their actors start no agent of their own.
+    pub guests: HashSet<ConversationId>,
     /// VM manager, or `None` when VMs are disabled in configuration.
     pub vms: Option<Vms>,
     /// Base VM directory containing per-conversation `/work` directories (and
@@ -209,7 +212,13 @@ impl Conversation {
     pub async fn run(mut self, mut mailbox: UnboundedReceiver<Event>) -> Result<()> {
         self.learn_title();
         self.classify();
-        let agent = self.agent();
+        // An agent in the VM comes and goes by the bus: nothing here ends
+        // when it does.
+        let (_outside, never) = oneshot::channel();
+        let agent = match self.shared.guests.contains(&self.place.conversation) {
+            true => never,
+            false => self.agent(),
+        };
         let served = self.serve(&mut mailbox, agent).await;
         if let Err(error) = &served {
             self.give_up(error).await;

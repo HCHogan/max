@@ -5,7 +5,10 @@
 //! those who follow them. Whose VM a call is from is told as on the HTTP
 //! socket, by the unit of the process at the other end. Every caller of a
 //! conversation is sent the same rows; nobody is known as anything more
-//! than a program of that conversation. See `docs/design/vm-and-jobs.md`.
+//! than a program of that conversation.
+//!
+//! It also serves `io.maxx.Turn` (`bus/turn.rs`): Max's turns, to the agent
+//! that runs them. See `docs/design/vm-and-jobs.md`.
 
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::OwnedFd;
@@ -14,7 +17,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use color_eyre::eyre::{Result, WrapErr};
 use max_core::ids::ConversationId;
-use max_proto::ledger::{Head, Refused, Row, Stored};
+use max_proto::Opaque;
+use max_proto::ledger::{Head, Refused, Row};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -23,9 +27,12 @@ use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
 use zlink::{Reply, Server, Service, interface};
 
+use self::turn::Turn;
 use super::events;
 use crate::conversation::{Follow, Signal};
 use crate::service::Whose;
+
+mod turn;
 
 /// The host's socket of the bus, placed alongside the VM directories; a
 /// VM's port 7776 is a link to it (`machine`).
@@ -87,35 +94,44 @@ struct Ledger {
     version = "1",
     url = "https://github.com/HCHogan/max"
 )]
-struct Bus(Ledger);
+struct Bus {
+    ledger: Ledger,
+    turn: Turn,
+}
+
+/// The conversation whose VM the caller at `peer` is in, if `whose` knows
+/// one.
+async fn calling<Sock>(whose: &Whose, peer: &mut PeerInfo<'_, Sock>) -> Option<ConversationId>
+where
+    Sock: zlink::connection::Socket,
+    Sock::ReadHalf: FetchPeerCredentials,
+{
+    let credentials = match peer.credentials().await {
+        Ok(credentials) => credentials,
+        Err(error) => {
+            warn!(%error, "couldn't tell who calls the bus");
+            return None;
+        }
+    };
+    let pid = credentials
+        .process_id()
+        .map(|pid| i32::try_from(pid.as_raw()));
+    let Some(Ok(pid)) = pid else {
+        return None;
+    };
+    whose(pid).await
+}
 
 impl Ledger {
-    /// The conversation whose VM the caller at `peer` is in.
-    async fn calling<Sock>(&self, peer: &mut PeerInfo<'_, Sock>) -> Result<ConversationId, Refused>
-    where
-        Sock: zlink::connection::Socket,
-        Sock::ReadHalf: FetchPeerCredentials,
-    {
-        let credentials = peer.credentials().await.map_err(|error| {
-            warn!(%error, "couldn't tell who calls the bus");
-            Refused::NoConversation
-        })?;
-        let pid = credentials
-            .process_id()
-            .map(|pid| i32::try_from(pid.as_raw()));
-        let Some(Ok(pid)) = pid else {
-            return Err(Refused::NoConversation);
-        };
-        (self.whose)(pid).await.ok_or(Refused::NoConversation)
-    }
-
     /// The caller's place in its conversation's ledger: at its head.
     async fn follow<Sock>(&self, peer: &mut PeerInfo<'_, Sock>) -> Result<Follow, Refused>
     where
         Sock: zlink::connection::Socket,
         Sock::ReadHalf: FetchPeerCredentials,
     {
-        let conversation = self.calling(peer).await?;
+        let conversation = calling(&self.whose, peer)
+            .await
+            .ok_or(Refused::NoConversation)?;
         events::follow(&self.signals, conversation)
             .await
             .ok_or(Refused::Unavailable)
@@ -166,7 +182,7 @@ impl Rows {
             id: row.message.id.get(),
             command: row.command,
             delivery: row.delivery.map(|delivery| delivery.as_str().to_owned()),
-            message: Stored(row.message),
+            message: Opaque(row.message),
         };
         let reply = Reply::new(Some(row)).set_continues(Some(self.more));
         Some((Ok(reply), self))
@@ -283,12 +299,16 @@ async fn serve(
             return;
         }
     };
+    let turn = Turn {
+        signals: signals.clone(),
+        whose: Arc::clone(&whose),
+    };
     let ledger = Ledger {
         signals,
         whose,
         follows: Follows::default(),
     };
-    let server = Server::new(listener, Bus(ledger));
+    let server = Server::new(listener, Bus { ledger, turn });
     tokio::select! {
         served = server.run() => {
             if let Err(error) = served {
@@ -307,60 +327,115 @@ mod tests {
 
     use chrono::Utc;
     use futures_util::{FutureExt, StreamExt};
-    use max_core::message::{Content, Node, Order};
-    use max_db::platform;
+    use max_core::ids::TurnId;
+    use max_core::item::{ModelTag, Protocol};
+    use max_core::message::{Content, Draft, DraftNode, Node, Order};
+    use max_core::run::{Outcome, Reason, Record, RunSpec, Wake};
+    use max_db::{platform, turns};
     use max_proto::ledger::Ledger as _;
+    use max_proto::turn::{Look, Refused, Started, Turn as _};
     use sqlx::SqlitePool;
     use tokio::sync::mpsc;
 
+    use super::turn::BEAT;
     use super::*;
     use crate::conversation::testing::{from_xiaohong, group, shared, text};
-    use crate::conversation::{Conversation, Event};
+    use crate::conversation::{Conversation, Event, Outgoing};
     use crate::inbound::InNode;
     use crate::llm::testing::Script;
     use crate::scope::Scope;
 
     const PATIENCE: Duration = Duration::from_secs(5);
 
+    /// A conversation's actor, and the bus before it at a socket in a
+    /// directory of its own, where every caller is the conversation's.
+    struct Served {
+        mailbox: mpsc::UnboundedSender<Event>,
+        dir: std::path::PathBuf,
+        stop: CancellationToken,
+        done: oneshot::Receiver<()>,
+        _outbound: mpsc::UnboundedReceiver<Outgoing>,
+        _scope: Scope,
+    }
+
+    impl Served {
+        /// `guest` says whether the conversation's agent is in its VM, so
+        /// that the actor starts none.
+        async fn new(pool: &SqlitePool, guest: bool) -> Self {
+            let mut conn = pool.acquire().await.unwrap();
+            let place = Arc::new(group(&mut conn).await);
+            platform::set_proactive(&mut conn, place.conversation, false, Utc::now())
+                .await
+                .unwrap();
+            drop(conn);
+            let script = Arc::new(Script::default());
+            let (mut shared, outbound) = shared(pool, &script, 300, BTreeSet::new()).await;
+            if guest {
+                shared.guests.insert(place.conversation);
+            }
+            let (mailbox, events) = mpsc::unbounded_channel();
+            let actor = Conversation::new(Arc::new(shared), Arc::clone(&place), mailbox.clone())
+                .await
+                .unwrap();
+            let mut scope = Scope::new();
+            scope.spawn(move |_| async move { actor.run(events).await.unwrap() });
+            // What the conversation table does with a signal: to the actor.
+            let (signals, mut asked) = mpsc::unbounded_channel();
+            let actor = mailbox.clone();
+            scope.spawn(move |_| async move {
+                while let Some(signal) = asked.recv().await {
+                    let event = match signal {
+                        Signal::Follow { reply, .. } => Event::Follow(reply),
+                        Signal::Turn { turning, .. } => Event::Turn(turning),
+                        other => panic!("{other:?}"),
+                    };
+                    let _ = actor.send(event);
+                }
+            });
+            let conversation = place.conversation;
+            let whose: Whose = Arc::new(move |_| async move { Some(conversation) }.boxed());
+            let dir = std::env::temp_dir().join(format!("max-bus-{}", rand::random::<u64>()));
+            std::fs::create_dir(&dir).unwrap();
+            let stop = CancellationToken::new();
+            let done = start(&dir, signals, whose, stop.clone()).unwrap();
+            Self {
+                mailbox,
+                dir,
+                stop,
+                done,
+                _outbound: outbound,
+                _scope: scope,
+            }
+        }
+
+        async fn connect(&self) -> zlink::tokio::unix::Connection {
+            zlink::tokio::unix::connect(self.dir.join(SOCKET))
+                .await
+                .unwrap()
+        }
+
+        /// Stops the bus and waits for its thread.
+        async fn stopped(self) {
+            self.stop.cancel();
+            tokio::time::timeout(PATIENCE, self.done)
+                .await
+                .unwrap()
+                .unwrap();
+            std::fs::remove_dir_all(&self.dir).unwrap();
+        }
+    }
+
     /// A program of a conversation follows its rows over Varlink: those
     /// committed before it came and those after, what a command ordered among
     /// them, until max stops listening.
     #[sqlx::test(migrator = "max_db::MIGRATOR")]
     async fn a_program_follows_its_conversation_s_rows(pool: SqlitePool) {
-        let mut conn = pool.acquire().await.unwrap();
-        let place = Arc::new(group(&mut conn).await);
-        platform::set_proactive(&mut conn, place.conversation, false, Utc::now())
-            .await
-            .unwrap();
-        drop(conn);
-        let script = Arc::new(Script::default());
-        let (shared, _outbound) = shared(&pool, &script, 300, BTreeSet::new()).await;
-        let (mailbox, events) = mpsc::unbounded_channel();
-        let actor = Conversation::new(Arc::new(shared), Arc::clone(&place), mailbox.clone())
-            .await
-            .unwrap();
-        let mut scope = Scope::new();
-        scope.spawn(move |_| async move { actor.run(events).await.unwrap() });
-        // What the conversation table does with a signal: to the actor.
-        let (signals, mut asked) = mpsc::unbounded_channel();
-        let actor = mailbox.clone();
-        scope.spawn(move |_| async move {
-            while let Some(signal) = asked.recv().await {
-                if let Signal::Follow { reply, .. } = signal {
-                    let _ = actor.send(Event::Follow(reply));
-                }
-            }
-        });
-        let conversation = place.conversation;
-        let whose: Whose = Arc::new(move |_| async move { Some(conversation) }.boxed());
-        let dir = std::env::temp_dir().join(format!("max-bus-{}", rand::random::<u64>()));
-        std::fs::create_dir(&dir).unwrap();
-        let stop = CancellationToken::new();
-        let done = start(&dir, signals, whose, stop.clone()).unwrap();
+        let served = Served::new(&pool, false).await;
+        let mailbox = served.mailbox.clone();
 
         let said = |n, what: &str| Event::Inbound(from_xiaohong(n, vec![text(what)]));
         mailbox.send(said(0, "早")).unwrap();
-        let mut client = zlink::tokio::unix::connect(dir.join(SOCKET)).await.unwrap();
+        let mut client = served.connect().await;
         let first = loop {
             let head = client.head().await.unwrap().unwrap();
             if head.id > 0 {
@@ -411,11 +486,158 @@ mod tests {
 
         // When max stops listening the connection is closed, and the stream
         // ends without another row.
-        stop.cancel();
+        served.stop.cancel();
         drop(next);
         let ended = read().await;
         assert!(matches!(ended, None | Some(Err(_))), "{ended:?}");
-        tokio::time::timeout(PATIENCE, done).await.unwrap().unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
+        served.stopped().await;
+    }
+
+    /// An agent in the VM runs a turn over the bus: it opens the turn on a
+    /// wake, says something in it and finishes it. A `/kill` closes the next
+    /// under it, which it is told on the turn's stream; and a turn whose
+    /// stream is dropped unfinished is lost.
+    #[sqlx::test(migrator = "max_db::MIGRATOR")]
+    async fn an_agent_in_the_vm_runs_turns(pool: SqlitePool) {
+        let served = Served::new(&pool, true).await;
+        let mention = |n, what: &str| {
+            let me = InNode::MentionMe {
+                display: "maxx".into(),
+            };
+            Event::Inbound(from_xiaohong(n, vec![me, text(what)]))
+        };
+        let look = Look {
+            system: "你是 Max。".into(),
+            window: 100_000,
+            memory: String::new(),
+        };
+        // The agent follows the ledger for what wakes it.
+        let mut rows = served.connect().await;
+        let rows = rows.subscribe(Some(0)).await.unwrap();
+        let mut rows = pin!(rows);
+        let mut woken = async || loop {
+            let row = tokio::time::timeout(PATIENCE, rows.next()).await;
+            let row = row.expect("no row came").unwrap().unwrap().unwrap();
+            if row.message.0.wake.is_some() {
+                let ids = vec![row.message.0.id];
+                let reason = Reason::Direct;
+                break Opaque(vec![Wake { ids, reason }]);
+            }
+        };
+        let mut calls = served.connect().await;
+        let outcome = async |turn: i64| loop {
+            let mut conn = pool.acquire().await.unwrap();
+            let outcome = turns::outcome(&mut conn, TurnId::new(turn)).await;
+            if let Some(outcome) = outcome.unwrap() {
+                break outcome;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+
+        served.mailbox.send(mention(0, "在吗")).unwrap();
+        let wakes = woken().await;
+        let mut held = served.connect().await;
+        let stream = held.start(&wakes, &look).await.unwrap();
+        let mut stream = Box::pin(stream);
+        let mut frame = async || {
+            let frame = tokio::time::timeout(PATIENCE, stream.next()).await;
+            frame.expect("no reply came").unwrap().unwrap()
+        };
+        let started = frame().await.unwrap().started.unwrap();
+        assert_eq!(started.from, wakes.0[0].ids[0].get());
+        // One turn at a time.
+        let mut other = served.connect().await;
+        let refused = pin!(other.start(&wakes, &look).await.unwrap()).next().await;
+        assert_eq!(refused.unwrap().unwrap(), Err(Refused::Open));
+        let draft = Draft {
+            reply_to: None,
+            nodes: vec![DraftNode::Text {
+                text: "在。".into(),
+            }],
+        };
+        let said = calls
+            .say(started.turn, &Opaque(draft.clone()))
+            .await
+            .unwrap();
+        assert!(said.unwrap().sent.is_some());
+        let spec = RunSpec {
+            model: ModelTag {
+                protocol: Protocol::Chat,
+                model: "big".into(),
+            },
+            window: 100_000,
+            max_output: None,
+        };
+        let record = |started: &Started| {
+            Opaque(Record {
+                spec: spec.clone(),
+                base: started.context.0.clone(),
+                transcript: Vec::new(),
+            })
+        };
+        let answered = Opaque(Outcome::Answered);
+        let finished = calls
+            .finish(started.turn, &record(&started), &answered)
+            .await;
+        finished.unwrap().unwrap();
+        assert_eq!(outcome(started.turn).await, Outcome::Answered);
+        // Nothing is said in a turn that is over.
+        let said = calls
+            .say(started.turn, &Opaque(draft.clone()))
+            .await
+            .unwrap();
+        assert_eq!(said, Err(Refused::Closed));
+        drop(frame);
+        drop(stream);
+        drop(held);
+
+        // A turn that is killed: the agent is told, and finishes it.
+        served.mailbox.send(mention(1, "再来")).unwrap();
+        let wakes = woken().await;
+        let mut held = served.connect().await;
+        let stream = held.start(&wakes, &look).await.unwrap();
+        let mut stream = Box::pin(stream);
+        let mut frame = async || {
+            let frame = tokio::time::timeout(PATIENCE, stream.next()).await;
+            frame.expect("no reply came").unwrap().unwrap()
+        };
+        let started = frame().await.unwrap().started.unwrap();
+        served.mailbox.send(mention(2, "/kill")).unwrap();
+        let closed = frame().await.unwrap().closed.unwrap();
+        assert!(closed.killed_by.is_some(), "{closed:?}");
+        let said = calls
+            .say(started.turn, &Opaque(draft.clone()))
+            .await
+            .unwrap();
+        assert_eq!(said, Err(Refused::Closed));
+        let interrupted = Opaque(Outcome::Interrupted);
+        let finished = calls
+            .finish(started.turn, &record(&started), &interrupted)
+            .await;
+        finished.unwrap().unwrap();
+        assert_eq!(outcome(started.turn).await, Outcome::Interrupted);
+        // What woke before the kill opens no turn after it.
+        let mut other = served.connect().await;
+        let refused = pin!(other.start(&wakes, &look).await.unwrap()).next().await;
+        assert_eq!(refused.unwrap().unwrap(), Err(Refused::Killed));
+        drop(frame);
+        drop(stream);
+        drop(held);
+
+        // A turn whose agent goes away: max finds out by the stream, and
+        // the turn is lost.
+        served.mailbox.send(mention(3, "还在吗")).unwrap();
+        let wakes = woken().await;
+        let mut held = served.connect().await;
+        let stream = held.start(&wakes, &look).await.unwrap();
+        let mut stream = Box::pin(stream);
+        let frame = tokio::time::timeout(PATIENCE, stream.next()).await;
+        let started = frame.unwrap().unwrap().unwrap().unwrap().started.unwrap();
+        drop(stream);
+        drop(held);
+        let lost = tokio::time::timeout(BEAT * 2, outcome(started.turn)).await;
+        assert_eq!(lost.unwrap(), Outcome::Lost);
+        drop(woken);
+        served.stopped().await;
     }
 }

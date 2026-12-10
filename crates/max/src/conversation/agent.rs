@@ -20,7 +20,7 @@ use color_eyre::eyre::Result;
 use max_core::ids::{CallId, IdentityId, MessageId, TurnId};
 use max_core::item::{ModelOutput, Timing, ToolOutput, Usage};
 use max_core::message::Draft;
-use max_core::run::{Context, FailReason, Input, Outcome, Run, Wake};
+use max_core::run::{Context, FailReason, Input, Outcome, Record, Run, Wake};
 use max_core::segment::Segment;
 use max_db::platform;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -94,10 +94,12 @@ pub enum Turning {
     /// Finish `turn` with what its run came to.
     Finish {
         turn: TurnId,
-        run: Box<Run>,
+        record: Box<Record>,
         outcome: Outcome,
         reply: oneshot::Sender<()>,
     },
+    /// Whoever opened `turn` is gone without finishing it: it is lost.
+    Left { turn: TurnId },
 }
 
 /// The row of what was said, and when it was.

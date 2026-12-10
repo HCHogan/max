@@ -276,7 +276,7 @@ impl Agent {
         let (reply, finished) = oneshot::channel();
         let finish = Turning::Finish {
             turn: active.turn,
-            run: Box::new(active.run),
+            record: Box::new(active.run.into_record()),
             outcome,
             reply,
         };

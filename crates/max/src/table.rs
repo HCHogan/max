@@ -252,6 +252,16 @@ impl Table {
                 conversation,
                 reply,
             } => (conversation, Event::Follow(reply)),
+            // Turns over the bus are for a conversation whose agent is in
+            // its VM: where the agent is the actor's own, a program of the
+            // VM opens none. Dropped, the call is answered `Unavailable`.
+            Signal::Turn { conversation, .. } if !self.shared.guests.contains(&conversation) => {
+                return Ok(());
+            }
+            Signal::Turn {
+                conversation,
+                turning,
+            } => (conversation, Event::Turn(turning)),
         };
         if let Some(key) = self.chats.get(&conversation)
             && let Some(actor) = self.actors.get(key)

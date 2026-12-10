@@ -363,6 +363,7 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
         links: Arc::default(),
         rows,
         vms,
+        guests: HashSet::new(),
         vm_dir,
         pictures,
         started: tokio::time::Instant::now(),

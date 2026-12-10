@@ -171,6 +171,30 @@ pub struct RunRecord<'a> {
     pub transcript: &'a [Arc<Item>],
 }
 
+/// A turn's snapshot on its own, as its run leaves it to whoever persists
+/// it: what [`RunRecord`] borrows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    /// Turn specification.
+    pub spec: RunSpec,
+    /// Immutable base context.
+    pub base: Context,
+    /// Transcript items produced during the turn.
+    pub transcript: Vec<Arc<Item>>,
+}
+
+impl Record {
+    /// The snapshot, borrowed.
+    #[must_use]
+    pub fn borrowed(&self) -> RunRecord<'_> {
+        RunRecord {
+            spec: &self.spec,
+            base: &self.base,
+            transcript: &self.transcript,
+        }
+    }
+}
+
 /// Fixed token estimate for core-synthesized error/cancellation tool results
 /// (the core itself has no tokenizer).
 const SYNTHESIZED_TOKENS: u32 = 50;
@@ -539,6 +563,16 @@ impl Run {
     #[must_use]
     pub fn roster(&self) -> &BTreeSet<PrincipalId> {
         &self.roster
+    }
+
+    /// The run's snapshot, which is what is left of a run that has ended.
+    #[must_use]
+    pub fn into_record(self) -> Record {
+        Record {
+            spec: self.spec,
+            base: self.base,
+            transcript: self.transcript,
+        }
     }
 
     /// Returns a borrowed [`RunRecord`] snapshot for persistence.

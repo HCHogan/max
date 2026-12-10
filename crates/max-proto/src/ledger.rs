@@ -7,8 +7,9 @@
 use futures_util::Stream;
 use max_core::message::Message;
 use serde::{Deserialize, Serialize};
-use zlink::introspect::{self, Type};
-use zlink::{ReplyError, idl, proxy};
+use zlink::{ReplyError, introspect, proxy};
+
+use crate::Opaque;
 
 /// The interface's name.
 pub const INTERFACE: &str = "io.maxx.Ledger";
@@ -19,22 +20,12 @@ pub struct Row {
     /// The row's id: what to follow after to be sent the next one.
     pub id: i64,
     /// The row itself.
-    pub message: Stored,
+    pub message: Opaque<Message>,
     /// Whether the row is a command to the host.
     pub command: bool,
     /// What became of a row of Max's account that was sent to the chat, once
     /// that is known: `sent`, `failed` or `unknown`.
     pub delivery: Option<String>,
-}
-
-/// A row's message as `max-core` has it, which the interface describes as an
-/// object without saying what is in it: its shape is `max-core`'s to say.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Stored(pub Message);
-
-impl Type for Stored {
-    const TYPE: &'static idl::Type<'static> = &idl::Type::ForeignObject;
 }
 
 /// Where a conversation's ledger ends.

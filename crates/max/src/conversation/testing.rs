@@ -57,6 +57,7 @@ pub(crate) async fn shared(
         links: Arc::default(),
         rows: Rows::default(),
         pictures: None,
+        guests: HashSet::new(),
         vms: None,
         vm_dir: None,
         started: tokio::time::Instant::now(),
