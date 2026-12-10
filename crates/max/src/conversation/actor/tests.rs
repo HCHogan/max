@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use max_core::item::ItemKind;
-use max_core::message::{Content, Draft, DraftNode, Node};
+use max_core::message::{Content, Draft, DraftNode, Node, Order};
 use max_core::render::Via;
 use max_core::run::Outcome;
 use sqlx::SqlitePool;
@@ -958,4 +958,79 @@ async fn one_rule_says_what_is_refused(pool: SqlitePool) {
     assert_eq!(refused(&actor), [None, None, stopping, stopping]);
     actor.settings.stopped = true;
     assert_eq!(refused(&actor), [None, stopped, stopping, stopped]);
+}
+
+/// Verifies that one who follows the ledger reads every row in the order it
+/// was committed, however far behind: the chat's messages, the row a wake
+/// left that the chat never saw, and what a command ordered.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn one_who_follows_the_ledger_reads_every_row_in_order(pool: SqlitePool) {
+    let mut h = Harness::start(pool, 300, true, unprompted()).await;
+    let follow = async |h: &Harness| {
+        let (reply, followed) = oneshot::channel();
+        h.mailbox.send(Event::Follow(reply)).unwrap();
+        followed.await.unwrap()
+    };
+    // One follows from the start and reads nothing until 1,200 rows are in.
+    let mut behind = follow(&h).await;
+    behind.after(0);
+    for n in 0..1200 {
+        h.send(from_xiaohong(n, vec![text("水")]));
+    }
+    // Another follows from the head as it is then, and reads what comes after.
+    let mut live = follow(&h).await;
+    h.script.push(Answer::says("我去看看"));
+    assert!(h.poster().wake("CI 挂了".into(), None).await.is_ok());
+    assert_eq!(h.said().await.1, "我去看看");
+    h.send(from_xiaoming(1200, vec![me(), text("/stop")]));
+    h.said().await;
+
+    let mut ids = Vec::new();
+    while ids.len() < 1205 {
+        let rows = tokio::time::timeout(PATIENCE, behind.next()).await;
+        let rows = rows.expect("no more rows").unwrap().unwrap();
+        ids.extend(rows.iter().map(|row| row.message.id.get()));
+    }
+    assert_eq!(ids, (ids[0]..ids[0] + 1205).collect::<Vec<_>>());
+    assert_eq!(behind.cursor(), behind.head());
+
+    let mut read = Vec::new();
+    while read.len() < 5 {
+        let rows = tokio::time::timeout(PATIENCE, live.next()).await;
+        read.extend(rows.expect("no more rows").unwrap().unwrap());
+    }
+    let shown: Vec<_> = read
+        .iter()
+        .map(|row| {
+            let message = &row.message;
+            let order = match message.content {
+                Content::Order { order, .. } => Some(order),
+                _ => None,
+            };
+            (
+                message.wake.as_deref(),
+                message.internal,
+                row.command,
+                order,
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            // The wake, Max's answer to it, /stop, what it orders, its answer.
+            (Some("program"), true, false, None),
+            (None, false, false, None),
+            (None, false, true, None),
+            (None, false, false, Some(Order::Stop)),
+            (None, false, false, None),
+        ]
+    );
+    assert_eq!(read[0].message.id.get(), ids[1200]);
+
+    // With the actor gone there is nothing more to follow.
+    h.stop().await;
+    drop(h);
+    let ended = tokio::time::timeout(PATIENCE, live.next()).await;
+    assert!(matches!(ended, Ok(Ok(None))), "{ended:?}");
 }

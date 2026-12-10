@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, FixedOffset, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, TimeDelta, TimeZone, Utc};
 use max_core::ids::PrincipalId;
 use max_core::message::{Node, Platform, Role};
 use max_db::Db;
@@ -27,7 +27,7 @@ pub(crate) fn offset() -> FixedOffset {
 }
 
 pub(crate) fn at(minute: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 10, 29, 4, minute, 0).unwrap()
+    Utc.with_ymd_and_hms(2026, 10, 29, 4, 0, 0).unwrap() + TimeDelta::minutes(minute.into())
 }
 
 /// Builds [`Shared`] state wired to a scripted model and a recording outbound

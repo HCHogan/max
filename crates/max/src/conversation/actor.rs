@@ -20,8 +20,8 @@ use max_core::render::Mark;
 use max_core::run::{FailReason, Input, Outcome, Run, Wake};
 use max_db::platform::{self, Settings};
 use max_db::{ledger, turns};
-use tokio::sync::broadcast;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep_until};
 use tracing::{debug, warn};
@@ -31,7 +31,7 @@ use crate::media::pictures::Seen;
 use self::follow_up::Voice;
 use super::ingest::{self, By};
 use super::project;
-use super::{Event, Place, Receipt, Refusal, Subscription, TaskId, classify};
+use super::{Event, Follow, Place, Receipt, Refusal, TaskId, classify};
 use crate::bind::Binds;
 use crate::causes;
 use crate::code::Codes;
@@ -45,9 +45,6 @@ use crate::tokens;
 use crate::vm::Vms;
 use crate::worker::Rows;
 
-/// Maximum number of timeline rows a subscriber may lag behind before
-/// re-syncing from the database.
-const SUBSCRIBED_ROWS: usize = 256;
 /// Maximum character count included from an error reason in failure notices
 /// (provider error pages can be kilobytes long).
 const REASON_CHARS: usize = 2000;
@@ -144,8 +141,9 @@ pub struct Conversation {
     addressed: HashMap<IdentityId, Instant>,
     /// Recent wake rate-limiting state and held wakes from VM programs.
     woken: woken::Woken,
-    /// Broadcast channel delivering committed rows to timeline subscribers.
-    subscribers: broadcast::Sender<Arc<Message>>,
+    /// The id of the latest committed row, 0 before the first, for those who
+    /// follow the ledger: they read the rows themselves, and this says when.
+    heads: watch::Sender<i64>,
 }
 
 impl fmt::Debug for Conversation {
@@ -225,7 +223,7 @@ impl Conversation {
             mailbox,
             addressed: HashMap::new(),
             woken: woken::Woken::default(),
-            subscribers: broadcast::Sender::new(SUBSCRIBED_ROWS),
+            heads: watch::Sender::new(head.map_or(0, MessageId::get)),
         })
     }
 
@@ -396,14 +394,10 @@ impl Conversation {
                 self.program_call(tool, args, unit, reply);
                 Ok(())
             }
-            Event::Subscribe(reply) => {
-                let subscription = Subscription {
-                    place: Arc::clone(&self.place),
-                    head: self.head,
-                    rows: self.subscribers.subscribe(),
-                    services: Arc::clone(&self.shared.services),
-                };
-                let _ = reply.send(subscription);
+            Event::Follow(reply) => {
+                let place = Arc::clone(&self.place);
+                let services = Arc::clone(&self.shared.services);
+                let _ = reply.send(Follow::new(place, services, self.heads.subscribe()));
                 Ok(())
             }
             Event::Stop => {
@@ -414,13 +408,11 @@ impl Conversation {
     }
 
     /// Records a newly committed row as `head` and notifies derived-data workers
-    /// and active timeline subscribers.
+    /// and those who follow the ledger.
     fn committed(&mut self, message: &Arc<Message>) {
         self.head = Some(message.id);
         self.shared.rows.send(&self.place, message);
-        if self.subscribers.receiver_count() > 0 {
-            let _ = self.subscribers.send(Arc::clone(message));
-        }
+        self.heads.send_replace(message.id.get());
     }
 
     /// Removes `task` from the active core's live task set, returning `true` if

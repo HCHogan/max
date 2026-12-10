@@ -248,10 +248,10 @@ impl Table {
                 },
             ),
             Signal::Vm { conversation, text } => (conversation, Event::Vm(text)),
-            Signal::Subscribe {
+            Signal::Follow {
                 conversation,
                 reply,
-            } => (conversation, Event::Subscribe(reply)),
+            } => (conversation, Event::Follow(reply)),
         };
         if let Some(key) = self.chats.get(&conversation)
             && let Some(actor) = self.actors.get(key)

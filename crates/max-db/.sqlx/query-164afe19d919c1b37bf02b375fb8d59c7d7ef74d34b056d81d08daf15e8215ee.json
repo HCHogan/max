@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "select id from messages where conversation_id = $1 and id > $2 order by id limit $3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "164afe19d919c1b37bf02b375fb8d59c7d7ef74d34b056d81d08daf15e8215ee"
+}

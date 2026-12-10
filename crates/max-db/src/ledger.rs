@@ -328,6 +328,27 @@ pub async fn recent(
     picked(conn, conversation, &ids).await
 }
 
+/// Returns up to `limit` rows of `conversation` after the row `id`, oldest
+/// first: every row, as one that follows the ledger reads them, those the
+/// chat never saw and what the commands ordered among them.
+pub async fn after(
+    conn: &mut Conn,
+    conversation: ConversationId,
+    id: i64,
+    limit: i64,
+) -> sqlx::Result<Vec<Row>> {
+    let ids = sqlx::query_scalar!(
+        "select id from messages where conversation_id = $1 and id > $2 order by id limit $3",
+        conversation.get(),
+        id,
+        limit
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let ids: Vec<MessageId> = ids.into_iter().map(MessageId::new).collect();
+    picked(conn, conversation, &ids).await
+}
+
 /// Backfills missing media descriptions on `rows` from `media_captions`.
 /// Skips the database query when all media nodes already have descriptions.
 async fn captioned(conn: &mut Conn, rows: &mut [Row]) -> sqlx::Result<()> {

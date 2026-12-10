@@ -8,8 +8,7 @@
 //! conversation is identified by the caller's Unix socket peer identity. See
 //! `docs/design/vm-and-jobs.md`.
 
-use std::borrow::Borrow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
@@ -24,10 +23,9 @@ use futures_util::Stream;
 use max_core::ids::MessageId;
 use max_core::message::{Content, Message};
 use max_core::render::Render;
-use max_db::ledger;
+use max_db::ledger::{self, Row};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
@@ -35,7 +33,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use crate::conversation::Signal;
-use crate::conversation::{Subscription, ingest, project};
+use crate::conversation::{Follow, ingest, project};
 use crate::service::{Calling, rows};
 use max_core::limits::EVENTS_CAUGHT_UP;
 
@@ -43,8 +41,6 @@ use max_core::limits::EVENTS_CAUGHT_UP;
 const HEARTBEAT: Duration = Duration::from_secs(30);
 /// Timeout waiting for the conversation actor to acknowledge subscription.
 const WAIT: Duration = Duration::from_secs(10);
-/// Number of backlog rows fetched per database query.
-const PAGE: usize = 100;
 /// Response header carrying the latest message ID before the stream starts,
 /// used by clients as a cursor when no rows arrive.
 const HEAD: &str = "max-head";
@@ -106,10 +102,10 @@ async fn events(
             "only after=<number> and full=1 are taken",
         );
     };
-    let (reply, subscribed) = oneshot::channel();
+    let (reply, followed) = oneshot::channel();
     if events
         .signals
-        .send(Signal::Subscribe {
+        .send(Signal::Follow {
             conversation,
             reply,
         })
@@ -117,40 +113,30 @@ async fn events(
     {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "Max is stopping");
     }
-    let Ok(Ok(subscription)) = timeout(WAIT, subscribed).await else {
+    let Ok(Ok(mut follow)) = timeout(WAIT, followed).await else {
         return refuse(
             StatusCode::SERVICE_UNAVAILABLE,
             "this chat's conversation didn't answer",
         );
     };
-    let head = subscription.head;
-    let backlog = match (after, head) {
-        (Some(after), Some(head)) if after < head.get() => {
-            match backlog(&subscription, after, head).await {
-                Ok(backlog) => backlog,
-                Err(error) => {
-                    warn!(%conversation, %error, "couldn't read the rows a program missed");
-                    return refuse(StatusCode::INTERNAL_SERVER_ERROR, "can't read the records");
-                }
+    let head = follow.head();
+    if let Some(after) = after {
+        match caught_up(&follow, after.max(0)).await {
+            Ok(from) => follow.after(from),
+            Err(error) => {
+                warn!(%conversation, %error, "couldn't read the rows a program missed");
+                return refuse(StatusCode::INTERNAL_SERVER_ERROR, "can't read the records");
             }
         }
-        _ => VecDeque::new(),
-    };
-    // Message IDs are strictly positive; `after <= 0` replays from the beginning.
-    let last = match after {
-        Some(after) => (after > 0).then(|| MessageId::new(after)),
-        None => head,
-    };
+    }
     let following = Following {
-        last,
-        subscription,
-        backlog,
+        follow,
         full,
         stop: events.stop,
     };
     Response::builder()
         .header(header::CONTENT_TYPE, "application/x-ndjson")
-        .header(HEAD, head.map_or(0, MessageId::get))
+        .header(HEAD, head)
         .body(Body::from_stream(following.lines()))
         .unwrap_or_else(|_| {
             refuse(
@@ -175,45 +161,39 @@ fn asked(query: Option<&str>) -> Option<Asked> {
     Some(asked)
 }
 
-/// Returns up to the latest [`EVENTS_CAUGHT_UP`] message IDs in `(after, head]`
-/// in ascending order.
-async fn backlog(
-    subscription: &Subscription,
-    after: i64,
-    head: MessageId,
-) -> sqlx::Result<VecDeque<MessageId>> {
-    let mut conn = subscription.services.db.read().await?;
-    let between = (
-        Some(MessageId::new(after.saturating_add(1))),
-        Some(MessageId::new(head.get().saturating_add(1))),
-    );
-    let conversation = subscription.place.conversation;
-    let mut ids = ledger::stretch(
+/// The row to follow from so that a program that asked for the rows after
+/// `after` is sent the latest [`EVENTS_CAUGHT_UP`] of them at most: `after`
+/// itself unless more than that have come since.
+async fn caught_up(follow: &Follow, after: i64) -> sqlx::Result<i64> {
+    let mut conn = follow.services.db.read().await?;
+    let from = Some(MessageId::new(after.saturating_add(1)));
+    let conversation = follow.place.conversation;
+    let latest = ledger::stretch(
         &mut conn,
         conversation,
-        between,
+        (from, None),
         None,
         true,
         EVENTS_CAUGHT_UP,
     )
     .await?;
-    ids.reverse();
-    Ok(ids.into())
+    Ok(match latest.last() {
+        Some(oldest) if i64::try_from(latest.len()) == Ok(EVENTS_CAUGHT_UP) => oldest.get() - 1,
+        _ => after,
+    })
 }
 
 /// Returns whether `message` belongs to the chat timeline rather than an
-/// internal wake notice, preventing programs from triggering on their own
-/// `maxx wake` events.
+/// internal wake notice or the row of a command's order, preventing programs
+/// from triggering on their own `maxx wake` events.
 fn chat(message: &Message) -> bool {
     !message.internal && !matches!(message.content, Content::Order { .. })
 }
 
-/// Stateful stream yielding backlog pages followed by live committed rows.
+/// The lines of a conversation's rows as they are committed, until Max stops
+/// or the conversation's actor is gone.
 struct Following {
-    subscription: Subscription,
-    backlog: VecDeque<MessageId>,
-    /// Last emitted message ID (or initial cursor); `None` before any row.
-    last: Option<MessageId>,
+    follow: Follow,
     /// Whether to include structured `row` and `people` fields.
     full: bool,
     stop: CancellationToken,
@@ -227,7 +207,7 @@ impl Following {
                 Ok(Some(lines)) => Some((Ok(lines), Some(following))),
                 Ok(None) => None,
                 Err(error) => {
-                    let conversation = following.subscription.place.conversation;
+                    let conversation = following.follow.place.conversation;
                     warn!(%conversation, %error, "a program's stream of the timeline broke");
                     Some((Err(io::Error::other(error)), None))
                 }
@@ -235,63 +215,39 @@ impl Following {
         })
     }
 
-    /// Returns the next NDJSON chunk (a backlog page, a live row, or a
-    /// heartbeat), or `None` when the stream ends.
+    /// Returns the next NDJSON chunk (a page of rows or a heartbeat), or
+    /// `None` when the stream ends.
     async fn next(&mut self) -> sqlx::Result<Option<Bytes>> {
-        while !self.backlog.is_empty() {
-            let page: Vec<MessageId> = self.backlog.drain(..self.backlog.len().min(PAGE)).collect();
-            let mut conn = self.subscription.services.db.read().await?;
-            let conversation = self.subscription.place.conversation;
-            let rows = ledger::picked(&mut conn, conversation, &page).await?;
-            drop(conn);
-            let messages: Vec<Message> = rows
-                .into_iter()
-                .map(|row| row.message)
-                .filter(chat)
-                .collect();
-            if messages.is_empty() {
-                continue;
-            }
-            return self.written(&messages).await.map(Some);
-        }
         loop {
-            let received = tokio::select! {
+            let rows = tokio::select! {
                 () = self.stop.cancelled() => return Ok(None),
-                received = self.subscription.rows.recv() => received,
+                rows = self.follow.next() => rows?,
                 () = sleep(HEARTBEAT) => return Ok(Some(Bytes::from_static(b"\n"))),
             };
-            match received {
-                Ok(message) if Some(message.id) <= self.last || !chat(&message) => {}
-                Ok(message) => return self.written(std::slice::from_ref(&message)).await.map(Some),
-                // Close on lag or shutdown; lagged clients reconnect from
-                // their last received ID via `?after=`.
-                Err(RecvError::Lagged(_) | RecvError::Closed) => return Ok(None),
+            let Some(rows) = rows else {
+                return Ok(None);
+            };
+            let rows: Vec<Row> = rows.into_iter().filter(|row| chat(&row.message)).collect();
+            if !rows.is_empty() {
+                return self.written(&rows).await.map(Some);
             }
         }
     }
 
-    /// Serializes `messages` into newline-delimited JSON bytes.
-    async fn written<M: Borrow<Message>>(&mut self, messages: &[M]) -> sqlx::Result<Bytes> {
-        let messages: Vec<&Message> = messages.iter().map(Borrow::borrow).collect();
-        let place = &self.subscription.place;
-        let mut conn = self.subscription.services.db.read().await?;
-        let people = project::people(&mut conn, messages.iter().copied(), place).await?;
-        // Reload full ledger rows when requested (replayed rows may have
-        // edits or recalls recorded since initial commit).
-        let mut stored = BTreeMap::new();
-        if self.full {
-            let ids: Vec<MessageId> = messages.iter().map(|message| message.id).collect();
-            for row in ledger::picked(&mut conn, place.conversation, &ids).await? {
-                stored.insert(row.message.id, rows::data(&row));
-            }
-        }
+    /// Serializes `rows` into newline-delimited JSON bytes.
+    async fn written(&self, rows: &[Row]) -> sqlx::Result<Bytes> {
+        let place = &self.follow.place;
+        let mut conn = self.follow.services.db.read().await?;
+        let messages = rows.iter().map(|row| &row.message);
+        let people = project::people(&mut conn, messages, place).await?;
         drop(conn);
         let render = Render {
             people: &people,
-            offset: self.subscription.services.offset,
+            offset: self.follow.services.offset,
         };
         let mut out = Vec::new();
-        for message in messages {
+        for row in rows {
+            let message = &row.message;
             let by = if matches!(ingest::by(message), ingest::By::Program { .. }) {
                 Some("program")
             } else if message.sender.identity == place.me.identity {
@@ -317,11 +273,10 @@ impl Following {
                 reply_to,
                 text: render.body(message),
                 people: self.full.then(|| rows::known(message, &people)),
-                row: stored.remove(&message.id),
+                row: self.full.then(|| rows::data(row)),
             };
             serde_json::to_writer(&mut out, &line).expect("a line is JSON");
             out.push(b'\n');
-            self.last = Some(message.id);
         }
         Ok(Bytes::from(out))
     }

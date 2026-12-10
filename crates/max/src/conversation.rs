@@ -3,6 +3,7 @@
 
 mod actor;
 pub mod classify;
+pub mod follow;
 pub mod ingest;
 pub mod model;
 pub mod project;
@@ -12,20 +13,20 @@ pub(crate) mod testing;
 mod tool;
 
 use std::fmt;
-use std::sync::Arc;
 
 use max_core::ids::{CallId, ConversationId, EndpointId, MessageId};
 use max_core::intent::{BatchId, Verdict};
 use max_core::item::{ModelOutput, Timing, ToolOutput, Usage};
 use max_core::limits::Setting;
-use max_core::message::{Draft, Message, Platform};
+use max_core::message::{Draft, Platform};
 use max_core::render::{PROGRAM, Via};
 use max_core::segment::Segment;
 use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::oneshot;
 
 pub use actor::{Conversation, Outgoing, Shared};
+pub use follow::Follow;
 
 use crate::inbound::Inbound;
 use crate::service;
@@ -88,8 +89,8 @@ pub enum Event {
         /// Channel for returning the tool result.
         reply: oneshot::Sender<Result<serde_json::Value, service::Failure>>,
     },
-    /// Timeline subscription request from a VM program (`maxx events`).
-    Subscribe(oneshot::Sender<Subscription>),
+    /// A request to follow the conversation's ledger.
+    Follow(oneshot::Sender<Follow>),
     /// Graceful shutdown signal: finish or abort the active core within the grace period, then exit.
     Stop,
 }
@@ -145,38 +146,13 @@ pub enum Signal {
         /// Notice text.
         text: String,
     },
-    /// Timeline subscription request from a program inside a conversation's VM.
-    Subscribe {
+    /// A request to follow a conversation's ledger, from a program inside its VM.
+    Follow {
         /// Target conversation.
         conversation: ConversationId,
-        /// Channel for returning the subscription.
-        reply: oneshot::Sender<Subscription>,
+        /// Channel for returning the place in the ledger.
+        reply: oneshot::Sender<Follow>,
     },
-}
-
-/// Live timeline subscription starting at `head` for a VM program.
-///
-/// Rows up to `head` are read from the database (`None` if the conversation has
-/// no rows yet); every row committed afterward is broadcast on `rows` until the
-/// actor stops.
-pub struct Subscription {
-    /// Conversation endpoint metadata.
-    pub place: Arc<Place>,
-    /// Last row committed when the subscription was created, if any.
-    pub head: Option<MessageId>,
-    /// Broadcast receiver for rows committed after `head`.
-    pub rows: broadcast::Receiver<Arc<Message>>,
-    /// Shared database and tool services.
-    pub services: Arc<service::Services>,
-}
-
-impl fmt::Debug for Subscription {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Subscription")
-            .field("conversation", &self.place.conversation)
-            .field("head", &self.head)
-            .finish_non_exhaustive()
-    }
 }
 
 /// Reason an event is rejected under the conversation stop/shutdown rules.

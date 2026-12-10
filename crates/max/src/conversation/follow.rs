@@ -1,0 +1,101 @@
+//! Following a conversation's ledger: every row after a cursor, in the
+//! order they were committed, for as long as the conversation's actor runs.
+//!
+//! The rows are read from the database, and the actor's head, a `watch`,
+//! only says when there is more to read. Ids are given out in commit order
+//! by the one connection that writes, so reading the rows after a cursor
+//! misses none and repeats none, however many write and however far behind
+//! a reader is. Catching up and keeping up are the same loop.
+//! See `docs/design/vm-and-jobs.md`.
+
+use std::fmt;
+use std::sync::Arc;
+
+use max_db::ledger::{self, Row};
+use tokio::sync::watch;
+
+use super::Place;
+use crate::service::Services;
+
+/// Rows read from the database at once.
+const PAGE: i64 = 100;
+
+/// A place in a conversation's ledger, and the rows after it as they come.
+pub struct Follow {
+    /// Conversation endpoint metadata.
+    pub place: Arc<Place>,
+    /// Shared database and tool services.
+    pub services: Arc<Services>,
+    /// The id of the conversation's last committed row, 0 before the first.
+    head: watch::Receiver<i64>,
+    /// The id of the last row given out, or the one to start after.
+    cursor: i64,
+}
+
+impl fmt::Debug for Follow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Follow")
+            .field("conversation", &self.place.conversation)
+            .field("cursor", &self.cursor)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Follow {
+    /// Follows the ledger of the conversation at `place` from its head as
+    /// `head` has it now.
+    #[must_use]
+    pub fn new(place: Arc<Place>, services: Arc<Services>, head: watch::Receiver<i64>) -> Self {
+        let cursor = *head.borrow();
+        Self {
+            place,
+            services,
+            head,
+            cursor,
+        }
+    }
+
+    /// The id of the conversation's last committed row, 0 before the first.
+    #[must_use]
+    pub fn head(&self) -> i64 {
+        *self.head.borrow()
+    }
+
+    /// The id of the last row given out, or the one rows are given after.
+    #[must_use]
+    pub fn cursor(&self) -> i64 {
+        self.cursor
+    }
+
+    /// Gives the rows after the row `id` next, instead of those after the
+    /// head.
+    pub fn after(&mut self, id: i64) {
+        self.cursor = id;
+    }
+
+    /// The next rows after the cursor, oldest first and never empty, waiting
+    /// for one to be committed when there are none; `None` once the
+    /// conversation's actor is gone.
+    ///
+    /// Cancel safe: the cursor moves only when rows are returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the rows can't be read.
+    pub async fn next(&mut self) -> sqlx::Result<Option<Vec<Row>>> {
+        loop {
+            let conversation = self.place.conversation;
+            let mut conn = self.services.db.read().await?;
+            let rows = ledger::after(&mut conn, conversation, self.cursor, PAGE).await?;
+            drop(conn);
+            if let Some(last) = rows.last() {
+                self.cursor = last.message.id.get();
+                return Ok(Some(rows));
+            }
+            let cursor = self.cursor;
+            if self.head.wait_for(|&head| head > cursor).await.is_err() {
+                return Ok(None);
+            }
+        }
+    }
+}
