@@ -115,6 +115,20 @@ impl Pictures {
         pictures
     }
 
+    /// The model's copy of the `ordinal`-th picture of `message`, waited for
+    /// as a model call waits for it; `None` if it has none, or none yet.
+    pub async fn row(&self, message: MessageId, ordinal: u16) -> Option<Media> {
+        // What kind the row says it is isn't asked: a handle names both.
+        let kind = max_core::message::MediaKind::Image;
+        let image = Image {
+            kind,
+            message,
+            ordinal,
+        };
+        let found = self.rows(HashSet::from([image])).await;
+        found.into_iter().find_map(|(_, picture)| picture)
+    }
+
     /// Resolves the message images in `wanted`, `None` for each one that
     /// can't be found or read.
     async fn rows(&self, wanted: HashSet<Image>) -> Vec<(Image, Option<Media>)> {

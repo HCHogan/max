@@ -24,6 +24,7 @@ mod bus;
 mod catalog;
 mod causes;
 mod model;
+mod pictures;
 mod report;
 mod settings;
 mod tokens;

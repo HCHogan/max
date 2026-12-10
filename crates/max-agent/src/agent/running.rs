@@ -25,6 +25,7 @@ use tracing::{debug, info, warn};
 
 use super::follow_up::Voice;
 use super::{Active, Agent, End, TaskId};
+use crate::pictures::Pictures;
 use crate::settings::Settings;
 use crate::{bus, model, tokens, tools};
 
@@ -119,6 +120,7 @@ impl Agent {
             run: Run::new(spec, context, started.inputs.0),
             chosen,
             client: Arc::new(client),
+            pictures: Arc::new(Pictures::new(&self.config.host)),
             io: JoinSet::new(),
             live: HashSet::new(),
             voice: Voice::default(),
@@ -168,6 +170,7 @@ impl Agent {
                     active.live.insert(task);
                     let calling = model::call(
                         Arc::clone(&active.client),
+                        Arc::clone(&active.pictures),
                         active.chosen.clone(),
                         request,
                         task,
@@ -185,6 +188,8 @@ impl Agent {
                         let context = tools::Context {
                             config: Arc::clone(&self.config),
                             served: self.about.served.clone(),
+                            pictures: Arc::clone(&active.pictures),
+                            video: active.chosen.video,
                         };
                         let mailbox = self.mailbox.clone();
                         active.io.spawn(tools::call(context, call, task, mailbox));

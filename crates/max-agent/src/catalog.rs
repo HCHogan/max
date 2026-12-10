@@ -26,6 +26,7 @@ pub(crate) struct Chosen {
     pub(crate) tag: ModelTag,
     pub(crate) window: u32,
     pub(crate) max_output: Option<u32>,
+    pub(crate) video: bool,
     pub(crate) options: Options,
     /// Retries after a failed attempt that said nothing yet.
     pub(crate) retries: u32,
@@ -75,6 +76,7 @@ impl Catalog {
             },
             window: model.window,
             max_output: model.max_output,
+            video: model.video,
             options: Options {
                 effort: effort.map(str::to_owned),
                 temperature: model.temperature,

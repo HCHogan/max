@@ -345,7 +345,7 @@ mod tests {
     use futures_util::{FutureExt, StreamExt};
     use max_core::ids::{MessageId, TurnId};
     use max_core::item::{ItemKind, ModelTag, Protocol};
-    use max_core::message::{Content, Draft, DraftNode, Node, Order};
+    use max_core::message::{Content, Draft, DraftNode, MediaRef, Node, Order};
     use max_core::run::{Input, Outcome, Reason, Record, RunSpec, Wake};
     use max_db::{platform, turns};
     use max_proto::chat::Chat as _;
@@ -749,14 +749,17 @@ mod tests {
         "\n\ndata: [DONE]\n\n",
     );
 
-    /// What `maxx jobs run` prints of a call that wrote `hi`.
-    const RAN: &str = r#"{"result":"success","code":"exited","status":"0","out":{"bytes":3,"head":"hi\n","tail":"","file":null},"err":null,"shown":[],"failed":null}"#;
+    /// What `maxx jobs run` prints of a call that wrote `hi` and left a
+    /// picture for the model.
+    const RAN: &str = r#"{"result":"success","code":"exited","status":"0","out":{"bytes":3,"head":"hi\n","tail":"","file":null},"err":null,"shown":[{"kind":"image","path":"shot.png"}],"failed":null}"#;
 
     /// The agent of a conversation's VM (`max-agent`), with max before it
     /// as a VM has it: the bus at a socket, `/llm` at a port. A message
     /// that addresses Max wakes it; it opens a turn, calls the model through
     /// `/llm` in the turn's name, runs the tool the model calls, says what
-    /// the model says and finishes the turn. It answers its own commands.
+    /// the model says and finishes the turn. The model is sent the picture
+    /// of the row that woke Max and the one the tool call left, both through
+    /// `/media`. The agent answers its own commands.
     #[sqlx::test(migrator = "max_db::MIGRATOR")]
     async fn the_vm_s_agent_runs_a_turn(pool: SqlitePool) {
         use axum::http::header::CONTENT_TYPE;
@@ -827,6 +830,12 @@ mod tests {
         let services = &served.shared.services;
         let turns = services.turns.clone();
         let llm = service::agents(Arc::new(models), services.db.clone(), turns, &mut scope);
+        let store = served.dir.join("store");
+        let store = Arc::new(crate::media::store::Store::open(&store).await.unwrap());
+        let llm = llm.merge(service::media(
+            services.db.clone(),
+            Some(Arc::clone(&store)),
+        ));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = format!("http://{}", listener.local_addr().unwrap());
         scope.spawn(move |stop| serve(conversation, listener, llm, stop));
@@ -836,6 +845,14 @@ mod tests {
         let maxx = work.join("maxx");
         std::fs::write(&maxx, format!("#!/bin/sh\nprintf '%s\\n' '{RAN}'\n")).unwrap();
         std::fs::set_permissions(&maxx, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let png = |shade: u8| {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(2, 2, image::Rgb([shade; 3]))
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            png.into_inner()
+        };
+        std::fs::write(work.join("shot.png"), png(200)).unwrap();
         let config = max_agent::Config {
             bus: served.dir.join(SOCKET),
             host,
@@ -854,14 +871,45 @@ mod tests {
         let me = InNode::MentionMe {
             display: "maxx".into(),
         };
-        let wakes = Event::Inbound(from_xiaohong(
-            0,
-            vec![me.clone(), text_node("2 的 64 次方是多少")],
-        ));
-        served.mailbox.send(wakes).unwrap();
+        let meta = max_core::message::MediaMeta {
+            kind: max_core::message::MediaKind::Image,
+            mime: None,
+            size: None,
+            name: None,
+            description: None,
+            spoiler: false,
+        };
+        let media = Some(MediaRef::Remote("https://example.invalid/shot.png".into()));
+        let picture = InNode::Node(Node::Media { media, meta });
+        // A picture someone sent, which the workers have brought since.
+        let shows = Event::Inbound(from_xiaohong(0, vec![text_node("看这个"), picture]));
+        served.mailbox.send(shows).unwrap();
         let mut rows = served.connect().await;
         let rows = rows.subscribe(Some(0)).await.unwrap();
         let mut rows = pin!(rows);
+        let row = tokio::time::timeout(PATIENCE, rows.next()).await;
+        let row = row.expect("no row came").unwrap().unwrap().unwrap();
+        let sha256 = store.put(png(100)).await.unwrap();
+        let blob = max_db::media::Blob {
+            model_sha256: Some(sha256.clone()),
+            sha256,
+            mime: Some("image/png".into()),
+            size: 0,
+            width: Some(2),
+            height: Some(2),
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        let recorded = max_db::media::record(&mut conn, row.message.0.id, 0, &blob, Utc::now());
+        recorded.await.unwrap();
+        drop(conn);
+        // Max is asked about it.
+        let mut asks = from_xiaohong(1, vec![me.clone(), text_node("2 的 64 次方是多少")]);
+        asks.quote = Some(crate::inbound::Quote {
+            quote_id: Some("IDX0".into()),
+            text: None,
+            files: Vec::new(),
+        });
+        served.mailbox.send(Event::Inbound(asks)).unwrap();
         let mut said = async |what: &str| loop {
             let row = tokio::time::timeout(PATIENCE, rows.next()).await;
             let row = row.expect("no row came").unwrap().unwrap().unwrap();
@@ -884,6 +932,11 @@ mod tests {
             let asked = asked.lock().unwrap();
             assert_eq!(asked.len(), 2, "{asked:?}");
             assert!(asked[1].contains("exit status 0") && asked[1].contains("hi"));
+            // The picture of the row Max was asked about was in both calls,
+            // the call's own in the second.
+            let pictures = |body: &String| body.matches("data:image/png;base64,").count();
+            let sent = (pictures(&asked[0]), pictures(&asked[1]));
+            assert_eq!(sent, (1, 2), "{}", asked[1]);
             // The call names the model as max does.
             assert!(
                 asked[1].contains(r#""model":"deepseek-v4-pro""#),
@@ -904,7 +957,7 @@ mod tests {
         let outcome = tokio::time::timeout(PATIENCE, finished).await.unwrap();
         assert_eq!(outcome, Outcome::Answered);
         // The agent answers the commands that are its own.
-        let command = Event::Inbound(from_xiaohong(1, vec![me, text_node("/model")]));
+        let command = Event::Inbound(from_xiaohong(2, vec![me, text_node("/model")]));
         served.mailbox.send(command).unwrap();
         said("current: deep/deepseek-v4-pro").await;
         // What the calls cost was counted as the turn's, by max.

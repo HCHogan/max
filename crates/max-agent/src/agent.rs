@@ -34,6 +34,7 @@ use self::follow_up::Voice;
 use crate::bus::{self, Closing, Conn, Hold};
 use crate::catalog::{Catalog, Chosen};
 use crate::model::ModelFailed;
+use crate::pictures::Pictures;
 use crate::{Config, causes};
 
 mod commands;
@@ -128,6 +129,8 @@ struct Active {
     chosen: Chosen,
     /// The turn's client: its calls name the turn to max's `/llm`.
     client: Arc<max_llm::Client>,
+    /// What the turn's model calls look at.
+    pictures: Arc<Pictures>,
     /// The turn's tasks, which end with it.
     io: JoinSet<()>,
     live: HashSet<TaskId>,

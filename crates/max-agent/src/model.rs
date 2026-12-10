@@ -15,6 +15,7 @@ use tracing::warn;
 use crate::agent::{Did, TaskId};
 use crate::catalog::Chosen;
 use crate::causes;
+use crate::pictures::Pictures;
 use crate::report::Report;
 
 /// Maximum delay between retry attempts.
@@ -51,6 +52,7 @@ impl ModelFailed {
 /// `Did::ModelDone` to `mailbox`.
 pub(crate) async fn call(
     client: Arc<max_llm::Client>,
+    pictures: Arc<Pictures>,
     chosen: Chosen,
     request: Request,
     task: TaskId,
@@ -60,10 +62,15 @@ pub(crate) async fn call(
         task,
         out: Err(ModelFailed::Lost),
     });
+    let pictures = pictures.read(&request).await;
     let mut attempt = 0;
     let out = loop {
         let mut said = false;
-        let failed = match once(&client, &chosen, &request, task, &mailbox, &mut said).await {
+        let failed = match once(
+            &client, &chosen, &request, &pictures, task, &mailbox, &mut said,
+        )
+        .await
+        {
             Ok((out, timing)) if !is_empty(&out) => break Ok((out, timing)),
             Ok(_) => ModelFailed::Empty,
             Err(error) => ModelFailed::Call(error),
@@ -95,12 +102,12 @@ async fn once(
     client: &max_llm::Client,
     chosen: &Chosen,
     request: &Request,
+    pictures: &max_llm::Pictures,
     task: TaskId,
     mailbox: &UnboundedSender<Did>,
     said: &mut bool,
 ) -> Result<(ModelOutput, Timing), max_llm::Error> {
-    let pictures = max_llm::Pictures::default();
-    let mut call = client.call(request, &chosen.options, &pictures).await?;
+    let mut call = client.call(request, &chosen.options, pictures).await?;
     let mut segmenter = Segmenter::new(request.roster.clone());
     let mut say = |segments: Vec<max_core::segment::Segment>| {
         for segment in segments {

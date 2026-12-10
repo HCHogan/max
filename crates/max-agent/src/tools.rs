@@ -12,8 +12,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use color_eyre::eyre::{Result, WrapErr, bail};
-use max_core::item::ToolOutput;
+use max_core::item::{Part, ToolOutput};
 use max_core::limits::{BACKGROUND_TIME, BACKGROUND_TIME_MAX, RUN_TIME, RUN_TIME_MAX, SHOWN_BYTES};
+use max_core::project::{PICTURE_TOKENS, VIDEO_TOKENS_PER_SECOND};
 use max_core::tools::{Call as Asked, Tool};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -23,11 +24,13 @@ use tokio::time::{Instant, timeout};
 use tracing::info;
 
 use crate::agent::{Did, TaskId};
+use crate::pictures::Pictures;
 use crate::report::Report;
 use crate::{Config, tokens};
 
 mod run_code;
 mod shell;
+mod show;
 
 use self::run_code::run_code;
 use self::shell::shell;
@@ -38,6 +41,10 @@ pub(crate) struct Context {
     pub(crate) config: Arc<Config>,
     /// The names of the tools max serves a program, for the runner.
     pub(crate) served: Vec<String>,
+    /// The turn's pictures, which keep what a call shows.
+    pub(crate) pictures: Arc<Pictures>,
+    /// Whether the turn's model watches videos.
+    pub(crate) video: bool,
 }
 
 /// Media item a call left for the model (`kind` is `"image"` or `"video"`,
@@ -154,16 +161,22 @@ async fn told(tool: Tool, context: &Context) -> ToolOutput {
         Ok(told) => told,
         Err(error) => return text(format!("{name} failed: {error:#}"), true),
     };
-    // What the call left for the model to look at isn't shown by this
-    // agent yet: the model is told, so that it doesn't take a picture for
-    // seen.
-    for Left { kind, path } in &told.left {
+    // What the call left for the model to look at, and why some of it
+    // couldn't be shown.
+    let shown = show::shown(context, &told.left).await;
+    for refused in &shown.refused {
         told.text.push('\n');
-        told.text.push_str(&format!(
-            "{path} wasn't shown: this agent can't show a {kind} yet"
-        ));
+        told.text.push_str(refused);
     }
-    text(told.text, told.error)
+    let mut output = text(told.text, told.error);
+    for part in shown.parts {
+        output.tokens += match part {
+            Part::Video { seconds, .. } => seconds * VIDEO_TOKENS_PER_SECOND,
+            _ => PICTURE_TOKENS,
+        };
+        output.parts.push(part);
+    }
+    output
 }
 
 /// Parameters for a foreground `maxx jobs run` invocation.
