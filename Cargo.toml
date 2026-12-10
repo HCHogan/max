@@ -118,6 +118,12 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # end has hung up (poll). 1.1 is in the tree already, through insta's
 # tempfile.
 rustix = { version = "1.1", features = ["event", "fs"] }
+# Varlink, the protocol systemd's own services speak: max asks the host's
+# systemd which unit a caller is in and whether a VM's unit runs, at its
+# socket and without a `systemctl` for each question. Only the client, on
+# tokio; zlink wants one of its two logging features, and tracing is in
+# the tree.
+zlink = { version = "0.10", default-features = false, features = ["tokio", "proxy", "tracing"] }
 
 # Tests only.
 insta = "1.49"
