@@ -759,7 +759,8 @@ mod tests {
     /// `/llm` in the turn's name, runs the tool the model calls, says what
     /// the model says and finishes the turn. The model is sent the picture
     /// of the row that woke Max and the one the tool call left, both through
-    /// `/media`. The agent answers its own commands.
+    /// `/media`. The agent answers its own commands, and finishes a turn
+    /// that is killed while its model call is in flight.
     #[sqlx::test(migrator = "max_db::MIGRATOR")]
     async fn the_vm_s_agent_runs_a_turn(pool: SqlitePool) {
         use axum::http::header::CONTENT_TYPE;
@@ -785,11 +786,18 @@ mod tests {
         let answers = move |body: String| {
             let mut bodies = bodies.lock().unwrap();
             let answer = match bodies.len() {
-                0 => CALLS_SHELL.as_bytes().to_vec(),
-                _ => text.clone(),
+                0 => Some(CALLS_SHELL.as_bytes().to_vec()),
+                1 => Some(text.clone()),
+                // The third call is never answered.
+                _ => None,
             };
             bodies.push(body);
-            async move { ([(CONTENT_TYPE, "text/event-stream")], answer) }
+            async move {
+                let Some(answer) = answer else {
+                    return std::future::pending().await;
+                };
+                ([(CONTENT_TYPE, "text/event-stream")], answer)
+            }
         };
         let provider = axum::Router::new().route("/v1/chat/completions", post(answers));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -945,21 +953,38 @@ mod tests {
             );
         }
         // Idle, the turn is finished as answered.
-        let finished = async {
-            loop {
-                let mut conn = pool.acquire().await.unwrap();
-                if let Some(outcome) = turns::outcome(&mut conn, turn).await.unwrap() {
-                    break outcome;
+        let ended = async |turn: TurnId| {
+            let finished = async {
+                loop {
+                    let mut conn = pool.acquire().await.unwrap();
+                    if let Some(outcome) = turns::outcome(&mut conn, turn).await.unwrap() {
+                        break outcome;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
                 }
+            };
+            tokio::time::timeout(PATIENCE, finished).await.unwrap()
+        };
+        assert_eq!(ended(turn).await, Outcome::Answered);
+        // The agent answers the commands that are its own.
+        let command = Event::Inbound(from_xiaohong(2, vec![me.clone(), text_node("/model")]));
+        served.mailbox.send(command).unwrap();
+        said("current: deep/deepseek-v4-pro").await;
+        // A turn at work is killed: the agent is told on the turn's stream,
+        // lets go of the model call and finishes the turn itself, sooner
+        // than max would end it.
+        let again = Event::Inbound(from_xiaohong(3, vec![me.clone(), text_node("再算一次")]));
+        served.mailbox.send(again).unwrap();
+        let calls = async {
+            while asked.lock().unwrap().len() < 3 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
-        let outcome = tokio::time::timeout(PATIENCE, finished).await.unwrap();
-        assert_eq!(outcome, Outcome::Answered);
-        // The agent answers the commands that are its own.
-        let command = Event::Inbound(from_xiaohong(2, vec![me, text_node("/model")]));
-        served.mailbox.send(command).unwrap();
-        said("current: deep/deepseek-v4-pro").await;
+        tokio::time::timeout(PATIENCE, calls).await.unwrap();
+        let kill = Event::Inbound(from_xiaohong(4, vec![me, text_node("/kill")]));
+        served.mailbox.send(kill).unwrap();
+        let killed = TurnId::new(turn.get() + 1);
+        assert_eq!(ended(killed).await, Outcome::Interrupted);
         // What the calls cost was counted as the turn's, by max.
         scope.close(Duration::from_secs(5)).await;
         let mut conn = pool.acquire().await.unwrap();
