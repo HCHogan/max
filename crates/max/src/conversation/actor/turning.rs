@@ -69,6 +69,27 @@ impl Conversation {
         Ok(())
     }
 
+    /// Acts on the open turn's deadline: a turn the agent hasn't been told
+    /// is closed is closed for the shutdown, and one it was told of and
+    /// hasn't finished is ended here as interrupted, without a record. An
+    /// agent that doesn't answer so can't keep the conversation's turn.
+    pub(super) async fn overdue(&mut self) -> Result<()> {
+        let Some(open) = self.open.as_ref() else {
+            return Ok(());
+        };
+        if open.closed.is_none() {
+            self.close_turn(Closing::Stopped);
+            return Ok(());
+        }
+        let turn = open.turn;
+        warn!(%turn, "the closed turn wasn't finished: it is ended as interrupted");
+        let mut conn = self.shared.services.db.write().await?;
+        turns::close(&mut conn, turn, &Outcome::Interrupted, Utc::now()).await?;
+        drop(conn);
+        self.open = None;
+        Ok(())
+    }
+
     /// Ends the open turn `turn` as lost, its opener being gone: whoever it
     /// left unanswered is told, if nothing was said in it.
     async fn lose(&mut self, turn: TurnId) -> Result<()> {
@@ -135,6 +156,7 @@ impl Conversation {
             wakes,
             said: false,
             close: Some(close),
+            closed: None,
         });
         Ok(Ok(Started {
             turn: started.turn,
@@ -156,6 +178,7 @@ impl Conversation {
             return;
         };
         info!(turn = %open.turn, ?why, "the turn is closed");
+        open.closed = Some(Instant::now());
         self.shared.services.turns.close(open.turn);
         // An agent that is gone doesn't finish the turn: the actor ends with
         // it and marks the turn as lost.

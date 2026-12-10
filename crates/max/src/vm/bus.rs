@@ -495,8 +495,9 @@ mod tests {
 
     /// An agent in the VM runs a turn over the bus: it opens the turn on a
     /// wake, says something in it and finishes it. A `/kill` closes the next
-    /// under it, which it is told on the turn's stream; and a turn whose
-    /// stream is dropped unfinished is lost.
+    /// under it, which it is told on the turn's stream, and max ends a
+    /// closed turn the agent doesn't; a turn whose stream is dropped
+    /// unfinished is lost.
     #[sqlx::test(migrator = "max_db::MIGRATOR")]
     async fn an_agent_in_the_vm_runs_turns(pool: SqlitePool) {
         let served = Served::new(&pool, true).await;
@@ -624,9 +625,29 @@ mod tests {
         drop(stream);
         drop(held);
 
+        // A killed turn the agent doesn't finish, though it holds on: max
+        // ends it itself after a grace.
+        served.mailbox.send(mention(3, "又来")).unwrap();
+        let wakes = woken().await;
+        let mut held = served.connect().await;
+        let stream = held.start(&wakes, &look).await.unwrap();
+        let mut stream = Box::pin(stream);
+        let mut frame = async || {
+            let frame = tokio::time::timeout(PATIENCE, stream.next()).await;
+            frame.expect("no reply came").unwrap().unwrap()
+        };
+        let started = frame().await.unwrap().started.unwrap();
+        served.mailbox.send(mention(4, "/kill")).unwrap();
+        assert!(frame().await.unwrap().closed.is_some());
+        let ended = tokio::time::timeout(PATIENCE, outcome(started.turn)).await;
+        assert_eq!(ended.unwrap(), Outcome::Interrupted);
+        drop(frame);
+        drop(stream);
+        drop(held);
+
         // A turn whose agent goes away: max finds out by the stream, and
         // the turn is lost.
-        served.mailbox.send(mention(3, "还在吗")).unwrap();
+        served.mailbox.send(mention(5, "还在吗")).unwrap();
         let wakes = woken().await;
         let mut held = served.connect().await;
         let stream = held.start(&wakes, &look).await.unwrap();

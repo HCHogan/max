@@ -165,6 +165,9 @@ pub(super) struct Open {
     /// How to tell the agent the turn is closed under it; `None` once it has
     /// been told: nothing more is said in the turn then.
     close: Option<oneshot::Sender<Closing>>,
+    /// When the agent was told: it has the shutdown's grace from then to
+    /// finish the turn.
+    closed: Option<Instant>,
     /// The turn's place among those `/llm` takes calls of, left when this
     /// is dropped.
     _calls: Opened,
@@ -215,11 +218,9 @@ impl Conversation {
         // An agent in the VM comes and goes by the bus: nothing here ends
         // when it does.
         let (_outside, never) = oneshot::channel();
-        let agent = match self.shared.guests.contains(&self.place.conversation) {
-            true => never,
-            false => self.agent(),
-        };
-        let served = self.serve(&mut mailbox, agent).await;
+        let outside = self.shared.guests.contains(&self.place.conversation);
+        let agent = if outside { never } else { self.agent() };
+        let served = self.serve(&mut mailbox, agent, outside).await;
         if let Err(error) = &served {
             self.give_up(error).await;
         }
@@ -290,8 +291,14 @@ impl Conversation {
         &mut self,
         mailbox: &mut UnboundedReceiver<Event>,
         mut agent: oneshot::Receiver<()>,
+        outside: bool,
     ) -> Result<()> {
         loop {
+            // With its agent in the VM, the actor ends by itself when it is
+            // stopping and no turn is open.
+            if outside && self.stopping.is_some() && self.open.is_none() {
+                return Ok(());
+            }
             let deadline = self.deadline();
             tokio::select! {
                 event = mailbox.recv() => match event {
@@ -309,9 +316,10 @@ impl Conversation {
                     }
                     return Ok(());
                 }
-                // The grace of a shutdown ran out with the turn still open.
+                // The grace of a shutdown ran out with the turn still open,
+                // or a closed turn's with the turn still unfinished.
                 () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-                    self.close_turn(Closing::Stopped);
+                    self.overdue().await?;
                 }
             }
         }
@@ -346,11 +354,15 @@ impl Conversation {
         Ok(())
     }
 
-    /// When the grace of a shutdown runs out, while a turn is open that the
-    /// agent hasn't been told is closed.
+    /// When the open turn is overdue: when the grace of a shutdown runs out,
+    /// for a turn the agent hasn't been told is closed; and the same grace
+    /// after it was told, for one it hasn't finished.
     fn deadline(&self) -> Option<Instant> {
         let open = self.open.as_ref()?;
-        open.close.as_ref().and(self.stopping)
+        match open.closed {
+            None => self.stopping,
+            Some(closed) => Some(closed + self.shared.stop_grace),
+        }
     }
 
     async fn handle(&mut self, event: Event) -> Result<()> {
