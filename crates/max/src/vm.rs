@@ -37,6 +37,7 @@ use crate::llm::Upstreams;
 use crate::media::store::Store;
 use crate::scope::Scope;
 use crate::service;
+use crate::service::Turns;
 use crate::service::api::Apis;
 use max_db::Db;
 
@@ -148,13 +149,26 @@ impl fmt::Debug for Vm {
     }
 }
 
+/// What a guest's calls reach on the host besides its conversation's actor.
+#[derive(Debug)]
+pub struct Reached {
+    /// Checks cross-VM SSH links and records what model calls cost.
+    pub db: Db,
+    /// The models `/llm` passes calls to.
+    pub agents: Option<Arc<Upstreams>>,
+    /// The external APIs called with the host's keys.
+    pub apis: Arc<Apis>,
+    /// Keeps the files guest tools send and fetch.
+    pub store: Option<Arc<Store>>,
+    /// The open turns, whose model calls `/llm` takes.
+    pub turns: Turns,
+}
+
 impl Vms {
     /// Starts the VM service and guest-facing HTTP server in `scope`.
     ///
-    /// Guest tool calls and events are routed to `signals`, cross-VM SSH links
-    /// are checked against `db`, background agent LLM requests use `agents`,
-    /// host-authenticated external HTTP calls use `apis`, and the files guest
-    /// tools send and fetch are kept in `store`.
+    /// Guest tool calls and events are routed to `signals`; the rest of what
+    /// a guest calls is in `reached`.
     ///
     /// # Errors
     ///
@@ -164,11 +178,15 @@ impl Vms {
         config: config::Vm,
         scope: &mut Scope,
         signals: UnboundedSender<Signal>,
-        db: Db,
-        agents: Option<Arc<Upstreams>>,
-        apis: Arc<Apis>,
-        store: Option<Arc<Store>>,
+        reached: Reached,
     ) -> Result<Self> {
+        let Reached {
+            db,
+            agents,
+            apis,
+            store,
+            turns,
+        } = reached;
         let guest = Guest::load(&config.guest)?;
         std::fs::create_dir_all(&config.dir)?;
         // Shared Unix socket serving tools, timeline events, LLM proxies, keyed
@@ -199,7 +217,7 @@ impl Vms {
         let (joins, joining) = mpsc::unbounded_channel();
         scope.spawn(move |stop| enter::join(joining, stop));
         let media = service::media(db.clone(), store);
-        let agents = service::agents(agents, db.clone(), scope);
+        let agents = service::agents(agents, db.clone(), turns, scope);
         let entering = enter::router(db, vms.clone(), joins);
         let carried = agents
             .merge(service::api::router(Arc::clone(&vms.apis)))

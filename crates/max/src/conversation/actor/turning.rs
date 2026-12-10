@@ -4,8 +4,9 @@
 //! the model says in it and finishes it, each by asking the actor, which
 //! writes. The actor closes a turn under the agent by itself (`/kill`,
 //! `/stop`, a shutdown's grace running out): from then on nothing is said in
-//! it, whatever the agent does, and the agent is told so that it stops its
-//! model call and finishes the turn with what its run came to.
+//! it, whatever the agent does, its model calls through `/llm` are cut, and
+//! the agent is told so that it stops and finishes the turn with what its
+//! run came to.
 //! See `docs/design/runtime.md`.
 
 use chrono::Utc;
@@ -100,7 +101,9 @@ impl Conversation {
         let started = turns::start(&mut conn, self.place.conversation, &inputs, from, now).await?;
         drop(conn);
         let (close, closed) = oneshot::channel();
+        let calls = &self.shared.services.turns;
         self.open = Some(Open {
+            _calls: calls.open(self.place.conversation, started.turn),
             turn: started.turn,
             ordinal: started.ordinal,
             started: Instant::now(),
@@ -128,6 +131,7 @@ impl Conversation {
             return;
         };
         info!(turn = %open.turn, ?why, "the turn is closed");
+        self.shared.services.turns.close(open.turn);
         // An agent that is gone doesn't finish the turn: the actor ends with
         // it and marks the turn as lost.
         let _ = close.send(why);

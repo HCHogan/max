@@ -23,7 +23,7 @@ pub mod tool;
 mod web_search;
 pub(crate) mod work;
 
-pub use forward::{api, router as agents};
+pub use forward::{Opened, Turns, api, router as agents};
 pub use http::{Caller, Calling, Waited, Whose, router, serve};
 pub use media::router as media;
 pub use mute_member::MuteMember;
@@ -58,6 +58,8 @@ pub struct Services {
     pub search: Option<Arc<Search>>,
     /// Content-addressed media store for sent images, files, and voice notes.
     pub store: Option<Arc<Store>>,
+    /// The open turns, as `/llm` knows them.
+    pub turns: Turns,
     /// Registered chat platform adapters.
     pub platforms: Adapters,
 }
@@ -102,6 +104,7 @@ impl Services {
             offset: crate::conversation::testing::offset(),
             search: None,
             store: None,
+            turns: Turns::default(),
             platforms: Adapters::new(),
         }
     }

@@ -28,7 +28,7 @@ use max::media::store::Store;
 use max::scope::Scope;
 use max::service;
 use max::tools;
-use max::vm::Vms;
+use max::vm::{Reached, Vms};
 
 use super::{SHUTDOWN, logging};
 
@@ -106,15 +106,14 @@ async fn checked(config: Config, vm: config::Vm, command: String) -> Result<Vec<
     // Temporary content store for media outputs returned by guest calls.
     let stored = std::env::temp_dir().join(format!("maxx-vm-check-{}", std::process::id()));
     let store = Arc::new(Store::open(&stored).await?);
-    let vms = Vms::start(
-        vm,
-        &mut services,
-        signals,
-        db.clone(),
-        Some(agents),
-        Arc::default(),
-        Some(Arc::clone(&store)),
-    )?;
+    let reached = Reached {
+        db: db.clone(),
+        agents: Some(agents),
+        apis: Arc::default(),
+        store: Some(Arc::clone(&store)),
+        turns: service::Turns::default(),
+    };
+    let vms = Vms::start(vm, &mut services, signals, reached)?;
     let called = called(&config, &store, db);
     let (woken, told) = hearing(&mut services, heard, called);
     let mut check = Check {
@@ -167,6 +166,7 @@ fn called(config: &Config, store: &Arc<Store>, db: Db) -> service::Context {
             offset: config.utc_offset,
             search: None,
             store: Some(Arc::clone(store)),
+            turns: service::Turns::default(),
             platforms: max::adapter::Adapters::new(),
         }),
         place: Arc::new(Place {

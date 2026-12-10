@@ -35,7 +35,7 @@ use max::scope::Scope;
 use max::search::{self, Search};
 use max::service;
 use max::table::{self, Me, Table};
-use max::vm::Vms;
+use max::vm::{Reached, Vms};
 use max::worker::Rows;
 use max_core::message::Platform;
 use max_discord::Discord;
@@ -304,16 +304,16 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
     let store = pictures
         .as_ref()
         .map(|pictures| Arc::clone(&pictures.store));
+    let turns = service::Turns::default();
+    let reached = Reached {
+        db: db.clone(),
+        agents,
+        apis,
+        store: store.clone(),
+        turns: turns.clone(),
+    };
     let vms = match config.vm {
-        Some(vm) => Some(Vms::start(
-            vm,
-            &mut services,
-            signals,
-            db.clone(),
-            agents,
-            apis,
-            store.clone(),
-        )?),
+        Some(vm) => Some(Vms::start(vm, &mut services, signals, reached)?),
         None => {
             info!("no VMs: the tools can't run");
             None
@@ -342,6 +342,7 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
         offset: config.utc_offset,
         search,
         store,
+        turns,
         platforms: platforms.clone(),
     });
     let mut outbound = HashMap::new();

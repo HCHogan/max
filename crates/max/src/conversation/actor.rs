@@ -37,7 +37,7 @@ use crate::inbound::{InEvent, Inbound};
 use crate::llm::Models;
 use crate::media::pictures::Pictures;
 use crate::scope::Scope;
-use crate::service;
+use crate::service::{self, Opened};
 use crate::vm::Vms;
 use crate::worker::Rows;
 
@@ -162,6 +162,9 @@ pub(super) struct Open {
     /// How to tell the agent the turn is closed under it; `None` once it has
     /// been told: nothing more is said in the turn then.
     close: Option<oneshot::Sender<Closing>>,
+    /// The turn's place among those `/llm` takes calls of, left when this
+    /// is dropped.
+    _calls: Opened,
 }
 
 impl Conversation {
