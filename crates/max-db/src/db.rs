@@ -16,7 +16,9 @@
 //! Another process (`max vm-check`) may write the same file: its writes and
 //! ours wait for each other through `busy_timeout`, and [`Db::begin`] takes
 //! the write lock at once (`BEGIN IMMEDIATE`) so a transaction never fails
-//! halfway on finding the file changed under it.
+//! halfway on finding the file changed under it. The two apply the
+//! migrations one after the other, by a lock on the file's directory
+//! ([`Db::open`]).
 //!
 //! See `docs/design/storage-and-context.md`.
 
@@ -61,7 +63,20 @@ pub struct Db {
 impl Db {
     /// Opens the database file at `path`, creating it if missing, and applies
     /// the embedded migrations.
+    ///
+    /// Two processes may open a database whose migrations aren't applied yet,
+    /// as `max` and `max vm-check` do at a host's first start, and sqlx takes
+    /// no lock for SQLite's: each would apply them, and the second fail on a
+    /// table that exists. So the database's directory is locked for the time
+    /// it takes; the other process waits there, briefly and before it does
+    /// anything else.
     pub async fn open(path: &Path) -> sqlx::Result<Self> {
+        let dir = match path.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir,
+            _ => Path::new("."),
+        };
+        let migrating = std::fs::File::open(dir)?;
+        migrating.lock()?;
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true);
