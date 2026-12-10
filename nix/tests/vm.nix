@@ -236,6 +236,8 @@ pkgs.testers.runNixOSTest {
     assert "io.maxx.Ledger.Unavailable" in bus, bus
     described = machine.succeed("maxx-ssh 7 'varlinkctl introspect /run/max/bus.sock io.maxx.Ledger' < /dev/null")
     assert "method Subscribe(" in described, described
+    # The guest's agent is up. No chat leaves it turns here: it asks again.
+    machine.succeed("maxx-ssh 7 'systemctl is-active max-agent.service' < /dev/null")
     # max restarts, as at a deploy. The socket the guests reach it at is
     # systemd's, which goes on listening: what the unit asks meanwhile
     # waits there, and the max that comes attaches to the VM and answers.

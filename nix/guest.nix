@@ -14,6 +14,7 @@
   lib,
   pkgs,
   fx,
+  maxAgent,
   ...
 }:
 let
@@ -267,6 +268,29 @@ in
       ExecStart = "${pkgs.socat}/bin/socat STDIO VSOCK-CONNECT:2:7776";
       StandardInput = "socket";
       StandardError = "journal";
+    };
+  };
+
+  # The agent that runs the conversation's turns (crates/max-agent), in
+  # the VMs of the conversations max leaves theirs to; in any other it
+  # only follows the rows. It reaches max by the two sockets above, and
+  # runs a call as maxx jobs does for anyone. It is no job: /kill ends
+  # its turn at max, not the agent.
+  systemd.services.max-agent = {
+    wantedBy = [ "multi-user.target" ];
+    after = [
+      "max-bus.socket"
+      "max-host.socket"
+    ];
+    unitConfig.RequiresMountsFor = "/work";
+    environment.MAX_MAXX = lib.getExe maxx;
+    serviceConfig = {
+      ExecStart = lib.getExe maxAgent;
+      WorkingDirectory = "/work";
+      Restart = "always";
+      RestartSec = 1;
+      # A turn at work has 15 seconds of the agent's own to end.
+      TimeoutStopSec = 20;
     };
   };
 

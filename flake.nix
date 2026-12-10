@@ -121,6 +121,54 @@
             }
           );
 
+          # The agent of a conversation's VM (crates/max-agent), which the
+          # guest's image carries. It is built from the crates it is made
+          # of and nothing else of the workspace, so the image stays the
+          # same, and the VMs up, over a deploy that changes only max. The
+          # lock file names more than these crates need, which cargo may
+          # drop here: the versions are still the lock file's, from the
+          # same vendored sources.
+          agent =
+            let
+              crates = [
+                "max-agent"
+                "max-core"
+                "max-llm"
+                "max-proto"
+              ];
+              args = {
+                pname = "max-agent";
+                version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
+                src = pkgs.lib.cleanSourceWith {
+                  src = ./.;
+                  name = "agent-source";
+                  filter =
+                    path: type:
+                    let
+                      rel = pkgs.lib.removePrefix (toString ./. + "/") (toString path);
+                    in
+                    craneLib.filterCargoSources path type
+                    && (
+                      rel == "Cargo.toml"
+                      || rel == "Cargo.lock"
+                      || rel == "crates"
+                      || builtins.any (name: rel == "crates/${name}" || pkgs.lib.hasPrefix "crates/${name}/" rel) crates
+                    );
+                };
+                cargoVendorDir = craneLib.vendorCargoDeps { inherit src; };
+                cargoExtraArgs = "--offline --package max-agent";
+                strictDeps = true;
+                doCheck = false; # its test is max's, with the nextest check
+              };
+            in
+            craneLib.buildPackage (
+              args
+              // {
+                cargoArtifacts = craneLib.buildDepsOnly args;
+                meta.mainProgram = "max-agent";
+              }
+            );
+
           # What the nightly workflow runs, with the pinned cargo.
           update-pins = pkgs.writeShellApplication {
             name = "update-pins";
@@ -157,6 +205,7 @@
                       nix.registry.nixpkgs.flake = nixpkgs;
                       nix.nixPath = [ "nixpkgs=${nixpkgs}" ];
                       _module.args.fx = inputs.llm-agents.packages.${system}.fx;
+                      _module.args.maxAgent = agent;
                     }
                   ]
                   ++ more;
@@ -209,6 +258,7 @@
 
           packages = {
             inherit max update-pins;
+            max-agent = agent;
             default = max;
           }
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux { inherit guest; };

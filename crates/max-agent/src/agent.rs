@@ -82,6 +82,10 @@ pub(crate) enum Did {
     },
 }
 
+/// How long a turn that is at work may go on once the agent is told to
+/// stop, before it is ended as interrupted: within the time systemd gives
+/// the agent's unit to stop.
+const STOP_GRACE: Duration = Duration::from_secs(15);
 /// How many rows' senders are remembered, to tell whether a message quotes
 /// its sender's own.
 const RECENT: usize = 256;
@@ -102,8 +106,9 @@ pub(crate) struct Agent {
     mailbox: UnboundedSender<Did>,
     /// Whether the conversation is stopped (`/stop`): nothing wakes Max then.
     stopped: bool,
-    /// Whether the agent is stopping: no turn starts, and an idle one ends.
-    stopping: bool,
+    /// Since when the agent is stopping, if it is: no turn starts, an idle
+    /// one ends, and one at work has [`STOP_GRACE`].
+    stopping: Option<Instant>,
     /// The conversation's own idle window, if it has one.
     idle_window: Option<Duration>,
     /// Highest message ID already included in a model request.
@@ -148,7 +153,8 @@ enum End {
     Failed(FailReason),
     /// Core ended cleanly after its idle window expired or on shutdown.
     Idle,
-    /// max closed the turn for a `/stop` or because it is stopping.
+    /// max closed the turn for a `/stop` or because it is stopping, or the
+    /// agent was stopped and the turn didn't end in time.
     Stopped,
 }
 
@@ -184,7 +190,7 @@ impl Agent {
             rows,
             cursor: after,
             mailbox,
-            stopping: false,
+            stopping: None,
             seen: Some(after).filter(|&id| id > 0).map(MessageId::new),
             core: None,
             next_task: 0,
@@ -220,7 +226,9 @@ impl Agent {
                     None => bail!("the ledger's stream ended"),
                 },
                 closing = closed(&mut self.core) => self.closed(closing).await?,
-                () = stop.cancelled(), if !self.stopping => self.stopping = true,
+                () = stop.cancelled(), if self.stopping.is_none() => {
+                    self.stopping = Some(Instant::now());
+                }
                 () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                     self.timer().await?;
                 }
@@ -230,7 +238,7 @@ impl Agent {
             self.catch_up().await?;
             self.advance().await?;
             self.show_typing();
-            if self.stopping && self.core.is_none() {
+            if self.stopping.is_some() && self.core.is_none() {
                 return Ok(());
             }
         }
@@ -255,10 +263,10 @@ impl Agent {
 
     fn deadline(&self) -> Option<Instant> {
         let active = self.core.as_ref()?;
-        active
-            .run
-            .is_idle()
-            .then(|| active.idle_since + self.idle_window(active))
+        if active.run.is_idle() {
+            return Some(active.idle_since + self.idle_window(active));
+        }
+        self.stopping.map(|since| since + STOP_GRACE)
     }
 
     /// Returns the idle timeout for `active` (per-conversation override, falling
@@ -268,6 +276,15 @@ impl Agent {
     }
 
     async fn timer(&mut self) -> Result<()> {
+        let at_work = |active: &Active| !active.run.is_idle();
+        if let Some(since) = self.stopping
+            && self.core.as_ref().is_some_and(at_work)
+        {
+            if Instant::now() >= since + STOP_GRACE {
+                self.end(End::Stopped).await?;
+            }
+            return Ok(());
+        }
         // The window may have been set longer since the core went idle.
         self.settle().await?;
         let now = Instant::now();

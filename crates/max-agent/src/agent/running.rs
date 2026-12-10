@@ -66,7 +66,7 @@ impl Agent {
     /// none: the conversation is stopped, max is stopping, or a turn is open
     /// that the agent doesn't know of.
     pub(super) async fn start_core(&mut self, wake: Wake) -> Result<()> {
-        if self.stopped || self.stopping {
+        if self.stopped || self.stopping.is_some() {
             return Ok(());
         }
         let conversation = self.about.conversation;
@@ -143,7 +143,7 @@ impl Agent {
             }
             // During shutdown, let active work finish within the grace period;
             // exit immediately once idle.
-            if self.stopping && active.run.is_idle() {
+            if self.stopping.is_some() && active.run.is_idle() {
                 self.end(End::Idle).await?;
                 continue;
             }
