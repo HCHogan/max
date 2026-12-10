@@ -284,6 +284,9 @@ in
     ];
     unitConfig.RequiresMountsFor = "/work";
     environment.MAX_MAXX = lib.getExe maxx;
+    # A call's unit is started by the names a login finds, bash first:
+    # the system's own.
+    path = [ "/run/current-system/sw" ];
     serviceConfig = {
       ExecStart = lib.getExe maxAgent;
       WorkingDirectory = "/work";

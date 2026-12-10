@@ -57,6 +57,10 @@ let
       -d '{"model": "slow/slow", "stream": true, "messages": []}' \
       http://127.0.0.1:7777/llm/chat/completions > /work/answer.txt 2>&1
   '';
+  # A call, as the guest's agent runs one.
+  call = pkgs.writeText "call.sh" ''
+    exec "$MAX_MAXX" jobs run '{"limit": 10, "shown": 100, "split": false, "command": "echo ran"}' < /dev/null
+  '';
   probeUnit = pkgs.writeText "probe.service" ''
     [Service]
     ExecStart=/bin/sh /work/probe.sh
@@ -184,6 +188,7 @@ pkgs.testers.runNixOSTest {
         f"install -o maxx -g maxx -m 644 ${probeUnit} {work}/.max/systemd/probe.service",
         f"install -o maxx -g maxx -m 755 ${probe} {work}/probe.sh",
         f"install -o maxx -g maxx -m 755 ${asks} {work}/asks.sh",
+        f"install -o maxx -g maxx -m 755 ${call} {work}/call.sh",
         "systemctl restart maxx.service",
     )
     machine.wait_until_succeeds("systemctl is-active maxx-vm@7.service", timeout=120)
@@ -237,7 +242,11 @@ pkgs.testers.runNixOSTest {
     described = machine.succeed("maxx-ssh 7 'varlinkctl introspect /run/max/bus.sock io.maxx.Ledger' < /dev/null")
     assert "method Subscribe(" in described, described
     # The guest's agent is up. No chat leaves it turns here: it asks again.
+    # What it runs a call with is its unit's environment and nothing of a
+    # login's: a call starts from there.
     machine.succeed("maxx-ssh 7 'systemctl is-active max-agent.service' < /dev/null")
+    ran = machine.succeed("maxx-ssh 7 'env -i $(systemctl show -P Environment max-agent.service) /bin/sh /work/call.sh' < /dev/null")
+    assert '"status":"0"' in ran and '"head":"ran\\n"' in ran, ran
     # max restarts, as at a deploy. The socket the guests reach it at is
     # systemd's, which goes on listening: what the unit asks meanwhile
     # waits there, and the max that comes attaches to the VM and answers.
