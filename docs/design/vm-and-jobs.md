@@ -77,7 +77,8 @@ All guest work runs as systemd units inside the VM (`nix/max-jobs.sh`, `nix/max-
 
 Max launches coding agents as ordinary background commands (`cd <dir> && fx ask --session <name> <<'EOF' ... EOF`) — no dedicated tool or host state.
 
-- **Configuration**: Enabled when `[llm.job]` is configured (cannot use Anthropic `messages`). `GET /llm` exposes the default agent model and all `chat`/`responses` models; `POST /llm/<endpoint>` injects provider credentials and streams responses unchanged (usage is not counted in `/status`).
+- **Configuration**: Enabled when `[llm.job]` is configured (cannot use Anthropic `messages`). `GET /llm` exposes the default agent model and all `chat`/`responses` models; `POST /llm/<endpoint>` injects provider credentials and streams responses unchanged.
+- **Metering**: The proxy keeps a successful answer's bytes as they pass (up to 32 MiB) and, when the stream has ended, however it ended, hands them to a meter task. The meter reads the answer as the model's protocol does and records its usage in `llm_usage` for the caller's conversation with purpose `job`, so `/status` counts it with the turns' calls. Only an answer that reached its provider's count is recorded: one that broke off, or isn't a stream, has no row. The guest never reports its own usage.
 - **Wrapper (`nix/fx.sh`, pinned to `fx 0.0.18`, gated by `scripts/check-fx`)**: Populates `settings.json` with `max` (Chat) and `max-responses` (Responses) connections, injects `nix/fx-system.md` as `FX_HOME/AGENTS.md`, and maps `--session NAME` to `/work/.max/fx/sessions/<NAME>` with `--resume last` (unnamed runs use `--no-save`).
 - **Behavior**: 4xx exits immediately; 5xx/disconnects retry with exponential backoff until the unit timeout. There is no live steering: stop the unit and resume the same `--session` in the same directory.
 
@@ -98,6 +99,7 @@ Max can install persistent `.service` and `.timer` units by writing regular file
 
 ## Design Rationale
 
+- **Usage read from the answer that passes, not reported by the guest**: The host holds the keys and pays, and a guest is root in its VM, so only a count taken where the answer crosses the host can be trusted. Reading the kept bytes after the stream ends, with the parser `max` uses for its own calls, keeps the proxy a pass-through: nothing is parsed or held back on the way to the caller.
 - **No root broker daemon**: Pre-creating TAPs at boot and using polkit for `maxx-vm@*` eliminates ~1,000 lines of privileged broker code and keeps VMs unprivileged, at the cost of a fixed slot count per boot.
 - **Direct HTTP over systemd socket instead of MCP or per-VM proxies**: Both ends ship from the same build, and guest root makes per-run tokens unenforceable anyway. Socket activation (`maxx.socket`) queues requests across `max` restarts without maintaining versioned proxy processes per VM.
 - **Guest image change restarts VMs instead of live `switch-to-configuration`**: Most deploys touch only host Rust code and leave VMs running; restarting VMs on guest image changes guarantees host and guest contracts stay in lockstep without supporting mixed protocol versions.

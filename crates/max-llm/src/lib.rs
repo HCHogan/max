@@ -12,7 +12,7 @@ mod lower;
 
 pub use avouch::messages::ANTHROPIC_VERSION;
 pub use avouch::{Error, Media, Ttl};
-pub use client::{Call, Client, Endpoint};
+pub use client::{Call, Client, Endpoint, metered};
 
 use std::collections::HashMap;
 

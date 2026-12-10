@@ -1,7 +1,7 @@
 //! Streaming LLM client wrapper around `avouch::http`.
 
 use avouch::Delta;
-use max_core::item::{ModelOutput, ModelTag, Timing};
+use max_core::item::{ModelOutput, ModelTag, Timing, Usage};
 use max_core::run::Request;
 
 pub use avouch::http::Endpoint;
@@ -97,6 +97,24 @@ impl Call {
     /// Returns any error from [`avouch::http::Call::finish`].
     pub fn finish(self) -> Result<ModelOutput, Error> {
         Ok(crate::output(self.call.finish()?, &self.model))
+    }
+}
+
+/// What a response that was passed on unread cost: `recorded` is its SSE
+/// stream, read as `model`'s protocol reads it. `None` if the provider
+/// didn't say, or the stream isn't one the protocol sends.
+pub async fn metered(model: ModelTag, recorded: Vec<u8>) -> Option<Usage> {
+    let mut call = Call::replay(model, recorded);
+    loop {
+        match call.next().await {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(error) => return error.usage().map(crate::usage),
+        }
+    }
+    match call.finish() {
+        Ok(output) => Some(output.usage),
+        Err(error) => error.usage().map(crate::usage),
     }
 }
 

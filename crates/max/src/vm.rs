@@ -199,8 +199,9 @@ impl Vms {
         let (joins, joining) = mpsc::unbounded_channel();
         scope.spawn(move |stop| enter::join(joining, stop));
         let media = service::media(db.clone(), store);
+        let agents = service::agents(agents, db.clone(), scope);
         let entering = enter::router(db, vms.clone(), joins);
-        let carried = service::agents(agents)
+        let carried = agents
             .merge(service::api::router(Arc::clone(&vms.apis)))
             .merge(media)
             .merge(entering);

@@ -17,12 +17,15 @@ pub enum Purpose {
     Intent,
     /// Image/sticker captioning worker.
     Caption,
+    /// A background agent in a conversation's VM, through the host's `/llm`.
+    Job,
 }
 
 max_core::names!(Purpose, "purpose", {
     Turn => "turn",
     Intent => "intent",
     Caption => "caption",
+    Job => "job",
 });
 
 /// Metrics for a single completed LLM call.
