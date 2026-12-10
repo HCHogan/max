@@ -90,6 +90,9 @@ pub struct Shared {
     pub stop_grace: Duration,
     /// Bot owners permitted to run all commands.
     pub owners: BTreeSet<PrincipalId>,
+    /// Accounts that may open a direct chat with Max: the owners' and those
+    /// of the configuration's `direct_file`.
+    pub direct: HashSet<(Platform, String)>,
     /// Active `/bind` codes.
     pub binds: Arc<Binds>,
     /// Active `/link` codes mapping to the source conversation requesting VM access.

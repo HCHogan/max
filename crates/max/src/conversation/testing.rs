@@ -1,6 +1,6 @@
 //! Test fixtures for a simulated QQ group and participants used by conversation tests.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,6 +52,7 @@ pub(crate) async fn shared(
         outbound: [(Platform::Qq, outbound)].into(),
         stop_grace: Duration::from_millis(200),
         owners,
+        direct: HashSet::new(),
         binds: Arc::default(),
         links: Arc::default(),
         rows: Rows::default(),

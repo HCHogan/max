@@ -15,7 +15,7 @@ Every TOML struct uses `#[serde(deny_unknown_fields)]`. Optional subsystems (`vm
 
 | Section | Purpose |
 | --- | --- |
-| `utc_offset`, `owners_file`, `log` | Clock offset for model timestamps (default `+08:00`), `platform:id` owner list, and tracing log level. |
+| `utc_offset`, `owners_file`, `direct_file`, `log` | Clock offset for model timestamps (default `+08:00`), `platform:id` owner list, the list in the same form of other accounts that may open a direct chat, and tracing log level. |
 | `database` | `path` of the SQLite database file, created on first start; the module sets `/var/lib/<name>/max.db`. |
 | `llm` | Three-layer model configuration: `providers`, per-provider `models`, and role selections (`default`, `intent`, optional `caption`, optional `job`). |
 | `platforms.qq`, `platforms.discord` | Adapter-specific sections parsed by `max-qq` / `max-discord` in `max-cli`. |

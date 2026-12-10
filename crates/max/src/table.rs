@@ -4,9 +4,10 @@
 //! conversation actor, spawning actors lazily on first traffic. See
 //! `docs/architecture.md` and `docs/design/runtime.md`.
 //!
-//! Direct chats are auto-provisioned on first message. Unbound group chats are
-//! ignored except for `@Max /bind <code>`, which binds the group as a new
-//! conversation. VM-originated signals (e.g., `maxx wake`) also route through
+//! A direct chat becomes a conversation at the first message of an account
+//! that may open one (`Shared::direct`); another account's is dropped. Unbound
+//! group chats are ignored except for `@Max /bind <code>`, which binds the
+//! group as a new conversation. VM-originated signals (e.g., `maxx wake`) also route through
 //! the table and spawn the target conversation actor if not already running.
 
 use std::collections::HashMap;
@@ -141,6 +142,16 @@ impl Table {
             // Ignore message-mutation events for chats without an existing timeline.
             (None, _) if inbound.event.is_some() => return Ok(()),
             (None, ConversationKind::Direct) => {
+                // A conversation has a VM that is always on: not for anyone
+                // who writes to Max.
+                let sender = (platform, inbound.sender.native_user_id.clone());
+                if !self.shared.direct.contains(&sender) {
+                    debug!(
+                        chat,
+                        "dropped a direct message from an account that may not open a chat"
+                    );
+                    return Ok(());
+                }
                 let endpoint = platform::endpoint(
                     &mut conn,
                     platform,

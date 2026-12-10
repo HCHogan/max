@@ -5,7 +5,7 @@
 //!   reading secret files (used by the NixOS module at build time).
 //! - `max vm-check`: boots a VM and runs end-to-end tool checks (see `vm_check`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -265,6 +265,13 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
     let models = Arc::new(Models::new(&config.llm)?);
     let db = database(&config.database.path).await?;
     let owners = owners(&db, &config, &on.platforms()).await?;
+    // Who may open a direct chat: the owners and the configuration's list.
+    let direct: HashSet<(Platform, String)> = config
+        .owners(&on.platforms())?
+        .into_iter()
+        .chain(config.direct(&on.platforms())?)
+        .map(|listed| (listed.platform, listed.native_id))
+        .collect();
 
     let mut workers = Scope::new();
     let Derived { rows, pictures } = derived(&config, &db, &models, &mut workers).await?;
@@ -348,6 +355,7 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
         outbound,
         stop_grace: STOP_GRACE,
         owners,
+        direct,
         binds: Arc::default(),
         links: Arc::default(),
         rows,
@@ -433,7 +441,7 @@ impl Running {
 async fn owners(db: &Db, config: &Config, on: &[Platform]) -> Result<BTreeSet<PrincipalId>> {
     let mut conn = db.write().await?;
     let mut owners = BTreeSet::new();
-    for config::Owner {
+    for config::Listed {
         platform,
         native_id,
     } in config.owners(on)?

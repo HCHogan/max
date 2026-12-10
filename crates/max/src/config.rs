@@ -30,6 +30,10 @@ pub struct Config {
     /// Path to a file listing bot owners, one `platform:native_id` per line
     /// (e.g., `qq:<user_openid>`).
     pub owners_file: Option<PathBuf>,
+    /// Path to a file listing the accounts that may open a direct chat with
+    /// Max, in `owners_file`'s form. Owners always may, and a direct chat
+    /// that exists goes on; anyone else's first message is dropped.
+    pub direct_file: Option<PathBuf>,
     #[serde(default)]
     pub log: Log,
     pub database: Database,
@@ -386,9 +390,9 @@ impl fmt::Display for BaseUrl {
     }
 }
 
-/// Bot owner account parsed from `owners_file`.
+/// An account named in `owners_file` or `direct_file`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Owner {
+pub struct Listed {
     pub platform: Platform,
     /// Platform-specific user account ID.
     pub native_id: String,
@@ -812,33 +816,49 @@ impl Config {
     ///
     /// Returns an error if `owners_file` cannot be read, has a malformed entry,
     /// or references an unconfigured platform.
-    pub fn owners(&self, on: &[Platform]) -> Result<Vec<Owner>> {
-        let Some(path) = &self.owners_file else {
-            return Ok(Vec::new());
-        };
-        lines(path)?
-            .into_iter()
-            .map(|line| {
-                let (platform, id) = line.split_once(':').ok_or_else(|| {
-                    eyre!(
-                        "{}: invalid owner entry {line:?} (expected platform:id)",
-                        path.display()
-                    )
-                })?;
-                let parsed = platform.trim().parse().ok();
-                let Some(platform) = parsed.filter(|platform| on.contains(platform)) else {
-                    bail!(
-                        "{}: owner references unconfigured platform {platform:?}",
-                        path.display()
-                    );
-                };
-                Ok(Owner {
-                    platform,
-                    native_id: id.trim().to_owned(),
-                })
-            })
-            .collect()
+    pub fn owners(&self, on: &[Platform]) -> Result<Vec<Listed>> {
+        listed(self.owners_file.as_deref(), on)
     }
+
+    /// Loads the accounts of `direct_file`, which may open a direct chat with
+    /// Max besides the owners.
+    ///
+    /// # Errors
+    ///
+    /// As [`Config::owners`], of `direct_file`.
+    pub fn direct(&self, on: &[Platform]) -> Result<Vec<Listed>> {
+        listed(self.direct_file.as_deref(), on)
+    }
+}
+
+/// Reads the accounts listed in the file at `path`, one `platform:native_id`
+/// per line, each on a platform in `on`; none without a file.
+fn listed(path: Option<&Path>, on: &[Platform]) -> Result<Vec<Listed>> {
+    let Some(path) = path else {
+        return Ok(Vec::new());
+    };
+    lines(path)?
+        .into_iter()
+        .map(|line| {
+            let (platform, id) = line.split_once(':').ok_or_else(|| {
+                eyre!(
+                    "{}: invalid entry {line:?} (expected platform:id)",
+                    path.display()
+                )
+            })?;
+            let parsed = platform.trim().parse().ok();
+            let Some(platform) = parsed.filter(|platform| on.contains(platform)) else {
+                bail!(
+                    "{}: entry references unconfigured platform {platform:?}",
+                    path.display()
+                );
+            };
+            Ok(Listed {
+                platform,
+                native_id: id.trim().to_owned(),
+            })
+        })
+        .collect()
 }
 
 impl Llm {

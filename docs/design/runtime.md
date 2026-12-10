@@ -51,7 +51,7 @@ stateDiagram-v2
 Each active conversation runs one actor task that owns the conversation's timeline and drives at most one `Active` turn (no request queue).
 
 - **Mailbox and I/O discipline**: The actor reads from an unbounded `mpsc` mailbox (preventing one slow chat from blocking platform intake or deadlocking cross-actor calls). It awaits only the database — never model streams, tools, or network — with one bounded exception: `/status` waits up to **2s** (`VM_WAIT`) for VM info and `/work` disk usage.
-- **Unbound chats**: The conversation table drops all messages from unbound groups except `@maxx /bind <code>`. DMs auto-create a conversation on first message.
+- **Unbound chats**: The conversation table drops all messages from unbound groups except `@maxx /bind <code>`. A DM becomes a conversation at the first message of an account that may open one: a bot owner, or an account listed in `direct_file`. Another account's DM is dropped, since every conversation has a VM that is always on. A DM conversation that exists goes on whoever its peer is.
 - **Event loop**: Selects between the mailbox and a single `sleep_until` deadline (the active turn's `idle_window_secs` or shutdown `stop_grace`). After every event, `advance()` checks stopping/limits and calls `run.next_step()`, spawning model and tool tasks into `active.io`.
 - **Stale tasks and guaranteed receipts**: Each I/O task gets a monotonically increasing `TaskId`; events from tasks no longer in `active.live` are dropped. A RAII `Report` guard ensures every model or tool task emits exactly one completion event (`ModelDone` / `ToolDone`) even on abort or panic, ordered after any `Said` segments.
 

@@ -38,8 +38,9 @@ impl Setup {
             .unwrap();
         drop(conn);
         let script = Arc::new(Script::default());
-        let (shared, outbound) =
+        let (mut shared, outbound) =
             shared(&pool, &script, 300, BTreeSet::from([owner.principal])).await;
+        shared.direct.insert((Platform::Qq, "OWNER".into()));
         // No VM signals are sent in these tests.
         let (_, signals_rx) = mpsc::unbounded_channel();
         let me = Me {
@@ -173,6 +174,25 @@ async fn a_group_is_served_once_bound(pool: SqlitePool) {
     drop(conn);
     let kept = "select count(*) from messages where native_id in ('MSG0', 'MSG2', 'MSG3', 'MSG5')";
     assert_eq!(s.count(kept).await, 1, "only the /bind that bound");
+    s.stop().await;
+}
+
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn only_an_account_that_may_opens_a_direct_chat(pool: SqlitePool) {
+    let mut s = Setup::new(pool).await;
+    let mut stranger = private(0, "在吗");
+    stranger.chat.native_id = "c2c:STRANGER".into();
+    stranger.sender.native_user_id = "STRANGER".into();
+    s.send(stranger);
+    // The owner's chat is answered, and it is the only conversation made.
+    s.send(private(1, "/status"));
+    assert_eq!(s.said().await.0, "c2c:OWNER");
+    assert_eq!(s.count("select count(*) from conversations").await, 1);
+    assert_eq!(
+        s.count("select count(*) from messages where native_id = 'C2C0'")
+            .await,
+        0
+    );
     s.stop().await;
 }
 
