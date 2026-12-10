@@ -1,33 +1,34 @@
-//! Core run lifecycle: starting a run, advancing its state machine, recording
-//! model output, and closing the run on completion or failure.
+//! Core run lifecycle: opening a turn and starting a run in it, advancing its
+//! state machine, recording model output, and finishing the turn on
+//! completion or failure.
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use std::time::Duration;
+
 use chrono::Utc;
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::Result;
+use max_core::ids::MessageId;
 use max_core::item::{ModelOutput, Timing, Usage};
 use max_core::limits::MEMORY_FILE_BYTES;
-use max_core::message::{Draft, DraftNode};
 use max_core::project::MEMORY_FILE;
 use max_core::prompt;
-use max_core::run::{FailReason, Fill, Reason, Run, RunSpec, Step, Wake};
-use max_db::{turns, usage};
+use max_core::run::{FailReason, Fill, Run, RunSpec, Step, Wake};
+use max_db::{platform, usage};
+use tokio::sync::oneshot;
 use tokio::time::Instant;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::follow_up::Voice;
-use super::{Active, Conversation, Does, End, failure};
-use crate::command;
-use crate::conversation::ingest::{self, By};
-use crate::conversation::project::Projection;
-use crate::conversation::{TaskId, model, tool};
+use super::{Active, Agent, End, Look, Turning};
+use crate::conversation::{Event, TaskId, failure, model, tool, unanswered};
 use crate::scope::Scope;
 use crate::vm;
 use crate::{llm, service, tokens};
 
-impl Conversation {
+impl Agent {
     /// Reads the conversation's memory file from `/work` on the host and projects
     /// it via `max_core::project::memory`, returning an empty string if absent.
     pub(super) async fn memory(&self) -> String {
@@ -62,27 +63,32 @@ impl Conversation {
         }
     }
 
+    /// Opens a turn on `wake` and starts a core in it, unless the actor
+    /// opens none: the conversation is stopped, max is stopping, or a turn is
+    /// open that the agent doesn't know of.
     pub(super) async fn start_core(&mut self, wake: Wake) -> Result<()> {
-        if self.refuses(Does::STARTS).is_some() {
+        if self.stopped || self.stopping {
             return Ok(());
         }
-        let settings = &self.settings;
+        let conversation = self.place.conversation;
+        let mut conn = self.shared.services.db.read().await?;
+        let settings = platform::settings(&mut conn, conversation).await?;
+        drop(conn);
+        self.idle_window = settings.overrides.idle_window_secs.map(Duration::from_secs);
         let (chosen, gone) = self
             .shared
             .models
             .turn_or_default(settings.model.as_deref(), settings.effort.as_deref())?;
         if let Some(gone) = gone {
-            warn!(conversation = %self.place.conversation, model = gone, "the conversation's model is no longer configured: the turn uses the default");
+            warn!(%conversation, model = gone, "the conversation's model is no longer configured: the turn uses the default");
         }
-        let chosen = chosen.in_conversation(self.place.conversation);
-        let now = Utc::now();
+        let chosen = chosen.in_conversation(conversation);
         let persona = settings.persona.as_deref().unwrap_or(prompt::PERSONA);
         let vms = self.shared.vms.as_ref();
         let apis = vms.map_or("", |vms| vms.apis());
         let platforms = &self.shared.services.platforms;
         let platform = platforms.get(&self.place.platform);
-        let projection = Projection {
-            place: &self.place,
+        let look = Look {
             system: prompt::system(
                 persona,
                 &service::tool::DECLARATIONS,
@@ -90,42 +96,46 @@ impl Conversation {
                 apis,
             ),
             window: chosen.window,
-            cleared_upto: settings.cleared_upto,
             memory: self.memory().await,
-            now,
-            offset: self.shared.services.offset,
         };
-        // Every wake targets a conversation with at least one ledger row, from
-        // which the core's base context is projected.
-        let from = self
-            .head
-            .ok_or_else(|| eyre!("a core can't start in a conversation without a row"))?;
-        let mut conn = self.shared.services.db.write().await?;
-        let (context, inputs) = projection.base(&mut conn, from, vec![wake]).await?;
-        let started = turns::start(&mut conn, self.place.conversation, &inputs, from, now).await?;
-        drop(conn);
+        let (reply, started) = oneshot::channel();
+        let start = Turning::Start {
+            wakes: vec![wake],
+            look,
+            reply,
+        };
+        if self.host.send(Event::Turn(start)).is_err() {
+            return Ok(());
+        }
+        let started = match started.await {
+            Ok(Ok(started)) => started,
+            Ok(Err(why)) => {
+                debug!(%conversation, %why, "no turn was opened");
+                return Ok(());
+            }
+            Err(_) => return Ok(()),
+        };
         let spec = RunSpec {
             model: chosen.tag.clone(),
             window: chosen.window,
             max_output: chosen.max_output,
         };
-        let base: u32 = context.items.iter().map(|item| item.tokens).sum();
-        info!(conversation = %self.place.conversation, turn = %started.turn, ordinal = started.ordinal, model = %chosen.reference(), base, "a core starts");
+        let base: u32 = started.context.items.iter().map(|item| item.tokens).sum();
+        info!(%conversation, turn = %started.turn, ordinal = started.ordinal, model = %chosen.reference(), base, "a core starts");
         self.core = Some(Active {
             turn: started.turn,
-            ordinal: started.ordinal,
-            run: Run::new(spec, context, inputs),
+            run: Run::new(spec, started.context, started.inputs),
             chosen,
             io: Scope::new(),
             live: HashSet::new(),
             voice: Voice::default(),
-            from,
-            last_at: Some(now),
+            from: started.from,
+            last_at: Some(Utc::now()),
             idle_since: Instant::now(),
-            started: Instant::now(),
             spoke: false,
             typing: None,
             seen: Arc::default(),
+            closed: started.closed,
         });
         Ok(())
     }
@@ -141,7 +151,7 @@ impl Conversation {
             }
             // During shutdown, let active work finish within the grace period;
             // exit immediately once idle.
-            if self.stopping.is_some() && active.run.is_idle() {
+            if self.stopping && active.run.is_idle() {
                 self.end(End::Idle).await?;
                 continue;
             }
@@ -158,7 +168,9 @@ impl Conversation {
             }
             match active.run.next_step() {
                 Step::CallModel(request) => {
-                    self.seen = self.head;
+                    // The ledger was read to its head before this.
+                    let read = Some(self.reading.cursor()).filter(|&id| id > 0);
+                    self.seen = read.map(MessageId::new).max(self.seen);
                     self.next_task += 1;
                     let task = TaskId::new(self.next_task);
                     active.live.insert(task);
@@ -259,73 +271,45 @@ impl Conversation {
             warn!(turn = %active.turn, %rejected, "the ending didn't fit");
         }
         let outcome = active.run.outcome();
-        let mut conn = self.shared.services.db.write().await?;
-        turns::finish(
-            &mut conn,
-            active.turn,
-            &active.run.record(),
-            &outcome,
-            Utc::now(),
-        )
-        .await?;
         info!(turn = %active.turn, ?outcome, rounds = active.run.round(), warned = active.run.is_warned(), "the core ends");
-        drop(conn);
+        let fill = active.run.fill();
+        let unhandled = active.run.unhandled().to_vec();
+        // The actor writes the turn's record: it closes there.
+        let (reply, finished) = oneshot::channel();
+        let finish = Turning::Finish {
+            turn: active.turn,
+            run: Box::new(active.run),
+            outcome,
+            reply,
+        };
+        if self.host.send(Event::Turn(finish)).is_ok() {
+            let _ = finished.await;
+        }
         let why = match how {
             End::Failed(FailReason::Model { error }) => failure("model request failed", &error),
             End::Failed(FailReason::ContextExhausted) => {
-                let Fill { tokens, limit } = active.run.fill();
+                let Fill { tokens, limit } = fill;
                 format!("error: context limit reached ({tokens}/{limit} tokens)")
             }
             End::Stopped => failure("interrupted", "server is restarting"),
             End::Kill(_) | End::Idle => return Ok(()),
         };
-        self.report_unanswered(&active.run, &why).await
+        self.report_unanswered(&unhandled, &why);
+        Ok(())
     }
 
-    /// Reports a failed run with error line `why`.
+    /// Reports a failed run with error line `why` to those of `unhandled`
+    /// it left without an answer.
     ///
     /// If an unhandled direct trigger exists, replies to the latest one visibly
     /// in the chat. Otherwise, commits an internal failure row listing the
     /// remaining wake IDs for future turns without triggering a new wake.
-    pub(super) async fn report_unanswered(&mut self, run: &Run, why: &str) -> Result<()> {
-        let unhandled = run.unhandled();
-        let trigger = unhandled
-            .iter()
-            .filter(|wake| wake.reason == Reason::Direct)
-            .filter_map(|wake| wake.ids.last().copied())
-            .max();
-        if let Some(trigger) = trigger {
-            let draft = Draft {
-                reply_to: Some(trigger),
-                nodes: vec![DraftNode::Text {
-                    text: command::fenced("text", why),
-                }],
-            };
-            self.say(draft, None, By::Host, None).await?;
-            return Ok(());
-        }
-        let left: Vec<String> = unhandled
-            .iter()
-            .filter_map(|wake| wake.ids.last())
-            .map(|id| format!("#{id}"))
-            .collect();
-        if left.is_empty() {
-            return Ok(());
-        }
-        let draft = Draft {
-            reply_to: None,
-            nodes: vec![DraftNode::Text {
-                text: format!("{why}（这一轮停在这里，没处理完的：{}）", left.join("、")),
-            }],
+    fn report_unanswered(&self, unhandled: &[Wake], why: &str) {
+        let Some(notice) = unanswered(unhandled, why) else {
+            return;
         };
-        let mut conn = self.shared.services.db.write().await?;
-        let (now, offset) = (Utc::now(), self.shared.services.offset);
-        let said = ingest::said(&mut conn, &self.place, draft, None, By::Failed, now, offset);
-        let said = said.await?;
-        drop(conn);
-        if let Some(message) = said {
-            self.committed(&Arc::new(message));
+        if let Err(refused) = self.poster.notice(notice) {
+            debug!(conversation = %self.place.conversation, %refused, "couldn't tell of a failed turn");
         }
-        Ok(())
     }
 }

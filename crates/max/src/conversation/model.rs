@@ -1,7 +1,7 @@
 //! Model call task spawned per `Step::CallModel` in the core's `io` scope.
 //!
-//! Streams deltas through the segmenter, emitting `Event::Said` for each
-//! complete segment, and always finishes with a single `Event::ModelDone`.
+//! Streams deltas through the segmenter, emitting `Did::Said` for each
+//! complete segment, and always finishes with a single `Did::ModelDone`.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,7 +13,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tracing::warn;
 
 use super::report::Report;
-use super::{Event, ModelFailed, TaskId};
+use super::{Did, ModelFailed, TaskId};
 use crate::causes;
 use crate::llm::Chosen;
 use crate::media::pictures::{Pictures, Seen};
@@ -22,7 +22,7 @@ use crate::media::pictures::{Pictures, Seen};
 const MAX_BACKOFF: Duration = Duration::from_secs(8);
 
 /// Executes `request` against `chosen`, retrying retryable errors while no
-/// output has been emitted yet, and sends `Event::Said` / `Event::ModelDone`
+/// output has been emitted yet, and sends `Did::Said` / `Did::ModelDone`
 /// to `mailbox`.
 pub async fn call(
     chosen: Chosen,
@@ -30,9 +30,9 @@ pub async fn call(
     seen: Arc<Mutex<Seen>>,
     request: Request,
     task: TaskId,
-    mailbox: UnboundedSender<Event>,
+    mailbox: UnboundedSender<Did>,
 ) {
-    let report = Report::new(mailbox.clone(), move || Event::ModelDone {
+    let report = Report::new(mailbox.clone(), move || Did::ModelDone {
         task,
         out: Err(ModelFailed::Lost),
         billed: Vec::new(),
@@ -68,7 +68,7 @@ pub async fn call(
             break Err(failed);
         }
     };
-    report.send(Event::ModelDone { task, out, billed });
+    report.send(Did::ModelDone { task, out, billed });
 }
 
 /// Whether `out` has neither visible text nor a tool call.
@@ -85,7 +85,7 @@ async fn once(
     request: &Request,
     pictures: &max_llm::Pictures,
     task: TaskId,
-    mailbox: &UnboundedSender<Event>,
+    mailbox: &UnboundedSender<Did>,
     said: &mut bool,
 ) -> Result<(ModelOutput, Timing), max_llm::Error> {
     let mut call = chosen
@@ -96,7 +96,7 @@ async fn once(
     let mut say = |segments: Vec<max_core::segment::Segment>| {
         for segment in segments {
             *said = true;
-            let _ = mailbox.send(Event::Said { task, segment });
+            let _ = mailbox.send(Did::Said { task, segment });
         }
     };
     while let Some(delta) = call.next().await? {

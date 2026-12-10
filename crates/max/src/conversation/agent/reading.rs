@@ -1,8 +1,9 @@
-//! How the core learns of the conversation's rows: by reading the ledger, as
+//! How the agent learns of the conversation's rows: by reading the ledger, as
 //! anyone who follows it does.
 //!
-//! Nothing that commits a row tells the core. After every event the rows
-//! after the core's place are read in the order they were committed, and
+//! Nothing that commits a row tells the agent. The rows after its place are
+//! read in the order they were committed, as they come and again before the
+//! run goes on, and
 //! each one does what it says: a row of the chat is shown to a running core,
 //! a row with a `wake` wakes Max, and a message that continues a recent
 //! request may take back the model call in flight. A model call is issued
@@ -10,17 +11,17 @@
 //! committed before a call is in it. See `docs/design/runtime.md`.
 
 use color_eyre::eyre::Result;
-use max_core::message::{self, Content, Message};
+use max_core::message::{self, Content, Message, Order};
 use max_core::render::Mark;
 use max_core::run::{Input, Reason, Wake};
 use max_db::ledger::{self, Row};
 use tracing::{debug, warn};
 
-use super::Conversation;
+use super::Agent;
 use crate::conversation::ingest::{self, By};
 use crate::conversation::project;
 
-impl Conversation {
+impl Agent {
     /// Reads the rows committed since the core last read, up to the ledger's
     /// head.
     pub(super) async fn catch_up(&mut self) -> Result<()> {
@@ -35,8 +36,27 @@ impl Conversation {
         Ok(())
     }
 
-    async fn read(&mut self, row: &Row) -> Result<()> {
+    pub(super) async fn read(&mut self, row: &Row) -> Result<()> {
         let message = &row.message;
+        // What a command ordered is for those who act on it; the chat has the
+        // command and its answer. The actor has closed the turn by itself,
+        // and what was asked before the order is not answered after it.
+        if let Content::Order { order, .. } = &message.content {
+            match order {
+                Order::Kill => {}
+                Order::Stop => self.stopped = true,
+                Order::Start => self.stopped = false,
+            }
+            if matches!(order, Order::Kill | Order::Stop) {
+                self.seen = self.seen.max(Some(message.id));
+            }
+            return Ok(());
+        }
+        // The host's answer to a command may be to one that changed what the
+        // agent goes by.
+        if ingest::by(message) == By::Host {
+            self.settle().await?;
+        }
         let wake = self.wake_of(message);
         if let Some(active) = self.core.as_mut() {
             // What the core said itself is in its transcript.
@@ -52,11 +72,6 @@ impl Conversation {
                 }
                 return Ok(());
             }
-        }
-        // What a command ordered is for those who act on it; the chat has the
-        // command and its answer.
-        if matches!(message.content, Content::Order { .. }) {
-            return Ok(());
         }
         // A wake that wakes nobody is a row for later turns only.
         if message.internal && message.wake.is_some() && wake.is_none() {
@@ -79,7 +94,7 @@ impl Conversation {
     /// stopped conversation, nor a wake for rows a model has all seen.
     fn wake_of(&self, message: &Message) -> Option<Wake> {
         let source = message.wake.as_deref()?;
-        if self.settings.stopped {
+        if self.stopped {
             return None;
         }
         if source == message::DIRECT {

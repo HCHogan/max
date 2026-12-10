@@ -2,6 +2,7 @@
 //! of its core run loop. See `docs/design/runtime.md`.
 
 mod actor;
+pub mod agent;
 pub mod classify;
 pub mod follow;
 pub mod ingest;
@@ -15,17 +16,17 @@ mod tool;
 
 use std::fmt;
 
-use max_core::ids::{CallId, ConversationId, EndpointId, MessageId};
-use max_core::item::{ModelOutput, Timing, ToolOutput, Usage};
+use max_core::ids::{ConversationId, EndpointId, MessageId};
 use max_core::limits::Setting;
 use max_core::message::{Draft, Platform};
 use max_core::render::{PROGRAM, Via};
-use max_core::segment::Segment;
+use max_core::run::{Reason, Wake};
 use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
 pub use actor::{Conversation, Outgoing, Shared};
+pub use agent::{Agent, Did, Turning};
 pub use follow::Follow;
 
 use crate::inbound::Inbound;
@@ -40,33 +41,9 @@ pub enum Event {
     Bound(Inbound),
     /// Out-of-band action not originating from model text (for example, a tool image or recall).
     Post(Post),
-    /// Complete message segment extracted from a streaming model call.
-    Said {
-        /// Task running the model call.
-        task: TaskId,
-        /// Extracted message segment.
-        segment: Segment,
-    },
-    /// Completion of a model call. Errors occurring after any segment was sent
-    /// are not retried.
-    ModelDone {
-        /// Task that ran the model call.
-        task: TaskId,
-        /// Model output and call timing, or failure reason.
-        out: Result<(ModelOutput, Timing), ModelFailed>,
-        /// Usage of attempts that were billed but are not `out`: empty
-        /// replies, retried or given up on.
-        billed: Vec<Usage>,
-    },
-    /// Completion of a tool call.
-    ToolDone {
-        /// Task that ran the tool call.
-        task: TaskId,
-        /// Tool call identifier.
-        call: CallId,
-        /// Tool execution output.
-        out: ToolOutput,
-    },
+    /// What the agent asks about a turn: to open it, to say something in
+    /// it, to finish it.
+    Turn(Turning),
     /// Synchronous request from a tool awaiting a reply from the actor.
     Request(Request),
     /// Status notice from the VM service about this conversation's VM.
@@ -276,6 +253,8 @@ pub enum Act {
     /// Commit and send the answer to a command, from the one whose command
     /// it is.
     Answer { text: String },
+    /// Tell of a turn that failed, as [`Notice`] says.
+    Notice(Notice),
     /// Recall an earlier message from this conversation's timeline.
     Unsend(MessageId),
     /// Edit an earlier message sent by Max's account with `draft`, or with
@@ -286,6 +265,56 @@ pub enum Act {
         components: Option<Vec<serde_json::Value>>,
         unit: Option<String>,
     },
+}
+
+/// What is told of a turn that failed with wakes left unanswered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// A line of the host's in the chat, in reply to the latest message that
+    /// addressed Max and got no answer.
+    Reply { to: MessageId, text: String },
+    /// A row only later turns read: nobody addressed Max, so nobody in the
+    /// chat is owed the error.
+    Kept { text: String },
+}
+
+/// Maximum character count included from an error reason in failure notices
+/// (provider error pages can be kilobytes long).
+const REASON_CHARS: usize = 2000;
+
+/// Formats a single-line host error notice (`error: <what>: <reason>`), collapsing
+/// whitespace and truncating long reasons to [`REASON_CHARS`].
+pub(crate) fn failure(what: &str, reason: &str) -> String {
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut line = format!("error: {what}: ");
+    line.extend(reason.chars().take(REASON_CHARS));
+    if reason.chars().count() > REASON_CHARS {
+        line.push('…');
+    }
+    line
+}
+
+/// What to tell of a turn that failed with the error line `why` and left
+/// `unhandled` wakes: a reply to the latest direct trigger among them, or
+/// else a note for later turns of the wakes left, or nothing if none is.
+pub(crate) fn unanswered(unhandled: &[Wake], why: &str) -> Option<Notice> {
+    let trigger = unhandled
+        .iter()
+        .filter(|wake| wake.reason == Reason::Direct)
+        .filter_map(|wake| wake.ids.last().copied())
+        .max();
+    if let Some(to) = trigger {
+        let text = crate::command::fenced("text", why);
+        return Some(Notice::Reply { to, text });
+    }
+    let left: Vec<String> = unhandled
+        .iter()
+        .filter_map(|wake| wake.ids.last())
+        .map(|id| format!("#{id}"))
+        .collect();
+    (!left.is_empty()).then(|| Notice::Kept {
+        text: format!("{why}（这一轮停在这里，没处理完的：{}）", left.join("、")),
+    })
 }
 
 /// Effective value and default for a per-conversation limit setting.
@@ -367,6 +396,16 @@ impl Poster {
     /// Returns [`Refused::Gone`] if the conversation actor has stopped.
     pub fn answer(&self, text: String) -> Result<Sending, Refused> {
         self.act(Act::Answer { text })
+    }
+
+    /// Submits what is to be told of a turn that failed, said under `/stop`
+    /// and while max stops too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refused::Gone`] if the conversation actor has stopped.
+    pub fn notice(&self, notice: Notice) -> Result<Sending, Refused> {
+        self.act(Act::Notice(notice))
     }
 
     /// Submits `draft` attributed to tool `via` for asynchronous delivery and returns

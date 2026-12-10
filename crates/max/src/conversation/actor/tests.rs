@@ -9,12 +9,13 @@ use std::time::Duration;
 use max_core::item::ItemKind;
 use max_core::message::{Content, Draft, DraftNode, Node, Order};
 use max_core::render::Via;
-use max_core::run::Outcome;
+use max_core::run::{FailReason, Outcome};
 use sqlx::SqlitePool;
 use tokio::sync::{mpsc, oneshot};
 
 use super::*;
 use crate::command;
+use crate::conversation::ingest::By;
 use crate::conversation::testing::{from_xiaohong, from_xiaoming, group, shared, text};
 use crate::conversation::{Act, Post, Poster, Refused};
 use crate::inbound::{InEvent, InNode};
@@ -129,6 +130,19 @@ impl Harness {
             .unwrap();
     }
 
+    /// How the `n`-th turn ended, once it has: the agent finishes a turn
+    /// after what closed it was answered.
+    async fn outcome(&self, n: usize) -> Outcome {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if let Some((_, Some(outcome))) = self.turns().await.into_iter().nth(n) {
+                return outcome;
+            }
+            assert!(Instant::now() < deadline, "turn {n} didn't end");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     async fn turns(&self) -> Vec<(TurnId, Option<Outcome>)> {
         let mut conn = self.pool.acquire().await.unwrap();
         let ids: Vec<i64> = sqlx::query_scalar("select id from turns order by id")
@@ -229,7 +243,7 @@ async fn a_model_that_is_gone_gives_way_to_the_default(pool: SqlitePool) {
     let line = "**model**: `big · high` · default (fallback from `gone`)\n";
     assert!(status.contains(line), "{status}");
     h.stop().await;
-    assert_eq!(h.turns().await[0].1, Some(Outcome::Answered));
+    assert_eq!(h.outcome(0).await, Outcome::Answered);
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
@@ -480,7 +494,7 @@ async fn stopping_interrupts_a_call_that_outlasts_the_grace(pool: SqlitePool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     h.stop().await;
-    assert_eq!(h.turns().await[0].1, Some(Outcome::Interrupted));
+    assert_eq!(h.outcome(0).await, Outcome::Interrupted);
     assert_eq!(h.count("select count(run) from turn_outcomes").await, 1);
     let (_, said) = h.said().await;
     assert_eq!(
@@ -914,7 +928,7 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
         h.said().await.1,
         command::answer("stopped; run @maxx /start to resume")
     );
-    assert_eq!(h.turns().await[0].1, Some(Outcome::Interrupted));
+    assert_eq!(h.outcome(0).await, Outcome::Interrupted);
 
     // Direct mentions are recorded without waking; commands still execute.
     h.send(at_max(2, " 在吗"));

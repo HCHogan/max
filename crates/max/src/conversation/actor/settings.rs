@@ -10,18 +10,16 @@ use color_eyre::eyre::Result;
 use max_core::limits::Setting;
 use tracing::info;
 
-use super::{Active, Conversation};
+use super::Conversation;
 use crate::command::{Choice, Config};
 use crate::conversation::Configured;
 
 impl Conversation {
-    /// Returns the idle timeout for `active` (per-conversation override, falling
-    /// back to the active model's default). Changes take effect immediately.
-    pub(super) fn idle_window(&self, active: &Active) -> Duration {
-        self.settings
-            .overrides
-            .idle_window_secs
-            .map_or(active.chosen.idle_window, Duration::from_secs)
+    /// Returns the idle timeout of a turn here: the per-conversation override,
+    /// or else the default of the model the conversation is set to. The agent
+    /// reads the override itself; a change takes effect immediately.
+    pub(super) fn idle_window(&self) -> Duration {
+        Duration::from_secs(self.value(Setting::IdleWindowSecs))
     }
 
     /// Returns the per-call wall-clock timeout applied to tool invocations.
@@ -37,17 +35,11 @@ impl Conversation {
     }
 
     /// Returns the un-overridden default value for `setting` (config-file default,
-    /// or the active/configured model's idle window).
+    /// or the configured model's idle window).
     fn default_of(&self, setting: Setting) -> u64 {
         self.shared.limits.default_of(setting).unwrap_or_else(|| {
-            let window = match &self.core {
-                Some(active) => active.chosen.idle_window,
-                None => self
-                    .shared
-                    .models
-                    .idle_window(self.settings.model.as_deref()),
-            };
-            window.as_secs()
+            let model = self.settings.model.as_deref();
+            self.shared.models.idle_window(model).as_secs()
         })
     }
 

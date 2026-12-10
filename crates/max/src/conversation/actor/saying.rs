@@ -12,14 +12,15 @@ use tracing::warn;
 
 use super::{Conversation, Does, Outgoing};
 use crate::conversation::ingest::{self, By};
-use crate::conversation::{Act, Post, Receipt, Refused};
+use crate::conversation::{Act, Notice, Post, Receipt, Refused};
 
 impl Conversation {
     /// Executes an out-of-band [`Post`] requested by a VM tool (from either a
     /// turn's program or a background unit), enforcing stop/shutdown rules.
     pub(super) async fn post(&mut self, post: Post) -> Result<()> {
         let Post { act, receipt } = post;
-        // A command is answered under `/stop` too, whoever answers it.
+        // A command is answered under `/stop` too, whoever answers it, and
+        // a turn that failed is told of.
         let act = match act {
             Act::Answer { text } => {
                 let nodes = vec![DraftNode::Text { text }];
@@ -30,6 +31,7 @@ impl Conversation {
                 self.say(draft, None, By::Host, receipt).await?;
                 return Ok(());
             }
+            Act::Notice(notice) => return self.notice(notice, receipt).await,
             act => act,
         };
         if let Some(refused) = self.refuses(Does::ACTS) {
@@ -75,7 +77,7 @@ impl Conversation {
                     let _ = receipt.send(row.ok_or(Refused::NothingToSay));
                 }
             }
-            Act::Answer { .. } => unreachable!("answered above"),
+            Act::Answer { .. } | Act::Notice(_) => unreachable!("said above"),
             Act::Unsend(target) => {
                 self.unsend(target, receipt).await?;
             }
@@ -95,6 +97,35 @@ impl Conversation {
                 };
                 self.edit(target, draft, by, receipt).await?;
             }
+        }
+        Ok(())
+    }
+
+    /// Tells of a turn that failed: the host's line in reply to whoever is
+    /// owed it, or a row only later turns read, which wakes nobody.
+    pub(super) async fn notice(&mut self, notice: Notice, receipt: Option<Receipt>) -> Result<()> {
+        let (reply_to, text, by) = match notice {
+            Notice::Reply { to, text } => (Some(to), text, By::Host),
+            Notice::Kept { text } => (None, text, By::Failed),
+        };
+        let nodes = vec![DraftNode::Text { text }];
+        let draft = Draft { reply_to, nodes };
+        if by == By::Host {
+            self.say(draft, None, by, receipt).await?;
+            return Ok(());
+        }
+        let mut conn = self.shared.services.db.write().await?;
+        let (now, offset) = (Utc::now(), self.shared.services.offset);
+        let said = ingest::said(&mut conn, &self.place, draft, None, by, now, offset);
+        let said = said.await?;
+        drop(conn);
+        let row = said.map(|message| {
+            let message = Arc::new(message);
+            self.committed(&message);
+            message.id
+        });
+        if let Some(receipt) = receipt {
+            let _ = receipt.send(row.ok_or(Refused::NothingToSay));
         }
         Ok(())
     }

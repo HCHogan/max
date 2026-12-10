@@ -17,8 +17,9 @@ use max_db::usage;
 use tokio::time::{Instant, timeout};
 use tracing::warn;
 
-use super::{Conversation, End};
+use super::Conversation;
 use crate::command::{self, Choice, Command, Persona};
+use crate::conversation::agent::Closing;
 use crate::conversation::ingest::{self, By, Committed};
 use crate::llm::Chosen;
 use crate::vm;
@@ -63,7 +64,8 @@ impl Conversation {
             // No text reply: stopping the active turn is the visible confirmation.
             Command::Kill => {
                 self.order(committed, Order::Kill).await?;
-                return self.kill(committed, "kill").await;
+                self.kill(committed, "kill");
+                return Ok(());
             }
             Command::Stop => self.stop_replying(committed).await?,
             Command::Start => self.start_replying(committed).await?,
@@ -102,17 +104,15 @@ impl Conversation {
         Ok(())
     }
 
-    /// Quietly terminates the active core for `/kill` or `/stop` (named by `name`)
+    /// Quietly closes the open turn for `/kill` or `/stop` (named by `name`)
     /// and instructs the guest VM to stop any running background jobs/agents.
-    async fn kill(&mut self, committed: &Committed, name: &str) -> Result<()> {
-        // Advance `seen` so pending or held wakes do not re-trigger on seen rows.
-        self.seen = self.head;
-        if self.core.is_some() {
-            let reason = format!("{} ran /{name}", committed.message.sender.name);
-            self.end(End::Kill(reason)).await?;
-        }
+    /// What was asked before the order, which is the ledger's head, opens no
+    /// turn after it, though the agent may read it only now.
+    fn kill(&mut self, committed: &Committed, name: &str) {
+        self.killed = self.head;
+        let reason = format!("{} ran /{name}", committed.message.sender.name);
+        self.close_turn(Closing::Kill(reason));
         self.stop_commands();
-        Ok(())
     }
 
     /// Instructs the running guest VM, if any, to stop all background jobs
@@ -143,7 +143,7 @@ impl Conversation {
         self.save_settings().await?;
         // The classifier reads the order and forgets what it was asking.
         self.order(committed, Order::Stop).await?;
-        self.kill(committed, "stop").await?;
+        self.kill(committed, "stop");
         let how = command::how(self.place.kind, &self.place.my_name, "/start");
         Ok(format!("stopped; run {how} to resume"))
     }
@@ -209,8 +209,8 @@ impl Conversation {
         // Section 1: version, model (own line), and compact chat state.
         let mut head = Vec::new();
         head.push(format!("**maxx**: `{}`", crate::VERSION));
-        // Resolve the model for the next turn (an active core keeps its initial
-        // model). If the saved override was removed from config, note the fallback.
+        // Resolve the model for the next turn (an open turn keeps the model it
+        // started with). If the saved override was removed from config, note the fallback.
         let (next, gone) = self
             .shared
             .models
@@ -227,20 +227,8 @@ impl Conversation {
         head.push(format!("**model**: {shown_model}"));
 
         let mut state_line = Vec::new();
-        let core = match &self.core {
-            Some(active) => {
-                let mut core = format!(
-                    "t#{} · {} · round {}",
-                    active.ordinal,
-                    span(active.started.elapsed()),
-                    active.run.round()
-                );
-                let running = model(&active.chosen);
-                if next.as_ref() != Some(&running) {
-                    let _ = write!(core, " · {running}");
-                }
-                core
-            }
+        let core = match &self.open {
+            Some(open) => format!("t#{} · {}", open.ordinal, span(open.started.elapsed())),
             None => "idle".to_owned(),
         };
         state_line.push(format!("**core**: {core}"));
@@ -456,10 +444,10 @@ impl Conversation {
     /// Describes when a setting change (model, effort, persona, or `/clear`)
     /// takes effect: immediately for the next turn, or after the active core ends.
     fn takes_effect(&self) -> String {
-        let Some(active) = &self.core else {
+        if self.open.is_none() {
             return "applies to next turn".to_owned();
-        };
-        let idle = self.idle_window(active).as_secs();
+        }
+        let idle = self.idle_window().as_secs();
         let idle = match (idle / 60, idle % 60) {
             (minutes, 0) => format!("{minutes}m"),
             _ => format!("{idle}s"),

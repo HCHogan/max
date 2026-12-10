@@ -7,13 +7,13 @@ use std::time::Duration;
 use max_core::run::Reason;
 use tokio::time::interval;
 
-use super::Conversation;
+use super::Agent;
 
 /// Refresh interval for typing indicators (Discord expires them after 10 seconds
 /// or when a message is sent).
 const REFRESH: Duration = Duration::from_secs(5);
 
-impl Conversation {
+impl Agent {
     /// Reconciles the typing-indicator task after each event.
     ///
     /// Shows typing while the core is busy on a direct trigger, or on any wake

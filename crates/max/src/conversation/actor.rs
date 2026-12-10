@@ -1,8 +1,11 @@
-//! Conversation actor event loop: commits ledger rows, routes events, and drives
-//! the core run loop.
+//! Conversation actor event loop: commits ledger rows, routes events, and
+//! keeps the turn the agent has open.
 //!
-//! The loop awaits only database I/O; model and tool calls run asynchronously in
-//! the core's `io` scope and deliver results back as mailbox events.
+//! The actor is the single writer of its conversation's ledger. It runs no
+//! turn itself: the agent, a task beside it, reads the ledger and asks the
+//! actor to open a turn, to say what the model says in it and to finish it.
+//! At most one turn is open, and the actor may close it under the agent.
+//! The loop awaits only database I/O.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -10,39 +13,33 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
-use color_eyre::eyre::{Report, Result};
-use max_core::ids::{ConversationId, IdentityId, MessageId, PrincipalId, TurnId};
+use chrono::Utc;
+use color_eyre::eyre::{Report, Result, eyre};
+use max_core::ids::{ConversationId, MessageId, PrincipalId, TurnId};
 use max_core::message::{Message, Platform};
-use max_core::run::{FailReason, Outcome, Run};
+use max_core::run::{Outcome, Wake};
 use max_db::platform::{self, Settings};
 use max_db::{ledger, turns};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use tokio::sync::watch;
-use tokio::task::AbortHandle;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, sleep_until};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use crate::media::pictures::Seen;
-
-use self::follow_up::Voice;
-use super::ingest::{self, By};
-use super::{Event, Follow, Place, Poster, Receipt, Refusal, TaskId, intent};
+use super::agent::{Agent, Closing};
+use super::ingest;
+use super::{Event, Follow, Place, Poster, Receipt, Refusal, failure, intent, unanswered};
 use crate::bind::Binds;
 use crate::causes;
 use crate::code::Codes;
 use crate::config::Limits;
 use crate::inbound::{InEvent, Inbound};
-use crate::llm::{Chosen, Models};
+use crate::llm::Models;
 use crate::media::pictures::Pictures;
 use crate::scope::Scope;
 use crate::service;
 use crate::vm::Vms;
 use crate::worker::Rows;
-
-/// Maximum character count included from an error reason in failure notices
-/// (provider error pages can be kilobytes long).
-const REASON_CHARS: usize = 2000;
 
 /// Classification of an event's side effects under `/stop` and shutdown rules.
 ///
@@ -122,25 +119,24 @@ pub struct Conversation {
     settings: Settings,
     /// Latest committed row in the timeline, if any.
     head: Option<MessageId>,
-    /// Highest message ID already included in a model request.
-    seen: Option<MessageId>,
-    core: Option<Active>,
-    /// Background task scope for the classifier that follows the ledger and
-    /// VM program tool calls.
+    /// The turn the agent has open, if any: at most one.
+    open: Option<Open>,
+    /// The row of the last `/kill` or `/stop`: no turn opens on what was
+    /// asked up to it.
+    killed: Option<MessageId>,
+    /// Background task scope for the agent, the classifier that follows the
+    /// ledger, and VM program tool calls.
     side: Scope,
     stopping: Option<Instant>,
-    next_task: u64,
+    /// Cancelled when the actor is told to stop: the agent starts no turn
+    /// after it and ends when none is open.
+    halt: CancellationToken,
     mailbox: UnboundedSender<Event>,
-    /// Users who directly addressed Max within the follow-up window and their
-    /// most recent address timestamp.
-    addressed: HashMap<IdentityId, Instant>,
     /// Recent wake rate-limiting state and held wakes from VM programs.
     woken: woken::Woken,
     /// The id of the latest committed row, 0 before the first, for those who
     /// follow the ledger: they read the rows themselves, and this says when.
     heads: watch::Sender<i64>,
-    /// The core's place in the ledger, which it reads as a follower does.
-    reading: Follow,
 }
 
 impl fmt::Debug for Conversation {
@@ -148,44 +144,24 @@ impl fmt::Debug for Conversation {
         f.debug_struct("Conversation")
             .field("conversation", &self.place.conversation)
             .field("head", &self.head)
-            .field("running", &self.core.is_some())
+            .field("running", &self.open.is_some())
             .finish_non_exhaustive()
     }
 }
 
-struct Active {
-    turn: TurnId,
-    ordinal: i32,
-    run: Run,
-    chosen: Chosen,
-    io: Scope,
-    live: HashSet<TaskId>,
-    /// Output segments emitted by this core and state of any in-flight model call.
-    voice: Voice,
-    /// Snapshot boundary: rows up to `from` form the base context; subsequent
-    /// rows are fed incrementally with their images.
-    from: MessageId,
-    /// Timestamp of the last row observed by the core (used to insert date
-    /// separators); initialized when the core starts.
-    last_at: Option<DateTime<Utc>>,
-    idle_since: Instant,
-    started: Instant,
-    /// Whether Max has emitted at least one message since the core last went idle.
-    spoke: bool,
-    /// Handle for the active typing-indicator task, if any.
-    typing: Option<AbortHandle>,
-    /// Pictures this turn's calls have resolved, shared with each model call
-    /// so a message keeps the pictures it was first sent with.
-    seen: Arc<std::sync::Mutex<Seen>>,
-}
-
-enum End {
-    Kill(String),
-    Failed(FailReason),
-    /// Core ended cleanly after its idle window expired or on shutdown.
-    Idle,
-    /// Shutdown grace period expired before the core finished.
-    Stopped,
+/// The turn that is open.
+pub(super) struct Open {
+    pub(super) turn: TurnId,
+    /// The turn's number in its conversation.
+    pub(super) ordinal: i32,
+    pub(super) started: Instant,
+    /// What the turn was opened on: whom to tell if it is lost.
+    wakes: Vec<Wake>,
+    /// Whether anything was said in the turn.
+    said: bool,
+    /// How to tell the agent the turn is closed under it; `None` once it has
+    /// been told: nothing more is said in the turn then.
+    close: Option<oneshot::Sender<Closing>>,
 }
 
 impl Conversation {
@@ -205,23 +181,19 @@ impl Conversation {
         let head = ledger::head(&mut conn, place.conversation).await?;
         let settings = platform::settings(&mut conn, place.conversation).await?;
         let heads = watch::Sender::new(head.map_or(0, MessageId::get));
-        let services = Arc::clone(&shared.services);
-        let reading = Follow::new(Arc::clone(&place), services, heads.subscribe());
         Ok(Self {
             shared,
             place,
             settings,
             head,
-            seen: head,
-            core: None,
+            open: None,
+            killed: None,
             side: Scope::new(),
             stopping: None,
-            next_task: 0,
+            halt: CancellationToken::new(),
             mailbox,
-            addressed: HashMap::new(),
             woken: woken::Woken::default(),
             heads,
-            reading,
         })
     }
 
@@ -234,7 +206,8 @@ impl Conversation {
     pub async fn run(mut self, mut mailbox: UnboundedReceiver<Event>) -> Result<()> {
         self.learn_title();
         self.classify();
-        let served = self.serve(&mut mailbox).await;
+        let agent = self.agent();
+        let served = self.serve(&mut mailbox, agent).await;
         if let Err(error) = &served {
             self.give_up(error).await;
         }
@@ -278,6 +251,22 @@ impl Conversation {
             .spawn(move |_| intent::run(shared, follow, poster));
     }
 
+    /// Starts the agent, which runs Max's turns: it follows the ledger from
+    /// here on and writes through this actor. The returned receiver closes
+    /// when the agent has ended.
+    fn agent(&mut self) -> oneshot::Receiver<()> {
+        let (tasks, events) = mpsc::unbounded_channel();
+        let shared = Arc::clone(&self.shared);
+        let agent = Agent::new(shared, self.mailbox.clone(), tasks, self.follow());
+        let halt = self.halt.clone();
+        let (running, ended) = oneshot::channel();
+        self.side.spawn(move |_| async move {
+            agent.run(events, halt).await;
+            drop(running);
+        });
+        ended
+    }
+
     /// A place in this conversation's ledger, at its head.
     fn follow(&self) -> Follow {
         let place = Arc::clone(&self.place);
@@ -285,7 +274,11 @@ impl Conversation {
         Follow::new(place, services, self.heads.subscribe())
     }
 
-    async fn serve(&mut self, mailbox: &mut UnboundedReceiver<Event>) -> Result<()> {
+    async fn serve(
+        &mut self,
+        mailbox: &mut UnboundedReceiver<Event>,
+        mut agent: oneshot::Receiver<()>,
+    ) -> Result<()> {
         loop {
             let deadline = self.deadline();
             tokio::select! {
@@ -293,54 +286,59 @@ impl Conversation {
                     Some(event) => self.handle(event).await?,
                     None => self.stop(),
                 },
-                () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-                    self.timer().await?;
+                _ = &mut agent => {
+                    // The agent ends by itself only once it was told to stop
+                    // and no turn is open. What it asked last is done first.
+                    if self.stopping.is_none() {
+                        return Err(eyre!("the conversation's agent ended"));
+                    }
+                    while let Ok(event) = mailbox.try_recv() {
+                        self.handle(event).await?;
+                    }
+                    return Ok(());
                 }
-            }
-            self.catch_up().await?;
-            self.advance().await?;
-            self.show_typing();
-            if self.stopping.is_some() && self.core.is_none() {
-                return Ok(());
+                // The grace of a shutdown ran out with the turn still open.
+                () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+                    self.close_turn(Closing::Stopped);
+                }
             }
         }
     }
 
-    /// Tears down the active core after a fatal error and marks unfinished turns
-    /// as lost (mirroring crash recovery). Posts an error notice if the database
-    /// is reachable. VM processes are left running because they outlive the actor.
+    /// Winds up after a fatal error: unfinished turns are marked as lost
+    /// (mirroring crash recovery) and, if the database is reachable, whoever
+    /// the open turn left unanswered is told. The agent ends with the actor;
+    /// VM processes are left running because they outlive both.
     async fn give_up(&mut self, error: &Report) {
-        let core = self.core.take();
         let why = causes::chain(&**error);
-        if let Err(error) = self.wind_up(core, &why).await {
+        if let Err(error) = self.wind_up(&why).await {
             let conversation = self.place.conversation;
             warn!(%conversation, %error, "couldn't wind up after the error");
         }
     }
 
-    async fn wind_up(&mut self, core: Option<Active>, why: &str) -> Result<()> {
+    async fn wind_up(&mut self, why: &str) -> Result<()> {
         let mut conn = self.shared.services.db.write().await?;
         for turn in turns::unfinished(&mut conn, Some(self.place.conversation)).await? {
             turns::close(&mut conn, turn, &Outcome::Lost, Utc::now()).await?;
         }
         drop(conn);
-        if let Some(active) = core {
-            drop(active.io);
-            let text = failure("internal error", why);
-            self.report_unanswered(&active.run, &text).await?;
+        // The actor has no run to ask what was handled: a turn that said
+        // nothing answered nobody.
+        if let Some(open) = self.open.take()
+            && !open.said
+            && let Some(notice) = unanswered(&open.wakes, &failure("internal error", why))
+        {
+            self.notice(notice, None).await?;
         }
         Ok(())
     }
 
+    /// When the grace of a shutdown runs out, while a turn is open that the
+    /// agent hasn't been told is closed.
     fn deadline(&self) -> Option<Instant> {
-        let active = self.core.as_ref()?;
-        if self.stopping.is_some() {
-            self.stopping
-        } else if active.run.is_idle() {
-            Some(active.idle_since + self.idle_window(active))
-        } else {
-            None
-        }
+        let open = self.open.as_ref()?;
+        open.close.as_ref().and(self.stopping)
     }
 
     async fn handle(&mut self, event: Event) -> Result<()> {
@@ -348,53 +346,7 @@ impl Conversation {
             Event::Inbound(inbound) => self.inbound(inbound, false).await,
             Event::Bound(inbound) => self.inbound(inbound, true).await,
             Event::Post(post) => self.post(post).await,
-            Event::Said { task, segment } => {
-                let Some(active) = self
-                    .core
-                    .as_mut()
-                    .filter(|active| active.live.contains(&task))
-                else {
-                    debug!(%task, "dropped a stale Said");
-                    return Ok(());
-                };
-                let turn = active.turn;
-                active.voice.says(segment.source);
-                let said = self.say(segment.draft, Some(turn), By::Max, None).await?;
-                if let Some((_, at)) = said
-                    && let Some(active) = self.core.as_mut()
-                {
-                    active.last_at = Some(at);
-                    active.spoke = true;
-                }
-                Ok(())
-            }
-            Event::ModelDone { task, out, billed } => {
-                self.record_billed(billed).await;
-                if !self.finished(task) {
-                    debug!(%task, "dropped a stale ModelDone");
-                    return Ok(());
-                }
-                if let Some(active) = self.core.as_mut() {
-                    active.voice.called();
-                }
-                match out {
-                    Ok((out, timing)) => self.model_output(out, timing).await,
-                    Err(error) => {
-                        let error = causes::chain(&error);
-                        warn!(conversation = %self.place.conversation, error, "the model call failed");
-                        self.end(End::Failed(FailReason::Model { error })).await
-                    }
-                }
-            }
-            Event::ToolDone { task, call, out } => {
-                if self.finished(task)
-                    && let Some(active) = self.core.as_mut()
-                    && let Err(rejected) = active.run.tool_result(call, out)
-                {
-                    warn!(turn = %active.turn, %rejected, "a tool result didn't fit");
-                }
-                Ok(())
-            }
+            Event::Turn(turning) => self.turning(turning).await,
             Event::Request(request) => self.request(request).await,
             Event::Vm(text) => self.vm_notice(&text).await,
             Event::Call {
@@ -425,17 +377,10 @@ impl Conversation {
         self.heads.send_replace(message.id.get());
     }
 
-    /// Removes `task` from the active core's live task set, returning `true` if
-    /// it belonged to the current core.
-    fn finished(&mut self, task: TaskId) -> bool {
-        self.core
-            .as_mut()
-            .is_some_and(|active| active.live.remove(&task))
-    }
-
     fn stop(&mut self) {
         if self.stopping.is_none() {
             self.stopping = Some(Instant::now() + self.shared.stop_grace);
+            self.halt.cancel();
         }
     }
 
@@ -486,18 +431,6 @@ impl Conversation {
         Ok(())
     }
 
-    async fn timer(&mut self) -> Result<()> {
-        let now = Instant::now();
-        if let Some(active) = &self.core {
-            if self.stopping.is_some_and(|deadline| now >= deadline) {
-                self.end(End::Stopped).await?;
-            } else if active.run.is_idle() && now >= active.idle_since + self.idle_window(active) {
-                self.end(End::Idle).await?;
-            }
-        }
-        Ok(())
-    }
-
     /// Checks whether an event with side effects `does` is refused under `/stop`
     /// or process shutdown.
     ///
@@ -512,28 +445,13 @@ impl Conversation {
     }
 }
 
-/// Formats a single-line host error notice (`error: <what>: <reason>`), collapsing
-/// whitespace and truncating long reasons to [`REASON_CHARS`].
-fn failure(what: &str, reason: &str) -> String {
-    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut line = format!("error: {what}: ");
-    line.extend(reason.chars().take(REASON_CHARS));
-    if reason.chars().count() > REASON_CHARS {
-        line.push('…');
-    }
-    line
-}
-
 mod commands;
-mod follow_up;
 mod links;
 mod program;
-mod reading;
 mod requests;
-mod running;
 mod saying;
 mod settings;
 #[cfg(test)]
 mod tests;
-mod typing;
+mod turning;
 mod woken;

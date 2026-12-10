@@ -38,7 +38,7 @@ stateDiagram-v2
 - `available = C - output_reserve - C / 20` (reserving $5\%$ as estimation margin).
 - `core_limit = min(available - base_tokens, C / 2)` (clamped to `0`).
 - **Warning (`near_limit`)**: Once `transcript + pending > 0.9 * core_limit`, the next model call appends a one-time warning (`warned = true`) instructing Max to report findings/progress to the chat, hand remaining work to a background agent, and stop calling other tools. An idle turn past 90% ends immediately instead of waiting for the idle window.
-- **Exhaustion (`at_limit`)**: True when `core_limit == 0` or (`transcript + pending > core_limit && warned`). The actor terminates the turn (`End::Idle` if idle, otherwise `End::Failed(ContextExhausted)`). The next trigger projects a fresh context from the ledger.
+- **Exhaustion (`at_limit`)**: True when `core_limit == 0` or (`transcript + pending > core_limit && warned`). The agent ends the turn (`End::Idle` if idle, otherwise `End::Failed(ContextExhausted)`). The next trigger projects a fresh context from the ledger.
 
 ### Handled Wakes, Retraction, and Interruption
 
@@ -46,27 +46,34 @@ stateDiagram-v2
 - **Retraction (`retract`)**: If a model call is in flight and has not emitted any spoken segment yet, `retract()` resets `Calling` to `ModelDue` so newly arrived follow-up messages can be merged into the request.
 - **Interruption (`interrupt`)**: Synthesizes `cancelled` tool results for every in-flight `CallId` (required by OpenAI Responses, which expects an output for every `function_call`).
 
-## Conversation Actor (`crates/max/src/conversation/actor.rs`)
+## Conversation Actor and Agent (`crates/max/src/conversation/`)
 
-Each active conversation runs one actor task that owns the conversation's timeline and drives at most one `Active` turn (no request queue).
+Each active conversation runs two tasks. The **actor** (`actor.rs`) owns the conversation's timeline: it is the single writer of its ledger and keeps the one turn that may be open. The **agent** (`agent.rs`) runs Max's turns: it owns the `Run`, the model stream and the tool calls of the open turn. To the actor the agent is one more program of the conversation. It learns of the chat by following the ledger and writes by asking the actor, so the two share no state and the agent can move out of the process.
 
-- **Mailbox and I/O discipline**: The actor reads from an unbounded `mpsc` mailbox (preventing one slow chat from blocking platform intake or deadlocking cross-actor calls). It awaits only the database — never model streams, tools, or network — with one bounded exception: `/status` waits up to **2s** (`VM_WAIT`) for VM info and `/work` disk usage.
+- **Mailbox and I/O discipline**: The actor reads from an unbounded `mpsc` mailbox (preventing one slow chat from blocking platform intake or deadlocking cross-actor calls). It awaits only the database — never model streams, tools, the agent, or network — with one bounded exception: `/status` waits up to **2s** (`VM_WAIT`) for VM info and `/work` disk usage.
 - **Unbound chats**: The conversation table drops all messages from unbound groups except `@maxx /bind <code>`. A DM becomes a conversation at the first message of an account that may open one: a bot owner, or an account listed in `direct_file`. Another account's DM is dropped, since every conversation has a VM that is always on. A DM conversation that exists goes on whoever its peer is.
-- **Event loop**: Selects between the mailbox and a single `sleep_until` deadline (the active turn's `idle_window_secs` or shutdown `stop_grace`). After every event the core catches up with the ledger, then `advance()` checks stopping/limits and calls `run.next_step()`, spawning model and tool tasks into `active.io`.
-- **The core reads the ledger (`actor/reading.rs`)**: Nothing that commits a row tells the core about it. The core keeps a place in the ledger, as anyone who follows it does, and reads the rows after it in commit order: a row is shown to a running core as later turns will read it (a group message marked by how it addresses Max), a row with a `wake` wakes Max, and a message that continues a recent request may restart the call in flight. Rows of the running turn itself are skipped, since they are in its transcript, and so are rows up to the turn's `from`, which its base has; a wake among those still counts. What a command ordered (`kill`, `stop`, `start`) is not shown. A model call is issued only once the core has read up to the head, so every row committed before a call is in it.
+- **The open turn (`actor/turning.rs`)**: The agent asks three things of the actor.
+  - *Start*: the agent names the wakes and what the base is projected with (system prompt, context window, memory file). The actor refuses when the conversation is stopped, max is stopping, a turn is open, or every row the wakes are for is at or before the last `/kill` or `/stop`; otherwise it projects the base up to the ledger's head, writes the `turns` row, and answers with the turn, its `from` and the context.
+  - *Say*: commits and sends a segment in the turn. It is refused once the turn is closed.
+  - *Finish*: writes the turn's record and outcome; the turn is no longer open.
+
+  The actor closes a turn under the agent for `/kill`, `/stop`, and a shutdown's grace running out: from that moment nothing is said in it, and the agent is told, stops its tasks and finishes the turn with what its run came to. So the fence is the actor's and holds whatever the agent does.
+- **The agent's loop**: Selects between its own mailbox (what the turn's tasks report), the ledger's next rows, the actor closing the turn, the stop signal, and a single `sleep_until` deadline (the idle turn's `idle_window_secs`). After every event it reads the ledger up to its head, then `advance()` checks stopping/limits and calls `run.next_step()`, spawning model and tool tasks into `active.io`.
+- **The agent reads the ledger (`agent/reading.rs`)**: Nothing that commits a row tells the agent about it. It keeps a place in the ledger, as anyone who follows it does, and reads the rows after it in commit order: a row is shown to a running core as later turns will read it (a group message marked by how it addresses Max), a row with a `wake` wakes Max, and a message that continues a recent request may restart the call in flight. Rows of the running turn itself are skipped, since they are in its transcript, and so are rows up to the turn's `from`, which its base has; a wake among those still counts. What a command ordered (`kill`, `stop`, `start`) is not shown, but tells the agent whether the conversation is stopped. A model call is issued only once the agent has read up to the head, so every row committed before a call is in it.
+- **What the agent goes by**: The model, effort and persona are read from the conversation's settings when a turn starts. The conversation's own idle window is read then too, and again after the host answers a command, after a tool call, and when the window runs out, so a change applies to the turn that is open.
 - **Stale tasks and guaranteed receipts**: Each I/O task gets a monotonically increasing `TaskId`; events from tasks no longer in `active.live` are dropped. A RAII `Report` guard ensures every model or tool task emits exactly one completion event (`ModelDone` / `ToolDone`) even on abort or panic, ordered after any `Said` segments.
 
 ### Streaming Replies and Retries
 
-The model call task (`conversation/model.rs`) streams deltas through `max-core`'s Lean-verified `Segmenter`. Each completed segment is sent immediately as `Event::Said`, committed to the database, and handed to the platform sender while the stream continues.
+The model call task (`conversation/model.rs`) streams deltas through `max-core`'s Lean-verified `Segmenter`. Each completed segment is reported immediately as `Did::Said`, said in the turn through the actor (committed to the database), and handed to the platform sender while the stream continues.
 
-- Retryable model errors retry with exponential backoff (**1s, 2s, 4s, 8s**, up to provider `retries`) **only while no `Said` segment has been emitted**. Once anything has been spoken, errors fail immediately and the actor saves spoken text via `partial_output` to avoid duplicate messages.
+- Retryable model errors retry with exponential backoff (**1s, 2s, 4s, 8s**, up to provider `retries`) **only while no `Said` segment has been emitted**. Once anything has been spoken, errors fail immediately and the agent saves spoken text via `partial_output` to avoid duplicate messages.
 - An empty reply (neither visible text nor a tool call) is retried the same way and fails the turn once retries run out (`the model's reply was empty`): a deliberate silence is the text `[silence]`, so an empty reply is never read as one. A call that stopped early (output limit, refusal, filter) is not retried and fails the turn. The usage of billed attempts that did not become the call's output is still written to `llm_usage`.
 - Seeing a `run_code` or `shell` tool call in the stream triggers eager VM boot in the background.
 
 ### Follow-Up Call Restart (`follow_up.rs`)
 
-Direct triggers are never held back with a debounce timer. Instead, if a user who addressed Max within the last **60s** (`FOLLOW_UP`) sends another message not directed at someone else (no other `@` or quote), the actor aborts and restarts the in-flight model call **provided**:
+Direct triggers are never held back with a debounce timer. Instead, if a user who addressed Max within the last **60s** (`FOLLOW_UP`) sends another message not directed at someone else (no other `@` or quote), the agent aborts and restarts the in-flight model call **provided**:
 
 1. The current call has emitted no spoken text yet;
 2. The turn has not spoken since that user addressed Max; and
@@ -77,7 +84,7 @@ Classifier and program wakes never restart an in-flight call.
 ### User-Visible Status, Errors, and Restarts
 
 - **Typing indicator** (Discord only): Refreshed every **5s** while calling the model or running tools for an unhandled direct trigger (or after Max speaks on a classifier/program wake), and stopped while idle.
-- **Error notifications**: When a turn fails or is interrupted by shutdown, if an unhandled direct trigger exists, the actor replies to the newest one with a fenced `text` code block (whitespace collapsed, truncated at 2,000 chars):
+- **Error notifications**: When a turn fails or is interrupted by shutdown, if an unhandled direct trigger exists, the newest one is replied to with a fenced `text` code block (whitespace collapsed, truncated at 2,000 chars):
   - `error: model request failed: <cause>`
   - `error: context limit reached (<tokens>/<limit> tokens)`
   - `error: interrupted: server is restarting`
@@ -87,7 +94,7 @@ Classifier and program wakes never restart an in-flight call.
 - **Restarts and crashes**:
   - *Graceful restart (`SIGTERM`)*: Active turns get a **20s** grace period; unfinished turns end as `Interrupted` with partial output preserved. VM jobs and resident units continue running.
   - *Crash*: On startup, any turn in `turns` lacking a `turn_outcomes` row is closed as `Lost`.
-  - *Actor error (e.g., DB outage)*: The actor closes unfinished turns as `Lost`, notifies unhandled direct triggers if possible, and exits; the conversation table spawns a fresh actor on the next message.
+  - *Actor or agent error (e.g., DB outage)*: An agent that ends by itself ends the actor too. The actor closes unfinished turns as `Lost`, replies to the newest direct trigger of an open turn that said nothing, if possible, and exits; the conversation table spawns a fresh actor and agent on the next message.
 
 ## Waking and Intent Classification
 
@@ -123,7 +130,7 @@ Max does not use async drop. All resource lifecycles follow three patterns:
 
 | Location | Bound |
 | --- | --- |
-| Actor main loop | Single `sleep_until`: `idle_window_secs` (default 300s) or `stop_grace` (20s); no turn wall-clock limit |
+| Agent and actor main loops | One `sleep_until` each: the agent's `idle_window_secs` (default 300s), the actor's `stop_grace` (20s) for an open turn; no turn wall-clock limit |
 | VM tool calls | Guest `RuntimeMaxSec` (120s default / 600s max; background 6h / 24h) + 30s host margin (`GUEST_MARGIN`) |
 | Host tool calls from VM | Per-chat `call_time_secs` (default 60s, range 10–600s); HTTP service outer cap 600s |
 | VM boot / attach / SSH | Boot 60s, attach 10s (100ms poll); SSH keepalive 30s × 3 missed; sweep every 1m for VMs to attach to or boot again |

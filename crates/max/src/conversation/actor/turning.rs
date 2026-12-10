@@ -1,0 +1,135 @@
+//! The open turn: what the agent asks about it, and how the actor closes it.
+//!
+//! A conversation has at most one turn open. The agent opens it, says what
+//! the model says in it and finishes it, each by asking the actor, which
+//! writes. The actor closes a turn under the agent by itself (`/kill`,
+//! `/stop`, a shutdown's grace running out): from then on nothing is said in
+//! it, whatever the agent does, and the agent is told so that it stops its
+//! model call and finishes the turn with what its run came to.
+//! See `docs/design/runtime.md`.
+
+use chrono::Utc;
+use color_eyre::eyre::Result;
+use max_core::run::Wake;
+use max_db::turns;
+use tokio::sync::oneshot;
+use tokio::time::Instant;
+use tracing::{info, warn};
+
+use super::{Conversation, Does, Open};
+use crate::conversation::agent::{Closed, Closing, Look, NotOpened, Started, Turning};
+use crate::conversation::ingest::By;
+use crate::conversation::project::Projection;
+
+impl Conversation {
+    pub(super) async fn turning(&mut self, turning: Turning) -> Result<()> {
+        match turning {
+            Turning::Start { wakes, look, reply } => {
+                let started = self.open_turn(wakes, look).await?;
+                // An agent that is gone by now leaves the turn open: the
+                // actor ends with it and marks the turn as lost.
+                let _ = reply.send(started);
+            }
+            Turning::Say { turn, draft, reply } => {
+                let speaks = |open: &&mut Open| open.turn == turn && open.close.is_some();
+                if self.open.as_mut().filter(speaks).is_none() {
+                    let _ = reply.send(Err(Closed));
+                    return Ok(());
+                }
+                let said = self.say(draft, Some(turn), By::Max, None).await?;
+                if said.is_some()
+                    && let Some(open) = self.open.as_mut()
+                {
+                    open.said = true;
+                }
+                let _ = reply.send(Ok(said));
+            }
+            Turning::Finish {
+                turn,
+                run,
+                outcome,
+                reply,
+            } => {
+                if self.open.as_ref().is_some_and(|open| open.turn == turn) {
+                    let mut conn = self.shared.services.db.write().await?;
+                    turns::finish(&mut conn, turn, &run.record(), &outcome, Utc::now()).await?;
+                    drop(conn);
+                    self.open = None;
+                } else {
+                    warn!(%turn, "a turn that isn't open was finished");
+                }
+                let _ = reply.send(());
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens a turn on `wakes`, with its base projected up to the ledger's
+    /// head, unless nothing may start now or a turn is open.
+    async fn open_turn(
+        &mut self,
+        wakes: Vec<Wake>,
+        look: Look,
+    ) -> Result<Result<Started, NotOpened>> {
+        if let Some(refused) = self.refuses(Does::STARTS) {
+            return Ok(Err(refused.into()));
+        }
+        if self.open.is_some() {
+            return Ok(Err(NotOpened::Open));
+        }
+        let rows = || wakes.iter().flat_map(|wake| &wake.ids);
+        if rows().all(|id| Some(*id) <= self.killed) {
+            return Ok(Err(NotOpened::Killed));
+        }
+        // Every wake is a row, so a conversation that is woken has one.
+        let Some(from) = self.head else {
+            return Ok(Err(NotOpened::Empty));
+        };
+        let now = Utc::now();
+        let projection = Projection {
+            place: &self.place,
+            system: look.system,
+            window: look.window,
+            cleared_upto: self.settings.cleared_upto,
+            memory: look.memory,
+            now,
+            offset: self.shared.services.offset,
+        };
+        let mut conn = self.shared.services.db.write().await?;
+        let (context, inputs) = projection.base(&mut conn, from, wakes.clone()).await?;
+        let started = turns::start(&mut conn, self.place.conversation, &inputs, from, now).await?;
+        drop(conn);
+        let (close, closed) = oneshot::channel();
+        self.open = Some(Open {
+            turn: started.turn,
+            ordinal: started.ordinal,
+            started: Instant::now(),
+            wakes,
+            said: false,
+            close: Some(close),
+        });
+        Ok(Ok(Started {
+            turn: started.turn,
+            ordinal: started.ordinal,
+            from,
+            context,
+            inputs,
+            closed,
+        }))
+    }
+
+    /// Closes the open turn under the agent, if one is open and not closed
+    /// yet: nothing more is said in it, and the agent is told `why`.
+    pub(super) fn close_turn(&mut self, why: Closing) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let Some(close) = open.close.take() else {
+            return;
+        };
+        info!(turn = %open.turn, ?why, "the turn is closed");
+        // An agent that is gone doesn't finish the turn: the actor ends with
+        // it and marks the turn as lost.
+        let _ = close.send(why);
+    }
+}

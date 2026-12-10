@@ -90,19 +90,15 @@ impl Conversation {
         Ok(())
     }
 
-    /// Returns the single-item token budget for the active core's model (or the
-    /// configured default model when idle).
+    /// Returns the single-item token budget for the model the conversation
+    /// is set to (or the configured default model).
     pub(super) fn single(&self) -> u32 {
         let settings = &self.settings;
-        let window = match &self.core {
-            Some(active) => Some(active.chosen.window),
-            None => self
-                .shared
-                .models
-                .turn_or_default(settings.model.as_deref(), settings.effort.as_deref())
-                .ok()
-                .map(|(chosen, _)| chosen.window),
-        };
-        Budgets::for_window(window.unwrap_or(0)).single
+        let chosen = self
+            .shared
+            .models
+            .turn_or_default(settings.model.as_deref(), settings.effort.as_deref());
+        let window = chosen.map_or(0, |(chosen, _)| chosen.window);
+        Budgets::for_window(window).single
     }
 }

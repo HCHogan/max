@@ -13,7 +13,7 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use super::Conversation;
+use super::Agent;
 use crate::conversation::TaskId;
 
 /// Window after a direct address during which a follow-up from the same user
@@ -91,7 +91,7 @@ impl Voice {
     }
 }
 
-impl Conversation {
+impl Agent {
     /// Retracts and restarts an in-flight model call when `message` appears to
     /// continue a recent direct request from the same user (within [`FOLLOW_UP`],
     /// unanswered so far, and not addressed to someone else).
