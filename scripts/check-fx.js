@@ -27,10 +27,13 @@ const OWN = { api: "openai-responses", model: "cliproxy/team/model-1", window: 1
 const OTHER = { api: "openai-chat-completions", model: "local/small", window: 32768, max_output: 4096 };
 const ABOUT = { ...OWN, effort: "high", models: [OWN, OTHER] };
 
-// The text of a message, or of an item of a Responses input.
+// The text of a message, or of an item of a Responses input, without
+// the context update fx appends to a turn's message when the model or
+// directory changed since the last turn: fx's own text, not what was said.
 function text(message) {
   const content = message.content ?? "";
-  return typeof content === "string" ? content : content.map(part => part.text ?? "").join("");
+  const whole = typeof content === "string" ? content : content.map(part => part.text ?? "").join("");
+  return whole.replace(/\n*<fx-context-update>[\s\S]*<\/fx-context-update>$/, "");
 }
 
 // max's /llm: what it says of the models, while `about` holds, and each
