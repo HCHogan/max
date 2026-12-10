@@ -11,7 +11,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use max_core::ids::{IdentityId, MessageId, PrincipalId, TurnId};
 use max_core::message::{
     self, Content, Draft, DraftNode, MediaKind, MediaMeta, MediaRef, MentionTarget, Message, Node,
-    Sender,
+    Order, Sender,
 };
 use max_core::render::{self, Mark, Render, Via};
 use max_db::Conn;
@@ -806,6 +806,63 @@ pub async fn unsend(
     let raw = serde_json::Value::Null;
     let message = mine(conn, place, content, &rendered, raw, turn, SENT, now).await?;
     Ok(Some(message))
+}
+
+/// Commits the row of what `command`, a command's row, orders: for those who
+/// follow the ledger, under the sender of the command.
+///
+/// # Errors
+///
+/// Returns an error if the database insert fails.
+pub async fn order(
+    conn: &mut Conn,
+    place: &Place,
+    command: &Message,
+    order: Order,
+    now: DateTime<Utc>,
+    offset: FixedOffset,
+) -> sqlx::Result<Message> {
+    let content = Content::Order {
+        target: command.id,
+        order,
+    };
+    let rendered = Render {
+        people: &BTreeMap::new(),
+        offset,
+    }
+    .content(&content);
+    let raw = serde_json::Value::Null;
+    let id = ledger::insert(
+        conn,
+        &NewMessage {
+            conversation: place.conversation,
+            endpoint: place.endpoint,
+            sender: &command.sender,
+            native_id: None,
+            quote_id: None,
+            sent_at: now,
+            received_at: now,
+            command: false,
+            content: &content,
+            raw: &raw,
+            text: &rendered,
+            turn: None,
+            wake: None,
+            internal: false,
+        },
+    )
+    .await?;
+    Ok(Message {
+        id,
+        conversation: place.conversation,
+        sender: command.sender.clone(),
+        at: now,
+        content,
+        turn: None,
+        wake: None,
+        internal: false,
+        raw,
+    })
 }
 
 /// Whether a row of Max's account wakes Max and whether it stays out of the

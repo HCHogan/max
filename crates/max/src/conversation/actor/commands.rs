@@ -6,11 +6,12 @@
 //! and its reply remain visible in subsequent turns as host messages.
 
 use std::fmt::Write;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
 use color_eyre::eyre::Result;
-use max_core::message::{Draft, DraftNode, Role};
+use max_core::message::{Draft, DraftNode, Order, Role};
 use max_db::platform::{self, ConversationKind};
 use max_db::usage;
 use tokio::time::{Instant, timeout};
@@ -18,7 +19,7 @@ use tracing::warn;
 
 use super::{Conversation, End};
 use crate::command::{self, Choice, Command, Persona, Rank};
-use crate::conversation::ingest::{By, Committed};
+use crate::conversation::ingest::{self, By, Committed};
 use crate::llm::Chosen;
 use crate::vm;
 
@@ -69,9 +70,12 @@ impl Conversation {
                 return self.answer_raw(&status).await;
             }
             // No text reply: stopping the active turn is the visible confirmation.
-            Command::Kill => return self.kill(committed, "kill").await,
+            Command::Kill => {
+                self.order(committed, Order::Kill).await?;
+                return self.kill(committed, "kill").await;
+            }
             Command::Stop => self.stop_replying(committed).await?,
-            Command::Start => self.start_replying().await?,
+            Command::Start => self.start_replying(committed).await?,
             Command::Model(argument) => self.model(argument).await?,
             Command::Effort(argument) => self.effort(argument).await?,
             Command::Proactive(on) => self.proactive(on).await?,
@@ -93,6 +97,18 @@ impl Conversation {
             Command::Unlink(handle) => self.unlink(handle.as_deref()).await?,
         };
         self.answer(&answer).await
+    }
+
+    /// Commits the row of what the command `committed` orders, for those who
+    /// follow the ledger.
+    async fn order(&mut self, committed: &Committed, order: Order) -> Result<()> {
+        let mut conn = self.shared.services.db.write().await?;
+        let (now, offset) = (Utc::now(), self.shared.services.offset);
+        let command = &committed.message;
+        let message = ingest::order(&mut conn, &self.place, command, order, now, offset).await?;
+        drop(conn);
+        self.committed(&Arc::new(message));
+        Ok(())
     }
 
     /// Quietly terminates the active core for `/kill` or `/stop` (named by `name`)
@@ -134,6 +150,7 @@ impl Conversation {
         }
         self.settings.stopped = true;
         self.save_settings().await?;
+        self.order(committed, Order::Stop).await?;
         // Discard queued chatter and any in-flight classifier batch.
         self.intent.forget();
         self.kill(committed, "stop").await?;
@@ -143,12 +160,13 @@ impl Conversation {
 
     /// Handles `/start`: resumes replying. Messages sent while stopped are not
     /// retroactively answered, but remain in context for future turns.
-    async fn start_replying(&mut self) -> Result<String> {
+    async fn start_replying(&mut self, committed: &Committed) -> Result<String> {
         if !self.settings.stopped {
             return Ok("already running".to_owned());
         }
         self.settings.stopped = false;
         self.save_settings().await?;
+        self.order(committed, Order::Start).await?;
         Ok("resumed".to_owned())
     }
 

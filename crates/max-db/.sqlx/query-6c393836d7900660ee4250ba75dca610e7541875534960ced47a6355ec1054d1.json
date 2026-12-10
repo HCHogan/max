@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "select id from messages\n             where conversation_id = $1 and ($2 is null or id >= $2)\n               and ($3 is null or id < $3)\n               and ($4 is null or sender_name like $4 escape '\\')\n               and (event is null or event not in ('kill', 'stop', 'start'))\n             order by id limit $5",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6c393836d7900660ee4250ba75dca610e7541875534960ced47a6355ec1054d1"
+}

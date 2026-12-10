@@ -1,4 +1,4 @@
-use max_core::message::{Emote, Role};
+use max_core::message::{Emote, Order, Role};
 use sqlx::SqlitePool;
 
 use super::*;
@@ -43,6 +43,17 @@ async fn every_kind_of_row_reads_back_as_written(pool: SqlitePool) -> sqlx::Resu
     let rows = rows(&mut conn, conversation, Some(first), last).await?;
     let read: Vec<&Content> = rows.iter().map(|row| &row.message.content).collect();
     assert_eq!(read, contents.iter().collect::<Vec<_>>());
+    // What a command orders reads back by its own id, and is in no stretch
+    // of rows: it repeats its command.
+    for (minute, order) in (5..).zip([Order::Kill, Order::Stop, Order::Start]) {
+        let target = first;
+        let ordered = Content::Order { target, order };
+        let id = commit(&mut conn, &group, &xiaoming, &ordered, minute).await?;
+        let read = row(&mut conn, conversation, id).await?;
+        assert_eq!(read.map(|row| row.message.content), Some(ordered));
+        let listed = stretch(&mut conn, conversation, (None, None), None, true, 1).await?;
+        assert_eq!(listed, [last]);
+    }
     let row = &rows[0];
     assert_eq!(row.message.sender, xiaoming);
     // Raw platform payloads are omitted on read for non-Max rows.
@@ -51,7 +62,7 @@ async fn every_kind_of_row_reads_back_as_written(pool: SqlitePool) -> sqlx::Resu
         (row.message.at, row.command, row.delivery),
         (at(1), false, None)
     );
-    assert_eq!(head(&mut conn, conversation).await?, Some(last));
+    assert!(head(&mut conn, conversation).await? > Some(last));
     let endpoint = group.endpoint.id;
     assert_eq!(
         by_native_id(&mut conn, endpoint, "n1").await?,

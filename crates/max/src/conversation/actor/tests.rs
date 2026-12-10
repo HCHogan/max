@@ -532,6 +532,10 @@ async fn kill_stops_the_core_quietly(pool: SqlitePool) {
     assert_eq!(outcome, Some(Outcome::Interrupted));
     h.stop().await;
     assert!(h.outbound.try_recv().is_err(), "/kill isn't answered");
+    // The order is a row of the ledger, right after its command.
+    let ordered = "select count(*) from messages e join messages c on c.id = e.target_id \
+                   where e.event = 'kill' and c.kind = 'command' and e.id = c.id + 1";
+    assert_eq!(h.count(ordered).await, 1);
 }
 
 /// Verifies that a program wake commits an unsent timeline row visible to both
@@ -905,10 +909,26 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
     h.script.push(Answer::says("在"));
     h.send(from_xiaohong(7, vec![me(), text(" 在吗")]));
     assert_eq!(h.said().await.1, "在");
+    // The turn after `/start` reads the commands and their answers, and
+    // none of the rows of what they ordered.
+    let shown = h.request_text(1);
+    assert!(
+        shown.contains("/stop") && !shown.contains("[stop#"),
+        "{shown}"
+    );
     h.stop().await;
     assert_eq!(h.turns().await.len(), 2);
     let stopped = "select count(*) from conversation_settings where stopped";
     assert_eq!(h.count(stopped).await, 0);
+    // One row for each command that changed something, in their order.
+    assert_eq!(
+        h.count("select count(*) from messages where kind = 'event'")
+            .await,
+        2
+    );
+    let orders = "select count(*) from messages s join messages t on s.id < t.id \
+                  where s.event = 'stop' and t.event = 'start'";
+    assert_eq!(h.count(orders).await, 1);
 }
 
 /// Verifies that stop/shutdown refusals depend solely on [`Does`] side-effect flags.

@@ -129,6 +129,7 @@ fn columns(content: &Content, command: bool) -> Columns<'_> {
             ),
             ..event("use", *target, &[])
         },
+        Content::Order { target, order } => event(order.as_str(), *target, &[]),
     }
 }
 
@@ -138,7 +139,10 @@ fn undescribed(content: &Content) -> bool {
         Content::Message { nodes, .. } | Content::Edit { nodes, .. } => nodes
             .iter()
             .any(|node| matches!(node, Node::Media { meta, .. } if meta.description.is_none())),
-        Content::Unsend { .. } | Content::React { .. } | Content::Use { .. } => false,
+        Content::Unsend { .. }
+        | Content::React { .. }
+        | Content::Use { .. }
+        | Content::Order { .. } => false,
     }
 }
 
@@ -179,6 +183,10 @@ fn content(
                     _ => None,
                 })
                 .collect(),
+        },
+        Some(word @ ("kill" | "stop" | "start")) => Content::Order {
+            target: target()?,
+            order: named(word)?,
         },
         Some(other) => return Err(unknown("event", other)),
     })
@@ -338,7 +346,10 @@ async fn captioned(conn: &mut Conn, rows: &mut [Row]) -> sqlx::Result<()> {
     for row in rows {
         let nodes = match &mut row.message.content {
             Content::Message { nodes, .. } | Content::Edit { nodes, .. } => nodes,
-            Content::Unsend { .. } | Content::React { .. } | Content::Use { .. } => continue,
+            Content::Unsend { .. }
+            | Content::React { .. }
+            | Content::Use { .. }
+            | Content::Order { .. } => continue,
         };
         let metas = nodes.iter_mut().filter_map(|node| match node {
             Node::Media { meta, .. } => Some(meta),
@@ -507,6 +518,9 @@ pub async fn first_since(
 /// optionally filtered by a SQL `LIKE` pattern (escaped with `\`) on
 /// `sender_name`, matched without regard to ASCII case.
 /// Orders descending when `newest` is `true`, otherwise ascending.
+///
+/// The rows of a command's order (`kill`, `stop`, `start`) are left out:
+/// they repeat their commands, for those who follow the ledger.
 pub async fn stretch(
     conn: &mut Conn,
     conversation: ConversationId,
@@ -522,6 +536,7 @@ pub async fn stretch(
              where conversation_id = $1 and ($2 is null or id >= $2)
                and ($3 is null or id < $3)
                and ($4 is null or sender_name like $4 escape '\\')
+               and (event is null or event not in ('kill', 'stop', 'start'))
              order by id desc limit $5",
             conversation.get(),
             from,
@@ -537,6 +552,7 @@ pub async fn stretch(
              where conversation_id = $1 and ($2 is null or id >= $2)
                and ($3 is null or id < $3)
                and ($4 is null or sender_name like $4 escape '\\')
+               and (event is null or event not in ('kill', 'stop', 'start'))
              order by id limit $5",
             conversation.get(),
             from,

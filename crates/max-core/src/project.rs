@@ -210,7 +210,10 @@ pub fn attach<'m>(item: &mut Item, messages: impl IntoIterator<Item = &'m Messag
     for message in messages {
         let nodes = match &message.content {
             Content::Message { nodes, .. } | Content::Edit { nodes, .. } => nodes,
-            Content::Unsend { .. } | Content::React { .. } | Content::Use { .. } => continue,
+            Content::Unsend { .. }
+            | Content::React { .. }
+            | Content::Use { .. }
+            | Content::Order { .. } => continue,
         };
         // Ordinals count all media nodes to match handle numbering.
         let media = nodes.iter().filter_map(|node| match node {

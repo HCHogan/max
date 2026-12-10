@@ -205,7 +205,7 @@ async fn backlog(
 /// internal wake notice, preventing programs from triggering on their own
 /// `maxx wake` events.
 fn chat(message: &Message) -> bool {
-    !message.internal
+    !message.internal && !matches!(message.content, Content::Order { .. })
 }
 
 /// Stateful stream yielding backlog pages followed by live committed rows.

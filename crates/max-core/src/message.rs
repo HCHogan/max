@@ -143,7 +143,33 @@ pub enum Content {
         /// Selected option values in order (empty for plain button clicks).
         values: Vec<String>,
     },
+    /// What a command orders of whatever acts for Max in the conversation.
+    /// The command's own row says who asked; this one says so to those who
+    /// follow the ledger, and is never shown to a turn.
+    Order {
+        /// The command's row.
+        target: MessageId,
+        order: Order,
+    },
 }
+
+/// What a command orders of whatever acts for Max in a conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    /// `/kill`: end the turn that runs.
+    Kill,
+    /// `/stop`: end the turn that runs, and start none until [`Order::Start`].
+    Stop,
+    /// `/start`: turns start again.
+    Start,
+}
+
+crate::names!(Order, "order", {
+    Kill => "kill",
+    Stop => "stop",
+    Start => "start",
+});
 
 /// A single structured content element within a message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

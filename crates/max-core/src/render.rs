@@ -356,6 +356,7 @@ impl<P: People> Render<'_, P> {
                 control,
                 values,
             } => format!("[use#{target}: {control} = {}]", values.join(", ")),
+            Content::Order { target, order } => format!("[{order}#{target}]"),
         };
         text.trim().replace("\r\n", "\n").replace('\n', " ⏎ ")
     }
