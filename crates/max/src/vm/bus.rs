@@ -7,8 +7,9 @@
 //! conversation is sent the same rows; nobody is known as anything more
 //! than a program of that conversation.
 //!
-//! It also serves `io.maxx.Turn` (`bus/turn.rs`): Max's turns, to the agent
-//! that runs them. See `docs/design/vm-and-jobs.md`.
+//! It also serves `io.maxx.Turn` (`bus/turn.rs`) and `io.maxx.Chat`
+//! (`bus/chat.rs`): Max's turns, and what is said outside them, to the
+//! agent that runs them. See `docs/design/vm-and-jobs.md`.
 
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::OwnedFd;
@@ -27,11 +28,13 @@ use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
 use zlink::{Reply, Server, Service, interface};
 
+use self::chat::Chat;
 use self::turn::Turn;
 use super::events;
 use crate::conversation::{Follow, Signal};
 use crate::service::Whose;
 
+mod chat;
 mod turn;
 
 /// The host's socket of the bus, placed alongside the VM directories; a
@@ -97,6 +100,7 @@ struct Ledger {
 struct Bus {
     ledger: Ledger,
     turn: Turn,
+    chat: Chat,
 }
 
 /// The conversation whose VM the caller at `peer` is in, if `whose` knows
@@ -303,12 +307,16 @@ async fn serve(
         signals: signals.clone(),
         whose: Arc::clone(&whose),
     };
+    let chat = Chat {
+        signals: signals.clone(),
+        whose: Arc::clone(&whose),
+    };
     let ledger = Ledger {
         signals,
         whose,
         follows: Follows::default(),
     };
-    let server = Server::new(listener, Bus { ledger, turn });
+    let server = Server::new(listener, Bus { ledger, turn, chat });
     tokio::select! {
         served = server.run() => {
             if let Err(error) = served {
@@ -332,6 +340,7 @@ mod tests {
     use max_core::message::{Content, Draft, DraftNode, Node, Order};
     use max_core::run::{Outcome, Reason, Record, RunSpec, Wake};
     use max_db::{platform, turns};
+    use max_proto::chat::Chat as _;
     use max_proto::ledger::Ledger as _;
     use max_proto::turn::{Look, Refused, Started, Turn as _};
     use sqlx::SqlitePool;
@@ -387,6 +396,7 @@ mod tests {
                     let event = match signal {
                         Signal::Follow { reply, .. } => Event::Follow(reply),
                         Signal::Turn { turning, .. } => Event::Turn(turning),
+                        Signal::Post { post, .. } => Event::Post(post),
                         other => panic!("{other:?}"),
                     };
                     let _ = actor.send(event);
@@ -582,6 +592,18 @@ mod tests {
             .await;
         finished.unwrap().unwrap();
         assert_eq!(outcome(started.turn).await, Outcome::Answered);
+        // Outside a turn the agent answers its commands, and tells of a
+        // turn that failed.
+        let before = calls.head().await.unwrap().unwrap().id;
+        calls.answer("**model**: `big`").await.unwrap().unwrap();
+        let told = calls.notice(Some(started.from), "error: model request failed: 503");
+        told.await.unwrap().unwrap();
+        let posted = async {
+            while calls.head().await.unwrap().unwrap().id < before + 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(PATIENCE, posted).await.unwrap();
         // Nothing is said in a turn that is over.
         let said = calls
             .say(started.turn, &Opaque(draft.clone()))

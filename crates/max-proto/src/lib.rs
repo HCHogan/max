@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use zlink::idl;
 use zlink::introspect::Type;
 
+pub mod chat;
 pub mod ledger;
 pub mod turn;
 

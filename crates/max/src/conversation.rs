@@ -123,6 +123,12 @@ pub enum Signal {
         /// Channel for returning the place in the ledger.
         reply: oneshot::Sender<Follow>,
     },
+    /// What an agent in a conversation's VM says outside a turn.
+    Post {
+        /// Conversation of the VM the agent runs in.
+        conversation: ConversationId,
+        post: Post,
+    },
     /// What an agent in a conversation's VM asks about a turn.
     Turn {
         /// Conversation of the VM the agent runs in.
