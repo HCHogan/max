@@ -27,7 +27,7 @@ use max_proto::turn::{Sent, Turn as _};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::{AbortHandle, JoinSet};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
@@ -224,11 +224,23 @@ impl Agent {
         events: &mut UnboundedReceiver<Did>,
         stop: &CancellationToken,
     ) -> Result<()> {
+        // The watchdog hears of the agent when this loop comes round: one
+        // that waits within a step for longer than the unit's time is
+        // killed and started again.
+        let mut beats = self.config.watchdog.every().map(|every| {
+            let mut beats = interval(every);
+            beats.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            beats
+        });
         loop {
             let deadline = self.deadline();
             // Every branch is cancel safe: channels' `recv`, a oneshot's
-            // receiver by reference, a token and a sleep.
+            // receiver by reference, a token, a sleep and an interval's tick.
             tokio::select! {
+                () = beat(&mut beats) => {
+                    self.config.watchdog.beat();
+                    continue;
+                }
                 Some(did) = events.recv() => self.handle(did).await?,
                 row = self.rows.recv() => match row {
                     Some(row) => self.take(row).await?,
@@ -413,6 +425,17 @@ impl Agent {
 
 /// Resolves when max closes the open turn, with why, or with nothing if the
 /// turn's stream ended without that; never without a turn.
+/// The next time the watchdog is to hear of the agent; never, with nobody
+/// watching.
+async fn beat(beats: &mut Option<Interval>) {
+    match beats {
+        Some(beats) => {
+            beats.tick().await;
+        }
+        None => pending().await,
+    }
+}
+
 async fn closed(core: &mut Option<Active>) -> Option<Closing> {
     match core {
         Some(active) => (&mut active.closed).await.ok(),

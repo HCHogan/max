@@ -182,6 +182,7 @@ impl Guest {
             work: work.clone(),
             maxx: maxx.clone(),
             defaults: defaults.clone(),
+            watchdog: max_agent::Watchdog::default(),
         };
         let (agent, judge) = (config(), config());
         scope.spawn(move |stop| max_agent::run(agent, stop));

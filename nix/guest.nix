@@ -307,6 +307,14 @@ in
       WorkingDirectory = "/work";
       Restart = "always";
       RestartSec = 1;
+      # The agent says that it is there each time its loop comes round
+      # (crates/max-agent/src/watchdog.rs). One that hasn't for this
+      # long waits for something that doesn't come, as a call max never
+      # answers: it is killed and started again, and comes to max anew.
+      # A step of its loop is a few calls to max, each answered in
+      # seconds.
+      Type = "notify";
+      WatchdogSec = 300;
       # A turn at work has 15 seconds of the agent's own to end.
       TimeoutStopSec = 20;
     };

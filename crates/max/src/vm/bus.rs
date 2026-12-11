@@ -1012,6 +1012,7 @@ mod tests {
             work,
             maxx,
             defaults: defaults(&served.dir),
+            watchdog: max_agent::Watchdog::default(),
         };
 
         let me = InNode::MentionMe {
@@ -1195,6 +1196,7 @@ mod tests {
             maxx: work.join("maxx"),
             work,
             defaults: defaults(&served.dir),
+            watchdog: max_agent::Watchdog::default(),
         };
         scope.spawn(move |stop| max_agent::judge(config, stop));
         // The classifier starts where the ledger ends.

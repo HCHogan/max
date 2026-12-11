@@ -40,6 +40,7 @@ mod report;
 mod settings;
 mod tokens;
 mod tools;
+mod watchdog;
 
 use agent::Agent;
 use catalog::Catalog;
@@ -47,6 +48,7 @@ use intent::Judge;
 use max_proto::chat::Chat as _;
 use max_proto::ledger::Ledger as _;
 use pictures::Pictures;
+pub use watchdog::Watchdog;
 
 /// Where the agent finds what it works with.
 #[derive(Clone, Debug)]
@@ -62,6 +64,8 @@ pub struct Config {
     /// The image's file of what turns and the classifier run on where a
     /// conversation set nothing (`/etc/max/agent.json` in a VM).
     pub defaults: PathBuf,
+    /// systemd's watchdog over the process, if it runs under one.
+    pub watchdog: Watchdog,
 }
 
 /// The first wait before coming again to a max that went away, doubled
@@ -98,6 +102,7 @@ where
     let mut cursor = None;
     let mut wait = FIRST;
     loop {
+        config.watchdog.beat();
         let began = Instant::now();
         match one(&config, &mut cursor, &stop).await {
             Ok(()) => return,
@@ -215,6 +220,7 @@ fn started() -> Config {
         work: PathBuf::from(setting("MAX_WORK", "/work")),
         maxx: PathBuf::from(setting("MAX_MAXX", "maxx")),
         defaults: PathBuf::from(setting("MAX_AGENT_DEFAULTS", "/etc/max/agent.json")),
+        watchdog: Watchdog::of_the_unit(),
     }
 }
 
@@ -273,6 +279,9 @@ pub async fn main(program: Program) -> std::io::Result<()> {
     let stop = CancellationToken::new();
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
+    // Away from max is a state the program is in for as long as max is:
+    // it has started once it is ready to come to it.
+    config.watchdog.ready();
     let running = async {
         match program {
             Program::Agent => run(config, stop.clone()).await,
