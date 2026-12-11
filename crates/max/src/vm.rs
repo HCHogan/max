@@ -236,20 +236,26 @@ impl Vms {
                 }
             }
         });
-        // The bus serves on a thread of its own, which ends when the
-        // listening ends; the scope waits for it.
-        let ends = vms.listening.clone();
-        let bus = bus::start(&config.dir, signals.clone(), callers, ends)?;
-        scope.spawn(move |_| async move {
+        // The bus serves on a thread of its own, which ends with the scope
+        // and not when the listening ends: a turn that is open when max
+        // stops is finished over the bus, by the agent it is closed under,
+        // while the conversations wind up.
+        let ends = CancellationToken::new();
+        let bus = bus::start(&config.dir, signals.clone(), callers, ends.clone())?;
+        scope.spawn(move |stop| async move {
+            let ends = ends.drop_guard();
+            stop.cancelled().await;
+            drop(ends);
             let _ = bus.await;
         });
         scope.spawn(move |_| owner::run(config, guest, signals, rx));
         Ok(vms)
     }
 
-    /// Stops accepting new guest connections during shutdown. In-flight calls
-    /// continue until their conversations finish; new connections queue on the
-    /// systemd-held socket for the next Max instance.
+    /// Stops accepting new guest connections over HTTP during shutdown.
+    /// In-flight calls continue until their conversations finish; new
+    /// connections queue on the systemd-held socket for the next Max
+    /// instance. The bus serves on until the VM service's scope closes.
     pub fn stop_listening(&self) {
         self.listening.cancel();
     }
