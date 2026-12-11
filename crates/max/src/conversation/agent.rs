@@ -99,11 +99,13 @@ pub enum Turning {
         id: MessageId,
         reply: oneshot::Sender<Result<Option<Input>, Closed>>,
     },
-    /// Finish `turn` with what its run came to.
+    /// Finish `turn` with what its run came to; `read` is the last row of
+    /// the ledger the turn was given.
     Finish {
         turn: TurnId,
         record: Box<Record>,
         outcome: Outcome,
+        read: MessageId,
         reply: oneshot::Sender<()>,
     },
     /// Whoever opened `turn` is gone without finishing it: it is lost.

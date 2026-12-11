@@ -255,7 +255,10 @@ impl Agent {
         // max ended it.
         let record = Opaque(run.into_record());
         let outcome = Opaque(outcome);
-        let finished = self.calls.finish(turn.get(), &record, &outcome).await;
+        let finished = self
+            .calls
+            .finish(turn.get(), &record, &outcome, self.cursor);
+        let finished = finished.await;
         if let Err(refused) = bus::sent(finished)? {
             warn!(%turn, ?refused, "max didn't take the turn's end");
         }

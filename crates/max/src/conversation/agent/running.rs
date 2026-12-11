@@ -276,6 +276,7 @@ impl Agent {
             turn: active.turn,
             record: Box::new(active.run.into_record()),
             outcome,
+            read: MessageId::new(self.reading.cursor()),
             reply,
         };
         if self.host.send(Event::Turn(finish)).is_ok() {

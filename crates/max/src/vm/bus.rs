@@ -647,7 +647,7 @@ mod tests {
         };
         let answered = Opaque(Outcome::Answered);
         let finished = calls
-            .finish(started.turn, &record(&started), &answered)
+            .finish(started.turn, &record(&started), &answered, started.from)
             .await;
         finished.unwrap().unwrap();
         assert_eq!(outcome(started.turn).await, Outcome::Answered);
@@ -694,7 +694,7 @@ mod tests {
         assert_eq!(said, Err(Refused::Closed));
         let interrupted = Opaque(Outcome::Interrupted);
         let finished = calls
-            .finish(started.turn, &record(&started), &interrupted)
+            .finish(started.turn, &record(&started), &interrupted, started.from)
             .await;
         finished.unwrap().unwrap();
         assert_eq!(outcome(started.turn).await, Outcome::Interrupted);
@@ -795,7 +795,8 @@ mod tests {
 
     /// The agent of a conversation's VM (`max-agent`), with max before it
     /// as a VM has it: the bus at a socket, `/llm` at a port. A message
-    /// that addresses Max wakes it; it opens a turn, calls the model through
+    /// that addresses Max wakes it, though it came before the agent did; it
+    /// opens a turn, calls the model through
     /// `/llm` in the turn's name, runs the tool the model calls, says what
     /// the model says and finishes the turn. The model is sent the picture
     /// of the row that woke Max and the one the tool call left, both through
@@ -878,14 +879,6 @@ mod tests {
             work,
             maxx,
         };
-        scope.spawn(move |stop| max_agent::run(config, stop));
-        // The agent starts where the ledger ends: what wakes Max comes after.
-        let follows = async {
-            while served.follows.load(Ordering::SeqCst) == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        tokio::time::timeout(PATIENCE, follows).await.unwrap();
 
         let me = InNode::MentionMe {
             display: "maxx".into(),
@@ -929,6 +922,9 @@ mod tests {
             files: Vec::new(),
         });
         served.mailbox.send(Event::Inbound(asks)).unwrap();
+        // The agent comes after that, as one whose VM booted meanwhile: it
+        // reads what no turn has read.
+        scope.spawn(move |stop| max_agent::run(config, stop));
         let mut said = async |what: &str| loop {
             let row = tokio::time::timeout(PATIENCE, rows.next()).await;
             let row = row.expect("no row came").unwrap().unwrap().unwrap();

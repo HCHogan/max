@@ -29,6 +29,10 @@ pub struct About {
     pub agent: bool,
     /// Whether the conversation is stopped (`/stop`).
     pub stopped: bool,
+    /// The last row the conversation's turns have read, 0 if none: what an
+    /// agent that comes anew reads the ledger after, so that what woke Max
+    /// while no agent was there still does.
+    pub read: i64,
     /// The conversation's own idle window, if it has one.
     pub idle_window_secs: Option<u64>,
     /// The declarations of the tools a turn's program calls, for the

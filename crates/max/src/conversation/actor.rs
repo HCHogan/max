@@ -129,6 +129,12 @@ pub struct Conversation {
     /// The row of the last `/kill` or `/stop`: no turn opens on what was
     /// asked up to it.
     killed: Option<MessageId>,
+    /// The last row the conversation's turns have read: where the ledger
+    /// ended when this actor began, or the last turn after that. An agent
+    /// that comes anew reads the ledger after it, so a row that came while
+    /// no agent was there, as while its VM booted, still wakes Max, and one
+    /// a turn was given doesn't again.
+    read: Option<MessageId>,
     /// Background task scope for the agent, the classifier that follows the
     /// ledger, and VM program tool calls.
     side: Scope,
@@ -210,6 +216,7 @@ impl Conversation {
             head,
             open: None,
             killed: None,
+            read: head,
             side: Scope::new(),
             stopping: None,
             halt: CancellationToken::new(),
@@ -304,6 +311,7 @@ impl Conversation {
             place: Arc::clone(&self.place),
             agent: self.shared.guests.contains(&self.place.conversation),
             stopped: self.settings.stopped,
+            read: self.read,
             idle_window_secs: self.settings.overrides.idle_window_secs,
             notes: platform.map_or("", |adapter| adapter.notes()).to_owned(),
             apis: vms.map_or("", |vms| vms.apis()).to_owned(),

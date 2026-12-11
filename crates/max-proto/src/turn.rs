@@ -134,11 +134,13 @@ pub trait Turn {
     /// rows in the order it reads them in the ledger, each once.
     async fn show(&mut self, turn: i64, id: i64) -> zlink::Result<Result<Shown, Refused>>;
 
-    /// Finishes `turn` with its run's record and what it came to.
+    /// Finishes `turn` with its run's record and what it came to. `read`
+    /// is the last row of the ledger the turn was given.
     async fn finish(
         &mut self,
         turn: i64,
         record: &Opaque<Record>,
         outcome: &Opaque<Outcome>,
+        read: i64,
     ) -> zlink::Result<Result<(), Refused>>;
 }

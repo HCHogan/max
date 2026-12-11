@@ -127,8 +127,10 @@ struct With {
     _follows: JoinSet<()>,
 }
 
-/// Comes to max's bus and follows the ledger from `cursor`, or from the
-/// ledger's end the first time, as the programs inside max do. Where the
+/// Comes to max's bus and follows the ledger from `cursor`. The first time
+/// that is the ledger's end, or with `unread` the last row the
+/// conversation's turns have read, so that what came while the program
+/// wasn't there, as while its VM booted, is read. Where the
 /// turns are run inside max there is nothing for a program of the VM to
 /// do: this only keeps `cursor` up, until max goes away, which is the
 /// error, or the program is stopped, which is `None`.
@@ -136,11 +138,13 @@ async fn come(
     config: &Config,
     cursor: &mut Option<i64>,
     stop: &CancellationToken,
+    unread: bool,
 ) -> Result<Option<With>> {
     let mut calls = bus::connect(&config.bus).await?;
     let about = bus::sent(calls.about().await)?.map_err(bus::refused)?;
     let head = bus::sent(calls.head().await)?.map_err(bus::refused)?.id;
-    let after = *cursor.get_or_insert(head);
+    let first = if unread { about.read.min(head) } else { head };
+    let after = *cursor.get_or_insert(first);
     let (passed, mut rows) = unbounded_channel();
     let mut follows = JoinSet::new();
     follows.spawn(bus::follow(config.bus.clone(), after, passed));
@@ -177,7 +181,7 @@ async fn turns(
     cursor: &mut Option<i64>,
     stop: &CancellationToken,
 ) -> Result<()> {
-    let Some(with) = come(config, cursor, stop).await? else {
+    let Some(with) = come(config, cursor, stop, true).await? else {
         return Ok(());
     };
     let catalog = Catalog::fetch(&config.host).await?;
@@ -202,7 +206,7 @@ async fn judging(
     cursor: &mut Option<i64>,
     stop: &CancellationToken,
 ) -> Result<()> {
-    let Some(with) = come(config, cursor, stop).await? else {
+    let Some(with) = come(config, cursor, stop, false).await? else {
         return Ok(());
     };
     let catalog = Catalog::fetch(&config.host).await?;

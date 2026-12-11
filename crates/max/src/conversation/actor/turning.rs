@@ -62,9 +62,11 @@ impl Conversation {
                 turn,
                 record,
                 outcome,
+                read,
                 reply,
             } => {
-                if self.open.as_ref().is_some_and(|open| open.turn == turn) {
+                if let Some(open) = self.open.as_ref().filter(|open| open.turn == turn) {
+                    self.read = self.read.max(Some(read.max(open.from)));
                     let mut conn = self.shared.services.db.write().await?;
                     turns::finish(&mut conn, turn, &record.borrowed(), &outcome, Utc::now())
                         .await?;
@@ -137,6 +139,7 @@ impl Conversation {
             return Ok(());
         }
         let turn = open.turn;
+        self.read = self.read.max(Some(open.from));
         warn!(%turn, "the closed turn wasn't finished: it is ended as interrupted");
         let mut conn = self.shared.services.db.write().await?;
         turns::close(&mut conn, turn, &Outcome::Interrupted, Utc::now()).await?;
@@ -152,6 +155,8 @@ impl Conversation {
             return Ok(());
         };
         warn!(%turn, "the turn's agent is gone: the turn is lost");
+        // What the turn began on isn't asked again; what came after is.
+        self.read = self.read.max(Some(open.from));
         let mut conn = self.shared.services.db.write().await?;
         turns::close(&mut conn, turn, &Outcome::Lost, Utc::now()).await?;
         drop(conn);

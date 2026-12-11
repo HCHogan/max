@@ -268,6 +268,8 @@ pub struct About {
     pub agent: bool,
     /// Whether the conversation is stopped (`/stop`).
     pub stopped: bool,
+    /// The last row the conversation's turns have read.
+    pub read: Option<MessageId>,
     /// The conversation's own idle window, if it has one.
     pub idle_window_secs: Option<u64>,
     /// What the platform's adapter has the system prompt say of it.

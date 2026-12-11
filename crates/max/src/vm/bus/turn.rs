@@ -255,6 +255,7 @@ where
         turn: i64,
         record: Opaque<Record>,
         outcome: Opaque<Outcome>,
+        read: i64,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<(), Refused> {
         let conversation = self.calling(&mut peer).await?;
@@ -263,6 +264,7 @@ where
             turn: TurnId::new(turn),
             record: Box::new(record.0),
             outcome: outcome.0,
+            read: MessageId::new(read),
             reply,
         };
         self.ask(conversation, turning, answer).await
