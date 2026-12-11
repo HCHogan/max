@@ -1,5 +1,6 @@
-//! `edit_message` tool: edits one of Max's sent messages via the conversation
-//! actor and platform adapter. See `docs/design/storage-and-context.md`.
+//! Editing one of Max's sent messages via the conversation actor and
+//! platform adapter, for `io.maxx.Chat.Edit`. See
+//! `docs/design/storage-and-context.md`.
 //!
 //! Enforces Max's rules and platform editability (`Adapter::editable`) before
 //! dispatching so invalid requests fail without writing a ledger row.
@@ -7,78 +8,12 @@
 use max_core::ids::MessageId;
 use max_core::message::{Draft, DraftNode};
 use max_core::render::{self, Via};
-use max_core::segment;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::program::{known, unfilled_marker};
 use super::recall_message::{Change, changed};
 use super::send_components::{drafted, summary, validate};
-use super::tool::Tool;
 use super::{Context, Failure};
 use crate::conversation::ingest;
-
-/// Maximum text length in characters, matching `say`.
-const LONGEST: u32 = 4000;
-
-pub(super) struct EditMessage;
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Args {
-    #[schemars(description = "the message's number: 123 for #123; one of yours")]
-    id: i64,
-    #[schemars(
-        length(min = 1, max = LONGEST),
-        description = "what it says from now on, written as your replies are ([mention#id]; blank lines stay in it), for a message of text"
-    )]
-    text: Option<String>,
-    #[schemars(
-        description = "the new Components V2 array, as send_components takes it, for a message sent with send_components; its files stay, by the names it has"
-    )]
-    components: Option<Vec<Value>>,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub(super) struct Edited {
-    /// The message changed.
-    edited: i64,
-}
-
-impl Tool for EditMessage {
-    const NAME: &'static str = "edit_message";
-    const DESCRIPTION: &'static str = "Changes what a message of yours says, where the platform lets it (Discord): its text, or the components of one sent with send_components.";
-    const TURN: bool = false;
-
-    type Args = Args;
-    type Output = Edited;
-
-    fn guide() -> String {
-        "Changes message #id, one of yours, in place: text for a message of text (one message: no [split], files, stickers or options), components for one sent with send_components. Discord only.".to_owned()
-    }
-
-    async fn run(context: &Context, args: Args) -> Result<Edited, Failure> {
-        let id = args.id;
-        edit(context, args).await?;
-        Ok(Edited { edited: id })
-    }
-}
-
-async fn edit(
-    context: &Context,
-    Args {
-        id,
-        text,
-        components,
-    }: Args,
-) -> Result<(), Failure> {
-    let draft = match &text {
-        Some(text) => Some(written(context, text).await?),
-        None => None,
-    };
-    change(context, id, draft, components).await
-}
 
 /// Changes the message `id`, one of Max's account's in the context's chat:
 /// to `draft`, of words and mentions alone, for a message of text, or to
@@ -152,20 +87,4 @@ fn words(draft: Draft) -> Result<Draft, Failure> {
         ));
     }
     Ok(draft)
-}
-
-/// Parses `text` as the draft of a single message, rejecting `[split]` and
-/// unfilled placeholders; what an edit can't have in it, [`change`] refuses.
-async fn written(context: &Context, text: &str) -> Result<Draft, Failure> {
-    let mut segments = segment::card(text, &known(context, text).await?);
-    if let Some(marker) = segments.iter().flat_map(|segment| &segment.unfilled).next() {
-        return Err(unfilled_marker(marker, "changed"));
-    }
-    let (Some(segment), None) = (segments.pop(), segments.pop()) else {
-        return Err(Failure::new(
-            "bad_text",
-            "an edit is one message: no [split], and no picture of its own",
-        ));
-    };
-    Ok(segment.draft)
 }

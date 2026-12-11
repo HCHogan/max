@@ -7,7 +7,7 @@ This document covers how Max is configured, deployed, operated in chat, tested, 
 Settings are split into layers that don't overlap, by who they belong to:
 
 1. **Static TOML (`--config <path>`)**: Infrastructure, credentials, providers, models, and defaults (`crates/max/src/config.rs`). No `MAX_*` environment variables, no CLI overrides, and no hot reload.
-2. **Per-conversation DB state (`conversation_settings`)**: What the host keeps of a chat: whether it is stopped (`/stop`, `/start`) and its limits (`/config`, Max's `config` tool).
+2. **Per-conversation DB state (`conversation_settings`)**: What the host keeps of a chat: whether it is stopped (`/stop`, `/start`) and its limits (`/config`).
 3. **The agent's and the classifier's settings**, which `max` knows nothing of: what they run on where a conversation set nothing is a file of the guest's image, `/etc/max/agent.json` (the module's `vm.agent`: `model` and `effort` for turns, `intent.model` and `intent.effort` for the classifier), and a conversation's own settings are files of its directory, `/work/.max/agent.json` (`/model`, `/effort`, `/persona`, `/idle`), `/work/.max/context.json` (`/clear`, `/unclear`) and `/work/.max/intent.json` (`/proactive`). `max` lists the models it passes calls on to (`GET /llm`); which of them a turn or the classifier is on is said in the VM.
 
 Every TOML struct uses `#[serde(deny_unknown_fields)]`. Optional subsystems (`vm`, `media`, `search`, `github`, `api`, `platforms.*`) are enabled only when their section is present. All secrets and private IDs (API keys, bot tokens, `owners_file`) are file paths read at startup; missing or empty files fail startup immediately.
@@ -20,7 +20,7 @@ Every TOML struct uses `#[serde(deny_unknown_fields)]`. Optional subsystems (`vm
 | `database` | `path` of the SQLite database file, created on first start; the module sets `/var/lib/<name>/max.db`. |
 | `llm` | Model configuration: `providers`, per-provider `models`, and the selections for what `max` itself asks a model (optional `caption`) and for the background agents (optional `job`). |
 | `platforms.qq`, `platforms.discord` | Adapter-specific sections parsed by `max-qq` / `max-discord` in `max-cli`. |
-| `limits` | Default per-conversation tool call timeout (`call_time_secs`). |
+| `limits` | Default per-conversation limit of time for what a program does in the chat over the bus (`call_time_secs`). |
 | `vm`, `media`, `search`, `github`, `api` | Optional microVM slots/resources, media store path, Exa web search, GitHub commit identity, and host-keyed API proxy definitions. |
 
 ### LLM Configuration
@@ -33,11 +33,11 @@ If a conversation's saved `/model` is later removed from config, its turns fall 
 
 ### Per-Conversation Limits
 
-Managed via `/config` or Max's `config` tool (`conversation_settings.overrides` JSON; last writer wins):
+Managed via `/config` (`conversation_settings.overrides` JSON):
 
 | Setting | Valid Range | Default Source | When It Applies |
 | --- | --- | --- | --- |
-| `call_time_secs` | `10..=600` | `[limits].call_time_secs` (default `60`) | Next tool call |
+| `call_time_secs` | `10..=600` | `[limits].call_time_secs` (default `60`) | The next send, edit, recall or mute a program asks for |
 
 How long an idle turn stays open is the agent's setting, not a limit of the host's: `/idle <seconds>` (`60..=7200`, or `default` for the turn's model's provider's `idle_window_secs`), kept in `/work/.max/agent.json` and applied at once, to the turn that runs too.
 

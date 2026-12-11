@@ -31,10 +31,10 @@ let
     http.server.ThreadingHTTPServer(("127.0.0.1", 9100), Model).serve_forever()
   '';
   # A unit Max might keep in a VM, which keeps the VM on: it asks max for
-  # its tools every second and notes the answer's status.
+  # its models every second and notes the answer's status.
   probe = pkgs.writeText "probe.sh" ''
     while true; do
-      code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' http://127.0.0.1:7777/tools || true)
+      code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' http://127.0.0.1:7777/llm || true)
       echo "$(cat /proc/sys/kernel/random/boot_id) $code" >> /work/probe.log
       sleep 1
     done
@@ -144,7 +144,7 @@ in
           raise Exception("vm-check failed")
       shown = vm.succeed("journalctl -u maxx-vm-check.service -o cat")
       assert "exit status 0" in shown and "Linux max" in shown, shown
-      assert '"history":"not_found"' in shown, shown
+      assert '"history":"unavailable"' in shown, shown
       assert '"tree":"检查\\n' in shown and '"kept":"还在"' in shown, shown
       assert "后台命令结束的通知：[max-job-" in shown, shown
       assert "vm-check 的 agent 说完了" in shown, shown

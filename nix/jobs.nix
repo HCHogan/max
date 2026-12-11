@@ -5,12 +5,14 @@
 {
   config,
   pkgs,
+  maxAgent,
   ...
 }:
 let
   maxx = import ./maxx.nix {
     inherit pkgs;
     systemd = config.systemd.package;
+    agent = maxAgent;
   };
 in
 {

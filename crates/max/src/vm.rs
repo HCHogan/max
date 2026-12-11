@@ -8,7 +8,6 @@
 mod about;
 pub(crate) mod bus;
 mod enter;
-mod events;
 mod machine;
 mod owner;
 mod systemd;
@@ -178,8 +177,8 @@ pub struct Reached {
 impl Vms {
     /// Starts the VM service and guest-facing HTTP server in `scope`.
     ///
-    /// Guest tool calls and events are routed to `signals`; the rest of what
-    /// a guest calls is in `reached`.
+    /// What a guest asks of its conversation, over the bus, is routed to
+    /// `signals`; the rest of what a guest calls is in `reached`.
     ///
     /// # Errors
     ///
@@ -212,10 +211,9 @@ impl Vms {
         });
         let callers = Arc::clone(&whose);
         let listener = service::Waited::new(listener, whose);
-        let calls = signals.clone();
         // Listener-specific token cancelled by `stop_listening` before the
-        // scope shuts down: stops accepting new connections and ends `/events`
-        // streams while letting in-flight requests finish.
+        // scope shuts down: stops accepting new connections while letting
+        // in-flight requests finish.
         let listening = CancellationToken::new();
         let ends = listening.clone();
         let (requests, rx) = mpsc::unbounded_channel();
@@ -235,9 +233,7 @@ impl Vms {
             .merge(media)
             .merge(entering);
         scope.spawn(move |stop| async move {
-            let host = events::router(calls.clone(), ends.clone());
-            let app = service::router(calls, host).merge(carried);
-            let serving = service::serve(listener, app, ends.clone());
+            let serving = service::serve(listener, carried, ends.clone());
             tokio::pin!(serving);
             tokio::select! {
                 () = &mut serving => {}

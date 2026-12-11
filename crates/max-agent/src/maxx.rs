@@ -256,3 +256,12 @@ pub(crate) fn keywords(tool: &str, query: &str) -> Result<Vec<String>, Failure> 
     }
     Ok(terms)
 }
+
+#[cfg(test)]
+mod tests {
+    /// What the system prompt shows a turn's model of the tools.
+    #[test]
+    fn declarations() {
+        insta::assert_snapshot!(super::declarations());
+    }
+}

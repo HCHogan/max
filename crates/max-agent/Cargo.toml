@@ -27,3 +27,6 @@ tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 zlink.workspace = true
+
+[dev-dependencies]
+insta.workspace = true

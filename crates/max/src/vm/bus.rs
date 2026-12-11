@@ -17,6 +17,7 @@ use std::collections::{HashMap, VecDeque};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use color_eyre::eyre::{Result, WrapErr};
 use max_core::ids::{ConversationId, MessageId};
@@ -27,6 +28,7 @@ use max_proto::Opaque;
 use max_proto::ledger::{At, Head, Hit, Hits, Info, PAGE, Page, Refused, Row, TERM_CHARS, TERMS};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use zlink::connection::PeerInfo;
@@ -38,7 +40,6 @@ use self::media::Media;
 use self::members::Members;
 use self::turn::Turn;
 use self::web::Web;
-use super::events;
 use crate::conversation::{Follow, Signal};
 use crate::service::{Whose, hung_up};
 
@@ -272,7 +273,7 @@ where
     let (reply, answer) = oneshot::channel();
     let signal = Signal::Call {
         conversation,
-        tool: name.to_owned(),
+        act: name.to_owned(),
         args,
         unit: unit.as_deref().and_then(named_unit),
         reply,
@@ -289,6 +290,24 @@ where
     })
 }
 
+/// How long the conversation's actor has to give a place in its ledger.
+const WAIT: Duration = Duration::from_secs(10);
+
+/// Asks `conversation`'s actor for a place in its ledger, at its head; `None`
+/// if max is stopping or the actor doesn't answer in [`WAIT`].
+pub(super) async fn follow(
+    signals: &UnboundedSender<Signal>,
+    conversation: ConversationId,
+) -> Option<Follow> {
+    let (reply, followed) = oneshot::channel();
+    let asked = Signal::Follow {
+        conversation,
+        reply,
+    };
+    signals.send(asked).ok()?;
+    timeout(WAIT, followed).await.ok()?.ok()
+}
+
 impl Ledger {
     /// The caller's place in its conversation's ledger: at its head.
     async fn follow<Sock>(&self, peer: &mut PeerInfo<'_, Sock>) -> Result<Follow, Refused>
@@ -297,7 +316,7 @@ impl Ledger {
         Sock::ReadHalf: FetchPeerCredentials,
     {
         let conversation = self.caller.of(peer).await.ok_or(Refused::NoConversation)?;
-        events::follow(&self.signals, conversation)
+        follow(&self.signals, conversation)
             .await
             .ok_or(Refused::Unavailable)
     }
@@ -834,13 +853,13 @@ mod tests {
                             Event::Post(post)
                         }
                         Signal::Call {
-                            tool,
+                            act,
                             args,
                             unit,
                             reply,
                             ..
                         } => Event::Call {
-                            tool,
+                            act,
                             args,
                             unit,
                             reply,
@@ -1009,6 +1028,125 @@ mod tests {
             .unwrap();
         drop(waits);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A program's files go to max and come from it over `/media`: what a
+    /// tool sends is uploaded and named by its hash, with nothing read in
+    /// the guest's `/work` by the host, and a file of the chat's records
+    /// comes to `/work/chat` by its handle.
+    #[sqlx::test(migrator = "max_db::MIGRATOR")]
+    async fn a_program_s_files_go_and_come_through_media(pool: SqlitePool) {
+        use max_core::message::{MediaKind, MediaMeta, Sha256};
+        use max_db::media::{self, Blob};
+        use serde_json::json;
+        use sha2::Digest;
+
+        use crate::conversation::ingest;
+        use crate::conversation::testing::offset;
+        use crate::media::store::Store;
+        use crate::service::{self, testing::serve};
+
+        let mut served = Served::new(&pool).await;
+        let work = served.dir.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("report.txt"), "三行\n").unwrap();
+        let store = Arc::new(Store::open(&served.dir.join("store")).await.unwrap());
+
+        // A file someone sent, downloaded into the store as the workers do.
+        let mut conn = pool.acquire().await.unwrap();
+        let meta = MediaMeta {
+            kind: MediaKind::File,
+            mime: None,
+            size: None,
+            name: Some("notes.md".into()),
+            description: None,
+            spoiler: false,
+        };
+        let attached = InNode::Node(Node::Media { media: None, meta });
+        let inbound = from_xiaoming(1, vec![attached]);
+        let sent = ingest::inbound(&mut conn, &served.place, inbound, Utc::now(), offset());
+        let sent = sent.await.unwrap().message.id;
+        let blob = Blob {
+            sha256: store.put(b"# notes".to_vec()).await.unwrap(),
+            mime: None,
+            size: 7,
+            width: None,
+            height: None,
+            model_sha256: None,
+        };
+        media::record(&mut conn, sent, 0, &blob, Utc::now())
+            .await
+            .unwrap();
+        drop(conn);
+
+        let db = served.shared.services.db.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let context = max_agent::maxx::Context {
+            bus: served.dir.join(SOCKET),
+            host: format!("http://{}", listener.local_addr().unwrap()),
+            work: work.clone(),
+            unit: None,
+        };
+        let conversation = served.place.conversation;
+        let app = service::media(db, Some(Arc::clone(&store)));
+        let mut scope = Scope::new();
+        scope.spawn(move |stop| serve(conversation, listener, app, stop));
+        let code = async |tool: &str, args: serde_json::Value| {
+            let failed = max_agent::maxx::call(tool, &context, args).await;
+            failed.unwrap_err().code
+        };
+
+        // The file's bytes are max's before the call that sends them.
+        let args = json!({ "path": "report.txt" });
+        let (handle, taken) =
+            tokio::join!(max_agent::maxx::call("send_file", &context, args), async {
+                // A file is answered for when its row is written.
+                let outgoing = tokio::time::timeout(PATIENCE, served.outbound.recv()).await;
+                outgoing.unwrap().unwrap().message
+            });
+        let named = format!("file#{}.0", taken.id.get());
+        assert_eq!(handle.unwrap(), json!({ "handle": named }));
+        let uploaded = Sha256::of(sha2::Sha256::digest("三行\n").into());
+        let mut conn = pool.acquire().await.unwrap();
+        let kept = media::blob(&mut conn, &uploaded).await.unwrap();
+        assert_eq!(kept.map(|blob| blob.size), Some(7));
+        drop(conn);
+        assert_eq!(
+            std::fs::read(store.path(&uploaded)).unwrap(),
+            "三行\n".as_bytes()
+        );
+        assert_eq!(
+            code("send_file", json!({ "path": "nothing.txt" })).await,
+            "not_found"
+        );
+        std::fs::create_dir(work.join("folder")).unwrap();
+        assert_eq!(
+            code("send_file", json!({ "path": "folder" })).await,
+            "bad_path"
+        );
+        // What isn't a picture is refused as one, where it is decoded.
+        assert_eq!(
+            code("send_image", json!({ "path": "report.txt" })).await,
+            "not_a_picture"
+        );
+
+        let args = json!({ "handle": format!("[file#{sent}.0: notes.md]") });
+        let fetched = max_agent::maxx::call("file", &context, args).await;
+        let name = format!("{sent}.0-notes.md");
+        let expected =
+            json!({ "path": format!("/work/chat/{name}"), "name": "notes.md", "size": 7 });
+        assert_eq!(fetched.unwrap(), expected);
+        assert_eq!(
+            std::fs::read(work.join("chat").join(&name)).unwrap(),
+            b"# notes"
+        );
+        assert_eq!(
+            code("file", json!({ "handle": "file#999999.0" })).await,
+            "not_found"
+        );
+
+        scope.close(Duration::from_secs(5)).await;
+        served.stopped().await;
     }
 
     /// A program of a conversation follows its rows over Varlink: those

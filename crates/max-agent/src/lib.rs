@@ -231,13 +231,13 @@ fn started() -> Config {
 /// (`max vm-check`) and one is tried by hand. A video is taken if
 /// `MAX_VIDEO` is set.
 ///
-/// # Errors
 ///
-/// Returns an error if max can't be asked which tools it serves a program.
-pub async fn call(name: &str, arguments: &str) -> Result<String> {
+/// # Panics
+///
+/// Panics if the output can't be written as JSON, which one of text and
+/// media always can.
+pub async fn call(name: &str, arguments: &str) -> String {
     let config = Arc::new(started());
-    let mut calls = bus::connect(&config.bus).await?;
-    let about = bus::sent(calls.about().await)?.map_err(bus::refused)?;
     let call = ToolCall {
         id: CallId::new("max-call"),
         name: name.to_owned(),
@@ -248,14 +248,13 @@ pub async fn call(name: &str, arguments: &str) -> Result<String> {
             let context = tools::Context {
                 pictures: Arc::new(Pictures::new(&config.host)),
                 config,
-                served: about.served,
                 video: std::env::var_os("MAX_VIDEO").is_some(),
             };
             tools::run(call.tool, &context).await
         }
         Err(malformed) => ToolOutput::text(malformed.to_string(), true, 0),
     };
-    Ok(serde_json::to_string(&output)?)
+    serde_json::to_string(&output).expect("a tool's output is JSON")
 }
 
 /// Which of the conversation's programs a process is.

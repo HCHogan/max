@@ -18,14 +18,9 @@ async fn main() -> ExitCode {
         );
         return ExitCode::from(2);
     };
-    match max_agent::call(&tool, &arguments).await {
-        Ok(output) => match writeln!(std::io::stdout(), "{output}") {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
-        },
-        Err(error) => {
-            let _ = writeln!(std::io::stderr(), "{error:#}");
-            ExitCode::FAILURE
-        }
+    let output = max_agent::call(&tool, &arguments).await;
+    match writeln!(std::io::stdout(), "{output}") {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
     }
 }

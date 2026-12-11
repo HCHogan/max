@@ -39,8 +39,6 @@ use self::shell::shell;
 #[derive(Debug)]
 pub(crate) struct Context {
     pub(crate) config: Arc<Config>,
-    /// The names of the tools max serves a program, for the runner.
-    pub(crate) served: Vec<String>,
     /// The turn's pictures, which keep what a call shows.
     pub(crate) pictures: Arc<Pictures>,
     /// Whether the turn's model watches videos.

@@ -51,7 +51,7 @@ Read [docs/architecture.md](docs/architecture.md) for the full system architectu
 | `crates/max-core` | Pure turn and intent state machines, context projection, prompts, reply parser, and streaming chunker. |
 | `crates/max-db` | SQLite schema, migrations, and compile-time checked `sqlx` queries. |
 | `crates/max-llm` | Lowers `max-core` requests onto [`avouch`](https://github.com/HCHogan/avouch) for streaming LLM calls. |
-| `crates/max` | Conversation actors, intent classifier, media workers, microVM lifecycle, host tool service, and API proxy. |
+| `crates/max` | Conversation actors, media workers, microVM lifecycle, the bus and HTTP service the VMs reach, and API proxy. |
 | `crates/max-qq` | Official QQ Bot API adapter (built on [`qqbot`](https://github.com/HCHogan/qqbot)). |
 | `crates/max-discord` | Discord adapter (built on `twilight`): channels, DMs, slash commands, Components V2, reactions, and media. |
 | `crates/max-cli` | The `max` binary (`run`, `check-config`, `vm-check`). |

@@ -201,7 +201,15 @@ async fn video(context: &Context, args: Value) -> Result<Value, Failure> {
     })?;
     leave(&call, "video", &format!("/work/{copy}")).await?;
     Ok(match stop {
-        Some(stop) => json!({ "seconds": (stop - begin).round().max(1.0) }),
+        Some(stop) => {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a piece's length, at least 1 and no more than the most that is shown"
+            )]
+            let seconds = (stop - begin).round().max(1.0) as u64;
+            json!({ "seconds": seconds })
+        }
         None => json!({}),
     })
 }

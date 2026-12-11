@@ -7,19 +7,23 @@
 # background command against a model that says what the test has it say,
 # and the same agent going on; and a unit that /work/.max/systemd keeps
 # (nix/max-units.sh). The machine has the guest's jobs without a VM's
-# shares; a fake max at 127.0.0.1:7777 keeps what wakes it and answers
-# for the agents' model.
-{ pkgs, fx }:
+# shares; a fake max keeps what wakes it, at the bus, and answers for the
+# agents' model at 127.0.0.1:7777.
+{
+  pkgs,
+  fx,
+  agent,
+}:
 let
   # The machine's own, by the same name: a program requires its tools.
   maxx = import ../maxx.nix {
-    inherit pkgs;
+    inherit pkgs agent;
     inherit (pkgs) systemd;
   };
   host = pkgs.writeText "fake-max.js" ''
     const http = require("node:http");
     const fs = require("node:fs");
-    const wake = { name: "wake", description: "Wakes Max.", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } };
+    const net = require("node:net");
     // What the agents' model says, by how far it is: a tool call, or its
     // last words.
     const said = n => [{ tool: "sleep 3; echo 查过了" }, { content: "报告：做完了" }][n] ?? { content: "多说了" };
@@ -59,17 +63,34 @@ let
           return res.end(JSON.stringify({ ...own, effort: null, models: [own, wide] }));
         }
         if (req.url === "/llm/chat/completions") return model(body, res);
-        // The host's tools: the list, and a wake, which is kept.
-        let answer = { ok: false, error: { code: "unknown_tool", message: "there is no such tool" } };
-        if (req.method === "GET" && req.url === "/tools") answer = { tools: [wake] };
-        if (req.method === "POST" && req.url === "/tools/wake") {
-          fs.appendFileSync("/run/wakes", JSON.stringify(JSON.parse(body).text) + "\n");
-          answer = { ok: true, value: { said: "woke Max" } };
-        }
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(answer));
+        res.writeHead(404);
+        res.end();
       });
     }).listen(7777, "127.0.0.1");
+    // The bus, where maxx asks max: Varlink, a call and its reply each a
+    // JSON object and a NUL. A wake is kept; nothing else is served.
+    fs.mkdirSync("/run/max", { recursive: true });
+    // A max that went away left its socket's file behind.
+    fs.rmSync("/run/max/bus.sock", { force: true });
+    net.createServer(socket => {
+      let read = Buffer.alloc(0);
+      socket.on("error", () => {});
+      socket.on("data", async chunk => {
+        read = Buffer.concat([read, chunk]);
+        let end;
+        while ((end = read.indexOf(0)) >= 0) {
+          const call = JSON.parse(read.subarray(0, end).toString("utf8"));
+          read = read.subarray(end + 1);
+          while (fs.existsSync("/run/away")) await new Promise(resolve => setTimeout(resolve, 200));
+          let reply = { error: "org.varlink.service.MethodNotFound", parameters: { method: call.method } };
+          if (call.method === "io.maxx.Chat.Wake") {
+            fs.appendFileSync("/run/wakes", JSON.stringify(call.parameters.text) + "\n");
+            reply = {};
+          }
+          socket.write(JSON.stringify(reply) + "\0");
+        }
+      });
+    }).listen("/run/max/bus.sock");
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -78,6 +99,7 @@ pkgs.testers.runNixOSTest {
     { pkgs, ... }:
     {
       imports = [ ../jobs.nix ];
+      _module.args.maxAgent = agent;
       # fx and what it runs take more than the default.
       virtualisation.memorySize = 2048;
       # As the guest: units find the system's commands.
@@ -102,6 +124,7 @@ pkgs.testers.runNixOSTest {
 
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_open_port(7777)
+    machine.wait_for_file("/run/max/bus.sock")
     machine.succeed("touch /run/wakes")
 
     def maxx(words, **arguments):

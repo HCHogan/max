@@ -130,13 +130,13 @@ impl Guest {
                         Event::Post(post)
                     }
                     Signal::Call {
-                        tool,
+                        act,
                         args,
                         unit,
                         reply,
                         ..
                     } => Event::Call {
-                        tool,
+                        act,
                         args,
                         unit,
                         reply,

@@ -34,8 +34,8 @@
 #
 # A call's unit has a directory while it runs, in MAX_CALL. A picture or
 # a video for the model is a line of `shown` there, which tools.show and
-# maxx show write (shown.js): {"kind": "image", "path": "/work/…"}. The
-# call's line carries them, and the host reads the files. What isn't a
+# maxx show write (crates/max-agent's maxx): {"kind": "image", "path":
+# "/work/…"}. The call's line carries them, and the agent reads the files. What isn't a
 # call has no MAX_CALL, and nobody to show anything to.
 
 # A call's directory while it runs, max-call-…, and what Max is still to

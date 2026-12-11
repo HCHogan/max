@@ -28,6 +28,7 @@ let
   maxx = import ./maxx.nix {
     inherit pkgs;
     systemd = config.systemd.package;
+    agent = maxAgent;
   };
   # The browser's profile: cookies and logins outlive the VM.
   profile = "/work/.max/chromium";
@@ -236,9 +237,9 @@ in
     '';
   };
 
-  # Everything in the guest reaches the host at 127.0.0.1:7777: max's
-  # tools, the chat's rows, and the models and APIs the host keeps the
-  # keys of. It is the hybrid vsock's port 7777, which on the host is
+  # A guest reaches the host's HTTP at 127.0.0.1:7777: the models and
+  # APIs the host keeps the keys of, the chat's files, and the way into
+  # another conversation's VM. It is the hybrid vsock's port 7777, which on the host is
   # max's own socket (module.nix). One socat takes the connections from
   # the socket and forks for each: a unit for each connection cost its
   # caller 50ms, a fork costs 5.
@@ -255,8 +256,8 @@ in
     serviceConfig.ExecStart = "${pkgs.socat}/bin/socat ACCEPT-FD:3,fork VSOCK-CONNECT:2:7777";
   };
 
-  # max's bus, where a conversation's programs follow its rows over
-  # Varlink, is at /run/max/bus.sock: the hybrid vsock's port 7776, which
+  # max's bus, where a conversation's programs follow its rows and
+  # Max's tools ask max, over Varlink, is at /run/max/bus.sock: the hybrid vsock's port 7776, which
   # on the host is the bus's socket. `varlinkctl call --more
   # /run/max/bus.sock io.maxx.Ledger.Subscribe '{"after":0}'` shows the
   # rows. The socket is in the system's Varlink registry under each

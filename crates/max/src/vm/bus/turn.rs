@@ -31,7 +31,6 @@ use zlink::{Reply, interface};
 use super::Caller;
 use crate::conversation::turn::{Closing, NotOpened};
 use crate::conversation::{Refusal, Signal, Turning};
-use crate::vm::events;
 
 /// How often an open turn's stream says that max is there, which is when a
 /// stream whose agent is gone is found out. Tests don't wait that long.
@@ -230,7 +229,7 @@ where
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<Ends, Refused> {
         let conversation = self.calling(&mut peer).await?;
-        let follow = events::follow(&self.signals, conversation).await;
+        let follow = super::follow(&self.signals, conversation).await;
         let follow = follow.ok_or(Refused::Unavailable)?;
         let read = async {
             let mut conn = follow.shared.services.db.read().await?;
@@ -282,7 +281,7 @@ where
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<Calls, Refused> {
         let conversation = self.calling(&mut peer).await?;
-        let follow = events::follow(&self.signals, conversation).await;
+        let follow = super::follow(&self.signals, conversation).await;
         let follow = follow.ok_or(Refused::Unavailable)?;
         let terms: Vec<String> = terms
             .iter()
@@ -322,7 +321,7 @@ where
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<Calls, Refused> {
         let conversation = self.calling(&mut peer).await?;
-        let follow = events::follow(&self.signals, conversation).await;
+        let follow = super::follow(&self.signals, conversation).await;
         let follow = follow.ok_or(Refused::Unavailable)?;
         let read = async {
             let mut conn = follow.shared.services.db.read().await?;

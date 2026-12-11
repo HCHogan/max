@@ -29,7 +29,7 @@ use super::{Active, Agent, End, TaskId};
 use crate::pictures::Pictures;
 use crate::project::{self, Look};
 use crate::settings::Settings;
-use crate::{bus, model, tokens, tools};
+use crate::{bus, maxx, model, tokens, tools};
 
 /// The header that names the turn a model call is made in: max's `/llm`
 /// takes the call only while the turn is open, and counts it as the turn's.
@@ -106,7 +106,7 @@ impl Agent {
         let look = Look {
             about,
             work: &self.config.work,
-            system: prompt::system(persona, &about.tools, &about.platform, &about.apis),
+            system: prompt::system(persona, &maxx::declarations(), &about.platform, &about.apis),
             window: chosen.window,
             memory: self.memory().await,
             now,
@@ -199,7 +199,6 @@ impl Agent {
                         active.live.insert(task);
                         let context = tools::Context {
                             config: Arc::clone(&self.config),
-                            served: self.about.served.clone(),
                             pictures: Arc::clone(&active.pictures),
                             video: active.chosen.video,
                         };

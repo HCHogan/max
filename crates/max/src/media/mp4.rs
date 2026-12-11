@@ -1,5 +1,5 @@
 //! MP4 duration inspection from the `moov`/`mvhd` header for `tools.video`.
-//! The host never decodes video; transcoding runs via `ffmpeg` inside the VM (`video.js`).
+//! The host never decodes video; transcoding runs via `ffmpeg` inside the VM (`maxx video`).
 
 /// Returns the duration in seconds of an MP4 buffer starting with `ftyp` and
 /// containing a `moov`/`mvhd` box, or `None` if invalid.

@@ -1,5 +1,5 @@
-//! `recall_message` tool: recalls a chat message through the conversation
-//! actor and platform adapter. See `docs/design/platforms.md`.
+//! Recalling a chat message through the conversation actor and platform
+//! adapter, for `io.maxx.Chat.Recall`. See `docs/design/platforms.md`.
 //!
 //! Enforces Max's rules and platform recallability (`Adapter::recallable`)
 //! upfront so invalid requests fail without writing a ledger row.
@@ -10,44 +10,9 @@ use max_core::message::Content;
 use max_db::Conn;
 use max_db::ledger::{self, Delivery, Row};
 use max_db::platform::ConversationKind;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-use super::tool::Tool;
 use super::{Context, Failure};
 use crate::conversation::{Place, ingest};
-
-pub(super) struct RecallMessage;
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Args {
-    #[schemars(description = "the message's number: 123 for #123")]
-    id: i64,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub(super) struct Recalled {
-    recalled: i64,
-}
-
-impl Tool for RecallMessage {
-    const NAME: &'static str = "recall_message";
-    const DESCRIPTION: &'static str = "Recalls a message of this chat while the platform still lets it: your own, or someone else's when you are an admin of the group.";
-
-    type Args = Args;
-    type Output = Recalled;
-
-    fn guide() -> String {
-        "Recalls message #id (your own, or others' in a group if admin; platform limits apply). Multi-segment replies are recalled one message at a time."
-            .to_owned()
-    }
-
-    async fn run(context: &Context, Args { id }: Args) -> Result<Recalled, Failure> {
-        recall(context, id).await?;
-        Ok(Recalled { recalled: id })
-    }
-}
 
 /// Recalls the message `id` of the context's chat, if the records and the
 /// platform let it.

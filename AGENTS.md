@@ -162,8 +162,9 @@ the design might want has a stable alternative.
   the crate's `target/sqlx`.
 - Prompt rendering uses insta snapshots; what a turn's request shows the
   model is read from the requests the scripted provider gets.
-- The codemode runner runs with Node locally against max's service, no VM
-  needed.
+- The codemode runner runs with Node locally and the `maxx` of the
+  agent's crate, with no VM and no max; what a tool asks the bus is run
+  against max in `crates/max/src/vm/bus.rs`.
 - The platform layer uses recorded QQ gateway events as fixtures, with fake
   openids and AppIDs only.
 

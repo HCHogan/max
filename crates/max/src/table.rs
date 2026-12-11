@@ -234,14 +234,14 @@ impl Table {
         let (conversation, event) = match signal {
             Signal::Call {
                 conversation,
-                tool,
+                act,
                 args,
                 unit,
                 reply,
             } => (
                 conversation,
                 Event::Call {
-                    tool,
+                    act,
                     args,
                     unit,
                     reply,

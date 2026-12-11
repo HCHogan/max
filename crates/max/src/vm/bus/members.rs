@@ -14,7 +14,6 @@ use zlink::interface;
 use super::{Caller, Undone, act};
 use crate::conversation::Signal;
 use crate::service::acts;
-use crate::vm::events;
 
 /// `io.maxx.Members`, for whichever conversation calls.
 pub(super) struct Members {
@@ -47,7 +46,7 @@ where
     ) -> Result<Got, Refused> {
         let conversation = self.caller.of(&mut peer).await;
         let conversation = conversation.ok_or(Refused::NoConversation)?;
-        let follow = events::follow(&self.signals, conversation).await;
+        let follow = super::follow(&self.signals, conversation).await;
         let follow = follow.ok_or(Refused::Unavailable)?;
         let read = async {
             let mut conn = follow.shared.services.db.read().await?;

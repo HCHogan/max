@@ -51,7 +51,7 @@ SQLite 账本（只追加时间线 + 轮次记录 + 派生表）
 | `crates/max-core` | 纯轮次/意图状态机、上下文投影、提示词、回复解析与流式分片器。 |
 | `crates/max-db` | SQLite 表结构、迁移与编译期检查的 `sqlx` 查询。 |
 | `crates/max-llm` | 将 `max-core` 请求转换为 [`avouch`](https://github.com/HCHogan/avouch) 流式调用。 |
-| `crates/max` | 会话 Actor、意图分类器、媒体后台 Worker、microVM 生命周期、工具服务与密钥代理。 |
+| `crates/max` | 会话 Actor、媒体后台 Worker、microVM 生命周期、VM 访问的总线与 HTTP 服务、密钥代理。 |
 | `crates/max-qq` | QQ 官方机器人适配器（基于 [`qqbot`](https://github.com/HCHogan/qqbot)）。 |
 | `crates/max-discord` | Discord 适配器（基于 `twilight`）：频道、私聊、斜杠命令、Components V2、回应与媒体。 |
 | `crates/max-cli` | `max` 可执行文件（`run`、`check-config`、`vm-check`）。 |

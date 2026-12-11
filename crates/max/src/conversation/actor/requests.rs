@@ -15,10 +15,6 @@ impl Conversation {
             return Ok(());
         }
         match request {
-            Request::Configure { changes, reply } => {
-                self.configure(&changes, "Max").await?;
-                let _ = reply.send(Ok(self.configured().await?));
-            }
             Request::Wake {
                 text,
                 source,
@@ -41,6 +37,5 @@ fn does(request: &Request) -> Does {
     match request {
         Request::Wake { .. } => Does::STARTS,
         Request::Act { .. } => Does::ACTS,
-        Request::Configure { .. } => Does::LOOKS,
     }
 }

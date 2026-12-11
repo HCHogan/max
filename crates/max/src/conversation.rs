@@ -4,7 +4,6 @@
 mod actor;
 pub mod follow;
 pub mod ingest;
-pub mod project;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod turn;
@@ -46,15 +45,16 @@ pub enum Event {
     Request(Request),
     /// Status notice from the VM service about this conversation's VM.
     Vm(String),
-    /// Tool invocation originating from a program inside the conversation's VM.
+    /// An act in the chat that a program inside the conversation's VM asks
+    /// for over the bus (`service::acts`).
     Call {
-        /// Tool name.
-        tool: String,
-        /// JSON arguments for the tool.
+        /// The act's name.
+        act: String,
+        /// JSON arguments for the act.
         args: serde_json::Value,
         /// Guest unit name attributed to emitted rows, or `None` for a turn's own call.
         unit: Option<String>,
-        /// Channel for returning the tool result.
+        /// Channel for returning what the act came to.
         reply: oneshot::Sender<Result<serde_json::Value, service::Failure>>,
     },
     /// A request to follow the conversation's ledger.
@@ -72,17 +72,18 @@ pub enum Event {
 /// conversation table (spawning the actor if needed), primarily from the VM service.
 #[derive(Debug)]
 pub enum Signal {
-    /// Tool call from inside a conversation's VM, executed by its actor.
+    /// An act in the chat asked for from inside a conversation's VM, over the
+    /// bus, and done by the conversation's actor (`service::acts`).
     Call {
         /// Conversation owning the calling VM.
         conversation: ConversationId,
-        /// Tool name.
-        tool: String,
-        /// JSON arguments for the tool.
+        /// The act's name.
+        act: String,
+        /// JSON arguments for the act.
         args: serde_json::Value,
         /// Guest unit name attributed to emitted rows, or `None` for a turn's own call.
         unit: Option<String>,
-        /// Channel for returning the tool result.
+        /// Channel for returning what the act came to.
         reply: oneshot::Sender<Result<serde_json::Value, service::Failure>>,
     },
     /// Notice from the VM service directed to a conversation.
@@ -174,14 +175,6 @@ pub type Reply<T> = oneshot::Sender<Result<T, Refused>>;
 /// Synchronous requests that tools send to a conversation actor.
 #[derive(Debug)]
 pub enum Request {
-    /// Update per-conversation limits (`None` resets a setting to its default)
-    /// and return the resulting effective values.
-    Configure {
-        /// Settings to update and their new values (`None` for default).
-        changes: Vec<(Setting, Option<u64>)>,
-        /// Reply channel receiving the resulting limit values.
-        reply: Reply<Vec<Configured>>,
-    },
     /// Wake the conversation with text from a VM program.
     Wake {
         /// Message text from the program.
@@ -207,7 +200,6 @@ impl Request {
     pub fn refuse(self, why: Refused) {
         match self {
             Self::Act { reply } => drop(reply.send(Err(why))),
-            Self::Configure { reply, .. } => drop(reply.send(Err(why))),
             Self::Wake { reply, .. } => drop(reply.send(Err(why))),
         }
     }
@@ -453,20 +445,6 @@ impl Poster {
         })?
         .sent()
         .await
-    }
-
-    /// Updates per-conversation limits (`None` resets a setting to its default)
-    /// and returns the effective values.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refused`] if the actor is gone or exits before replying.
-    pub async fn configure(
-        &self,
-        changes: Vec<(Setting, Option<u64>)>,
-    ) -> Result<Vec<Configured>, Refused> {
-        self.request(|reply| Request::Configure { changes, reply })
-            .await
     }
 
     /// Checks whether a tool may perform a direct platform action outside the

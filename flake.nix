@@ -353,7 +353,7 @@
             # What Max runs in a guest, as units: no VM inside the test
             # machine, so this one runs wherever the module's does.
             jobs = import ./nix/tests/jobs.nix {
-              inherit pkgs;
+              inherit pkgs agent;
               inherit (inputs.llm-agents.packages.${system}) fx;
             };
             # The module evaluates as system-manager's, with the VMs.

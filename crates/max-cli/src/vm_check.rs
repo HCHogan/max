@@ -1,7 +1,7 @@
 //! End-to-end VM smoke check (`max vm-check`).
 //!
-//! Boots a guest VM and exercises shell commands, `run_code` host service
-//! calls, persistent Chromium tabs and extensions, `maxx` CLI calls, user
+//! Boots a guest VM and exercises shell commands, a `run_code` program's
+//! call of a tool, persistent Chromium tabs and extensions, `maxx` CLI calls, user
 //! systemd units in `/work/.max/systemd`, `maxx wake`, media attachment
 //! output, background commands, and background `fx` agents. Each call is
 //! run in the guest by `max-call`, the agent's own code for a turn's call,
@@ -23,7 +23,7 @@ use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc;
 
 use max::config::{self, Config};
-use max::conversation::{About, Place, Signal};
+use max::conversation::{About, Place, Request, Signal};
 use max::llm::{Models, Upstreams};
 use max::media::store::Store;
 use max::scope::Scope;
@@ -174,15 +174,14 @@ fn called(config: &Config, store: &Arc<Store>, db: Db) -> service::Context {
             },
             my_name: "maxx".into(),
         }),
-        page_tokens: 2000,
         call_time: Duration::from_secs(config.limits.call_time_secs),
         poster: None,
     }
 }
 
-/// Dispatches incoming VM [`Signal`]s: executes normal tool calls against
-/// `called`, and records `wake` calls and VM notifications (including
-/// background job completion notices). Returns the recorded wake list and a
+/// Dispatches incoming VM [`Signal`]s: does the bus's acts against
+/// `called`, and records wakes and VM notifications (including background
+/// job completion notices). Returns the recorded wake list and a
 /// stream of wake messages.
 fn hearing(
     services: &mut Scope,
@@ -195,21 +194,18 @@ fn hearing(
     services.spawn(move |_| async move {
         while let Some(signal) = heard.recv().await {
             let (text, reply) = match signal {
+                Signal::Request {
+                    request: Request::Wake { text, reply, .. },
+                    ..
+                } => (text, Some(reply)),
                 Signal::Call {
-                    tool, args, reply, ..
-                } if tool == "wake" => {
-                    let text = args["text"].as_str().unwrap_or_default().to_owned();
-                    (text, Some(reply))
-                }
-                Signal::Call {
-                    tool, args, reply, ..
+                    act, args, reply, ..
                 } => {
-                    let _ = reply.send(service::call(&tool, &called, args).await);
+                    let _ = reply.send(service::call(&act, &called, args).await);
                     continue;
                 }
                 Signal::Vm { text, .. } => (text, None),
-                // What `max-call` asks before a call: the tools max serves
-                // a program, which the bus adds.
+                // What the guest's agent asks as it starts.
                 Signal::About { reply, .. } => {
                     let _ = reply.send(About {
                         place: Arc::clone(&called.place),
@@ -224,7 +220,8 @@ fn hearing(
                     continue;
                 }
                 // vm-check has no ledger to follow, and no turns: the
-                // guest's agent and classifier find none.
+                // guest's agent and classifier find none, and a program
+                // that reads the records is told they can't be.
                 Signal::Follow { .. }
                 | Signal::Turn { .. }
                 | Signal::Post { .. }
@@ -239,7 +236,7 @@ fn hearing(
                 .push(text.clone());
             let _ = tell.send(text);
             if let Some(reply) = reply {
-                let _ = reply.send(Ok(serde_json::json!({ "said": "vm-check 收到了" })));
+                let _ = reply.send(Ok("vm-check 收到了".to_owned()));
             }
         }
     });
@@ -431,7 +428,8 @@ const AGENT_SAYS: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\
 const BASHRC: &str = "echo 'echo 这一行不该出现; exit 7' > /work/.bashrc";
 
 /// Exercises `maxx` from a shell command: verifies error propagation on a
-/// refused `history` call and checks the tool listing output.
+/// `history` call, which max refuses the check, where there is no chat, and
+/// checks the tool listing output.
 const MAXX: &str = r#"maxx history --around 1; echo "maxx 退出码 $?"
 maxx | grep -c '^  history  '"#;
 

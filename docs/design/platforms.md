@@ -94,7 +94,7 @@ Media flows through a content-addressed store under `<media.dir>/objects/<sha256
 | `file` | Brings a downloaded attachment (≤ 64 MiB) of this chat to `/work/chat/`. |
 | `find_stickers` | Trigram search over sticker captions (1–10 results, default 5; up to 8 keywords; excludes `SKIP`). |
 
-The host does not open `/work` for these tools: a file's bytes cross between guest and host over HTTP (`service/media.rs`), and the guest's client (`nix/tools.js`), which `tools.<name>` and `maxx` call through, does the crossing under the tool's name.
+The host does not open `/work` for these tools: a file's bytes cross between guest and host over HTTP (`service/media.rs`), and the tool itself, in the guest's `maxx`, does the crossing: it uploads a file before the call of the bus that sends it, and downloads one the records hold.
 
 - **`POST /media`**: The client streams the file a `send_*` call names, after checking that it exists, is a regular file, is not empty and is within the tool's limit. The host streams the body into the content store (≤ 200 MiB), hashes it as it comes, and answers `{sha256, mime, size}`. A picture of at most 10 MiB is decoded there and gets its copy for the model, so `send_image` finds it ready. The client adds the hash to the call's arguments as `uploaded` (a list, in the order of `files`, for `send_components`), a field the tool's declared schema leaves out. A call without it is refused (`not_uploaded`).
 - **`GET /media/{handle}`**: Streams a stored file of the caller's own conversation by its handle (`file#123.0`). The `file` tool answers where the file goes in `/work/chat/` with its name and size, and the client downloads it there, replacing what was there.

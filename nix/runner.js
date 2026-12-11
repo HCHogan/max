@@ -1,9 +1,8 @@
 // `run_code` execution harness (`node /run/max/runner.js`). See
 // docs/design/tools.md.
 //
-// stdin is one JSON object: {code, tools}. code is an async
-// function body; tools.<name>(args) calls one of Max's tools, the host's
-// through its service or the guest's own, as maxx does on the command
+// stdin is one JSON object: {code}. code is an async function body;
+// tools.<name>(args) calls one of Max's tools, as maxx does on the command
 // line (tools.js): tools.show() and tools.video() leave the model
 // something to see after the result, and tools.events() is the chat's
 // rows as they come. max.browser() and max.page() reach the VM's browser
@@ -15,8 +14,7 @@
 const { createRequire } = require("node:module");
 const { format, inspect } = require("node:util");
 const { browser, page, snapshot } = require("./browser.js");
-const { MAX, ToolError } = require("./client.js");
-const { LOCAL, open } = require("./tools.js");
+const { ToolError, follow, request } = require("./tools.js");
 
 const result = process.stdout.write.bind(process.stdout);
 const log = text => process.stderr.write(text);
@@ -29,13 +27,8 @@ async function main() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  // Tests point the runner at their own server, and their own /work.
-  const url = input.url ?? MAX;
-  const work = input.work ?? "/work";
-
-  // Programs' own child processes, such as maxx, call where it does.
-  process.env.MAXX_URL = url;
-  const { request, follow } = open({ url, work });
+  // Tests have their own /work.
+  const work = process.env.MAX_WORK ?? "/work";
 
   // A call's promise. Using one without await reads a field of a
   // Promise; say so instead of quietly giving undefined.
@@ -55,19 +48,20 @@ async function main() {
     throw new ToolError(tool, outcome.error);
   }));
 
-  // The host's tools, by the names it gave, and the guest's own. One
-  // that isn't a call gives what it follows, to read with for await.
-  const tools = Object.create(null);
-  for (const name of input.tools) tools[name] = args => call(name, args);
-  for (const tool of LOCAL) {
-    tools[tool.name] = tool.stream ? (args = {}) => follow({ after: args?.after, full: args?.full }) : args => call(tool.name, args);
-  }
+  // Any name is a tool's, and maxx says which there are. The one that
+  // isn't a call gives what it follows, to read with for await.
+  const tools = new Proxy(Object.create(null), {
+    get(_, name) {
+      if (typeof name !== "string" || name === "then") return undefined;
+      return name === "events" ? follow : args => call(name, args);
+    },
+  });
   const max = Object.freeze({ raw, browser, page, snapshot });
   const AsyncFunction = (async () => {}).constructor;
   // Node's require, as a file in /work would have it: a function made
   // from a string has none of its own, and programs reach for fs.
   const program = new AsyncFunction("tools", "max", "require", input.code);
-  return program(Object.freeze(tools), max, createRequire(`${work}/`));
+  return program(tools, max, createRequire(`${work}/`));
 }
 
 function shown(value) {

@@ -18,9 +18,10 @@
 //! The result goes to standard output; why a call failed to standard
 //! error, with exit status 1. A wrong command line exits with 2. The flags
 //! are made of the tools' schemas (`tool.rs`). With `--outcome` before the
-//! tool, for a program that calls it (`nix/tools.js`), the call's outcome
-//! is one line of JSON, `{ok: true, value}` or `{ok: false, error: {code,
-//! message}}`, whatever it came to. See `docs/design/tools.md`.
+//! tool, for a program that calls it (`nix/tools.js`), the tool is named
+//! as a program has it (`units_apply`) and the call's outcome is one line
+//! of JSON, `{ok: true, value}` or `{ok: false, error: {code, message}}`,
+//! whatever it came to. See `docs/design/tools.md`.
 
 use serde_json::{Map, Value, json};
 use tokio::io::AsyncReadExt as _;
@@ -100,10 +101,10 @@ impl Stdin {
 /// Runs the command line `argv`, without the program's name.
 pub async fn run(context: &Context, argv: &[String]) -> Ran {
     let (outcome, argv) = match argv.split_first() {
-        Some((first, rest)) if first == "--outcome" => (true, rest),
-        _ => (false, argv),
+        Some((first, rest)) if first == "--outcome" => (true, worded(rest)),
+        _ => (false, argv.to_vec()),
     };
-    let done = called(context, argv).await;
+    let done = called(context, &argv).await;
     if outcome {
         let line = match done {
             Ok(Done::Value(value)) => json!({ "ok": true, "value": value }),
@@ -130,6 +131,18 @@ pub async fn run(context: &Context, argv: &[String]) -> Ran {
             text: format!("maxx: {message}"),
             code: 2,
         },
+    }
+}
+
+/// A program's command line as one typed: a program names a tool as it
+/// has it, `units_apply`, where the command line has its words.
+fn worded(argv: &[String]) -> Vec<String> {
+    let own = argv
+        .first()
+        .and_then(|name| LOCAL.iter().find(|tool| tool.name == *name));
+    match own {
+        Some(tool) => [&tool.words[..], &argv[1..]].concat(),
+        None => argv.to_vec(),
     }
 }
 

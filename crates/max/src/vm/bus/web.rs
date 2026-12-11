@@ -9,7 +9,6 @@ use zlink::interface;
 use super::Caller;
 use crate::conversation::Signal;
 use crate::search::Error;
-use crate::vm::events;
 
 /// `io.maxx.Web`, for whichever conversation calls.
 pub(super) struct Web {
@@ -36,7 +35,7 @@ where
             code: code.to_owned(),
             message,
         };
-        let follow = events::follow(&self.signals, conversation).await;
+        let follow = super::follow(&self.signals, conversation).await;
         let follow = follow.ok_or(Refused::Unavailable)?;
         let Some(search) = &follow.shared.services.search else {
             let message = "web search isn't configured here".to_owned();

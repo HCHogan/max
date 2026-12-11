@@ -1,6 +1,6 @@
 # Tools, Codemode, Browser, and Host Proxy
 
-The LLM always sees exactly two wire tools: `shell` and `run_code`. All host and guest capabilities are exposed inside the chat's microVM as JavaScript functions (`tools.*`) and the `maxx` CLI.
+The LLM always sees exactly two wire tools: `shell` and `run_code`. Everything else Max can do is a tool of `maxx`, a program of the chat's microVM, called from a shell command or as a JavaScript function (`tools.*`). The host has no tools: what a tool needs of the host it asks over the bus (see [Program Tools, Event Stream, and `/stop` Rules](vm-and-jobs.md#program-tools-event-stream-and-stop-rules)).
 
 ## Fixed Two-Tool Interface and Codemode
 
@@ -10,31 +10,33 @@ The LLM always sees exactly two wire tools: `shell` and `run_code`. All host and
   - `tools.<name>(args)` returns a `Promise` (enabling `Promise.all` batching) and throws `ToolError` on failure. Accessing properties on an unawaited Promise throws immediately with a hint.
   - `max.raw(name, args)` returns `{ ok: true, value }` or `{ ok: false, error: { code, message } }`.
   - `max.browser()`, `max.page()`, and `max.snapshot(page, opts)` expose Playwright helpers.
-- **Single-source schemas**: Host tools (`crates/max/src/service/tool.rs`) derive `serde` + `schemars::JsonSchema` (inlined sub-schemas, validated ranges and string lengths before execution). Guest tools are declared in `nix/local.json`. TypeScript declarations are generated directly from both sources into the system prompt and locked by an `insta` snapshot. Calling a sub-tool directly at the wire level returns an error instructing the model to use `run_code` or `shell`.
+  - `tools.js` knows no tool: a call runs `maxx --outcome <name> -` with the arguments as JSON on standard input and reads the one line of JSON it prints, the outcome whatever it came to; `tools.events()` reads the lines of `maxx events`. A program of Max's own gets the same `tools` with `require("/run/max/tools.js")`.
+- **Single-source schemas**: A tool (`crates/max-agent/src/maxx/`) is a type whose arguments and output derive `serde` + `schemars::JsonSchema` (inlined sub-schemas, ranges and string lengths validated before it runs). The tools that are the guest's own programs (`webread`, `show`, `video`, `units apply`, `events`) are declared in `nix/local.json`. The command line's flags and the TypeScript declarations in the system prompt are generated from both, and the declarations are locked by an `insta` snapshot. Calling a tool directly at the wire level returns an error instructing the model to use `run_code` or `shell`.
+- **What a tool asks the host**: `history` and `rows` read the ledger (`io.maxx.Ledger`, and past turns' tool calls by `io.maxx.Turn`) and render it in the guest; `say`, `send_image`, `send_file`, `send_voice`, `send_components`, `edit_message` and `recall_message` are `io.maxx.Chat`'s `Send`, `Edit` and `Recall`, after the tool has parsed the text and uploaded the file; `mute_member`, `find_stickers`, `web_search` and `wake` are a call each of `Members`, `Media`, `Web` and `Chat`. `file` reads the row for the file's name (`Ledger.Picked`) and downloads its bytes (`GET /media/<handle>`). `help`, `webread`, `show`, `video` and `units apply` ask the host nothing.
 
 ### On-Demand Manuals (`help`)
 
-Detailed operational guides (`units`, `agent`, `browser`, and Discord-only `components`) are stored in `max_core::prompt` and served by the host via `tools.help({ topic })` / `maxx help <topic>` (editing manuals never rebuilds the guest image). The system prompt states *when* to consult each manual so decision triggers are always visible without paying ~9.5k chars of instructions on tool-less turns.
+Detailed operational guides (`units`, `agent`, `browser`, and Discord-only `components`) are stored in `max_core::prompt` and given by `tools.help({ topic })` / `maxx help <topic>`. The system prompt states *when* to consult each manual so decision triggers are always visible without paying ~9.5k chars of instructions on tool-less turns.
 
 ### The `maxx` CLI (`nix/maxx.nix`)
 
 `maxx` exposes the same tool catalog to shell commands, `fx` agents, and resident systemd units:
 
-- **Declared guest tools**: `webread`, `show`, `video`, `units apply` (`tools.units_apply`).
-- **Undeclared program tools**: guest `events`; host `say`, `wake`, `rows`.
-- **Internal host entrypoint**: `maxx jobs` (`run`, `start`, `ended`, `notify`, `idle` → `nix/max-jobs.sh`, unlisted).
-- **Fast paths & exit codes**: `maxx units apply` and `maxx jobs` bypass Node entirely; other commands run `maxx.js` (~65ms Node startup, ~95ms host call). Exit `0` prints JSON to stdout; exit `1` prints `tool: reason (code)` to stderr; exit `2` indicates CLI argument error (`bad_arguments`).
+- **Undeclared program tools**: `events`, `say`, `wake` and `rows`, which are for a unit or a background agent, and `send_components` and `edit_message`, which the `components` manual describes, are left out of a turn's declarations.
+- **Its own scripts**: `maxx units apply` (`tools.units_apply`, `nix/max-units.sh`) and `maxx jobs` (`run`, `start`, `ended`, `notify`, `idle` → `nix/max-jobs.sh`, unlisted and no tool) are the guest's systemd's work, which `bin/maxx` runs itself; `maxx connect` is ssh's way into another conversation's VM.
+- **Arguments & exit codes**: A tool's arguments are flags made of its schema, a text by position, or a JSON object (`-` reads it from standard input). Exit `0` prints JSON to stdout; exit `1` prints `tool: reason (code)` to stderr; exit `2` indicates CLI argument error (`bad_arguments`). With `--outcome` before the tool's name, as `tools.js` calls it, the outcome is one line of JSON and the exit status `0`.
+- **Where max is**: the bus at `/run/max/bus.sock` and the host's HTTP at `127.0.0.1:7777`, the same in every VM (`MAX_BUS`, `MAX_HOST` and `MAX_WORK` name others, for a run outside one).
 
 ## Multimodal Tool Results (`show` and `video`)
 
 During a turn call, `tools.show`, `tools.video`, `maxx show`, and `maxx video` append guest file paths to `$MAX_CALL/shown` (`/run/max/jobs/<unit>/shown`), which `maxx jobs run` emits on its result JSON line (up to 32 entries on the line; the agent takes the first 16). Both tools fail outside a turn call.
 
 - **Images (`show`)**: Accepts a `/work` path or raw bytes (saved to `/work/.max/shown/<unit>/`, cleaned after 1h). The agent reads the file (≤ **10 MiB**) and gives it to `max` (`POST /media/shown`), which normalizes it into the content store; the call's output has it as `Part::Media` (~1,200 estimated tokens). Capped at **4 unique images per call** (`PICTURES_PER_RUN`); images remain attached for the rest of the turn to preserve prompt caching. Chat Completions lowers tool images via `[图 n，见下]` plus a follow-up user message; Responses attaches `input_image` directly.
-- **Video (`video`)**: Available on models with `video = true` (e.g., Gemini; other models return `unavailable`). Transcoding runs inside the VM via `ffmpeg` (`nix/video.js`: MP4, 1 fps, max edge 640px, mono 32k audio, `+faststart`; `ffprobe` validates duration first — the host never runs `ffmpeg`). The host enforces `VIDEO_BYTES = 32 MiB` on what the agent gives it and parses only `ftyp` and `moov/mvhd` (`media/mp4.rs`) for duration (~100 estimated tokens/s); the agent caps video to **600s (10 min) per call** and **10 min rolling total per request** (older clips downgrade to a placeholder).
+- **Video (`video`)**: Available on models with `video = true` (e.g., Gemini; other models return `unavailable`). Transcoding runs inside the VM via `ffmpeg` (`maxx video`: MP4, 1 fps, max edge 640px, mono 32k audio, `+faststart`; `ffprobe` validates duration first — the host never runs `ffmpeg`). The host enforces `VIDEO_BYTES = 32 MiB` on what the agent gives it and parses only `ftyp` and `moov/mvhd` (`media/mp4.rs`) for duration (~100 estimated tokens/s); the agent caps video to **600s (10 min) per call** and **10 min rolling total per request** (older clips downgrade to a placeholder).
 
 ## Web Search and `webread`
 
-- **`web_search({ query, limit? })`** (`crates/max/src/search.rs`): Host tool backed by Exa (`type: auto` + highlights), `limit` 1–10 (default 5), titles ≤ 200 chars, summaries ≤ 400 chars, globally capped at 4 concurrent searches.
+- **`web_search({ query, limit? })`**: The tool asks the host (`io.maxx.Web.Search`, `crates/max/src/search.rs`), which holds the keys; backed by Exa (`type: auto` + highlights), `limit` 1–10 (default 5), titles ≤ 200 chars, summaries ≤ 400 chars, globally capped at 4 concurrent searches.
   - *Free-first fallback chain*: Tries Exa's keyless MCP endpoint (`https://mcp.exa.ai/mcp`, serialized 1 at a time locally to stay under ~2 req/s; disable with `search.free = false`), then falls through each API key in `search.api_key_file` in order. Cooldowns are tracked in memory (`Retry-After` for rate limits, 1h for `401`/`402`/`403`; cooldowns ≥ 1m log a warning without leaking keys).
 - **`webread`** (`nix/webread.py`): Guest-only CLI and `tools.webread({ url, offset?, max? })` using Python `trafilatura` (Markdown + legacy encodings like GBK) and `pdftotext` for PDFs. Running inside the VM prevents host SSRF into the host network or tailnet. Enforces 5 redirects, 20s timeout, 10 MB body limit, and 12,000 chars returned per call by default (`--max`) (full text saved under `/work/.max/web/` for paged `--offset` reads).
 
@@ -62,4 +64,5 @@ External API credentials stay on the host (`crates/max/src/service/forward/api.r
 - **Host-keyed reverse proxy over MITM egress proxy**: Injecting secrets at `/api/<name>/...` avoids installing a trusted MITM CA inside guests and leaves browser/`webread` traffic direct, at the cost of per-API configuration and no host-level enforcement beyond `allow`/`per_hour`.
 - **Free-first Exa search**: Uses ~50/day of free Exa MCP searches before consuming paid keys while serializing free calls locally instead of sleeping on rate limits.
 - **Resident Chromium with validated ARIA refs over `camoufox` or a browser daemon**: `camoufox` closes tabs on disconnect and lacks CDP; validating stored ARIA snapshots on each `run_code` entry prevents silent clicks on wrong elements without running a custom Playwright server daemon.
-- **Host-served manuals over prompt-embedded docs or guest files**: Keeps tool-less turns small (~9.5k chars saved) and lets prompt/manual edits ship without rebuilding the guest image or restarting VMs.
+- **Manuals on demand over prompt-embedded docs**: Keeps tool-less turns small (~9.5k chars saved); a manual is read when the system prompt says the work at hand needs it.
+- **Tools in the guest over tools served by the host**: A tool is the guest's program, and the host serves only what it alone has: the ledger, the chat's people, the platform, the keys. The host then knows nothing of tools, schemas or prompts, so a tool changes without a change to `max`, and a call from a shell command costs a process and a Varlink call instead of a Node start and an HTTP round trip. The price is that a tool's change is a change of the guest's image, which a deploy boots every VM anew for.

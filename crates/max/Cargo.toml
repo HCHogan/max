@@ -31,7 +31,6 @@ sha2.workspace = true
 image.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
-tiktoken-rs.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal", "macros", "time", "sync", "process", "fs", "net", "io-util"] }
 tokio-util.workspace = true
 toml.workspace = true
@@ -39,6 +38,5 @@ tracing.workspace = true
 zlink.workspace = true
 
 [dev-dependencies]
-insta.workspace = true
 max-agent.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

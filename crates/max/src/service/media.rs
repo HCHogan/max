@@ -4,8 +4,8 @@
 //! there to fetch one. A program that sends a file uploads its bytes
 //! (`POST /media`) and names them by their hash in the tool call; a program
 //! that wants a file of the chat's records downloads it by its handle
-//! (`GET /media/{handle}`). The guest's client does both under the tools'
-//! names (`nix/tools.js`), so a tool takes and gives paths as before. Both
+//! (`GET /media/{handle}`). The guest's tools do both (`maxx`, in
+//! `crates/max-agent`), so a tool takes and gives paths. Both
 //! stream, so a file's size is not held in memory. See `docs/design/tools.md`.
 //!
 //! An agent in the VM gets what its model looks at here too: the model's
@@ -69,35 +69,6 @@ pub(super) fn picture(bytes: &[u8]) -> Option<&'static str> {
         ImageFormat::WebP => Some("image/webp"),
         _ => None,
     }
-}
-
-/// The stored blob a tool call names with the hash its file was uploaded
-/// as: `path` is the file's, for what is said of it.
-///
-/// # Errors
-///
-/// `not_uploaded` if the call brings no hash, or one of nothing stored: it
-/// came by another way than the guest's client, which uploads the file.
-pub(super) async fn uploaded(
-    context: &super::Context,
-    hash: Option<&str>,
-    path: &str,
-) -> Result<Blob, Failure> {
-    let missing = || {
-        let how = "tools.<name> and maxx upload a file before the call; another caller does it with POST /media and gives the hash as uploaded";
-        Failure::new("not_uploaded", format!("{path} wasn't uploaded: {how}"))
-    };
-    let sha256 = hash
-        .and_then(|hash| hash.parse().ok())
-        .ok_or_else(missing)?;
-    let mut conn = context.services.db.read().await?;
-    let blob = media::blob(&mut conn, &sha256).await?;
-    blob.ok_or_else(missing)
-}
-
-/// A `too_big` failure for the file at `path`, over `most` bytes.
-pub(super) fn too_big(path: &str, most: u64) -> Failure {
-    Failure::new("too_big", format!("{path} is over {} MiB", most >> 20))
 }
 
 /// Stores the request's body and answers `{sha256, mime, size}`. A picture

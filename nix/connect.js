@@ -5,12 +5,14 @@
 "use strict";
 
 const http = require("node:http");
-const { MAX } = require("./client.js");
+
+// Where max is, for everything in the guest (guest.nix's max-host).
+const MAX = process.env.MAX_HOST ?? "http://127.0.0.1:7777";
 
 function main([host, ...rest]) {
   const to = /^c#?(\d+)(\.max)?$/i.exec(host ?? "")?.[1];
   if (!to || rest.length) exit("maxx connect takes another conversation as ssh names it: c9.max", 2);
-  const request = http.request(new URL(`/connect/${to}`, process.env.MAXX_URL ?? MAX), {
+  const request = http.request(new URL(`/connect/${to}`, MAX), {
     headers: { Connection: "upgrade", Upgrade: "ssh" },
   });
   request.on("upgrade", (_, socket, head) => {

@@ -1,6 +1,6 @@
 ---
-source: crates/max/src/service/tool/tests.rs
-expression: DECLARATIONS.as_str()
+source: crates/max-agent/src/maxx.rs
+expression: "super::declarations()"
 ---
 /** Searches or reads this chat's records (including image/sticker captions and pre-/clear history).
   Filters: who (name substring); from/to (YYYY-MM-DD inclusive, YYYY-MM-DD HH:MM, or #id where from is inclusive and to exclusive).
@@ -33,9 +33,6 @@ mute_member(args: { member: number; seconds: number }): Promise<{ member: number
 
 /** Searches the cross-chat sticker library by up to 8 space-separated keywords (keep Chinese terms 2–3 chars, include synonyms like 无语 无奈 翻白眼); limit 1..=10 (default 5). Does not send: write a returned handle as [sticker#…] in your reply. */
 find_stickers(args: { query: string; limit?: number }): Promise<{ stickers: { handle: string; description: string }[] }>;
-
-/** Shows or sets chat settings (omit args to show; 0 resets to default; admins can also use /config). call_time_secs (10–600): per-tool-call timeout, effective next call. */
-config(args: { call_time_secs?: number }): Promise<{ call_time_secs: { value: number; default: number } }>;
 
 /** Returns a detailed manual for topic: units (systemd units, maxx wake/say/events), agent (background fx), browser (flags, extensions, site CLIs, scripts), or components (Discord Components V2 cards; Discord only). CLI: maxx help <topic>. */
 help(args: { topic: string }): Promise<{ text: string }>;

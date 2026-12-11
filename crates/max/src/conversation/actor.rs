@@ -50,8 +50,6 @@ pub(super) struct Does {
 }
 
 impl Does {
-    /// Read-only query or setting update.
-    pub(super) const LOOKS: Self = Self::new(false, false);
     /// Performs an action as part of already-running work.
     pub(super) const ACTS: Self = Self::new(true, false);
     /// Starts work that does not directly act (for example, a VM program tool
@@ -357,11 +355,11 @@ impl Conversation {
             Event::Request(request) => self.request(request).await,
             Event::Vm(text) => self.vm_notice(&text).await,
             Event::Call {
-                tool,
+                act,
                 args,
                 unit,
                 reply,
-            } => self.program_call(tool, args, unit, reply).await,
+            } => self.program_call(act, args, unit, reply).await,
             Event::Follow(reply) => {
                 let _ = reply.send(self.follow());
                 Ok(())

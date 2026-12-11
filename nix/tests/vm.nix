@@ -1,10 +1,10 @@
 # The groups' VMs on one machine, nested: the module makes the taps, the
 # firewall's rules and the service's sandbox, and vm-check boots the
 # flake's guest the way max does, runs a command in it, runs a program
-# whose history reaches the database through max's service, one that
+# whose call of a tool reaches max's bus, one that
 # opens a page in the browser and saves a screenshot to /work, loads an
 # extension into the browser by Max's flags, shows the model a video
-# ffmpeg made, calls max's service with maxx from a command, and keeps a
+# ffmpeg made, asks max with maxx from a command, and keeps a
 # unit in
 # /work/.max/systemd, which the next boot starts again, and wakes Max with
 # maxx wake. A VM outlives max: its port for the host is a link to max's
@@ -20,13 +20,13 @@
   newer,
 }:
 let
-  # A unit Max might keep in a VM: it asks max for its tools, at the port
+  # A unit Max might keep in a VM: it asks max for its models, at the port
   # every program reaches max by, and notes the answer's status with the
   # boot it runs in and the image the guest is on (`newer` has
   # /etc/max-image).
   probe = pkgs.writeText "probe.sh" ''
     while true; do
-      code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' http://127.0.0.1:7777/tools || true)
+      code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' http://127.0.0.1:7777/llm || true)
       echo "$(cat /proc/sys/kernel/random/boot_id) $code $(cat /etc/max-image 2> /dev/null || echo first)" >> /work/probe.log
       sleep 1
     done
@@ -130,7 +130,9 @@ pkgs.testers.runNixOSTest {
     machine.succeed("journalctl --sync")
     shown = machine.succeed("journalctl -u maxx-vm-check.service -o cat")
     assert "exit status 0" in shown and "Linux max" in shown, shown
-    assert '"history":"not_found"' in shown, shown
+    # The program's call of a tool came to max's bus and back: the check
+    # has no chat, whose records max can't read it.
+    assert '"history":"unavailable"' in shown, shown
     # The page's accessibility tree, with refs.
     assert '"tree":"检查\\n' in shown and 'button \\"搜索\\" [ref=e4]' in shown, shown
     # The next program finds its tab as it left it.
@@ -145,9 +147,9 @@ pkgs.testers.runNixOSTest {
     assert '{"seconds":3}' in shown and '{"path":"/work/.max/check.png"}' in shown, shown
     assert "给模型看的视频：3 秒" in shown and "给模型看的图片" in shown, shown
     assert "/work/.max/check.txt wasn't shown: it isn't a PNG, JPEG, GIF or WebP that decodes" in shown, shown
-    # maxx calls max's service from a command, as the program did, and
-    # lists the tools.
-    assert " (not_found)\nmaxx 退出码 1\n1\n" in shown, shown
+    # maxx asks max from a command, as the program did, and lists the
+    # tools.
+    assert " (unavailable)\nmaxx 退出码 1\n1\n" in shown, shown
     # What /status asks of a guest: its NixOS and its memory, and how its
     # systemd has the unit of Max's.
     assert "客户机：NixOS 2" in shown and "unit：boot-note.service loaded exited" in shown, shown
@@ -170,7 +172,7 @@ pkgs.testers.runNixOSTest {
     assert "家：/work，unit 的家：/work" in shown and "PATH 里有家里的 profile" in shown, shown
     # maxx wake, from the background command, calls as a program and
     # reaches vm-check, standing in for the group's actor.
-    assert "后台起了\n1\nvm-check 收到了" in shown and "叫醒：vm-check 叫醒了自己" in shown, shown
+    assert "后台起了\n1\nwoke Max" in shown and "叫醒：vm-check 叫醒了自己" in shown, shown
     # The next boot starts it before vm-check runs maxx units apply.
     machine.succeed("systemctl start maxx-vm-check.service")
     machine.succeed("journalctl --sync")
@@ -180,7 +182,7 @@ pkgs.testers.runNixOSTest {
     machine.fail("systemctl is-active maxx-vm@check-0.service")
 
     # A VM outlives max. Conversation 7 has a unit in its /work, so max
-    # keeps its VM on: the unit asks max for its tools every second, and
+    # keeps its VM on: the unit asks max for its models every second, and
     # notes the answer with the boot it runs in.
     work = "/var/lib/maxx/vm/7/work"
     machine.succeed(

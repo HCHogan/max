@@ -11,7 +11,6 @@ use zlink::interface;
 
 use super::Caller;
 use crate::conversation::Signal;
-use crate::vm::events;
 
 /// `io.maxx.Media`, for whichever conversation calls.
 pub(super) struct Media {
@@ -41,7 +40,7 @@ where
         if terms.is_empty() || terms.len() > TERMS || terms.iter().any(long) {
             return Err(Refused::Invalid);
         }
-        let follow = events::follow(&self.signals, conversation).await;
+        let follow = super::follow(&self.signals, conversation).await;
         let follow = follow.ok_or(Refused::Unavailable)?;
         let count = u8::try_from(count.min(STICKERS)).unwrap_or(u8::MAX);
         let read = async {

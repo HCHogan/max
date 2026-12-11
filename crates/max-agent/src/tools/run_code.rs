@@ -11,17 +11,12 @@ use super::{Context, Ran, Run, Told, shell, shown, wait, with};
 #[derive(Serialize)]
 struct RunnerInput<'a> {
     code: &'a str,
-    /// Every tool max serves a program, which the runner puts on `tools`.
-    tools: &'a [String],
 }
 
 /// Executes `code` in the runner with `limit` and formats its return value
 /// and console output (truncated identically to `shell`).
 pub(super) async fn run_code(context: &Context, code: &str, limit: Duration) -> Result<Told> {
-    let input = RunnerInput {
-        code,
-        tools: &context.served,
-    };
+    let input = RunnerInput { code };
     let input = serde_json::to_vec(&input).expect("the runner's input is JSON");
     let call = Run {
         title: Some("run_code"),

@@ -287,19 +287,6 @@ impl Raw {
     }
 }
 
-/// Returns rows in `conversation` with ID in `(after, upto]`, in ascending order.
-pub async fn rows(
-    conn: &mut Conn,
-    conversation: ConversationId,
-    after: Option<MessageId>,
-    upto: MessageId,
-) -> sqlx::Result<Vec<Row>> {
-    let next = |id: MessageId| MessageId::new(id.get() + 1);
-    let span = (after.map(next), Some(next(upto)));
-    let ids = stretch(conn, conversation, span, None, false, i64::MAX).await?;
-    picked(conn, conversation, &ids).await
-}
-
 /// Returns up to `limit` rows strictly before `before`, ordered oldest-first
 /// (used to build context for the intent classifier).
 pub async fn recent(
@@ -468,38 +455,6 @@ pub async fn picked(
     .collect::<sqlx::Result<Vec<Row>>>()?;
     captioned(conn, &mut rows).await?;
     Ok(rows)
-}
-
-/// Returns up to `before` row IDs before `id`, `id` itself (if present in
-/// `conversation`), and up to `after` row IDs after `id`, ordered ascending.
-pub async fn around(
-    conn: &mut Conn,
-    conversation: ConversationId,
-    id: MessageId,
-    before: i64,
-    after: i64,
-) -> sqlx::Result<Vec<MessageId>> {
-    let ids = sqlx::query_scalar!(
-        r#"
-        select id as "id!" from (
-            select id from messages where conversation_id = $1 and id < $2
-            order by id desc limit $3
-        )
-        union all
-        select id from (
-            select id from messages where conversation_id = $1 and id >= $2
-            order by id limit $4
-        )
-        order by id
-        "#,
-        conversation.get(),
-        id.get(),
-        before,
-        after + 1
-    )
-    .fetch_all(conn)
-    .await?;
-    Ok(ids.into_iter().map(MessageId::new).collect())
 }
 
 /// Returns the earliest row ID in `conversation` with `sent_at >= at`.

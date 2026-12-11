@@ -1,66 +1,36 @@
-//! Guest-facing HTTP tool service served on Max's shared Unix socket.
+//! The guest-facing HTTP service's listener on Max's shared Unix socket.
 //!
-//! `GET /tools` returns tool metadata and JSON Schemas; `POST /tools/{name}`
-//! invokes a tool with a JSON object body and returns
-//! `{"ok": true, "value": ...}` or `{"ok": false, "error": {"code", "message"}}`.
-//! Closing the HTTP connection cancels the in-flight call. Requests are
-//! attributed to a conversation by the peer process's VM identity ([`Calling`]),
-//! and all callers within a VM share the same tool surface. See
-//! `docs/design/tools.md`.
+//! Requests are attributed to a conversation by the peer process's VM
+//! identity ([`Calling`]): the routes are the models' and the APIs'
+//! (`forward`), the files' (`media`) and the way into another VM
+//! (`vm::enter`). See `docs/design/vm-and-jobs.md`.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, IoSlice};
 use std::os::fd::AsFd;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
 
-use axum::body::Bytes;
 use axum::extract::connect_info::Connected;
-use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
+use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
 use axum::serve::{IncomingStream, Listener};
 use futures_util::future::BoxFuture;
 use max_core::ids::ConversationId;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
-use tokio::time::timeout;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use super::Failure;
-use super::tool::{self, Spec};
-use crate::conversation::Signal;
-use max_core::limits::{CALLS_AT_ONCE, CONNECTIONS_AT_ONCE, Setting};
-
-/// Caveat appended to timeout messages. Max does not classify or retry
-/// side-effecting calls; callers inspect the chat timeline to check state.
-const MAYBE_DONE: &str =
-    "what acts in the chat may have taken effect: look at the records before trying again";
-
-/// Builds the guest-facing HTTP router, forwarding tool calls to `calls` and
-/// merging additional host routes from `host`.
-pub fn router(calls: UnboundedSender<Signal>, host: axum::Router) -> axum::Router {
-    let handler = Handler {
-        calls,
-        slots: Arc::default(),
-    };
-    axum::Router::new()
-        .route("/tools", get(list))
-        .route("/tools/{name}", post(call))
-        .with_state(handler)
-        .merge(host)
-}
+use max_core::limits::CONNECTIONS_AT_ONCE;
 
 /// Callback resolving a connecting peer PID to its owning conversation ID
 /// (`vm::machine::whose`).
@@ -283,87 +253,10 @@ impl<S: Sync> FromRequestParts<S> for Calling {
     }
 }
 
-#[derive(Clone)]
-struct Handler {
-    /// Channel forwarding tool calls to conversation actors.
-    calls: UnboundedSender<Signal>,
-    /// Per-conversation semaphore limiting concurrent tool calls to [`CALLS_AT_ONCE`].
-    slots: Arc<Mutex<HashMap<ConversationId, Arc<Semaphore>>>>,
-}
-
-/// Lists all registered tools (including those hidden from the turn prompt).
-async fn list() -> Response {
-    let tools: Vec<Listed> = tool::TOOLS.iter().map(listed).collect();
-    answer(StatusCode::OK, &json!({ "tools": tools }))
-}
-
 pub(super) fn answer(status: StatusCode, body: &Value) -> Response {
     let json = [(header::CONTENT_TYPE, "application/json")];
     let body = serde_json::to_vec(body).expect("an answer is JSON");
     (status, json, body).into_response()
-}
-
-/// Invokes tool `name` with a JSON object body (empty body defaults to `{}`).
-/// Returns `200 OK` with the tool outcome envelope, or `400 Bad Request` if
-/// the body is not a JSON object.
-async fn call(
-    State(handler): State<Handler>,
-    Calling(conversation): Calling,
-    Path(name): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let args = if body.is_empty() {
-        Ok(Map::new())
-    } else {
-        serde_json::from_slice::<Map<String, Value>>(&body)
-    };
-    let Ok(args) = args else {
-        let wrong = Failure::new(
-            "bad_arguments",
-            format!("{name}'s arguments are a JSON object"),
-        );
-        return answer(StatusCode::BAD_REQUEST, &outcome(Err(wrong)));
-    };
-    let unit = headers.get(UNIT).and_then(|unit| named(unit.as_bytes()));
-    let done = handler
-        .call(conversation, &name, Value::Object(args), unit)
-        .await;
-    answer(StatusCode::OK, &outcome(done))
-}
-
-/// Request header carrying the percent-encoded guest unit name (`nix/client.js`).
-/// Display metadata only; never used for authorization.
-const UNIT: &str = "x-max-unit";
-/// Maximum characters retained from [`UNIT`].
-const UNIT_CHARS: usize = 60;
-
-/// Percent-decodes, normalizes whitespace to single spaces, and truncates a
-/// unit name header to [`UNIT_CHARS`] characters; returns `None` if invalid
-/// UTF-8 or empty.
-fn named(encoded: &[u8]) -> Option<String> {
-    let mut bytes = Vec::with_capacity(encoded.len());
-    let mut rest = encoded;
-    while let Some((&byte, after)) = rest.split_first() {
-        let hex = after.get(..2).and_then(|hex| std::str::from_utf8(hex).ok());
-        match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
-            Some(decoded) if byte == b'%' => {
-                bytes.push(decoded);
-                rest = &after[2..];
-            }
-            _ => {
-                bytes.push(byte);
-                rest = after;
-            }
-        }
-    }
-    let name = String::from_utf8(bytes).ok()?;
-    let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut kept: String = name.chars().take(UNIT_CHARS).collect();
-    if kept.len() < name.len() {
-        kept.push('…');
-    }
-    (!kept.is_empty()).then_some(kept)
 }
 
 /// Wraps a tool result into the `{ ok, value | error }` JSON envelope.
@@ -376,79 +269,13 @@ pub(super) fn outcome(done: Result<Value, Failure>) -> Value {
     }
 }
 
-impl Handler {
-    /// Dispatches a tool call to `conversation`'s actor, bounded by
-    /// [`CALLS_AT_ONCE`]. Dropping this future cancels the call in the actor;
-    /// actor shutdown returns `Failure::closed()`.
-    async fn call(
-        &self,
-        conversation: ConversationId,
-        tool: &str,
-        args: Value,
-        unit: Option<String>,
-    ) -> Result<Value, Failure> {
-        let slots = {
-            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-            let slots = slots.entry(conversation);
-            Arc::clone(slots.or_insert_with(|| Arc::new(Semaphore::new(CALLS_AT_ONCE))))
-        };
-        let call = async {
-            let _slot = slots.acquire().await;
-            let (reply, result) = oneshot::channel();
-            let call = Signal::Call {
-                conversation,
-                tool: tool.to_owned(),
-                args,
-                unit,
-                reply,
-            };
-            self.calls.send(call).map_err(|_| Failure::closed())?;
-            result.await.unwrap_or_else(|_| Err(Failure::closed()))
-        };
-        // Outer fallback bound if the call never reaches the actor; the actor
-        // itself enforces the conversation's configured `call_time_secs`.
-        let longest = Duration::from_secs(*Setting::CallTimeSecs.range().end());
-        timeout(longest, call)
-            .await
-            .unwrap_or_else(|_| Err(late(longest)))
-    }
-}
-
-/// Builds a `timeout` failure for a call that exceeded `limit`.
-pub(super) fn late(limit: Duration) -> Failure {
-    Failure::new(
-        "timeout",
-        format!("not done in {} seconds; {MAYBE_DONE}", limit.as_secs()),
-    )
-}
-
-/// Wire representation of a tool returned by `GET /tools`.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Listed {
-    name: &'static str,
-    description: &'static str,
-    guide: &'static str,
-    input_schema: &'static Map<String, Value>,
-    output_schema: &'static Map<String, Value>,
-}
-
-fn listed(spec: &'static Spec) -> Listed {
-    Listed {
-        name: spec.name,
-        description: spec.description,
-        guide: &spec.guide,
-        input_schema: &spec.input,
-        output_schema: &spec.output,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::time::Duration;
 
+    use axum::routing::{get, post};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
@@ -467,12 +294,17 @@ mod tests {
         Arc::new(move |_| Box::pin(async move { conversation.map(ConversationId::new) }))
     }
 
-    /// Verifies that calls are attributed strictly by peer PID (ignoring
-    /// spoofed headers), non-VM peers are rejected, and `x-max-unit` is decoded.
+    /// A route that answers with the conversation of the VM that asked.
+    fn whose_app() -> axum::Router {
+        let whose = |Calling(conversation): Calling| async move { conversation.get().to_string() };
+        axum::Router::new().route("/whose", get(whose))
+    }
+
+    /// Verifies that requests are attributed strictly by peer PID (ignoring
+    /// spoofed headers) and that non-VM peers are rejected.
     #[tokio::test]
     async fn a_call_is_the_vms_that_made_its_connection() {
         let dir = sockets("whose");
-        let (calls, mut called) = tokio::sync::mpsc::unbounded_channel();
         let mut scope = Scope::new();
         // Bind two sockets: one maps this test's PID to conversation 9, the
         // other rejects all peers.
@@ -484,12 +316,10 @@ mod tests {
         for (socket, whose) in [(&mine, whose), (&nobodys, all(None))] {
             let _ = std::fs::remove_file(socket);
             let listener = Waited::new(UnixListener::bind(socket).unwrap(), whose);
-            let app = router(calls.clone(), axum::Router::new());
-            scope.spawn(move |stop| serve(listener, app, stop));
+            scope.spawn(move |stop| serve(listener, whose_app(), stop));
         }
         let asked = async |socket: &PathBuf| {
-            let request = "POST /tools/say HTTP/1.1\r\nHost: max\r\nmax-conversation: 7\r\n\
-                 x-max-unit: nightly%20%E6%9E%84%E5%BB%BA\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+            let request = "GET /whose HTTP/1.1\r\nHost: max\r\nmax-conversation: 7\r\nConnection: close\r\n\r\n";
             let mut stream = UnixStream::connect(socket).await.unwrap();
             stream.write_all(request.as_bytes()).await.unwrap();
             let mut reply = String::new();
@@ -497,29 +327,13 @@ mod tests {
             reply
         };
 
-        let actor = async {
-            let Some(Signal::Call {
-                conversation,
-                unit,
-                reply,
-                ..
-            }) = called.recv().await
-            else {
-                panic!("no call came");
-            };
-            assert_eq!(unit.as_deref(), Some("nightly 构建"));
-            let _ = reply.send(Ok(json!({ "of": conversation.get() })));
-        };
-        let (reply, ()) = tokio::join!(asked(&mine), actor);
-        assert!(
-            reply.ends_with(r#"{"ok":true,"value":{"of":9}}"#),
-            "{reply}"
-        );
+        let reply = asked(&mine).await;
+        assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+        assert!(reply.ends_with("\r\n\r\n9"), "{reply}");
 
         let reply = asked(&nobodys).await;
         assert!(reply.starts_with("HTTP/1.1 400 Bad Request"), "{reply}");
         assert!(reply.contains(r#""code":"bad_request""#), "{reply}");
-        assert!(called.try_recv().is_err(), "nobody's call was begun");
 
         scope.close(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(dir);
@@ -542,10 +356,8 @@ mod tests {
         });
         let mut listener = Waited::new(UnixListener::bind(&socket).unwrap(), whose);
         listener.most = 2;
-        let (calls, _called) = tokio::sync::mpsc::unbounded_channel();
         let mut scope = Scope::new();
-        let app = router(calls, axum::Router::new());
-        scope.spawn(move |stop| serve(listener, app, stop));
+        scope.spawn(move |stop| serve(listener, axum::Router::new(), stop));
         // Accepted connections return 404 and stay open; rejected ones close immediately.
         let asked = async || {
             let mut stream = UnixStream::connect(&socket).await.unwrap();
@@ -580,8 +392,8 @@ mod tests {
     }
 
     /// Verifies that requests queued on the socket whose client disconnected
-    /// before `accept()` are dropped without invoking the tool, while live
-    /// queued requests still execute.
+    /// before `accept()` are dropped without being handled, while live
+    /// queued requests still are.
     #[tokio::test]
     async fn a_call_whose_caller_left_while_it_waited_isnt_begun() {
         let dir = sockets("left");
@@ -589,10 +401,9 @@ mod tests {
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).unwrap();
         let request = |text: &str| {
-            let body = json!({ "text": text }).to_string();
             format!(
-                "POST /tools/say HTTP/1.1\r\nHost: max\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
+                "POST /said HTTP/1.1\r\nHost: max\r\nContent-Length: {}\r\n\r\n{text}",
+                text.len()
             )
         };
         // Enqueue both requests before starting `serve`; drop the first client.
@@ -602,19 +413,18 @@ mod tests {
         let mut waits = UnixStream::connect(&socket).await.unwrap();
         waits.write_all(request("还在").as_bytes()).await.unwrap();
 
-        let (calls, mut called) = tokio::sync::mpsc::unbounded_channel();
-        let mut scope = Scope::new();
-        let app = router(calls, axum::Router::new());
-        scope.spawn(move |stop| serve(Waited::new(listener, all(Some(1))), app, stop));
-        let Some(Signal::Call { args, reply, .. }) = called.recv().await else {
-            panic!("no call came");
+        let (says, mut said) = tokio::sync::mpsc::unbounded_channel();
+        let heard = move |Calling(_): Calling, body: String| async move {
+            let _ = says.send(body);
         };
-        assert_eq!(args, json!({ "text": "还在" }));
-        let _ = reply.send(Ok(json!({})));
+        let app = axum::Router::new().route("/said", post(heard));
+        let mut scope = Scope::new();
+        scope.spawn(move |stop| serve(Waited::new(listener, all(Some(1))), app, stop));
+        assert_eq!(said.recv().await.as_deref(), Some("还在"));
         let mut answer = vec![0; 1024];
         let read = waits.read(&mut answer).await.unwrap();
         assert!(answer[..read].starts_with(b"HTTP/1.1 200 OK"));
-        assert!(called.try_recv().is_err(), "the call nobody waits for");
+        assert!(said.try_recv().is_err(), "the request nobody waits for");
 
         scope.close(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(dir);

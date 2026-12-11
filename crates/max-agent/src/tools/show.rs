@@ -1,11 +1,11 @@
 //! What a tool call left for the model to look at, queued by `tools.show` /
 //! `tools.video` or `maxx show` / `maxx video`.
 //!
-//! The call's line names files of the VM (`nix/shown.js`, `nix/max-jobs.sh`).
+//! The call's line names files of the VM (`maxx/local.rs`, `nix/max-jobs.sh`).
 //! After the call the agent reads them, gives each to max, which checks and
 //! stores it, and puts what max took in the tool's output; why one wasn't
 //! taken is appended to the output's text. A video is transcoded in the
-//! guest (`video.js`). See `docs/design/tools.md`.
+//! guest (`maxx video`). See `docs/design/tools.md`.
 
 use std::path::Path;
 

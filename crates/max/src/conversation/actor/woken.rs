@@ -14,7 +14,6 @@ use color_eyre::eyre::Result;
 use max_core::ids::MessageId;
 use max_core::limits::HOUR;
 use max_core::message::{Draft, DraftNode};
-use max_core::project::Budgets;
 use tokio::time::Instant;
 use tracing::info;
 
@@ -88,12 +87,5 @@ impl Conversation {
             self.committed(&Arc::new(message));
         }
         Ok(())
-    }
-
-    /// The token budget of one page of what a program of the VM reads
-    /// (`history`): the most a row's line takes in any model's context.
-    /// Which model the conversation's agent is on is its own to know.
-    pub(super) fn single() -> u32 {
-        Budgets::for_window(u32::MAX).single
     }
 }

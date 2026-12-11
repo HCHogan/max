@@ -734,44 +734,59 @@ fn post(act: Act) -> (Post, oneshot::Receiver<Result<MessageId, Refused>>) {
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_program_says_things_marked_as_its_own(pool: SqlitePool) {
     let mut h = Harness::new(pool, 300).await;
+    // As the bus brings a program's `say`: a message that is cut already.
+    let sending = max_proto::chat::Sending {
+        draft: max_proto::Opaque(Draft {
+            reply_to: None,
+            nodes: vec![DraftNode::Text {
+                text: "CI 全绿".into(),
+            }],
+        }),
+        quiet: false,
+        level: None,
+        title: None,
+        components: None,
+        queued: false,
+        via: "say".into(),
+        unit: Some("nightly.service".into()),
+    };
     let (reply, result) = oneshot::channel();
     let call = Event::Call {
-        tool: "say".into(),
-        args: serde_json::json!({ "text": "早[split]CI 全绿" }),
+        act: service::acts::SEND.into(),
+        args: serde_json::to_value(sending).unwrap(),
         unit: Some("nightly.service".into()),
         reply,
     };
     h.mailbox.send(call).unwrap();
-    let mut ids = Vec::new();
-    for said in ["早", "CI 全绿"] {
-        let outgoing = tokio::time::timeout(PATIENCE, h.outbound.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let row = outgoing.message;
-        assert_eq!(
-            row.content,
-            Content::Message {
-                reply_to: None,
-                nodes: vec![Node::Text { text: said.into() }],
-            }
-        );
-        assert_eq!(row.turn, None);
-        outgoing.receipt.unwrap().send(Ok(row.id)).unwrap();
-        ids.push(row.id.get());
-    }
+    let outgoing = tokio::time::timeout(PATIENCE, h.outbound.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let row = outgoing.message;
+    assert_eq!(
+        row.content,
+        Content::Message {
+            reply_to: None,
+            nodes: vec![Node::Text {
+                text: "CI 全绿".into()
+            }],
+        }
+    );
+    assert_eq!(row.turn, None);
+    outgoing.receipt.unwrap().send(Ok(row.id)).unwrap();
+    let id = row.id.get();
     let result = tokio::time::timeout(PATIENCE, result).await.unwrap();
-    assert_eq!(result.unwrap(), Ok(serde_json::json!({ "messages": ids })));
+    assert_eq!(result.unwrap(), Ok(serde_json::json!({ "id": id })));
     let marked = "select count(*) from messages
         where raw->>'said_by' = 'program' and raw->>'unit' = 'nightly.service'";
-    assert_eq!(h.count(marked).await, 2);
+    assert_eq!(h.count(marked).await, 1);
 
     // Model sees the rows attributed to `maxx say` and the calling guest unit.
     h.script.push(Answer::says("嗯"));
     h.send(from_xiaoming(0, vec![me(), text(" 刚才谁说的")]));
     h.said().await;
     let shown = h.request_text(0);
-    let line = format!(" #{} sent by maxx say (nightly.service)]: 早", ids[0]);
+    let line = format!(" #{id} sent by maxx say (nightly.service)]: CI 全绿");
     assert!(shown.contains(&line), "{shown}");
     h.stop().await;
 }
@@ -998,7 +1013,7 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
     h.mailbox.send(Event::Vm("VM 起不来了".into())).unwrap();
     let (reply, muted) = oneshot::channel();
     let call = Event::Call {
-        tool: "mute_member".into(),
+        act: service::acts::MUTE.into(),
         args: serde_json::json!({ "member": 1, "seconds": 60 }),
         unit: None,
         reply,
@@ -1049,21 +1064,21 @@ async fn one_rule_says_what_is_refused(pool: SqlitePool) {
     let mut actor = Conversation::new(Arc::new(shared), place, mailbox)
         .await
         .unwrap();
-    let kinds = [Does::LOOKS, Does::ACTS, Does::RUNS, Does::STARTS];
+    let kinds = [Does::ACTS, Does::RUNS, Does::STARTS];
     let refused = |actor: &Conversation| kinds.map(|does| actor.refuses(does));
     let (stopped, stopping) = (Some(Refusal::Stopped), Some(Refusal::Stopping));
 
     // Normal operation: all event classes are allowed.
-    assert_eq!(refused(&actor), [None; 4]);
-    // Under `/stop`: actions are refused; read-only and non-acting runs are allowed.
+    assert_eq!(refused(&actor), [None; 3]);
+    // Under `/stop`: actions are refused; non-acting runs are allowed.
     actor.settings.stopped = true;
-    assert_eq!(refused(&actor), [None, stopped, None, stopped]);
+    assert_eq!(refused(&actor), [stopped, None, stopped]);
     // During shutdown: starting new work is refused; in-flight actions finish.
     actor.settings.stopped = false;
     actor.stopping = Some(Instant::now());
-    assert_eq!(refused(&actor), [None, None, stopping, stopping]);
+    assert_eq!(refused(&actor), [None, stopping, stopping]);
     actor.settings.stopped = true;
-    assert_eq!(refused(&actor), [None, stopped, stopping, stopped]);
+    assert_eq!(refused(&actor), [stopped, stopping, stopped]);
 }
 
 /// Verifies that one who follows the ledger reads every row in the order it

@@ -9,6 +9,21 @@ fn text(text: &str) -> Vec<Node> {
     vec![Node::Text { text: text.into() }]
 }
 
+/// The rows of `conversation` after `from`, up to `upto`, as one who follows
+/// the ledger reads them.
+async fn rows(
+    conn: &mut Conn,
+    conversation: ConversationId,
+    from: Option<MessageId>,
+    upto: MessageId,
+) -> sqlx::Result<Vec<Row>> {
+    let read = after(conn, conversation, from.map_or(0, MessageId::get), i64::MAX).await?;
+    Ok(read
+        .into_iter()
+        .filter(|row| row.message.id <= upto)
+        .collect())
+}
+
 #[sqlx::test]
 async fn every_kind_of_row_reads_back_as_written(pool: SqlitePool) -> sqlx::Result<()> {
     let mut conn = pool.acquire().await?;

@@ -18,8 +18,7 @@ use zlink::interface;
 use super::{Caller, Undone, act};
 use crate::conversation::Follow;
 use crate::conversation::{Act, Notice, Post, Request, Signal};
-use crate::service::{self, acts};
-use crate::vm::events;
+use crate::service::acts;
 
 /// `io.maxx.Chat`, for whichever conversation calls.
 pub(super) struct Chat {
@@ -35,7 +34,7 @@ impl Chat {
         Sock::ReadHalf: FetchPeerCredentials,
     {
         let conversation = self.caller.of(peer).await.ok_or(Refused::NoConversation)?;
-        let follow = events::follow(&self.signals, conversation).await;
+        let follow = super::follow(&self.signals, conversation).await;
         follow.ok_or(Refused::Unavailable)
     }
 
@@ -114,11 +113,6 @@ where
             enterers: about.enterers,
             stopped: about.stopped,
             read: about.read.map_or(0, MessageId::get),
-            tools: service::tool::DECLARATIONS.clone(),
-            served: service::tool::TOOLS
-                .iter()
-                .map(|tool| tool.name.to_owned())
-                .collect(),
             platform: about.notes,
             apis: about.apis,
         })

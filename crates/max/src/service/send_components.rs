@@ -1,21 +1,16 @@
-//! `send_components` tool: sends raw Discord Components V2 JSON (with optional
-//! `/work` attachments) to a Discord chat. See `docs/design/platforms.md`.
+//! What a message of raw Discord Components V2 JSON has to be, and what the
+//! records keep of one, for `io.maxx.Chat.Send` and `Edit`. See
+//! `docs/design/platforms.md`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use max_core::ids::{MessageId, PrincipalId};
-use max_core::message::{Draft, DraftNode, Platform};
-use max_core::render::Via;
+use max_core::message::{Draft, DraftNode};
 use max_core::segment;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::send_file::{file_name, named};
-use super::tool::Tool;
-use super::{Context, Failure, media};
+use super::{Context, Failure};
 use crate::adapter::OWN_CONTROLS;
-use crate::conversation::SayOptions;
 use max_db::platform;
 
 /// Discord's limit on the components of a Components V2 message, nested ones
@@ -25,139 +20,6 @@ const MAX_COMPONENTS: u32 = 40;
 pub(super) const MAX_FILES: u32 = 10;
 /// Discord's limit on a control's `custom_id`.
 const MAX_CUSTOM_ID: usize = 100;
-
-pub(super) struct SendComponents;
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Args {
-    #[schemars(
-        length(min = 1, max = MAX_COMPONENTS),
-        description = "raw Discord Components V2 JSON array, at most 40 components counting nested ones (Container, TextDisplay, Section, Separator, MediaGallery, File, ActionRow with buttons or a select menu); a control's custom_id is yours, not starting with max:, and its use comes back as a [use#id: custom_id] row"
-    )]
-    components: Vec<Value>,
-    #[schemars(
-        length(max = MAX_FILES),
-        description = "optional paths under /work to attach; reference them in components as attachment://<filename> (names of ASCII letters, digits, '.', '_' and '-')"
-    )]
-    files: Option<Vec<String>>,
-    #[schemars(
-        range(min = 1),
-        description = "optional message number (#id) to reply to"
-    )]
-    reply_to: Option<i64>,
-    #[schemars(description = "true: suppress push notifications (SUPPRESS_NOTIFICATIONS)")]
-    quiet: Option<bool>,
-    /// The hashes `POST /media` gave for the bytes of `files`, in their
-    /// order: the guest's client uploads the files and adds this. No part of
-    /// the tool as it is called.
-    #[schemars(skip)]
-    #[serde(default)]
-    uploaded: Vec<String>,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub(super) struct Sent {
-    /// The message number committed and sent.
-    message: i64,
-}
-
-impl Tool for SendComponents {
-    const NAME: &'static str = "send_components";
-    const DESCRIPTION: &'static str = "Sends a Discord Components V2 message (rich layout card, sections, separators, buttons, select menus, media gallery); Discord only.";
-    const TURN: bool = false;
-
-    type Args = Args;
-    type Output = Sent;
-
-    fn guide() -> String {
-        "Discord only. Sends raw Discord Components V2 JSON (with optional /work files referenced via attachment://<filename>, reply_to, quiet). Run `maxx help components` for component types and examples.".to_owned()
-    }
-
-    async fn run(context: &Context, args: Args) -> Result<Sent, Failure> {
-        send(context, args).await
-    }
-}
-
-async fn send(
-    context: &Context,
-    Args {
-        mut components,
-        files,
-        reply_to,
-        quiet,
-        uploaded,
-    }: Args,
-) -> Result<Sent, Failure> {
-    if context.place.platform != Platform::Discord {
-        return Err(Failure::new(
-            "unsupported",
-            "send_components is only available on Discord",
-        ));
-    }
-    let Some(poster) = &context.poster else {
-        return Err(Failure::new(
-            "unavailable",
-            "components can't be sent from here",
-        ));
-    };
-    validate(&components)?;
-    let mut nodes = summary(context, &mut components).await?;
-
-    let files = files.unwrap_or_default();
-    if files.len() > MAX_FILES as usize {
-        return Err(Failure::new(
-            "too_many_files",
-            format!("at most {MAX_FILES} files can be attached"),
-        ));
-    }
-    if !files.is_empty() {
-        let mut seen_names = HashSet::with_capacity(files.len());
-        for (at, path) in files.iter().enumerate() {
-            let name = named(&file_name(path))?;
-            // Discord rewrites filenames containing other characters, which
-            // would break `attachment://<name>` references in components.
-            let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
-            if !name.chars().all(plain) {
-                return Err(Failure::new(
-                    "bad_name",
-                    format!(
-                        "the file name {name} must be ASCII letters, digits, '.', '_' and '-' for attachment:// to find it; copy it to such a name"
-                    ),
-                ));
-            }
-            if !seen_names.insert(name.clone()) {
-                return Err(Failure::new(
-                    "duplicate_file",
-                    format!("duplicate file name {name}: attachment:// names must be unique"),
-                ));
-            }
-            let hash = uploaded.get(at).map(String::as_str);
-            let blob = media::uploaded(context, hash, path).await?;
-            nodes.push(DraftNode::File {
-                sha256: blob.sha256,
-                name,
-                size: blob.size,
-                spoiler: false,
-            });
-        }
-    }
-
-    let draft = drafted(reply_to.map(MessageId::new), nodes);
-    let options = SayOptions {
-        quiet: quiet.unwrap_or(false),
-        level: None,
-        title: None,
-        components: Some(components),
-    };
-    let id = poster
-        .say(draft, Via::SendComponents, options)
-        .map_err(|error| Failure::new("not_sent", format!("not sent: {error}")))?
-        .sent()
-        .await
-        .map_err(|error| Failure::new("not_sent", format!("not sent: {error}")))?;
-    Ok(Sent { message: id.get() })
-}
 
 /// Builds ledger [`DraftNode`] entries summarizing `components` text, with
 /// known `[mention#N]` markers as mentions for search and later turns, and

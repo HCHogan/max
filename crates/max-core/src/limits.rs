@@ -35,17 +35,16 @@ pub const SHOWN_BYTES: usize = 16 * 1024;
 /// Default wall-clock timeout for a single Max tool call invoked from a guest
 /// program or command (overridable via [`Setting::CallTimeSecs`]).
 pub const CALL_TIME: Duration = Duration::from_secs(60);
-/// Maximum concurrent Max tool calls allowed per VM; excess calls queue.
-pub const CALLS_AT_ONCE: usize = 64;
 /// Maximum concurrent connections a VM may hold to each of `max`'s sockets,
 /// its HTTP's and its bus's; excess connections are closed immediately.
 ///
-/// Active and queued tool calls each hold a connection, alongside event
-/// streams, background agent LLM calls, keyed API calls, and cross-VM SSH
-/// tunnels. `4 * CALLS_AT_ONCE` reserves headroom for running calls, queued
-/// calls, and twice as many non-tool connections, preventing a runaway guest
-/// from exhausting host file descriptors.
-pub const CONNECTIONS_AT_ONCE: usize = 4 * CALLS_AT_ONCE;
+/// A program's call of a tool holds a connection of the bus while it is
+/// made, a stream of rows holds one for as long as it is followed, and at
+/// the HTTP socket are the model calls of the agent and of background
+/// agents, keyed API calls, files and cross-VM SSH tunnels. The cap leaves a
+/// busy guest room and keeps a runaway one from exhausting the host's file
+/// descriptors.
+pub const CONNECTIONS_AT_ONCE: usize = 256;
 
 // Media limits for program outputs.
 
@@ -58,7 +57,7 @@ pub const VIDEO_SECONDS: u32 = 600;
 /// Maximum size of an image shown to the model or sent to chat.
 pub const PICTURE_BYTES: u64 = 10 << 20;
 /// Maximum size of a video shown to the model (2 minutes of typical footage is
-/// ~1.2–3.8 MB via `video.js`).
+/// ~1.2–3.8 MB via `maxx video`).
 pub const VIDEO_BYTES: u64 = 32 << 20;
 
 /// Maximum incoming chat file size retained in the content store; larger files

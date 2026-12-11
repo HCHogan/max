@@ -1,36 +1,23 @@
-//! Host-side Max tools exposed to VM programs over the guest HTTP service.
-//! Each tool implements [`tool::Tool`]. See `docs/design/tools.md`.
+//! What the host does for a conversation's VM: the acts of the bus's calls
+//! in the chat ([`acts`]), and the guest-facing HTTP service, where a VM
+//! reaches the models and APIs (`forward`) and gives and takes files
+//! (`media`). See `docs/design/tools.md`.
 
 pub(crate) mod acts;
 mod chat_file;
-mod config;
 mod edit_message;
-mod find_stickers;
 mod forward;
-mod help;
-mod history;
 mod http;
-mod keywords;
 mod media;
 mod mute_member;
-mod program;
 mod recall_message;
-pub(crate) mod rows;
 mod send_components;
 mod send_file;
-mod send_image;
-mod send_voice;
-pub mod tool;
-mod web_search;
 
 pub use forward::{Opened, Turns, api, router as agents};
 pub(crate) use http::hung_up;
-pub use http::{Caller, Calling, Waited, Whose, router, serve};
+pub use http::{Caller, Calling, Waited, Whose, serve};
 pub use media::router as media;
-pub use mute_member::MuteMember;
-
-#[cfg(test)]
-mod runner_tests;
 
 use std::fmt;
 use std::sync::Arc;
@@ -77,17 +64,15 @@ impl fmt::Debug for Services {
     }
 }
 
-/// Execution context for a tool call originating from a conversation's VM.
-/// Every caller inside a VM (turn code, background jobs, subagents, resident
-/// units) has uniform access to all tools.
+/// What an act asked for from a conversation's VM is done with. Every
+/// caller inside a VM (turn code, background jobs, subagents, resident
+/// units) may ask for every act.
 #[derive(Debug)]
 pub struct Context {
     /// Shared host services (database, media store, adapters, search).
     pub services: Arc<Services>,
     /// Target conversation metadata and platform location.
     pub place: Arc<Place>,
-    /// Per-page token budget matching the active model's item cap.
-    pub page_tokens: u32,
     /// Per-call wall-clock timeout in effect when the call started.
     pub call_time: Duration,
     /// Handle for posting or mutating messages in the conversation; `None` in
@@ -113,13 +98,12 @@ impl Services {
 
 #[cfg(test)]
 impl Context {
-    /// Test context for `place` with 2000-token pages, no `/work`, and no poster.
+    /// Test context for `place` with no poster.
     #[must_use]
     pub fn check(services: Services, place: Arc<Place>) -> Self {
         Self {
             services: Arc::new(services),
             place,
-            page_tokens: 2000,
             call_time: max_core::limits::CALL_TIME,
             poster: None,
         }
@@ -179,33 +163,35 @@ impl From<sqlx::Error> for Failure {
     }
 }
 
-/// Dispatches Max tool `name` with `args`, or the act of the bus's named so
-/// ([`acts`]), enforcing `context.call_time`.
+/// Caveat appended to timeout messages. Max does not classify or retry
+/// side-effecting calls; callers inspect the chat timeline to check state.
+const MAYBE_DONE: &str =
+    "what acts in the chat may have taken effect: look at the records before trying again";
+
+/// Does the act of the bus's named `name` ([`acts`]) with `args`, enforcing
+/// `context.call_time`.
 ///
 /// # Errors
 ///
-/// Returns the tool's [`Failure`], `unknown_tool` if `name` is not registered,
-/// or `timeout` if execution exceeds `context.call_time`.
+/// Returns the act's [`Failure`], `unknown_act` if `name` names none, or
+/// `timeout` if it takes longer than `context.call_time`.
 pub async fn call(name: &str, context: &Context, args: Value) -> Result<Value, Failure> {
     let run = async {
-        let Some(tool) = tool::find(name) else {
-            let acted = acts::run(name, context, args).await;
-            return acted.unwrap_or_else(|| Err(unknown(name)));
-        };
-        tool.call(context, args).await
+        let acted = acts::run(name, context, args).await;
+        acted.unwrap_or_else(|| {
+            let message = format!("there is no act named {name}");
+            Err(Failure::new("unknown_act", message))
+        })
     };
-    let done = tokio::time::timeout(context.call_time, run)
-        .await
-        .unwrap_or_else(|_| Err(http::late(context.call_time)));
+    let limit = context.call_time;
+    let done = tokio::time::timeout(limit, run).await.unwrap_or_else(|_| {
+        let message = format!("not done in {} seconds; {MAYBE_DONE}", limit.as_secs());
+        Err(Failure::new("timeout", message))
+    });
     if let Err(failure) = &done {
         failure.log(name);
     }
     done
-}
-
-/// Builds an `unknown_tool` failure for an unregistered tool name.
-fn unknown(name: &str) -> Failure {
-    Failure::new("unknown_tool", format!("there is no tool named {name}"))
 }
 
 fn internal() -> Failure {
@@ -221,19 +207,16 @@ fn arguments<T: DeserializeOwned>(tool: &str, args: Value) -> Result<T, Failure>
     })
 }
 
-/// Test helpers substituting for conversation actors and the VM Unix socket.
+/// Test helpers substituting for the VM Unix socket.
 #[cfg(test)]
 pub(crate) mod testing {
     use axum::extract::ConnectInfo;
     use axum::{Extension, Router};
     use max_core::ids::ConversationId;
     use tokio::net::TcpListener;
-    use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
     use tokio_util::sync::CancellationToken;
 
-    use super::{Caller, Context, call};
-    use crate::conversation::Signal;
-    use crate::scope::Scope;
+    use super::Caller;
 
     /// Serves `app` on TCP `listener` until `stop`, attributing every request
     /// to `conversation` so local Node `fetch` tests do not need a Unix socket.
@@ -246,28 +229,5 @@ pub(crate) mod testing {
         let app = app.layer(Extension(ConnectInfo(Caller(Some(conversation)))));
         let served = axum::serve(listener, app);
         let _ = served.with_graceful_shutdown(stop.cancelled_owned()).await;
-    }
-
-    /// Spawns a test dispatcher in `scope` that executes incoming `Signal::Call`
-    /// requests directly against `context`.
-    pub(crate) fn answering(scope: &mut Scope, context: Context) -> UnboundedSender<Signal> {
-        let (calls, mut called) = unbounded_channel();
-        scope.spawn(move |_| async move {
-            while let Some(signal) = called.recv().await {
-                let Signal::Call {
-                    conversation,
-                    tool,
-                    args,
-                    reply,
-                    ..
-                } = signal
-                else {
-                    panic!("{signal:?}");
-                };
-                assert_eq!(conversation, context.place.conversation);
-                let _ = reply.send(call(&tool, &context, args).await);
-            }
-        });
-        calls
     }
 }
