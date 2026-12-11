@@ -1564,6 +1564,7 @@ dependencies = [
  "max-llm",
  "max-proto",
  "reqwest",
+ "schemars",
  "serde",
  "serde_json",
  "thiserror",

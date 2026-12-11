@@ -147,7 +147,11 @@
                     let
                       rel = pkgs.lib.removePrefix (toString ./. + "/") (toString path);
                     in
-                    craneLib.filterCargoSources path type
+                    # The guest's own tools, which the crate reads the
+                    # declarations of (crates/max-agent/src/maxx/tool.rs).
+                    rel == "nix"
+                    || rel == "nix/local.json"
+                    || craneLib.filterCargoSources path type
                     && (
                       rel == "Cargo.toml"
                       || rel == "Cargo.lock"

@@ -33,6 +33,7 @@ mod bus;
 mod catalog;
 mod causes;
 mod intent;
+pub mod maxx;
 mod model;
 mod pictures;
 mod project;

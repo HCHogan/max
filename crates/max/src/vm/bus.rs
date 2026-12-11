@@ -1085,6 +1085,36 @@ mod tests {
             (served.place.conversation.get(), true, false)
         );
         assert_eq!(info.me, served.place.me.identity.get());
+
+        // The guest's `rows` tool gives a program the same rows as data,
+        // with whose each account in them is.
+        let context = max_agent::maxx::Context {
+            bus: served.dir.join(SOCKET),
+            work: served.dir.clone(),
+            unit: None,
+        };
+        let args = serde_json::json!({ "after": first, "limit": 5 });
+        let read = max_agent::maxx::call("rows", &context, args).await.unwrap();
+        let read_ids: Vec<i64> = read["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(read_ids, [second, last]);
+        assert_eq!(read["head"], last);
+        assert_eq!(read["rows"][0]["content"]["nodes"][0]["text"], "午饭吃面");
+        assert_eq!(read["rows"][0]["command"], false);
+        let sender = read["rows"][0]["sender"]["identity"].as_i64().unwrap();
+        assert!(read["people"][sender.to_string()].is_i64(), "{read}");
+        let newest = serde_json::json!({ "limit": 1 });
+        let read = max_agent::maxx::call("rows", &context, newest)
+            .await
+            .unwrap();
+        assert_eq!(read["rows"][0]["id"], last);
+        let wrong = serde_json::json!({ "limit": 0 });
+        let refused = max_agent::maxx::call("rows", &context, wrong).await;
+        assert_eq!(refused.unwrap_err().code, "bad_arguments");
         served.stopped().await;
     }
 
