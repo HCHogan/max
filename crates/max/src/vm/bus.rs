@@ -34,13 +34,19 @@ use zlink::connection::socket::FetchPeerCredentials;
 use zlink::{Connection, Listener, MultiServer, Reply, Service, interface};
 
 use self::chat::Chat;
+use self::media::Media;
+use self::members::Members;
 use self::turn::Turn;
+use self::web::Web;
 use super::events;
 use crate::conversation::{Follow, Signal};
 use crate::service::Whose;
 
 mod chat;
+mod media;
+mod members;
 mod turn;
+mod web;
 
 /// The host's socket of the bus, placed alongside the VM directories; a
 /// VM's port 7776 is a link to it (`machine`).
@@ -162,6 +168,9 @@ struct Bus {
     ledger: Ledger,
     turn: Turn,
     chat: Chat,
+    members: Members,
+    media: Media,
+    web: Web,
 }
 
 /// Whose VM a connection's calls are from. The process at the other end of
@@ -213,6 +222,65 @@ impl Caller {
         let conversation = (self.whose)(pid).await?;
         Some(*self.known.get_or_init(|| conversation))
     }
+}
+
+/// Why an act of the bus's wasn't done, whichever interface's call it is.
+pub(super) enum Undone {
+    NoConversation,
+    Unavailable,
+    Failed { code: String, message: String },
+}
+
+/// The most characters kept of a unit's name.
+const UNIT_CHARS: usize = 60;
+
+/// A unit's name as a row records it: on one line, [`UNIT_CHARS`] of it at
+/// most; none if nothing is left. It says who a row is shown as from, and
+/// gives nobody anything.
+fn named_unit(unit: &str) -> Option<String> {
+    let name = unit.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut kept: String = name.chars().take(UNIT_CHARS).collect();
+    if kept.len() < name.len() {
+        kept.push('…');
+    }
+    (!kept.is_empty()).then_some(kept)
+}
+
+/// Has the conversation of the caller at `peer` do the act `name`
+/// (`service::acts`) with `args`, as a call of the guest's unit `unit`, in
+/// its actor, and answers with what it came to.
+pub(super) async fn act<Sock, T>(
+    signals: &UnboundedSender<Signal>,
+    caller: &Caller,
+    peer: &mut PeerInfo<'_, Sock>,
+    name: &str,
+    args: serde_json::Value,
+    unit: Option<String>,
+) -> Result<T, Undone>
+where
+    Sock: zlink::connection::Socket,
+    Sock::ReadHalf: FetchPeerCredentials,
+    T: serde::de::DeserializeOwned,
+{
+    let conversation = caller.of(peer).await.ok_or(Undone::NoConversation)?;
+    let (reply, answer) = oneshot::channel();
+    let signal = Signal::Call {
+        conversation,
+        tool: name.to_owned(),
+        args,
+        unit: unit.as_deref().and_then(named_unit),
+        reply,
+    };
+    signals.send(signal).map_err(|_| Undone::Unavailable)?;
+    let done = answer.await.map_err(|_| Undone::Unavailable)?;
+    let value = done.map_err(|failure| Undone::Failed {
+        code: failure.code.to_owned(),
+        message: failure.message,
+    })?;
+    serde_json::from_value(value).map_err(|error| {
+        warn!(%conversation, name, %error, "an act's answer isn't what its call gives");
+        Undone::Unavailable
+    })
 }
 
 impl Ledger {
@@ -631,12 +699,31 @@ async fn serve(
             signals: signals.clone(),
             caller: caller.clone(),
         };
+        let members = Members {
+            signals: signals.clone(),
+            caller: caller.clone(),
+        };
+        let media = Media {
+            signals: signals.clone(),
+            caller: caller.clone(),
+        };
+        let web = Web {
+            signals: signals.clone(),
+            caller: caller.clone(),
+        };
         let ledger = Ledger {
             signals: signals.clone(),
             caller,
             follows: Arc::clone(&follows),
         };
-        Bus { ledger, turn, chat }
+        Bus {
+            ledger,
+            turn,
+            chat,
+            members,
+            media,
+            web,
+        }
     };
     let server = MultiServer::new(listener, service);
     tokio::select! {
@@ -665,6 +752,8 @@ mod tests {
     use max_db::turns;
     use max_proto::chat::Chat as _;
     use max_proto::ledger::Ledger as _;
+    use max_proto::media::Media as _;
+    use max_proto::members::Members as _;
     use max_proto::turn::{Refused, Turn as _};
     use sqlx::SqlitePool;
     use tokio::sync::mpsc;
@@ -1061,6 +1150,26 @@ mod tests {
             matches!(refused, Err(Refused::Failed { .. })),
             "{refused:?}"
         );
+
+        // The other interfaces answer the same caller: who the chat's
+        // people are, and what isn't there to search says so.
+        let me = &served.place.me;
+        let me = (me.identity.get(), me.principal.get());
+        let got = client.get(&[me.0], &[me.1]).await.unwrap().unwrap();
+        let people: Vec<_> = got
+            .people
+            .iter()
+            .map(|p| (p.identity, p.principal))
+            .collect();
+        assert_eq!(people, [me]);
+        let none = client.stickers(&[], 5).await.unwrap();
+        assert_eq!(none, Err(max_proto::media::Refused::Invalid));
+        let searched = max_proto::web::Web::search(&mut client, "rust", 3).await;
+        let searched = searched.unwrap();
+        let Err(max_proto::web::Refused::Failed { code, .. }) = searched else {
+            panic!("{searched:?}");
+        };
+        assert_eq!(code, "unavailable");
         served.stopped().await;
     }
 

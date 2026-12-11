@@ -14,7 +14,10 @@ use zlink::introspect::Type;
 pub mod chat;
 pub mod ledger;
 pub mod llm;
+pub mod media;
+pub mod members;
 pub mod turn;
+pub mod web;
 
 /// A value as `max-core` has it, which an interface describes as an object
 /// without saying what is in it: its shape is `max-core`'s to say.

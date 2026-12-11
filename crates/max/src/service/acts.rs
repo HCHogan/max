@@ -1,5 +1,5 @@
 //! What the bus's calls do in a chat as Max's account: `io.maxx.Chat`'s
-//! `Send`, `Edit` and `Recall`.
+//! `Send`, `Edit` and `Recall`, and `io.maxx.Members`' `Mute`.
 //!
 //! A call comes to the conversation's actor as a tool's does and is run
 //! with the same context, under the same refusals and the same limit of
@@ -21,7 +21,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::send_components::{self, MAX_FILES};
-use super::{Context, Failure, arguments, edit_message, internal, recall_message, send_file};
+use super::{
+    Context, Failure, arguments, edit_message, internal, mute_member, recall_message, send_file,
+};
 use crate::conversation::SayOptions;
 
 /// `io.maxx.Chat.Send`.
@@ -37,6 +39,16 @@ struct Edit {
     target: i64,
     draft: Option<Draft>,
     components: Option<Vec<Value>>,
+}
+
+/// `io.maxx.Members.Mute`.
+pub(crate) const MUTE: &str = "members.mute";
+
+/// What `Mute` takes.
+#[derive(Deserialize)]
+struct Mute {
+    member: i64,
+    seconds: i64,
 }
 
 /// What `Recall` takes.
@@ -75,6 +87,17 @@ pub(super) async fn run(
             Ok(Recall { target }) => recall_message::recall(context, target)
                 .await
                 .map(|()| Value::Null),
+            Err(wrong) => Err(wrong),
+        },
+        MUTE => match given(name, args) {
+            Ok(Mute { member, seconds }) if seconds >= 0 => {
+                let until = mute_member::muted(context, member, seconds).await;
+                until.map(|until| {
+                    let until_secs = until.map(|until| until.timestamp());
+                    serde_json::json!({ "until_secs": until_secs })
+                })
+            }
+            Ok(_) => Err(Failure::new("bad_arguments", "seconds is 0 or more")),
             Err(wrong) => Err(wrong),
         },
         _ => return None,

@@ -5,7 +5,7 @@
 //! platform-specific checks and execution to the adapter. Mutes are logged
 //! rather than recorded as ledger rows.
 
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use max_core::ids::PrincipalId;
 use max_db::platform::{self, ConversationKind};
 use schemars::JsonSchema;
@@ -53,6 +53,22 @@ impl Tool for MuteMember {
 }
 
 async fn mute(context: &Context, Args { member, seconds }: Args) -> Result<Muted, Failure> {
+    let until = muted(context, member, seconds).await?.map(|until| {
+        until
+            .with_timezone(&context.services.offset)
+            .format("%Y-%m-%d %H:%M")
+            .to_string()
+    });
+    Ok(Muted { member, until })
+}
+
+/// Mutes the person `member` in the context's group for `seconds` from now,
+/// or lifts their mute with 0: when the mute ends.
+pub(super) async fn muted(
+    context: &Context,
+    member: i64,
+    seconds: i64,
+) -> Result<Option<DateTime<Utc>>, Failure> {
     // Ask the conversation actor before calling the adapter directly so
     // `/stop` can block autonomous moderation actions.
     if let Some(conversation) = context.poster.as_ref() {
@@ -91,11 +107,5 @@ async fn mute(context: &Context, Args { member, seconds }: Args) -> Result<Muted
     };
     adapter.mute(place, &speaker, until).await?;
     info!(conversation = %place.conversation, member, seconds, "muted");
-    let until = until.map(|until| {
-        until
-            .with_timezone(&context.services.offset)
-            .format("%Y-%m-%d %H:%M")
-            .to_string()
-    });
-    Ok(Muted { member, until })
+    Ok(until)
 }

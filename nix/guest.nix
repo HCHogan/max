@@ -274,6 +274,9 @@ in
         "Ledger"
         "Turn"
         "Chat"
+        "Members"
+        "Media"
+        "Web"
       ];
     };
   };

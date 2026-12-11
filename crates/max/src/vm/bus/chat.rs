@@ -7,7 +7,6 @@ use max_core::message::{self, ConversationKind, Draft};
 use max_db::platform;
 use max_proto::Opaque;
 use max_proto::chat::{About, Known, People, Person, Refused, Roster, Sending, Sent};
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
@@ -16,7 +15,7 @@ use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
 use zlink::interface;
 
-use super::Caller;
+use super::{Caller, Undone, act};
 use crate::conversation::Follow;
 use crate::conversation::{Act, Notice, Post, Request, Signal};
 use crate::service::{self, acts};
@@ -62,57 +61,14 @@ impl Chat {
     }
 }
 
-impl Chat {
-    /// Has the caller's conversation's actor do the act `name` with `args`,
-    /// as a call of the unit `unit`'s, and answers with what it came to.
-    async fn act<Sock, T: DeserializeOwned>(
-        &self,
-        peer: &mut PeerInfo<'_, Sock>,
-        name: &str,
-        args: Value,
-        unit: Option<String>,
-    ) -> Result<T, Refused>
-    where
-        Sock: zlink::connection::Socket,
-        Sock::ReadHalf: FetchPeerCredentials,
-    {
-        let conversation = self.caller.of(peer).await.ok_or(Refused::NoConversation)?;
-        let (reply, answer) = oneshot::channel();
-        let signal = Signal::Call {
-            conversation,
-            tool: name.to_owned(),
-            args,
-            unit: unit.as_deref().and_then(named),
-            reply,
-        };
-        self.signals
-            .send(signal)
-            .map_err(|_| Refused::Unavailable)?;
-        let done = answer.await.map_err(|_| Refused::Unavailable)?;
-        let value = done.map_err(|failure| Refused::Failed {
-            code: failure.code.to_owned(),
-            message: failure.message,
-        })?;
-        serde_json::from_value(value).map_err(|error| {
-            warn!(%conversation, name, %error, "an act's answer isn't what its call gives");
-            Refused::Unavailable
-        })
+impl From<Undone> for Refused {
+    fn from(undone: Undone) -> Self {
+        match undone {
+            Undone::NoConversation => Self::NoConversation,
+            Undone::Unavailable => Self::Unavailable,
+            Undone::Failed { code, message } => Self::Failed { code, message },
+        }
     }
-}
-
-/// The most characters kept of a unit's name.
-const UNIT_CHARS: usize = 60;
-
-/// A unit's name as a row records it: on one line, [`UNIT_CHARS`] of it at
-/// most; none if nothing is left. It says who a row is shown as from, and
-/// gives nobody anything.
-fn named(unit: &str) -> Option<String> {
-    let name = unit.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut kept: String = name.chars().take(UNIT_CHARS).collect();
-    if kept.len() < name.len() {
-        kept.push('…');
-    }
-    (!kept.is_empty()).then_some(kept)
 }
 
 /// Says that what a program asked about the chat's people couldn't be
@@ -254,7 +210,15 @@ where
     ) -> Result<Sent, Refused> {
         let unit = message.unit.clone();
         let args = serde_json::to_value(message).map_err(|_| Refused::Unavailable)?;
-        self.act(&mut peer, acts::SEND, args, unit).await
+        let acted = act(
+            &self.signals,
+            &self.caller,
+            &mut peer,
+            acts::SEND,
+            args,
+            unit,
+        );
+        Ok(acted.await?)
     }
 
     /// Changes the message `target` of the caller's chat.
@@ -267,7 +231,15 @@ where
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<(), Refused> {
         let args = json!({ "target": target, "draft": draft, "components": components });
-        self.act(&mut peer, acts::EDIT, args, unit).await
+        let acted = act(
+            &self.signals,
+            &self.caller,
+            &mut peer,
+            acts::EDIT,
+            args,
+            unit,
+        );
+        Ok(acted.await?)
     }
 
     /// Recalls the message `target` of the caller's chat.
@@ -277,7 +249,15 @@ where
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<(), Refused> {
         let args = json!({ "target": target });
-        self.act(&mut peer, acts::RECALL, args, None).await
+        let acted = act(
+            &self.signals,
+            &self.caller,
+            &mut peer,
+            acts::RECALL,
+            args,
+            None,
+        );
+        Ok(acted.await?)
     }
 
     /// Whose the identities `identities` are.
