@@ -42,7 +42,7 @@ sequenceDiagram
 
 ## Direct Guest-to-Host HTTP Socket (`max.sock`)
 
-Guests reach `max` over plain HTTP via `http://127.0.0.1:7777` (socket-activated `max-host` socat → vsock `2:7777` → `notify.vsock_7777` → `<vm.dir>/max.sock`).
+Guests reach `max` over plain HTTP via `http://127.0.0.1:7777` (socket-activated `max-host` socat → vsock `2:7777` → `notify.vsock_7777` → `<vm.dir>/max.sock`). One socat takes the socket's connections and forks for each, as for the bus: a connection costs its caller about 5 ms, where a unit started for each cost 50, which is what lets a command-line call of a tool open its own.
 
 - **Systemd socket activation**: `maxx.socket` owns `max.sock` (`StandardInput=socket`, `stopIfChanged = false`). During a `max` restart, new guest requests queue in the kernel backlog instead of failing (the guest client does not retry). On accept, `max` checks `POLLHUP` and drops connections whose caller already exited.
 - **Caller attribution**: On every accepted connection, `max` reads `SO_PEERCRED` PID and asks the host systemd's Varlink service which unit holds it (`io.systemd.Unit.List` by PID: `maxx-vm@7.service` → conversation 7). The same call by name tells whether a VM's unit is active; both are open to `max`'s own user. Starting and stopping a unit go through `systemctl`, since systemd's Varlink service has no method for them. Non-VM callers get `400` on VM-scoped routes. Everything inside a VM shares one caller identity (no per-run tokens, since guest code runs as root).

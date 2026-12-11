@@ -239,23 +239,20 @@ in
   # Everything in the guest reaches the host at 127.0.0.1:7777: max's
   # tools, the chat's rows, and the models and APIs the host keeps the
   # keys of. It is the hybrid vsock's port 7777, which on the host is
-  # max's own socket (module.nix): one socat per connection.
+  # max's own socket (module.nix). One socat takes the connections from
+  # the socket and forks for each: a unit for each connection cost its
+  # caller 50ms, a fork costs 5.
   systemd.sockets.max-host = {
     wantedBy = [ "sockets.target" ];
     listenStreams = [ "127.0.0.1:7777" ];
-    socketConfig.Accept = true;
   };
   # systemd listens there for max whether max runs or not, so a restart
   # of max is the host's to wait through: what is asked meanwhile waits
   # at the socket (module.nix). A connection nothing takes at the host's
   # end only closes, and its caller can't reach max.
-  systemd.services."max-host@" = {
+  systemd.services.max-host = {
     unitConfig.DefaultDependencies = false;
-    serviceConfig = {
-      ExecStart = "${pkgs.socat}/bin/socat STDIO VSOCK-CONNECT:2:7777";
-      StandardInput = "socket";
-      StandardError = "journal";
-    };
+    serviceConfig.ExecStart = "${pkgs.socat}/bin/socat ACCEPT-FD:3,fork VSOCK-CONNECT:2:7777";
   };
 
   # max's bus, where a conversation's programs follow its rows over
@@ -269,7 +266,6 @@ in
     wantedBy = [ "sockets.target" ];
     listenStreams = [ "/run/max/bus.sock" ];
     socketConfig = {
-      Accept = true;
       Symlinks = map (interface: "/run/varlink/registry/io.maxx.${interface}") [
         "Ledger"
         "Turn"
@@ -280,13 +276,9 @@ in
       ];
     };
   };
-  systemd.services."max-bus@" = {
+  systemd.services.max-bus = {
     unitConfig.DefaultDependencies = false;
-    serviceConfig = {
-      ExecStart = "${pkgs.socat}/bin/socat STDIO VSOCK-CONNECT:2:7776";
-      StandardInput = "socket";
-      StandardError = "journal";
-    };
+    serviceConfig.ExecStart = "${pkgs.socat}/bin/socat ACCEPT-FD:3,fork VSOCK-CONNECT:2:7776";
   };
 
   # The agent that runs the conversation's turns (crates/max-agent), in
