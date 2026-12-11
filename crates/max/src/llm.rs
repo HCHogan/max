@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use color_eyre::eyre::{Result, WrapErr, eyre};
-use max_core::ids::{ConversationId, TurnId};
+use max_core::ids::ConversationId;
 use max_core::item::{ItemKind, ModelTag, Protocol, Timing, Usage};
 use max_core::run::Request;
 use max_db::{Db, usage};
@@ -177,7 +177,7 @@ impl Chosen {
         })
         .await
         .map_err(|_| eyre!("model request timed out after {limit:?}"))??;
-        let call = self.usage(purpose, conversation, None, out.usage, Some(timing));
+        let call = self.usage(purpose, conversation, out.usage, Some(timing));
         record(db, &call).await;
         Ok(out
             .items
@@ -195,13 +195,11 @@ impl Chosen {
         &self,
         purpose: usage::Purpose,
         conversation: Option<ConversationId>,
-        turn: Option<TurnId>,
         usage: Usage,
         timing: Option<Timing>,
     ) -> usage::Call<'_> {
         usage::Call {
             conversation,
-            turn,
             purpose,
             provider: &self.provider,
             model: &self.tag.model,

@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use max_core::ids::{ConversationId, TurnId};
+use max_core::ids::ConversationId;
 use max_core::item::{Timing, Usage};
 
 use crate::{Conn, micros};
@@ -33,8 +33,6 @@ max_core::names!(Purpose, "purpose", {
 pub struct Call<'a> {
     /// Associated conversation, if any.
     pub conversation: Option<ConversationId>,
-    /// Associated turn, if any.
-    pub turn: Option<TurnId>,
     pub purpose: Purpose,
     pub provider: &'a str,
     /// Provider model identifier.
@@ -55,13 +53,12 @@ pub async fn record(conn: &mut Conn, call: &Call<'_>) -> sqlx::Result<()> {
     sqlx::query!(
         r#"
         insert into llm_usage (
-            conversation_id, turn_id, purpose, provider, model, effort,
+            conversation_id, purpose, provider, model, effort,
             input, cached, cache_write, output, reasoning,
             first_ms, took_ms, quiet_ms, at
-        ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
         "#,
         call.conversation.map(ConversationId::get),
-        call.turn.map(TurnId::get),
         call.purpose.as_str(),
         call.provider,
         call.model,

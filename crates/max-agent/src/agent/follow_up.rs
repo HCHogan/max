@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use max_core::message::{self, Content, Message, Node};
+use max_core::message::{Content, Message, Node};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 use tracing::{info, warn};
@@ -99,7 +99,7 @@ impl Agent {
     pub(super) fn follow_up(&mut self, message: &Message) {
         let now = Instant::now();
         let sender = message.sender.identity;
-        let direct = message.wake.as_deref() == Some(message::DIRECT);
+        let direct = message.addressed;
         self.addressed.retain(|_, at| now < *at + FOLLOW_UP);
         let since = self.addressed.get(&sender).copied();
         if direct {

@@ -22,7 +22,7 @@ flowchart LR
         SVC[VM Service & Host Proxy\nHTTP and Varlink bus\nover Unix sockets]
     end
 
-    DB[(SQLite\nledger & turns)]
+    DB[(SQLite\nledger)]
     PROV[LLM Providers\nResponses / Chat / Messages]
     EXT[External APIs\nGitHub, Exa, ...]
 
@@ -40,7 +40,7 @@ flowchart LR
     AC -->|notify| WK <--> DB
     WK --> LLM <--> PROV
     AC -->|Outgoing| AD
-    AGENT <-->|bus over vsock:\nrows, turns| SVC
+    AGENT <-->|bus over vsock:\nrows, sends| SVC
     AGENT -->|/llm over vsock| SVC
     AGENT --> RUN
     RUN --> CHR
@@ -120,7 +120,7 @@ root
 
 Background workers (media download and image captioning) follow shared conventions instead of a job framework:
 
-- **Single writer per derived table**: Workers never mutate `messages` or `turns`; projection reads derived tables opportunistically.
+- **Single writer per derived table**: Workers never mutate `messages`; projection reads derived tables opportunistically.
 - **Database as source of truth**: Every unit of work checks the output table first and skips already-completed rows. No durable queue, lease table, or retry-count schema is maintained.
 - **Startup gap scan**: Actors push live notifications over unbounded `mpsc` channels (`worker::Rows`). Anything dropped on shutdown or crash is picked up by scanning for missing rows on the next startup.
 
@@ -137,9 +137,9 @@ Under systemd (`KillMode=mixed`), `SIGTERM` goes only to the `max` process. `max
 
 ## Data and Execution Invariants
 
-1. **Append-only facts**: `messages` and `turns` are never updated in place. Edits, reactions, recalls, and delivery receipts are recorded as separate rows or tables.
+1. **Append-only facts**: `messages` is never updated in place. Edits, reactions, recalls, and delivery receipts are recorded as separate rows or tables.
 2. **Single writer per timeline**: A conversation actor serializes all writes to its timeline; readers (projection, `history`, event streams) observe consistent positions.
-3. **Minimal core persistence**: `max-core` never touches the database during a turn. The actor writes a start marker when a turn begins and a final snapshot (base context, transcript, outcome) when it ends. Crashed turns are marked `Lost` on the next startup.
+3. **Minimal core persistence**: `max-core` never touches a database during a turn. The agent writes a start marker to its own database when a turn begins and a final snapshot (base context, transcript, outcome) when it ends. A turn that began and never ended is marked `Lost` when the agent next comes.
 4. **Stable base context, append-only transcript**: Once a turn starts, its base context is immutable. Follow-up messages and tool results append to the transcript so provider prefix caches remain intact throughout the turn.
 5. **Neutral core types, raw passthrough**: Platform messages and LLM protocol payloads are normalized into typed core structs while carrying raw JSON alongside them. Lossy downgrading happens only at outbound edges.
 6. **Single source of limits**: Model-visible limits live in `max_core::limits` and are interpolated directly into system prompts and tool descriptions so documentation shown to the model cannot drift from runtime enforcement.

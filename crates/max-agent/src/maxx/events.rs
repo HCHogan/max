@@ -178,11 +178,10 @@ async fn caught_up(bus: &mut Conn, after: i64) -> Result<i64, Failure> {
     Ok(oldest.map_or(after, |oldest| oldest - 1))
 }
 
-/// Whether `message` is a line of the chat: not a wake or a notice only
-/// Max reads, which a program that wakes Max would wake him for again, nor
-/// the row of a command's order.
+/// Whether `message` is a line of the chat: not the row of a command's
+/// order.
 fn chat(message: &Message) -> bool {
-    !message.internal && !matches!(message.content, Content::Order { .. })
+    !matches!(message.content, Content::Order { .. })
 }
 
 async fn line(

@@ -188,7 +188,6 @@ async fn record(db: &Db, passed: Passed) {
     };
     let call = usage::Call {
         conversation,
-        turn: None,
         purpose,
         provider: &provider,
         model: &model.model,

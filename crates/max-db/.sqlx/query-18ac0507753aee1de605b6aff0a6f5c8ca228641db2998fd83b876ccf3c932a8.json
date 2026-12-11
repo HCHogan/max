@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        insert into llm_usage (\n            conversation_id, purpose, provider, model, effort,\n            input, cached, cache_write, output, reasoning,\n            first_ms, took_ms, quiet_ms, at\n        ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 14
+    },
+    "nullable": []
+  },
+  "hash": "18ac0507753aee1de605b6aff0a6f5c8ca228641db2998fd83b876ccf3c932a8"
+}

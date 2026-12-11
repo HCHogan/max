@@ -172,12 +172,6 @@ async fn deliveries_and_platform_ids(pool: SqlitePool) -> sqlx::Result<()> {
     record_delivery(&mut conn, sent, endpoint, &delivered, at(0)).await?;
     let refused = Sent::Failed { error: "风控" };
     record_delivery(&mut conn, failed, endpoint, &refused, at(1)).await?;
-    // Internal wake rows are never sent to platforms and must not be marked unknown.
-    let woke = commit(&mut conn, &group, &max, &said("CI 挂了"), 4).await?;
-    sqlx::query("update messages set internal = 1 where id = $1")
-        .bind(woke.get())
-        .execute(&mut *conn)
-        .await?;
     // Only the third row lacks a delivery record; marking it unknown is idempotent.
     assert_eq!(mark_unknown(&mut conn, Platform::Qq, at(9)).await?, 1);
     assert_eq!(mark_unknown(&mut conn, Platform::Qq, at(9)).await?, 0);

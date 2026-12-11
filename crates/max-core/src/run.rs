@@ -68,7 +68,7 @@ pub enum Input {
     Wake(Wake),
 }
 
-/// Wake signal: a row that wakes Max, by what its `wake` says.
+/// Wake signal: what wakes Max, the rows it is for and why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wake {
     /// Ledger rows associated with this wake.

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,\n               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,\n               m.nodes as \"nodes: Json<Vec<Node>>\",\n               case when m.native_id is null and m.sender_identity_id = e.self_identity_id\n                    then m.raw end as \"raw?: Json<serde_json::Value>\",\n               m.turn_id, m.wake, m.internal as \"internal: bool\",\n               d.status as \"delivery?\"\n        from messages m\n        join endpoints e on e.id = m.endpoint_id\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.conversation_id = $1 and m.id in (select value from json_each($2))\n        order by m.id\n        ",
+  "query": "\n        select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,\n               m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,\n               m.nodes as \"nodes: Json<Vec<Node>>\",\n               case when m.native_id is null and m.sender_identity_id = e.self_identity_id\n                    then m.raw end as \"raw?: Json<serde_json::Value>\",\n               m.addressed as \"addressed: bool\",\n               d.status as \"delivery?\"\n        from messages m\n        join endpoints e on e.id = m.endpoint_id\n        left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id\n        where m.conversation_id = $1 and m.id in (select value from json_each($2))\n        order by m.id\n        ",
   "describe": {
     "columns": [
       {
@@ -153,41 +153,19 @@
         "origin": "Expression"
       },
       {
-        "name": "turn_id",
+        "name": "addressed: bool",
         "ordinal": 14,
         "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "messages",
-            "name": "turn_id"
-          }
-        }
-      },
-      {
-        "name": "wake",
-        "ordinal": 15,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "messages",
-            "name": "wake"
-          }
-        }
-      },
-      {
-        "name": "internal: bool",
-        "ordinal": 16,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "messages",
-            "name": "internal"
+            "name": "addressed"
           }
         }
       },
       {
         "name": "delivery?",
-        "ordinal": 17,
+        "ordinal": 15,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -215,11 +193,9 @@
       true,
       false,
       true,
-      true,
-      true,
       false,
       true
     ]
   },
-  "hash": "69765055303c8652a810c9ea30afe9efe9782c37ef3dbb9df3221d13c983d2a1"
+  "hash": "ff8a2ca441f087335c849c56120a95d1d53c102f2c9dee4cb009bb6445a244dc"
 }

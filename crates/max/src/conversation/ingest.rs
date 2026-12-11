@@ -10,8 +10,8 @@ use std::sync::Arc;
 use chrono::{DateTime, FixedOffset, Utc};
 use max_core::ids::{IdentityId, MessageId, PrincipalId};
 use max_core::message::{
-    self, Content, Draft, DraftNode, MediaKind, MediaMeta, MediaRef, MentionTarget, Message, Node,
-    Order, Sender,
+    Content, Draft, DraftNode, MediaKind, MediaMeta, MediaRef, MentionTarget, Message, Node, Order,
+    Sender,
 };
 use max_core::render::{self, Mark, Render, Via};
 use max_db::Conn;
@@ -113,8 +113,7 @@ pub async fn inbound(
     } else {
         None
     };
-    // A command is the host's to answer, whoever it addresses.
-    let wake = (direct.is_some() && command.is_none()).then_some(message::DIRECT);
+    let addressed = direct.is_some();
     let content = Content::Message { reply_to, nodes };
     let sender_snapshot = Sender {
         identity: sender.identity,
@@ -140,9 +139,7 @@ pub async fn inbound(
             content: &content,
             raw: &inbound.raw,
             text: &rendered,
-            turn: None,
-            wake,
-            internal: false,
+            addressed,
         },
     )
     .await?;
@@ -154,9 +151,7 @@ pub async fn inbound(
             sender: sender_snapshot,
             at: inbound.at,
             content,
-            turn: None,
-            wake: wake.map(str::to_owned),
-            internal: false,
+            addressed,
             // `raw` attribution metadata is only populated for Max's own rows;
             // the full inbound payload remains persisted in the ledger.
             raw: serde_json::Value::Null,
@@ -272,9 +267,7 @@ pub async fn event(
             content: &content,
             raw: &inbound.raw,
             text: &rendered,
-            turn: None,
-            wake: None,
-            internal: false,
+            addressed: false,
         },
     )
     .await?;
@@ -285,9 +278,7 @@ pub async fn event(
         sender,
         at: inbound.at,
         content,
-        turn: None,
-        wake: None,
-        internal: false,
+        addressed: false,
         raw: serde_json::Value::Null,
     })))
 }
@@ -398,9 +389,9 @@ fn words(text: &str) -> String {
 }
 
 /// Attribution tag stored under [`SAID_BY`](ledger::SAID_BY) for rows written
-/// under Max's account by non-model sources ([`PROGRAM`], [`HOST`], [`WAKE`],
-/// [`VM`], [`FAILED`]). Absent for normal model turn output.
-pub use max_core::render::{FAILED, HOST, PROGRAM, VM, WAKE};
+/// under Max's account by non-model sources ([`PROGRAM`], [`HOST`]). Absent
+/// for normal model turn output.
+pub use max_core::render::{HOST, PROGRAM};
 
 /// Severity level for structured program notices (`maxx say --level`), rendered
 /// as a colored accent bar on Discord and a lightweight icon on QQ.
@@ -439,17 +430,6 @@ pub enum By {
     /// Host process output (command replies or unanswered-trigger error notices),
     /// kept distinct from Max's own model prose.
     Host,
-    /// Internal failure summary for a turn with no direct user trigger to reply
-    /// to; shown to later turns without sending to chat or waking.
-    Failed,
-}
-
-impl By {
-    /// Whether rows from this source stay in the ledger, for turns to read,
-    /// and are never delivered to the chat platform.
-    fn internal(&self) -> bool {
-        matches!(self, Self::Failed)
-    }
 }
 
 /// Extracts the [`By`] attribution metadata from a row sent by Max's account.
@@ -470,7 +450,6 @@ pub fn by(message: &Message) -> By {
                 .cloned(),
         },
         Some(HOST) => By::Host,
-        Some(FAILED) => By::Failed,
         _ => By::Max,
     }
 }
@@ -494,7 +473,6 @@ pub async fn said(
     let mut tx = conn.begin().await?;
     let mut draft = draft;
     if let Some(target) = draft.reply_to {
-        // Internal rows (wakes, VM notices, failures) are not quotable chat messages.
         let row = ledger::row(&mut tx, place.conversation, target).await?;
         let quotable = row.is_some_and(|row| chat_message(&row.message));
         if !quotable {
@@ -582,16 +560,11 @@ pub async fn said(
         ),
         ask.as_deref(),
     );
-    let kept = Kept {
-        // What Max's account says wakes nobody.
-        wake: None,
-        internal: by.internal(),
-    };
     let mut raw = raw(by);
     if let Some(options) = ask {
         raw[ledger::ASK] = options.into();
     }
-    let message = mine(&mut tx, place, content, &rendered, raw, kept, now).await?;
+    let message = mine(&mut tx, place, content, &rendered, raw, now).await?;
     for (ordinal, sha256) in (0..).zip(&files) {
         media::link(&mut tx, message.id, ordinal, sha256).await?;
     }
@@ -633,15 +606,14 @@ fn raw(by: By) -> serde_json::Value {
             raw
         }
         By::Host => serde_json::json!({ ledger::SAID_BY: HOST }),
-        By::Failed => serde_json::json!({ ledger::SAID_BY: FAILED }),
     }
 }
 
 /// Returns whether `message` is a message of the chat: not a reaction, edit
-/// or recall, nor a row only the model reads (a wake, a VM notice, a failure).
+/// or recall.
 #[must_use]
 pub fn chat_message(message: &Message) -> bool {
-    matches!(message.content, Content::Message { .. }) && !message.internal
+    matches!(message.content, Content::Message { .. })
 }
 
 /// Commits a reaction row from Max's account targeting `target` with `emoji`.
@@ -691,7 +663,7 @@ pub async fn react(
         },
         by => by,
     };
-    let message = mine(conn, place, content, &rendered, raw(by), SENT, now).await?;
+    let message = mine(conn, place, content, &rendered, raw(by), now).await?;
     Ok(Some(message))
 }
 
@@ -739,7 +711,7 @@ pub async fn edited(
         offset,
     }
     .content(&content);
-    let message = mine(&mut tx, place, content, &rendered, raw(by), SENT, now).await?;
+    let message = mine(&mut tx, place, content, &rendered, raw(by), now).await?;
     tx.commit().await?;
     Ok(Some(message))
 }
@@ -770,7 +742,7 @@ pub async fn unsend(
     }
     .content(&content);
     let raw = serde_json::Value::Null;
-    let message = mine(conn, place, content, &rendered, raw, SENT, now).await?;
+    let message = mine(conn, place, content, &rendered, raw, now).await?;
     Ok(Some(message))
 }
 
@@ -812,9 +784,7 @@ pub async fn order(
             content: &content,
             raw: &raw,
             text: &rendered,
-            turn: None,
-            wake: None,
-            internal: false,
+            addressed: false,
         },
     )
     .await?;
@@ -824,25 +794,10 @@ pub async fn order(
         sender: command.sender.clone(),
         at: now,
         content,
-        turn: None,
-        wake: None,
-        internal: false,
+        addressed: false,
         raw,
     })
 }
-
-/// Whether a row of Max's account wakes Max and whether it stays out of the
-/// chat.
-struct Kept {
-    wake: Option<String>,
-    internal: bool,
-}
-
-/// A row that goes to the chat and wakes nothing.
-const SENT: Kept = Kept {
-    wake: None,
-    internal: false,
-};
 
 /// Inserts a ledger row authored by Max's bot account.
 async fn mine(
@@ -851,7 +806,6 @@ async fn mine(
     content: Content,
     rendered: &str,
     raw: serde_json::Value,
-    kept: Kept,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Message> {
     let sender = Sender {
@@ -873,9 +827,8 @@ async fn mine(
             content: &content,
             raw: &raw,
             text: rendered,
-            turn: None,
-            wake: kept.wake.as_deref(),
-            internal: kept.internal,
+            // What Max's account says addresses nobody.
+            addressed: false,
         },
     )
     .await?;
@@ -885,9 +838,7 @@ async fn mine(
         sender,
         at: now,
         content,
-        turn: None,
-        wake: kept.wake,
-        internal: kept.internal,
+        addressed: false,
         raw,
     })
 }

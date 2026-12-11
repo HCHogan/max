@@ -3,7 +3,7 @@
 //!
 //! Nothing that commits a row tells the agent. The rows after its place come
 //! in the order they were committed, and each one does what it says: a row
-//! of the chat is shown to a running core, a row with a `wake` wakes Max,
+//! of the chat is shown to a running core, one that addresses Max wakes him,
 //! and a message that continues a recent request may take back the model
 //! call in flight. A model call is issued only when the agent has read up
 //! to the ledger's head, so every row committed before a call is in it.
@@ -17,7 +17,7 @@ use std::time::Duration;
 use chrono::Utc;
 use color_eyre::eyre::{Result, bail};
 use max_core::ids::{IdentityId, MessageId};
-use max_core::message::{self, Content, Message, Order};
+use max_core::message::{Content, Order};
 use max_core::run::{Input, Reason, Wake};
 use max_proto::agent::Refused;
 use max_proto::ledger::Row;
@@ -107,7 +107,7 @@ impl Agent {
         if row.command && theirs {
             self.command(message).await?;
         }
-        let wake = self.wake_of(message);
+        let wake = self.wake_of(row);
         if let Some(active) = self.core.as_mut() {
             // What the core said itself is in its transcript.
             if active.said.contains(&message.id.get()) {
@@ -124,7 +124,7 @@ impl Agent {
             }
         }
         self.show(row).await?;
-        let chat = matches!(message.content, Content::Message { .. }) && !message.internal;
+        let chat = matches!(message.content, Content::Message { .. });
         if theirs && !row.command && chat {
             self.follow_up(message);
         }
@@ -134,12 +134,14 @@ impl Agent {
         }
     }
 
-    /// What `message` wakes Max as, if it does: a row of the chat that
-    /// addresses him, which the host marks. Nothing wakes him in a stopped
-    /// conversation. What a program wakes him with is no row: the agent is
-    /// asked for it (`asked`).
-    fn wake_of(&self, message: &Message) -> Option<Wake> {
-        let direct = message.wake.as_deref() == Some(message::DIRECT);
+    /// What `row` wakes Max as, if it does: a message of the chat that
+    /// addresses him, as the host says the platform has it, and is no
+    /// command, which is answered and wakes nobody. Nothing wakes him in a
+    /// stopped conversation. What a program wakes him with is no row: the
+    /// agent is asked for it (`asked`).
+    fn wake_of(&self, row: &Row) -> Option<Wake> {
+        let message = &row.message.0;
+        let direct = message.addressed && !row.command;
         (direct && !self.stopped).then(|| Wake {
             ids: vec![message.id],
             reason: Reason::Direct,

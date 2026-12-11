@@ -445,7 +445,6 @@ async fn a_failed_call_says_so(pool: SqlitePool) {
         unreachable!()
     };
     assert!(reply_to.is_some());
-    assert_eq!(message.turn, None);
     assert_eq!(ingest::by(&message), ingest::By::Host);
     h.stop().await;
     let turns = h.turns().await;
@@ -544,8 +543,7 @@ async fn a_judged_wake_starts_a_core(pool: SqlitePool) {
         .await;
     assert_eq!(intent, 1);
     // The wake is the agent's to keep, and no row of the ledger.
-    let rows = "select count(*) from messages where internal";
-    assert_eq!(h.count(rows).await, 0);
+    assert_eq!(h.kept("select count(*) from wakes").await, 1);
 }
 
 /// A verdict about rows a model has seen by the time it comes wakes nobody:
@@ -695,16 +693,10 @@ async fn a_wake_is_kept_for_later_cores_to_read(pool: SqlitePool) {
     let woken = shown.find(line).unwrap_or_else(|| panic!("{shown}"));
     let answered = shown.find(&format!(" #{}]: CI 挂了，我去看看", answer.id));
     assert!(answered.is_some_and(|answered| woken < answered), "{shown}");
-    // What wakes is on the row where it is the chat's: the message that
-    // addressed Max as `direct`, and the command, which addressed Max too,
-    // as nothing. The program's wake is no row.
-    let direct = "select count(*) from messages where wake = 'direct' and not internal";
-    assert_eq!(h.count(direct).await, 1);
-    assert_eq!(
-        h.count("select count(*) from messages where wake is not null or internal")
-            .await,
-        1
-    );
+    // The ledger says which rows addressed Max: the message that woke him
+    // and the command, which woke nobody. The program's wake is no row.
+    let addressed = "select count(*) from messages where addressed";
+    assert_eq!(h.count(addressed).await, 2);
     h.stop().await;
 }
 
@@ -793,7 +785,6 @@ async fn a_program_says_things_marked_as_its_own(pool: SqlitePool) {
             }],
         }
     );
-    assert_eq!(row.turn, None);
     outgoing.receipt.unwrap().send(Ok(row.id)).unwrap();
     let id = row.id.get();
     let result = tokio::time::timeout(PATIENCE, result).await.unwrap();
@@ -1123,22 +1114,17 @@ async fn one_who_follows_the_ledger_reads_every_row_in_order(pool: SqlitePool) {
                 Content::Order { order, .. } => Some(order),
                 _ => None,
             };
-            (
-                message.wake.as_deref(),
-                message.internal,
-                row.command,
-                order,
-            )
+            (message.addressed, row.command, order)
         })
         .collect();
     assert_eq!(
         shown,
         [
             // Max's answer to a wake, /stop, what it orders, its answer.
-            (None, false, false, None),
-            (None, false, true, None),
-            (None, false, false, Some(Order::Stop)),
-            (None, false, false, None),
+            (false, false, None),
+            (true, true, None),
+            (false, false, Some(Order::Stop)),
+            (false, false, None),
         ]
     );
     assert_eq!(read[0].message.id.get(), ids[1200]);

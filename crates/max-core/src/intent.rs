@@ -17,7 +17,7 @@ use crate::limits::{HOUR, JUDGED_WAKES_PER_HOUR};
 
 pub mod classify;
 
-/// What a wake of the classifier's is called: the `wake` of its rows.
+/// What a wake of the classifier's is called: its source.
 pub const SOURCE: &str = "intent";
 
 /// Maximum number of messages included in a single classifier batch.

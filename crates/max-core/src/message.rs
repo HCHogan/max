@@ -12,7 +12,7 @@ use std::str::FromStr;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{ConversationId, IdentityId, MessageId, PrincipalId, TurnId};
+use crate::ids::{ConversationId, IdentityId, MessageId, PrincipalId};
 
 /// Messaging platform associated with a message or user account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -48,23 +48,15 @@ pub struct Message {
     pub at: DateTime<Utc>,
     /// Message body or mutation targeting an earlier message.
     pub content: Content,
-    /// Core turn that produced this message, if authored by Max.
-    pub turn: Option<TurnId>,
-    /// What wakes Max with this message, if anything does: [`DIRECT`] on a
-    /// message that addresses Max. A row without it is context.
-    pub wake: Option<String>,
-    /// Whether the row is kept in the ledger for turns to read and never sent
-    /// to the chat.
-    pub internal: bool,
+    /// Whether the message addresses Max's account: sent in a direct chat,
+    /// mentioning the account, or replying to a message of its. The
+    /// platform's fact, which the host says; what to make of it is its
+    /// reader's.
+    pub addressed: bool,
     /// The ledger's `raw` JSON for a row of Max's account (attribution,
     /// `[ask: ...]` options, send flags); `null` for everyone else's rows.
     pub raw: serde_json::Value,
 }
-
-/// The source of the wake of a message that addresses Max: sent in a direct
-/// chat, mentioning Max, or replying to a message of Max's. Only the host
-/// writes it.
-pub const DIRECT: &str = "direct";
 
 /// Snapshot of the message sender at send time so later renames do not rewrite
 /// historical lines.
@@ -549,9 +541,7 @@ mod tests {
                     }),
                 ],
             },
-            turn: None,
-            wake: None,
-            internal: false,
+            addressed: false,
             raw: serde_json::json!({"post_type": "message"}),
         };
         insta::assert_json_snapshot!(message);

@@ -87,12 +87,6 @@ pub enum Mark {
     Program(Option<Via>),
     /// Message sent by the host under Max's account (command reply or error notice).
     Host,
-    /// Internal wake injected via `maxx wake`; visible only to Max.
-    Wake,
-    /// Internal VM lifecycle notice; visible only to Max.
-    Vm,
-    /// Internal failure notice for an unaddressed turn; visible only to Max.
-    Failed,
 }
 
 /// `raw` JSON key recording who authored a message under Max's account when not
@@ -103,13 +97,10 @@ pub const PROGRAM: &str = "program";
 /// [`SAID_BY`] value of a row max wrote itself: a command's answer, or the
 /// word of a turn that failed to whoever it left unanswered.
 pub const HOST: &str = "host";
-/// [`SAID_BY`] value of a wake's row, which only Max reads.
-pub const WAKE: &str = "wake";
-/// [`SAID_BY`] value of a notice about the conversation's VM, which only
-/// Max reads.
+/// The source of a wake that is a notice about the conversation's VM.
 pub const VM: &str = "vm";
-/// [`SAID_BY`] value of the row that records a turn that failed with nobody
-/// to tell, which only Max reads.
+/// The source of the wake an agent keeps of a turn that failed with nobody
+/// to tell: it wakes nobody, and later turns read it.
 pub const FAILED: &str = "failed";
 /// `raw` JSON key recording which VM tool produced a program-sent row.
 pub const TOOL: &str = "tool";
@@ -321,12 +312,7 @@ impl<P: People> Render<'_, P> {
         let time = message.at.with_timezone(&self.offset).format("%H:%M");
         // Internal notices are not chat messages, so replace the sender name
         // with a fixed source tag.
-        let name = match mark {
-            Mark::Wake => "max-wake".to_owned(),
-            Mark::Vm => "VM".to_owned(),
-            Mark::Failed => "出错".to_owned(),
-            _ => message.sender.name.replace(['\n', '\r'], " "),
-        };
+        let name = message.sender.name.replace(['\n', '\r'], " ");
         let note = match mark {
             Mark::MentionsYou => " @你",
             Mark::RepliesToYou => " 回复你",
@@ -338,8 +324,6 @@ impl<P: People> Render<'_, P> {
         };
         let unit = match mark {
             Mark::Program(_) => message.raw.get(UNIT).and_then(|unit| unit.as_str()),
-            // Who woke Max, where the wake has a name of its own.
-            Mark::Wake => message.wake.as_deref().filter(|source| *source != PROGRAM),
             _ => None,
         };
         let unit = unit.map(|unit| format!(" ({})", unit.replace(['\n', '\r'], " ")));
@@ -602,9 +586,7 @@ mod tests {
                 .with_ymd_and_hms(2026, 10, day, hour, minute, 0)
                 .unwrap(),
             content,
-            turn: None,
-            wake: None,
-            internal: false,
+            addressed: false,
             raw: Value::Null,
         }
     }

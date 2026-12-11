@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use chrono::{DateTime, Utc};
-use max_core::ids::{ConversationId, EndpointId, IdentityId, MessageId, TurnId};
+use max_core::ids::{ConversationId, EndpointId, IdentityId, MessageId};
 use max_core::message::{Content, Message, Node, Platform, Role, Sender};
 use sqlx::types::Json;
 
@@ -35,13 +35,8 @@ pub struct NewMessage<'a> {
     pub raw: &'a serde_json::Value,
     /// Pre-rendered single-line text for full-text search.
     pub text: &'a str,
-    /// Turn that produced this message, if authored by Max.
-    pub turn: Option<TurnId>,
-    /// What the message wakes Max as, on a `Content::Message` that isn't a
-    /// command.
-    pub wake: Option<&'a str>,
-    /// Whether the row is never sent to the chat.
-    pub internal: bool,
+    /// Whether the message addresses Max's account.
+    pub addressed: bool,
 }
 
 /// A ledger row paired with its endpoint, command flag, and delivery status.
@@ -187,10 +182,9 @@ pub async fn insert(conn: &mut Conn, new: &NewMessage<'_>) -> sqlx::Result<Messa
         insert into messages (
             conversation_id, endpoint_id, sender_identity_id, sender_name, sender_role,
             native_id, quote_id, sent_at, received_at, kind, event, reply_to_id, target_id,
-            control, nodes, raw, text, turn_id, wake, internal
+            control, nodes, raw, text, addressed
         ) values (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-            $19, $20
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
         )
         returning id as "id!"
         "#,
@@ -211,9 +205,7 @@ pub async fn insert(conn: &mut Conn, new: &NewMessage<'_>) -> sqlx::Result<Messa
         nodes,
         raw,
         &*rendered,
-        new.turn.map(TurnId::get),
-        new.wake,
-        new.internal
+        new.addressed
     )
     .fetch_one(conn)
     .await?;
@@ -249,9 +241,7 @@ struct Raw {
     control: Option<String>,
     nodes: Json<Vec<Node>>,
     raw: Option<Json<serde_json::Value>>,
-    turn_id: Option<i64>,
-    wake: Option<String>,
-    internal: bool,
+    addressed: bool,
     delivery: Option<String>,
 }
 
@@ -275,9 +265,7 @@ impl Raw {
                     self.control,
                     self.nodes.0,
                 )?,
-                turn: self.turn_id.map(TurnId::new),
-                wake: self.wake,
-                internal: self.internal,
+                addressed: self.addressed,
                 raw: self.raw.map_or(serde_json::Value::Null, |Json(raw)| raw),
             },
             endpoint: EndpointId::new(self.endpoint_id),
@@ -439,7 +427,7 @@ pub async fn picked(
                m.nodes as "nodes: Json<Vec<Node>>",
                case when m.native_id is null and m.sender_identity_id = e.self_identity_id
                     then m.raw end as "raw?: Json<serde_json::Value>",
-               m.turn_id, m.wake, m.internal as "internal: bool",
+               m.addressed as "addressed: bool",
                d.status as "delivery?"
         from messages m
         join endpoints e on e.id = m.endpoint_id
@@ -755,8 +743,7 @@ pub async fn delivery_parts(
 }
 
 /// Marks unconfirmed outbound rows on `platform` as [`Delivery::Unknown`] on
-/// startup so they are not re-sent. Excludes internal rows, which are never
-/// sent to platforms.
+/// startup so they are not re-sent.
 pub async fn mark_unknown(
     conn: &mut Conn,
     platform: Platform,
@@ -769,7 +756,6 @@ pub async fn mark_unknown(
         from messages m join endpoints e on e.id = m.endpoint_id
         where e.platform = $1 and m.sender_identity_id = e.self_identity_id
           and m.native_id is null
-          and not m.internal
           and not exists (
               select 1 from deliveries d where d.message_id = m.id and d.endpoint_id = m.endpoint_id
           )

@@ -57,9 +57,7 @@ expression: message
       }
     ]
   },
-  "turn": null,
-  "wake": null,
-  "internal": false,
+  "addressed": false,
   "raw": {
     "post_type": "message"
   }

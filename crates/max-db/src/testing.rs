@@ -81,9 +81,7 @@ pub(crate) async fn commit(
             content,
             raw: &json!({ "message_id": minute }),
             text: &text,
-            turn: None,
-            wake: None,
-            internal: false,
+            addressed: false,
         },
     )
     .await

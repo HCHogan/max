@@ -272,9 +272,6 @@ pub fn own_mark(message: &Message, delivery: Option<Delivery>) -> Mark {
     match text(render::SAID_BY) {
         Some(render::PROGRAM) => Mark::Program(text(render::TOOL).and_then(Via::named)),
         Some(render::HOST) => Mark::Host,
-        Some(render::WAKE) => Mark::Wake,
-        Some(render::VM) => Mark::Vm,
-        Some(render::FAILED) => Mark::Failed,
         _ => Mark::None,
     }
 }

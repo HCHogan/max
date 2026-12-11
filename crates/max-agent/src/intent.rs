@@ -170,12 +170,9 @@ impl Judge {
     }
 
     /// Whether `message` is the chat's and for nobody in particular: neither
-    /// Max's account's, nor one that wakes him already, nor a row only he
-    /// reads.
+    /// Max's account's, nor one that addresses him, which wakes him already.
     fn chatter(&self, message: &Message) -> bool {
-        message.sender.identity.get() != self.about.me
-            && message.wake.is_none()
-            && !message.internal
+        message.sender.identity.get() != self.about.me && !message.addressed
     }
 
     async fn decide(&mut self, decisions: Vec<Decision>) -> Result<()> {

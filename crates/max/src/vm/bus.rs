@@ -1891,7 +1891,7 @@ mod tests {
             _ => false,
         };
         let asks = next().await.message.0;
-        assert!(asks.wake.is_none(), "{asks:?}");
+        assert!(!asks.addressed, "{asks:?}");
         // The wake is asked of the agent, for the row that was judged.
         let wake = tokio::time::timeout(PATIENCE, woken.recv()).await;
         let wake = wake.expect("the agent wasn't asked").unwrap();

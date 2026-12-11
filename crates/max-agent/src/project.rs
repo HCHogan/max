@@ -588,8 +588,6 @@ pub(crate) async fn question(
     let before = bus::sent(before)?.map_err(bus::refused)?;
     let context: Vec<(Message, Mark)> = chat(before.rows)
         .into_iter()
-        // Exclude internal rows (wakes, VM notices, failures) not visible in chat.
-        .filter(|row| !row.message.internal)
         .map(|row| (row.message, Mark::None))
         .collect();
     let messages = context.iter().chain(&new).map(|(message, _)| message);

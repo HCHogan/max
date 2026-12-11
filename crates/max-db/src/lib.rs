@@ -148,9 +148,6 @@ mod tests {
                 "message_media",
                 "messages",
                 "principals",
-                "tool_calls",
-                "turn_outcomes",
-                "turns",
             ]
         );
         Ok(())
