@@ -407,10 +407,17 @@ fn said(output: &ToolOutput) -> Option<String> {
 /// Where the check's listener keeps what woke Max, a line of JSON each.
 const WAKES: &str = "/run/check-wakes";
 
-/// Puts a listener in the place of the guest's agent, which has no ledger
-/// to follow here: it keeps the text of each wake it is asked for
-/// (`io.maxx.Agent.Wake`), as the agent would keep the wake.
-const HEARS: &str = r#"systemctl stop max-agent.socket max-agent.service max-intent.service
+/// Asks the guest's agent once at its own socket, which systemd gave it:
+/// a wake without a text, which it refuses without max. Then puts a
+/// listener in its place, since it has no ledger to follow here: one that
+/// keeps the text of each wake it is asked for (`io.maxx.Agent.Wake`), as
+/// the agent would keep the wake.
+const HEARS: &str = r#"asked=$(varlinkctl call /run/max/agent.sock io.maxx.Agent.Wake '{"text":"","source":"vm-check","rows":[]}' 2>&1 || true)
+case "$asked" in
+  *io.maxx.Agent.Invalid*) echo "agent 在自己的 socket 上答了" ;;
+  *) echo "agent 没答：$asked" ;;
+esac
+systemctl stop max-agent.socket max-agent.service max-intent.service
 rm -f /run/max/agent.sock /run/check-wakes
 cat > /run/check-agent.js <<'EOF'
 const net = require("node:net");

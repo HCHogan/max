@@ -170,6 +170,8 @@ pkgs.testers.runNixOSTest {
     # Commands and units have /work for a home, and the login shell's PATH
     # is built from it.
     assert "家：/work，unit 的家：/work" in shown and "PATH 里有家里的 profile" in shown, shown
+    # The guest's agent answers at the socket systemd gave it.
+    assert "agent 在自己的 socket 上答了" in shown, shown
     # maxx wake, from the background command, asks Max's agent, in whose
     # place vm-check listens.
     assert "后台起了\n1\nwoke Max" in shown and "叫醒：vm-check 叫醒了自己" in shown, shown
