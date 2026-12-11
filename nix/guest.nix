@@ -256,11 +256,20 @@ in
   # Varlink, is at /run/max/bus.sock: the hybrid vsock's port 7776, which
   # on the host is the bus's socket. `varlinkctl call --more
   # /run/max/bus.sock io.maxx.Ledger.Subscribe '{"after":0}'` shows the
-  # rows.
+  # rows. The socket is in the system's Varlink registry under each
+  # interface it serves, as a public interface of the VM is
+  # (`varlinkctl list-registry`).
   systemd.sockets.max-bus = {
     wantedBy = [ "sockets.target" ];
     listenStreams = [ "/run/max/bus.sock" ];
-    socketConfig.Accept = true;
+    socketConfig = {
+      Accept = true;
+      Symlinks = map (interface: "/run/varlink/registry/io.maxx.${interface}") [
+        "Ledger"
+        "Turn"
+        "Chat"
+      ];
+    };
   };
   systemd.services."max-bus@" = {
     unitConfig.DefaultDependencies = false;
