@@ -59,6 +59,7 @@ impl Conversation {
                 via,
                 options,
                 unit,
+                queued,
             } => {
                 let by = By::Program {
                     via: Some(via),
@@ -68,26 +69,14 @@ impl Conversation {
                     title: options.title,
                     components: options.components,
                 };
-                self.say(draft, by, receipt).await?;
-            }
-            Act::Queue {
-                draft,
-                via,
-                quiet,
-                unit,
-            } => {
-                let by = By::Program {
-                    via: Some(via),
-                    quiet,
-                    unit,
-                    level: None,
-                    title: None,
-                    components: None,
-                };
-                let said = self.say(draft, by, None).await?;
-                if let Some(receipt) = receipt {
-                    let row = said.map(|(id, _)| id);
-                    let _ = receipt.send(row.ok_or(Refused::NothingToSay));
+                if queued {
+                    let said = self.say(draft, by, None).await?;
+                    if let Some(receipt) = receipt {
+                        let row = said.map(|(id, _)| id);
+                        let _ = receipt.send(row.ok_or(Refused::NothingToSay));
+                    }
+                } else {
+                    self.say(draft, by, receipt).await?;
                 }
             }
             Act::Answer { .. } => unreachable!("said above"),

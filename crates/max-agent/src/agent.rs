@@ -21,8 +21,6 @@ use max_core::item::{ModelOutput, Timing, ToolOutput};
 use max_core::message::Draft;
 use max_core::run::{FailReason, Run};
 use max_core::segment::Segment;
-use max_proto::Opaque;
-use max_proto::chat::Sending;
 use max_proto::ledger::Info;
 use max_proto::ledger::{Ledger as _, Row};
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
@@ -396,19 +394,7 @@ impl Agent {
     /// nothing if nothing was said: the draft was empty, or a `/kill` or
     /// a `/stop` came that the agent hasn't read yet.
     async fn say(&mut self, draft: Draft) -> Result<Option<i64>> {
-        let message = Sending {
-            draft: Opaque(draft),
-            quiet: false,
-            level: None,
-            title: None,
-            components: None,
-            queued: false,
-            system: false,
-            via: None,
-            seen: Some(self.cursor),
-            unit: None,
-        };
-        match bus::sent(bus::send(&mut self.calls, message).await)? {
+        match bus::sent(bus::say(&mut self.calls, draft, self.cursor).await)? {
             Ok(sent) => Ok(Some(sent.id)),
             Err(refused) => {
                 debug!(?refused, "nothing was said");

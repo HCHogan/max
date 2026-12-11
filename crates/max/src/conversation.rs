@@ -181,8 +181,8 @@ pub struct Info {
 pub struct Post {
     /// Action to commit and perform.
     pub act: Act,
-    /// Optional receipt notified when delivery (or commit, for [`Act::Queue`]
-    /// and [`Act::Speak`]) completes.
+    /// Optional receipt notified when delivery completes, or the commit
+    /// for an act that is answered there.
     pub receipt: Option<Receipt>,
     /// The last row whoever posts had read, if they say: the act isn't
     /// done if a `/kill` or a `/stop` came after it.
@@ -205,22 +205,16 @@ pub struct SayOptions {
 /// Outbound action performed on behalf of a tool using Max's account.
 #[derive(Debug)]
 pub enum Act {
-    /// Commit and send a draft, resolving the receipt after platform delivery.
-    /// `options` carries quiet/level/title/component presentation hints.
+    /// Commit and send a program's draft, resolving the receipt after
+    /// platform delivery, or for a `queued` one as soon as the row is
+    /// committed (what takes long to upload). `options` carries
+    /// quiet/level/title/component presentation hints.
     Say {
         draft: Draft,
         via: Via,
         options: SayOptions,
         unit: Option<String>,
-    },
-    /// Commit and enqueue a draft, resolving the receipt as soon as the row is
-    /// committed rather than waiting for upload/delivery (used for large files).
-    /// `quiet` suppresses push notifications where the platform supports it.
-    Queue {
-        draft: Draft,
-        via: Via,
-        quiet: bool,
-        unit: Option<String>,
+        queued: bool,
     },
     /// Commit and send Max's own words, a model's in a turn, resolving the
     /// receipt as soon as the row is committed.
@@ -270,7 +264,7 @@ pub type Receipt = oneshot::Sender<Result<MessageId, Refused>>;
 pub struct Sending(oneshot::Receiver<Result<MessageId, Refused>>);
 
 impl Sending {
-    /// Awaits delivery confirmation (or commit confirmation for [`Act::Queue`]).
+    /// Awaits delivery confirmation, or the commit for an act answered there.
     ///
     /// # Errors
     ///
@@ -332,37 +326,27 @@ impl Poster {
         self.act(Act::Answer { draft })?.sent().await
     }
 
-    /// Submits `draft` attributed to tool `via` for asynchronous delivery and returns
-    /// a [`Sending`] handle for optional confirmation.
+    /// Submits `draft` attributed to tool `via` and returns a [`Sending`]
+    /// handle, which resolves after platform delivery, or for a `queued`
+    /// draft as soon as the row is committed.
     ///
     /// # Errors
     ///
     /// Returns [`Refused::Gone`] if the conversation actor has stopped.
-    pub fn say(&self, draft: Draft, via: Via, options: SayOptions) -> Result<Sending, Refused> {
+    pub fn say(
+        &self,
+        draft: Draft,
+        via: Via,
+        options: SayOptions,
+        queued: bool,
+    ) -> Result<Sending, Refused> {
         self.act(Act::Say {
             draft,
             via,
             options,
             unit: self.unit.clone(),
+            queued,
         })
-    }
-
-    /// Submits `draft` attributed to tool `via` and waits only until the row is
-    /// committed to the ledger, not until platform delivery finishes; `quiet`
-    /// as in [`SayOptions`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refused`] if the actor is gone or stopped, or if the draft is empty.
-    pub async fn queue(&self, draft: Draft, via: Via, quiet: bool) -> Result<MessageId, Refused> {
-        self.act(Act::Queue {
-            draft,
-            via,
-            quiet,
-            unit: self.unit.clone(),
-        })?
-        .sent()
-        .await
     }
 
     /// Recalls `target` and waits for platform confirmation.

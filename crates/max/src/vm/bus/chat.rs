@@ -3,7 +3,7 @@
 
 use max_core::message::Draft;
 use max_proto::Opaque;
-use max_proto::chat::{Refused, Sending, Sent};
+use max_proto::chat::{Origin, Refused, Sending, Sent};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use zlink::connection::PeerInfo;
@@ -47,6 +47,43 @@ where
             .ok_or(Refused::NoConversation)?;
         let signal = Signal::Typing { conversation };
         self.signals.send(signal).map_err(|_| Refused::Unavailable)
+    }
+
+    /// Sends `draft` to the caller's chat as Max's own words.
+    async fn say(
+        &self,
+        draft: Opaque<Draft>,
+        seen: Option<i64>,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Sent, Refused> {
+        let args = json!({ "draft": draft, "seen": seen });
+        let acted = act(
+            &self.signals,
+            &self.caller,
+            &mut peer,
+            acts::SAY,
+            args,
+            None,
+        );
+        Ok(acted.await?)
+    }
+
+    /// Sends `draft` to the caller's chat as the system's line.
+    async fn tell(
+        &self,
+        draft: Opaque<Draft>,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Sent, Refused> {
+        let args = json!({ "draft": draft });
+        let acted = act(
+            &self.signals,
+            &self.caller,
+            &mut peer,
+            acts::TELL,
+            args,
+            None,
+        );
+        Ok(acted.await?)
     }
 
     /// Sends `message` to the caller's chat as Max's account.
@@ -112,11 +149,14 @@ where
         &self,
         target: i64,
         emoji: String,
-        via: Option<String>,
+        from: Option<Origin>,
         seen: Option<i64>,
-        unit: Option<String>,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<Sent, Refused> {
+        let (via, unit) = match from {
+            Some(Origin { via, unit }) => (Some(via), unit),
+            None => (None, None),
+        };
         let args = json!({ "target": target, "emoji": emoji, "via": via, "seen": seen });
         let acted = act(
             &self.signals,

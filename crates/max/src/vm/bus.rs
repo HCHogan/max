@@ -1410,9 +1410,7 @@ mod tests {
             title: None,
             components: None,
             queued: false,
-            system: false,
-            via: Some(via.into()),
-            seen: None,
+            via: via.into(),
             unit: Some("nightly.service".into()),
         };
         let message = sending("say");

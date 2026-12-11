@@ -15,7 +15,7 @@ use futures_util::StreamExt;
 use max_core::ids::MessageId;
 use max_core::message::{Draft, DraftNode};
 use max_proto::Opaque;
-use max_proto::chat::{Chat as _, Refused, Sending, Sent};
+use max_proto::chat::{Chat as _, Origin, Refused, Sending, Sent};
 use max_proto::ledger::{Ledger as _, Row};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, warn};
@@ -41,12 +41,44 @@ pub(crate) fn refused(why: impl Debug) -> Report {
     eyre!("max refused a call: {why:?}")
 }
 
-/// Sends `message` as the bus takes one: each reaction of its draft by
-/// `Chat.React`, as the message's sender, and what is left of the draft, if
-/// anything, by `Chat.Send`. The answer is the message's row, or the first
-/// reaction's where the draft had nothing else. A reaction max refuses
-/// doesn't keep the message back: its refusal is the answer only where
-/// nothing was done.
+/// What became of a draft's reactions: the first one's row, and why the
+/// first that max refused was.
+type Reacted = (Option<Sent>, Option<Refused>);
+
+/// Reacts with each of `reactions` by `Chat.React`, as the program `from`
+/// or as Max himself. A reaction max refuses doesn't keep the others
+/// back.
+async fn react(
+    calls: &mut Conn,
+    reactions: Vec<(MessageId, String)>,
+    from: Option<&Origin>,
+    seen: Option<i64>,
+) -> zlink::Result<Reacted> {
+    let (mut first, mut refused) = (None, None);
+    for (target, emoji) in reactions {
+        match calls.react(target.get(), &emoji, from, seen).await? {
+            Ok(sent) => {
+                first.get_or_insert(sent);
+            }
+            Err(why) => {
+                debug!(?why, %target, "a reaction was refused");
+                refused.get_or_insert(why);
+            }
+        }
+    }
+    Ok((first, refused))
+}
+
+/// The answer for a draft that was only reactions: the first one's row,
+/// or why nothing was done.
+fn reacted((first, refused): Reacted) -> Option<Result<Sent, Refused>> {
+    first.map(Ok).or(refused.map(Err))
+}
+
+/// Sends a program's `message` as the bus takes one: each reaction of its
+/// draft by `Chat.React` and what is left of the draft, if anything, by
+/// `Chat.Send`. The answer is the message's row, or the first reaction's
+/// where the draft had nothing else.
 pub(crate) async fn send(
     calls: &mut Conn,
     message: Sending,
@@ -60,28 +92,35 @@ pub(crate) async fn send(
     if reactions.is_empty() {
         return calls.send(&message).await;
     }
-    let (via, unit) = (message.via.as_deref(), message.unit.as_deref());
-    let (mut first, mut refused) = (None, None);
-    for (target, emoji) in reactions {
-        let reacted = calls.react(target.get(), &emoji, via, message.seen, unit);
-        match reacted.await? {
-            Ok(sent) => {
-                first.get_or_insert(sent);
-            }
-            Err(why) => {
-                debug!(?why, %target, "a reaction was refused");
-                refused.get_or_insert(why);
-            }
-        }
+    let from = Origin {
+        via: message.via.clone(),
+        unit: message.unit.clone(),
+    };
+    let done = react(calls, reactions, Some(&from), None).await?;
+    match reacted(done) {
+        Some(answer) if message.draft.0.nodes.is_empty() => Ok(answer),
+        _ => calls.send(&message).await,
     }
-    if !message.draft.0.nodes.is_empty() {
-        return calls.send(&message).await;
+}
+
+/// Sends `draft` as Max's own words, a model's that had read the ledger
+/// up to `seen`: its reactions by `Chat.React` and what is left, if
+/// anything, by `Chat.Say`. The answer is as [`send`]'s.
+pub(crate) async fn say(
+    calls: &mut Conn,
+    draft: Draft,
+    seen: i64,
+) -> zlink::Result<Result<Sent, Refused>> {
+    let (reactions, draft) = draft.reactions();
+    let draft = Opaque(draft);
+    if reactions.is_empty() {
+        return calls.say(&draft, Some(seen)).await;
     }
-    Ok(match (first, refused) {
-        (Some(sent), _) => Ok(sent),
-        (None, Some(refused)) => Err(refused),
-        (None, None) => unreachable!("a draft with reactions has reacted or was refused"),
-    })
+    let done = react(calls, reactions, None, Some(seen)).await?;
+    match reacted(done) {
+        Some(answer) if draft.0.nodes.is_empty() => Ok(answer),
+        _ => calls.say(&draft, Some(seen)).await,
+    }
 }
 
 /// Sends `text` to the chat as the system's line and not Max's words, in
@@ -92,22 +131,11 @@ pub(crate) async fn tell(calls: &mut Conn, to: Option<MessageId>, text: &str) ->
     let nodes = vec![DraftNode::Text {
         text: text.to_owned(),
     }];
-    let line = Sending {
-        draft: Opaque(Draft {
-            reply_to: to,
-            nodes,
-        }),
-        quiet: false,
-        level: None,
-        title: None,
-        components: None,
-        queued: false,
-        system: true,
-        via: None,
-        seen: None,
-        unit: None,
-    };
-    if let Err(refused) = sent(calls.send(&line).await)? {
+    let line = Opaque(Draft {
+        reply_to: to,
+        nodes,
+    });
+    if let Err(refused) = sent(calls.tell(&line).await)? {
         debug!(?refused, "the system's line was refused");
     }
     Ok(())

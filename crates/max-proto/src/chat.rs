@@ -3,11 +3,11 @@
 //! Any program of the conversation sends a message (`Send`), changes one
 //! (`Edit`), recalls one (`Recall`) and reacts to one (`React`): what it is
 //! given goes to the chat as it is, so the text is the program's to write
-//! and to cut into messages.
-//! What the model says in a turn is sent so too, as Max's own words, and
-//! so is the system's line: the answer to a command that is a program's
-//! to answer, and the word that a turn failed for whoever it left without
-//! an answer.
+//! and to cut into messages. The agent has two calls beside them, each
+//! with only what it takes: what the model says in a turn is Max's own
+//! words (`Say`), and the system's line (`Tell`) is the answer to a command
+//! that is a program's to answer, or the word that a turn failed for
+//! whoever it left without an answer.
 
 use max_core::message::Draft;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use crate::Opaque;
 /// The interface's name.
 pub const INTERFACE: &str = "io.maxx.Chat";
 
-/// A message to send as Max's account.
+/// A message a program sends as Max's account.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, introspect::Type)]
 pub struct Sending {
     /// The message as `max-core` has one that is sent: what it replies to
@@ -43,22 +43,18 @@ pub struct Sending {
     pub queued: bool,
     /// The tool of the caller's the message is from, as the row records it
     /// (`say`, `send_image`, `send_file`, `send_voice`, `send_components`).
-    /// Without one the message is Max's own words, a model's in a turn:
-    /// the row records no tool, and the call is answered when the row is
-    /// committed.
-    pub via: Option<String>,
-    /// Whether the message is the system's line and not Max's words: the
-    /// answer to a command, or the word that a turn failed, to whoever it
-    /// left without an answer. Its row says so, and it is sent under
-    /// `/stop` too. It comes with nothing but its draft, and the call is
-    /// answered when the row is committed.
-    pub system: bool,
-    /// The last row of the ledger the sender had read: the message isn't
-    /// sent if a `/kill` or a `/stop` came after that row, since what it
-    /// answers was ended there (`killed`). Without it nothing is checked.
-    pub seen: Option<i64>,
+    pub via: String,
     /// The guest's unit the caller is in, as the row records it; none for
     /// what a turn's own call sends.
+    pub unit: Option<String>,
+}
+
+/// The program a reaction is from, as its row records it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Origin {
+    /// The tool, as in [`Sending`].
+    pub via: String,
+    /// The guest's unit, as in [`Sending`].
     pub unit: Option<String>,
 }
 
@@ -89,9 +85,27 @@ pub trait Chat {
     /// sign lasts a few seconds: an agent at work repeats the call.
     async fn typing(&mut self) -> zlink::Result<Result<(), Refused>>;
 
-    /// Sends `message` to the chat. Answered when the platform has taken
-    /// it, or for a queued one when its row is committed.
+    /// Sends `message` to the chat, as a program's. Answered when the
+    /// platform has taken it, or for a queued one when its row is committed.
     async fn send(&mut self, message: &Sending) -> zlink::Result<Result<Sent, Refused>>;
+
+    /// Sends `draft` to the chat as Max's own words, a model's in a turn:
+    /// its row records no tool. `seen` is the last row of the ledger the
+    /// model had read: the message isn't sent if a `/kill` or a `/stop`
+    /// came after that row, since what it answers was ended there
+    /// (`killed`); without it nothing is checked. Answered when the row is
+    /// committed.
+    async fn say(
+        &mut self,
+        draft: &Opaque<Draft>,
+        seen: Option<i64>,
+    ) -> zlink::Result<Result<Sent, Refused>>;
+
+    /// Sends `draft` to the chat as the system's line and not Max's words:
+    /// the answer to a command, or the word that a turn failed, to whoever
+    /// it left without an answer. Its row says so, and it is sent under
+    /// `/stop` too. Answered when the row is committed.
+    async fn tell(&mut self, draft: &Opaque<Draft>) -> zlink::Result<Result<Sent, Refused>>;
 
     /// Changes the message `target`, one of Max's account's, where the
     /// platform lets it: to `draft`, which has only words and mentions, or
@@ -110,16 +124,16 @@ pub trait Chat {
     async fn recall(&mut self, target: i64) -> zlink::Result<Result<(), Refused>>;
 
     /// Reacts to the message `target` with `emoji`, where the platform has
-    /// reactions, and answers with the reaction's row. `via`, `seen` and
-    /// `unit` are as in [`Sending`]: without `via` the reaction is Max's
-    /// own, a model's in a turn, and the call is answered when the row is
-    /// committed; with one, when the platform has taken it.
+    /// reactions, and answers with the reaction's row. A program's reaction
+    /// says which it is `from`, and the call is answered when the platform
+    /// has taken it; without that the reaction is Max's own, a model's in a
+    /// turn, and the call is answered when the row is committed. `seen` is
+    /// as in `Say`.
     async fn react(
         &mut self,
         target: i64,
         emoji: &str,
-        via: Option<&str>,
+        from: Option<&Origin>,
         seen: Option<i64>,
-        unit: Option<&str>,
     ) -> zlink::Result<Result<Sent, Refused>>;
 }

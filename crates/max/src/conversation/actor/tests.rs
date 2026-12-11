@@ -413,7 +413,12 @@ async fn what_a_program_says_reaches_the_running_core(pool: SqlitePool) {
     };
     let _sent = h
         .poster()
-        .say(draft, Via::Say, crate::conversation::SayOptions::default())
+        .say(
+            draft,
+            Via::Say,
+            crate::conversation::SayOptions::default(),
+            false,
+        )
         .unwrap();
     let (said, _) = h.said().await;
     h.send(at_max(2, " 第二句"));
@@ -758,9 +763,7 @@ async fn a_program_says_things_marked_as_its_own(pool: SqlitePool) {
         title: None,
         components: None,
         queued: false,
-        system: false,
-        via: Some("say".into()),
-        seen: None,
+        via: "say".into(),
         unit: Some("nightly.service".into()),
     };
     let (reply, result) = oneshot::channel();
@@ -1015,6 +1018,7 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
         via: Via::Say,
         options: crate::conversation::SayOptions::default(),
         unit: None,
+        queued: false,
     });
     h.mailbox.send(Event::Post(say)).unwrap();
     assert_eq!(sent.await.unwrap(), Err(stopped.clone()));

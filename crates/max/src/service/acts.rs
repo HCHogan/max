@@ -1,5 +1,6 @@
 //! What the bus's calls do in a chat as Max's account: `io.maxx.Chat`'s
-//! `Send`, `Edit`, `Recall` and `React`, and `io.maxx.Members`' `Mute`.
+//! `Send`, `Say`, `Tell`, `Edit`, `Recall` and `React`, and
+//! `io.maxx.Members`' `Mute`.
 //!
 //! A call comes to the conversation's actor as a tool's does and is run
 //! with the same context, under the same refusals and the same limit of
@@ -24,16 +25,33 @@ use super::send_components::{self, MAX_FILES};
 use super::{
     Context, Failure, arguments, edit_message, internal, mute_member, recall_message, send_file,
 };
-use crate::conversation::{Refused, SayOptions};
+use crate::conversation::{Poster, Refused, SayOptions};
 
 /// `io.maxx.Chat.Send`.
 pub(crate) const SEND: &str = "chat.send";
+/// `io.maxx.Chat.Say`.
+pub(crate) const SAY: &str = "chat.say";
+/// `io.maxx.Chat.Tell`.
+pub(crate) const TELL: &str = "chat.tell";
 /// `io.maxx.Chat.Edit`.
 pub(crate) const EDIT: &str = "chat.edit";
 /// `io.maxx.Chat.Recall`.
 pub(crate) const RECALL: &str = "chat.recall";
 /// `io.maxx.Chat.React`.
 pub(crate) const REACT: &str = "chat.react";
+
+/// What `Say` takes.
+#[derive(Deserialize)]
+struct Say {
+    draft: Draft,
+    seen: Option<i64>,
+}
+
+/// What `Tell` takes.
+#[derive(Deserialize)]
+struct Tell {
+    draft: Draft,
+}
 
 /// What `Edit` takes, besides the caller's unit.
 #[derive(Deserialize)]
@@ -84,6 +102,18 @@ pub(super) async fn run(
                 .and_then(|sent| serde_json::to_value(sent).map_err(|_| internal())),
             Err(wrong) => Err(wrong),
         },
+        SAY => match given(name, args) {
+            Ok(said) => say(context, said)
+                .await
+                .and_then(|sent| serde_json::to_value(sent).map_err(|_| internal())),
+            Err(wrong) => Err(wrong),
+        },
+        TELL => match given(name, args) {
+            Ok(told) => tell(context, told)
+                .await
+                .and_then(|sent| serde_json::to_value(sent).map_err(|_| internal())),
+            Err(wrong) => Err(wrong),
+        },
         EDIT => match given(name, args) {
             Ok(Edit {
                 target,
@@ -122,14 +152,31 @@ pub(super) async fn run(
     Some(done)
 }
 
-/// The tool `via` names, of those that send; none without a name.
-fn sender(via: Option<&str>) -> Result<Option<Via>, Failure> {
-    let Some(via) = via else {
-        return Ok(None);
-    };
+/// The tool `via` names, of those that send.
+fn sender(via: &str) -> Result<Via, Failure> {
     let via = Via::named(via).filter(|via| *via != Via::EditMessage);
-    let wrong = || Failure::new("bad_arguments", "via names no tool that sends");
-    Ok(Some(via.ok_or_else(wrong)?))
+    via.ok_or_else(|| Failure::new("bad_arguments", "via names no tool that sends"))
+}
+
+/// The conversation's poster, for a call that came from its VM.
+fn poster(context: &Context) -> Result<&Poster, Failure> {
+    let none = || Failure::new("unavailable", "nothing can be sent from here");
+    context.poster.as_ref().ok_or_else(none)
+}
+
+/// A draft as it is sent: it has no reaction, which is `React`'s, and a
+/// picture, a file or a voice message of it is of bytes the host has.
+async fn checked(context: &Context, draft: Draft) -> Result<Draft, Failure> {
+    let Draft { reply_to, nodes } = draft;
+    if nodes
+        .iter()
+        .any(|node| matches!(node, DraftNode::React { .. }))
+    {
+        let message = "a reaction is no part of a message: React sends it";
+        return Err(Failure::new("bad_arguments", message));
+    }
+    let nodes = stored(context, nodes).await?;
+    Ok(Draft { reply_to, nodes })
 }
 
 /// Why the conversation didn't do what a call asked, for a program.
@@ -144,43 +191,31 @@ fn not_sent(error: Refused) -> Failure {
 
 /// Reacts to a message of the chat, and answers with the reaction's row.
 async fn react(context: &Context, reaction: React) -> Result<Sent, Failure> {
-    let Some(poster) = &context.poster else {
-        return Err(Failure::new("unavailable", "nothing can be sent from here"));
-    };
     let emoji = reaction.emoji.trim();
     if emoji.is_empty() {
         return Err(Failure::new("bad_arguments", "emoji is empty"));
     }
-    let poster = poster.clone().fenced(reaction.seen.map(MessageId::new));
-    let via = sender(reaction.via.as_deref())?;
+    let seen = reaction.seen.map(MessageId::new);
+    let poster = poster(context)?.clone().fenced(seen);
+    let via = reaction.via.as_deref().map(sender).transpose()?;
     let target = MessageId::new(reaction.target);
     let reacted = poster.react(target, emoji.to_owned(), via).await;
     let id = reacted.map_err(not_sent)?;
     Ok(Sent { id: id.get() })
 }
 
-/// Sends `sending` to the chat, and answers with its row.
+/// Sends a program's message to the chat, and answers with its row.
 async fn send(context: &Context, sending: Sending) -> Result<Sent, Failure> {
     let wrong = |message: &str| Failure::new("bad_arguments", message);
-    let Some(poster) = &context.poster else {
-        return Err(Failure::new("unavailable", "nothing can be sent from here"));
-    };
-    let poster = poster.clone().fenced(sending.seen.map(MessageId::new));
-    let via = sender(sending.via.as_deref())?;
+    let poster = poster(context)?;
+    let via = sender(&sending.via)?;
     let level = sending.level.as_deref().map(str::parse).transpose();
     let level = level.map_err(|_| wrong("level is info, ok, warn or error"))?;
     let title = sending
         .title
         .map(|title| title.replace(['\n', '\r'], " ").trim().to_owned())
         .filter(|title| !title.is_empty());
-    let Draft { reply_to, nodes } = sending.draft.0;
-    if nodes
-        .iter()
-        .any(|node| matches!(node, DraftNode::React { .. }))
-    {
-        return Err(wrong("a reaction is no part of a message: React sends it"));
-    }
-    let nodes = stored(context, nodes).await?;
+    let Draft { reply_to, nodes } = checked(context, sending.draft.0).await?;
     let (draft, components) = match sending.components {
         Some(components) => {
             if context.place.platform != Platform::Discord {
@@ -196,41 +231,32 @@ async fn send(context: &Context, sending: Sending) -> Result<Sent, Failure> {
         }
         None => (Draft { reply_to, nodes }, None),
     };
-    let plain = level.is_none() && title.is_none() && components.is_none();
-    let plain = plain && !sending.quiet && !sending.queued && sending.unit.is_none();
-    if sending.system {
-        // The system's line is a line: it has no tool, and no fence, since
-        // a command is answered whatever came after it.
-        if !plain || via.is_some() || sending.seen.is_some() {
-            return Err(wrong("the system's line comes with nothing but its draft"));
-        }
-        let id = poster.answer(draft).await.map_err(not_sent)?;
-        return Ok(Sent { id: id.get() });
-    }
-    let Some(via) = via else {
-        // Max's own words are words: a row of his as a model said it.
-        if !plain {
-            return Err(wrong("Max's own words come with nothing but what was read"));
-        }
-        let id = poster.speak(draft).await.map_err(not_sent)?;
-        return Ok(Sent { id: id.get() });
+    let options = SayOptions {
+        quiet: sending.quiet,
+        level,
+        title,
+        components,
     };
-    let id = if sending.queued {
-        if level.is_some() || title.is_some() || components.is_some() {
-            return Err(wrong("a queued message has no level, title or components"));
-        }
-        poster.queue(draft, via, sending.quiet).await
-    } else {
-        let options = SayOptions {
-            quiet: sending.quiet,
-            level,
-            title,
-            components,
-        };
-        let sending = poster.say(draft, via, options).map_err(not_sent)?;
-        sending.sent().await
-    };
-    let id: MessageId = id.map_err(not_sent)?;
+    let sending = poster.say(draft, via, options, sending.queued);
+    let id = sending.map_err(not_sent)?.sent().await.map_err(not_sent)?;
+    Ok(Sent { id: id.get() })
+}
+
+/// Sends Max's own words to the chat, a row of his as a model said it,
+/// and answers with the row.
+async fn say(context: &Context, said: Say) -> Result<Sent, Failure> {
+    let poster = poster(context)?.clone();
+    let poster = poster.fenced(said.seen.map(MessageId::new));
+    let draft = checked(context, said.draft).await?;
+    let id = poster.speak(draft).await.map_err(not_sent)?;
+    Ok(Sent { id: id.get() })
+}
+
+/// Sends the system's line to the chat, and answers with its row. It has
+/// no fence: a command is answered whatever came after it.
+async fn tell(context: &Context, told: Tell) -> Result<Sent, Failure> {
+    let draft = checked(context, told.draft).await?;
+    let id = poster(context)?.answer(draft).await.map_err(not_sent)?;
     Ok(Sent { id: id.get() })
 }
 

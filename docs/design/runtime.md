@@ -54,7 +54,7 @@ Each active conversation has an **actor** in `max` (`crates/max/src/conversation
 - **Unbound chats**: The conversation table drops all messages from unbound groups except `@maxx /bind <code>`. A DM becomes a conversation at the first message of an account that may open one: a bot owner, or an account listed in `direct_file`. Another account's DM is dropped, since every conversation has a VM that is always on. A DM conversation that exists goes on whoever its peer is.
 - **Turns are the agent's (`max-agent/src/agent/running.rs`)**: A conversation has at most one turn open, and it is open only in its agent. `max` is asked for nothing to begin or end one.
   - *Begin*: the agent numbers the turn itself (`t#N`, one more than its last) and asks where the ledger ends: that row is the turn's `from`, which its base ends at. No turn begins in a conversation that is stopped, in an agent that is stopping, or in a chat without a row. What the turn's model reads the agent makes of the ledger's rows (see [Context Projection](storage-and-context.md#context-projection-and-prompt-cache-stability)).
-  - *Say*: a segment is sent with `Chat.Send` as Max's own words, and names the last row the agent had read (`seen`).
+  - *Say*: a segment is sent with `Chat.Say` as Max's own words, and names the last row the agent had read (`seen`).
   - *End*: the agent keeps what the turn came to and its run's record in its own database, and then tells whoever the turn left unanswered.
 
   `/kill` and `/stop` reach the agent as rows of the ledger, in their place among the others: reading one ends the open turn quietly, as interrupted, with its model calls and tasks let go of. The fence is the actor's and holds whatever the agent does: it sends nothing whose `seen` is before the last `/kill` or `/stop`, so a turn that hasn't read the order yet says nothing after it. A turn that wakes on rows from before the order begins and is ended at the order's row before it calls a model, since a model call is made only once the ledger is read to its head.
@@ -90,7 +90,7 @@ Classifier and program wakes never restart an in-flight call.
   - `error: interrupted: Max restarted`
   - `error: internal error: <cause>`
   If no unhandled direct trigger exists (classifier or program wake), nothing is posted to the chat; the agent keeps the failure in its own database, as a wake that wakes nobody (source `failed`), so future turns see what failed.
-- **Host attribution**: Error notices and command replies, the agent's as `max`'s own (`Chat.Send` with `system`), are stored with `raw.said_by = "host"` and rendered to future turns as `sent by the system` so the model does not mimic their log tone.
+- **Host attribution**: Error notices and command replies, the agent's as `max`'s own (`Chat.Tell`), are stored with `raw.said_by = "host"` and rendered to future turns as `sent by the system` so the model does not mimic their log tone.
 - **Restarts and crashes**:
   - *`max` goes away (a restart, a crash)*: The actor has nothing of a turn to wind up. The agent finds its calls and streams broken. An idle turn has answered what it was asked and ends there, as an idle one does. A turn at work has no end: its model calls went through `max`. The agent comes again to the next `max` (1–30s backoff), ends that turn as `Lost`, and tells whoever it left unanswered if nothing had been said in it. VM jobs, resident units and the agent itself continue running.
   - *The agent is stopped (its VM shuts down, its unit is restarted)*: No turn begins and an idle one ends at once. A turn at work gets **15s**, after which the agent ends it as `Interrupted` with partial output preserved and tells whoever it left unanswered.
@@ -132,7 +132,7 @@ Max does not use async drop. All resource lifecycles follow three patterns:
 | Location | Bound |
 | --- | --- |
 | VM tool calls | Guest `RuntimeMaxSec` (120s default / 600s max; background 6h / 24h) + 30s host margin (`GUEST_MARGIN`) |
-| The bus's acts in the chat (`Chat.Send`, `Edit`, `Recall`, `React`, `Members.Mute`) | Per-chat `call_time_secs` (default 60s, range 10–600s) |
+| The bus's acts in the chat (`Chat.Send`, `Say`, `Tell`, `Edit`, `Recall`, `React`, `Members.Mute`) | Per-chat `call_time_secs` (default 60s, range 10–600s) |
 | VM boot / attach / sweep | Boot 60s, attach 10s (100ms poll, each question to the guest's systemd capped by the same deadline); sweep every 1m for VMs to boot again, in which a running VM's guest has 50s to answer before it is attached to again |
 | `max vm-check`'s commands | Each command's unit is asked after every 100ms until it has ended; no limit of its own, since what a call runs has the guest's `RuntimeMaxSec` |
 | `/status` VM query | `VM_WAIT = 2s` combined for the guest's systemd + host `/work` disk walk |
