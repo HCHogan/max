@@ -83,7 +83,7 @@ impl Agent {
         let mut rest = Vec::new();
         let idle = match &self.core {
             Some(active) => {
-                let mut turn = format!("**turn**: round {}", active.run.round());
+                let mut turn = format!("**turn**: t#{} round {}", active.turn, active.run.round());
                 // A turn keeps the model it started with.
                 let running = shown(&active.chosen);
                 if next.as_ref().map(shown).as_ref() != Some(&running) {

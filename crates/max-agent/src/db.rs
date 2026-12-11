@@ -17,7 +17,7 @@ use color_eyre::eyre::{Result, WrapErr};
 use max_core::project::TailEnd;
 use max_core::recall::{self, Found, contained, pattern, ranked};
 use max_core::run::{FailReason, Outcome, Record, Wake};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{AssertSqlSafe, Row as _, SqlitePool};
 
 /// Where the database is, under the conversation's directory.
@@ -78,6 +78,16 @@ const STEPS: &[&str] = &[
         primary key (turn, n)
     ) strict;
 ",
+    "
+    -- Whether anything was said in the turn: one that ends unfinished and
+    -- said nothing left whoever asked without an answer.
+    alter table turns add column said integer not null default 0;
+    -- The last row of the ledger the agent has read.
+    create table place (
+        id integer primary key check (id = 1),
+        cursor integer not null
+    ) strict;
+",
 ];
 
 /// How many of the latest turns keep their runs' records. A record is a
@@ -125,6 +135,16 @@ pub(crate) struct Began<'a> {
     pub(crate) from: Place,
     /// The place of the first of what woke it.
     pub(crate) woken: Option<Place>,
+}
+
+/// A turn that began and never ended: its agent went, or max did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Left {
+    pub(crate) turn: i64,
+    /// What it began on.
+    pub(crate) trigger: Vec<Wake>,
+    /// Whether anything was said in it.
+    pub(crate) said: bool,
 }
 
 /// A tool call of a past turn, as `history` shows it.
@@ -190,7 +210,11 @@ impl Db {
             let options = SqliteConnectOptions::new()
                 .filename(&file)
                 .create_if_missing(true)
-                .journal_mode(SqliteJournalMode::Wal);
+                .journal_mode(SqliteJournalMode::Wal)
+                // A commit isn't synced by itself: the agent writes at
+                // every row it reads, and what a crash of the VM takes is
+                // a few of the last, never the file's soundness.
+                .synchronous(SqliteSynchronous::Normal);
             // One connection: the agent is the only writer, and reads in
             // the order it writes.
             let pool = SqlitePoolOptions::new().max_connections(1);
@@ -280,6 +304,62 @@ impl Db {
             after: row.get(4),
         };
         Ok(read.into_iter().map(woke).collect())
+    }
+
+    /// The last row of the ledger the agent has read, if it has kept one.
+    pub(crate) async fn cursor(&self) -> Result<Option<i64>> {
+        let read = sqlx::query("select cursor from place where id = 1")
+            .fetch_optional(&self.0)
+            .await
+            .wrap_err("reading the agent's place in the ledger")?;
+        Ok(read.map(|row| row.get(0)))
+    }
+
+    /// Keeps the last row of the ledger the agent has read.
+    pub(crate) async fn read_to(&self, cursor: i64) -> Result<()> {
+        sqlx::query(
+            "insert into place (id, cursor) values (1, ?)
+             on conflict (id) do update set cursor = excluded.cursor",
+        )
+        .bind(cursor)
+        .execute(&self.0)
+        .await
+        .wrap_err("keeping the agent's place in the ledger")?;
+        Ok(())
+    }
+
+    /// The number of the next turn: one more than the last.
+    pub(crate) async fn next_turn(&self) -> Result<i64> {
+        let last = sqlx::query("select coalesce(max(id), 0) + 1 from turns")
+            .fetch_one(&self.0)
+            .await
+            .wrap_err("numbering a turn")?;
+        Ok(last.get(0))
+    }
+
+    /// Keeps that something was said in the turn `turn`.
+    pub(crate) async fn spoke(&self, turn: i64) -> Result<()> {
+        sqlx::query("update turns set said = 1 where id = ?")
+            .bind(turn)
+            .execute(&self.0)
+            .await
+            .wrap_err("keeping that a turn spoke")?;
+        Ok(())
+    }
+
+    /// The turns that began and have no end, oldest first.
+    pub(crate) async fn left(&self) -> Result<Vec<Left>> {
+        let read =
+            sqlx::query("select id, trigger, said from turns where outcome is null order by id")
+                .fetch_all(&self.0)
+                .await
+                .wrap_err("reading the turns that never ended")?;
+        let left = |row: sqlx::sqlite::SqliteRow| Left {
+            turn: row.get(0),
+            trigger: serde_json::from_str(row.get(1)).unwrap_or_default(),
+            said: row.get::<i64, _>(2) != 0,
+        };
+        Ok(read.into_iter().map(left).collect())
     }
 
     /// Keeps a turn that begins.

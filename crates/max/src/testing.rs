@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -13,9 +13,10 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use max_core::ids::TurnId;
 use max_core::message::{Content, Message, Node};
-use max_core::run::Outcome;
-use max_db::{platform, turns};
-use sqlx::SqlitePool;
+use max_core::run::{FailReason, Outcome};
+use max_db::platform;
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{ConnectOptions, SqliteConnection, SqlitePool};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
@@ -35,6 +36,9 @@ use crate::vm::bus;
 const AGENT: &str = "agent.sock";
 
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
+/// How long the agent of these tests gives a turn at work when it is
+/// stopped.
+pub(crate) const STOP_GRACE: Duration = Duration::from_millis(200);
 
 /// What the `maxx` of these tests prints for every job: it ran, and wrote
 /// `hi`.
@@ -62,7 +66,19 @@ pub(crate) struct Guest {
     dir: PathBuf,
     done: Option<oneshot::Receiver<()>>,
     bus: Option<(CancellationToken, oneshot::Receiver<()>)>,
+    /// The VM's programs: the agent and the classifier.
+    programs: Option<Scope>,
+    /// What the programs find max and their files by.
+    config: max_agent::Config,
     scope: Option<Scope>,
+}
+
+impl Drop for Guest {
+    /// The conversation's directory goes with the test: what the agent
+    /// kept in it is read after max has stopped, too.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 impl Guest {
@@ -190,18 +206,17 @@ impl Guest {
         let image =
             r#"{ "model": "test/big", "effort": "high", "intent": { "model": "test/small" } }"#;
         std::fs::write(&defaults, image).unwrap();
-        let config = || max_agent::Config {
+        let config = max_agent::Config {
             bus: dir.join(bus::SOCKET),
             agent: dir.join(AGENT),
-            host: host.clone(),
+            host,
             work: work.clone(),
-            maxx: maxx.clone(),
-            defaults: defaults.clone(),
+            maxx,
+            defaults,
             watchdog: max_agent::Watchdog::default(),
+            stop_grace: STOP_GRACE,
         };
-        let (agent, judge) = (config(), config());
-        scope.spawn(move |stop| max_agent::run(agent, stop));
-        scope.spawn(move |stop| max_agent::judge(judge, stop));
+        let programs = boot(&config);
         // The classifier reads from where the ledger ends when it comes: the
         // test's rows come after both programs have.
         let both = async {
@@ -221,6 +236,8 @@ impl Guest {
             dir,
             done: Some(done),
             bus: Some((stop, stopped)),
+            programs: Some(programs),
+            config,
             scope: Some(scope),
         }
     }
@@ -275,9 +292,17 @@ impl Guest {
         (Arc::unwrap_or_clone(outgoing.message), text)
     }
 
-    /// Stops max: the actor, then the VM's programs and what they reached
-    /// max by.
+    /// Ends the VM's programs where they are, as when the VM dies, and
+    /// starts them again.
+    pub(crate) async fn crash(&mut self) {
+        self.programs.take().unwrap().close(Duration::ZERO).await;
+        self.programs = Some(boot(&self.config));
+    }
+
+    /// Stops the VM's programs, as when the VM is stopped, and then max:
+    /// the actor, and what the programs reached max by.
     pub(crate) async fn stop(&mut self) {
+        self.programs.take().unwrap().close(PATIENCE).await;
         self.mailbox.send(Event::Stop).unwrap();
         let done = self.done.take().unwrap();
         tokio::time::timeout(PATIENCE, done)
@@ -291,7 +316,6 @@ impl Guest {
             .await
             .unwrap()
             .unwrap();
-        std::fs::remove_dir_all(&self.dir).unwrap();
     }
 
     /// How the `n`-th turn ended, once it has.
@@ -306,18 +330,21 @@ impl Guest {
         }
     }
 
+    /// The conversation's turns and how each ended, as its agent keeps
+    /// them.
     pub(crate) async fn turns(&self) -> Vec<(TurnId, Option<Outcome>)> {
-        let mut conn = self.pool.acquire().await.unwrap();
-        let ids: Vec<i64> = sqlx::query_scalar("select id from turns order by id")
-            .fetch_all(&mut *conn)
+        turns_of(&self.work).await
+    }
+
+    /// What `query` counts in the agent's own database.
+    pub(crate) async fn kept(&self, query: &'static str) -> i64 {
+        let Some(mut kept) = agent_db(&self.work).await else {
+            return 0;
+        };
+        sqlx::query_scalar(query)
+            .fetch_one(&mut kept)
             .await
-            .unwrap();
-        let mut out = Vec::new();
-        for id in ids {
-            let turn = TurnId::new(id);
-            out.push((turn, turns::outcome(&mut conn, turn).await.unwrap()));
-        }
-        out
+            .unwrap()
     }
 
     pub(crate) async fn count(&self, query: &'static str) -> i64 {
@@ -327,7 +354,6 @@ impl Guest {
             .await
             .unwrap()
     }
-
     /// The last user message of the `n`-th request the provider got.
     pub(crate) fn request_tail(&self, n: usize) -> String {
         self.script.user_texts(n).pop().unwrap()
@@ -347,4 +373,51 @@ impl Guest {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
+}
+
+/// Starts the VM's programs: the agent and the classifier.
+fn boot(config: &max_agent::Config) -> Scope {
+    let (agent, judge) = (config.clone(), config.clone());
+    let mut programs = Scope::new();
+    programs.spawn(move |stop| max_agent::run(agent, stop));
+    programs.spawn(move |stop| max_agent::judge(judge, stop));
+    programs
+}
+
+/// The agent's database of the conversation whose directory is `work`,
+/// read only, once the agent has made it.
+async fn agent_db(work: &Path) -> Option<SqliteConnection> {
+    let file = work.join(".max/agent.db");
+    let options = SqliteConnectOptions::new().filename(file).read_only(true);
+    options.connect().await.ok()
+}
+
+/// The turns of the conversation whose directory is `work`, and how each
+/// ended, as its agent keeps them.
+pub(crate) async fn turns_of(work: &Path) -> Vec<(TurnId, Option<Outcome>)> {
+    let Some(mut kept) = agent_db(work).await else {
+        return Vec::new();
+    };
+    let query = "select id, outcome, failure, error from turns order by id";
+    let turns: Vec<Kept> = sqlx::query_as(query).fetch_all(&mut kept).await.unwrap();
+    type Kept = (i64, Option<String>, Option<String>, Option<String>);
+    let turn = |(id, outcome, failure, error): Kept| {
+        let outcome = outcome.map(|outcome| match (outcome.as_str(), failure.as_deref()) {
+            ("answered", _) => Outcome::Answered,
+            ("silent", _) => Outcome::Silent,
+            ("interrupted", _) => Outcome::Interrupted,
+            ("lost", _) => Outcome::Lost,
+            ("failed", Some("model")) => Outcome::Failed {
+                reason: FailReason::Model {
+                    error: error.unwrap_or_default(),
+                },
+            },
+            ("failed", _) => Outcome::Failed {
+                reason: FailReason::ContextExhausted,
+            },
+            other => panic!("{other:?}"),
+        });
+        (TurnId::new(id), outcome)
+    };
+    turns.into_iter().map(turn).collect()
 }

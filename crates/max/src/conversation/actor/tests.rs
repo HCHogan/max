@@ -41,8 +41,7 @@ async fn an_at_wakes_a_core_that_answers(pool: SqlitePool) {
         .push(Answer::Says(vec!["在的\n\n".into(), "说吧".into()]));
     h.send(at_max(0, " 在吗"));
     assert_eq!(h.said().await.1, "在的");
-    let (second, text) = h.said().await;
-    assert_eq!(text, "说吧");
+    assert_eq!(h.said().await.1, "说吧");
     let tail = h.request_tail(0);
     assert!(
         tail.contains("[新消息]") && tail.contains("@你]:"),
@@ -53,7 +52,6 @@ async fn an_at_wakes_a_core_that_answers(pool: SqlitePool) {
     let turns = h.turns().await;
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].1, Some(Outcome::Answered));
-    assert_eq!(second.turn, Some(turns[0].0));
     let calls = h
         .count("select count(*) from llm_usage where purpose = 'turn'")
         .await;
@@ -223,10 +221,9 @@ async fn a_model_that_is_gone_gives_way_to_the_default(pool: SqlitePool) {
     assert_eq!(h.script.bodies.lock().unwrap()[0]["model"], "big");
     // The host answers `/status` with its part, and the agent with its own.
     h.send(from_xiaoming(1, vec![me(), text("/status")]));
-    let host = h.said().await.1;
-    assert!(host.contains("**core**: t#1"), "{host}");
+    h.said().await;
     let agent = h.said().await.1;
-    let line = "**model**: `big · high` · default (fallback from `gone`)\n**turn**: round 1";
+    let line = "**model**: `big · high` · default (fallback from `gone`)\n**turn**: t#1 round 1";
     assert!(agent.starts_with(line), "{agent}");
     h.stop().await;
     assert_eq!(h.outcome(0).await, Outcome::Answered);
@@ -515,7 +512,7 @@ async fn stopping_interrupts_a_call_that_outlasts_the_grace(pool: SqlitePool) {
     }
     h.stop().await;
     assert_eq!(h.outcome(0).await, Outcome::Interrupted);
-    assert_eq!(h.count("select count(run) from turn_outcomes").await, 1);
+    assert_eq!(h.kept("select count(run) from turns").await, 1);
     let (_, said) = h.said().await;
     assert_eq!(
         said,
@@ -603,6 +600,43 @@ async fn proactive_is_the_classifier_s_to_answer(pool: SqlitePool) {
     assert_eq!(kept, serde_json::json!({ "proactive": false }));
     h.stop().await;
     assert_eq!(h.script.calls(), 1);
+}
+
+/// A turn whose agent went while it was at work has no end of its own: the
+/// agent that comes next ends it as lost and tells whoever it left without
+/// an answer, and what woke it isn't read again.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_turn_whose_agent_went_is_lost_and_said_so(pool: SqlitePool) {
+    let mut h = Harness::new(pool, 300).await;
+    h.script.push(Answer::Hangs);
+    h.send(at_max(0, " 在吗"));
+    h.calls_reach(1).await;
+    h.crash().await;
+    let (_, said) = h.said().await;
+    assert_eq!(said, "```text\nerror: interrupted: Max restarted\n```");
+    assert_eq!(h.outcome(0).await, Outcome::Lost);
+    h.stop().await;
+    assert_eq!(h.turns().await.len(), 1);
+}
+
+/// What a turn says names the last row its agent had read: after a `/kill`
+/// the agent hasn't read yet, nothing of the turn is sent.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_kill_fences_what_was_said_before_it_was_read(pool: SqlitePool) {
+    let mut h = Harness::new(pool, 300).await;
+    h.send(from_xiaohong(0, vec![text("水")]));
+    h.send(from_xiaohong(1, vec![me(), text("/kill")]));
+    let draft = |said: &str| Draft {
+        reply_to: None,
+        nodes: vec![DraftNode::Text { text: said.into() }],
+    };
+    let before = h.poster().fenced(Some(MessageId::new(1)));
+    assert_eq!(before.speak(draft("晚了")).await, Err(Refused::Killed));
+    // The order's row comes after the command's.
+    let after = h.poster().fenced(Some(MessageId::new(3)));
+    let said = after.speak(draft("之后的")).await.unwrap();
+    assert_eq!(h.said().await.0.id, said);
+    h.stop().await;
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]

@@ -25,7 +25,7 @@ use max_proto::ledger::Row;
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
-use super::{Agent, RECENT};
+use super::{Agent, End, RECENT};
 
 /// How long the rows up to the ledger's head, which are committed, may take
 /// to come by the stream that follows it. A stream that takes longer has
@@ -65,7 +65,9 @@ impl Agent {
         if self.recent.len() > RECENT {
             self.recent.pop_front();
         }
-        self.read(&row).await
+        self.read(&row).await?;
+        // The agent that comes after this one reads on from here.
+        self.db.read_to(self.cursor).await
     }
 
     /// Who sent the row `id`, if it is among the last read.
@@ -80,16 +82,25 @@ impl Agent {
     async fn read(&mut self, row: &Row) -> Result<()> {
         let message = &row.message.0;
         // What a command ordered is for those who act on it; the chat has the
-        // command and its answer. max has closed the turn by itself, and
-        // what was asked before the order is not answered after it.
+        // command and its answer. A `/kill` or a `/stop` ends the turn that
+        // runs, and what was asked before the order is not answered after
+        // it: max sends nothing of a turn that hasn't read the order yet.
         if let Content::Order { order, .. } = &message.content {
-            match order {
-                Order::Kill => {}
-                Order::Stop => self.stopped = true,
-                Order::Start => self.stopped = false,
-            }
-            if matches!(order, Order::Kill | Order::Stop) {
+            let name = match order {
+                Order::Kill => Some("kill"),
+                Order::Stop => {
+                    self.stopped = true;
+                    Some("stop")
+                }
+                Order::Start => {
+                    self.stopped = false;
+                    None
+                }
+            };
+            if let Some(name) = name {
                 self.seen = self.seen.max(Some(message.id));
+                let reason = format!("{} ran /{name}", message.sender.name);
+                self.end(End::Kill(reason)).await?;
             }
             return Ok(());
         }
@@ -101,7 +112,7 @@ impl Agent {
         let wake = self.wake_of(message);
         if let Some(active) = self.core.as_mut() {
             // What the core said itself is in its transcript.
-            if message.turn == Some(active.turn) {
+            if active.said.contains(&message.id.get()) {
                 return Ok(());
             }
             // The core's base has the row, and what wakes still does.

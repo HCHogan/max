@@ -14,11 +14,9 @@ use max_core::limits::MEMORY_FILE_BYTES;
 use max_core::notice::{Notice, failure, unanswered};
 use max_core::project::MEMORY_FILE;
 use max_core::prompt;
-use max_core::run::{FailReason, Fill, Input, Run, RunSpec, Step, Wake};
+use max_core::run::{FailReason, Fill, Input, Outcome, Run, RunSpec, Step, Wake};
 use max_llm::Endpoint;
-use max_proto::Opaque;
 use max_proto::chat::Chat as _;
-use max_proto::turn::Turn as _;
 use tokio::io::AsyncReadExt;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -32,9 +30,17 @@ use crate::project::{self, Look};
 use crate::settings::Settings;
 use crate::{bus, maxx, model, tokens, tools};
 
-/// The header that names the turn a model call is made in: max's `/llm`
-/// takes the call only while the turn is open, and counts it as the turn's.
-const TURN: &str = "x-max-turn";
+/// What says to max's `/llm` that a model call is a turn's, which it is
+/// counted as.
+const PURPOSE: (&str, &str) = ("x-max-purpose", "turn");
+
+/// A turn as it begins: its number, and the last row its base has.
+#[derive(Clone, Copy, Debug)]
+struct Started {
+    turn: i64,
+    from: i64,
+}
+
 /// How much longer than max the agent waits for a model's next chunk, so
 /// that max is the one to give up and say why.
 const MARGIN: Duration = Duration::from_secs(30);
@@ -92,17 +98,20 @@ impl Agent {
         let chosen = chosen.in_conversation(conversation);
         let persona = settings.persona.as_deref().unwrap_or(prompt::PERSONA);
         let wakes = vec![wake];
-        let held = match bus::open(&self.config.bus, wakes.clone()).await? {
-            Ok(held) => held,
-            Err(why) => {
-                debug!(conversation, ?why, "no turn was opened");
-                if let Some(asked) = asked {
-                    self.db.wake(asked).await?;
-                }
-                return Ok(());
+        // The turn's base ends at the ledger's head as the turn begins; a
+        // chat nothing was said in has no row for it to end at.
+        let head = self.head().await?;
+        if head == 0 {
+            debug!(conversation, "no turn begins in a chat without a row");
+            if let Some(asked) = asked {
+                self.db.wake(asked).await?;
             }
+            return Ok(());
+        }
+        let started = Started {
+            turn: self.db.next_turn().await?,
+            from: head,
         };
-        let started = held.started;
         let turn = TurnId::new(started.turn);
         let from = MessageId::new(started.from);
         // Where the base ends among the agent's wakes, and where what woke
@@ -153,12 +162,12 @@ impl Agent {
         let client = max_llm::Client::new(Endpoint {
             base_url: format!("{}/llm", self.config.host),
             api_key: None,
-            headers: vec![(TURN.to_owned(), started.turn.to_string())],
+            headers: vec![(PURPOSE.0.to_owned(), PURPOSE.1.to_owned())],
             idle_timeout: chosen.stream_idle + MARGIN,
         });
         let client = client.wrap_err("making the turn's model client")?;
         let base: u32 = context.items.iter().map(|item| item.tokens).sum();
-        info!(conversation, %turn, ordinal = started.ordinal, model = chosen.reference, base, "a core starts");
+        info!(conversation, %turn, model = chosen.reference, base, "a core starts");
         self.core = Some(Active {
             turn,
             run: Run::new(spec, context, wakes.into_iter().map(Input::Wake).collect()),
@@ -173,8 +182,7 @@ impl Agent {
             idle_since: Instant::now(),
             spoke: false,
             typing: None,
-            closed: held.closed,
-            hold: held.hold,
+            said: HashSet::new(),
         });
         Ok(())
     }
@@ -267,7 +275,6 @@ impl Agent {
             mut run,
             io,
             voice,
-            hold,
             ..
         } = active;
         // Abort any in-flight I/O tasks immediately without waiting for them.
@@ -307,33 +314,52 @@ impl Agent {
             End::Stopped => Some(failure("interrupted", "server is restarting")),
             End::Kill(_) | End::Idle => None,
         };
-        // Whoever the run left without an answer is told before the turn
-        // ends: a max that is stopping is gone once its turns have ended.
-        if let Some(why) = &why {
-            self.report_unanswered(&unhandled, why).await?;
-        }
-        // max writes the turn's record: it closes there. A turn max has
-        // ended already, having waited too long, is refused, and stays as
-        // max ended it.
+        // The turn's end is the agent's own to keep, and is kept before
+        // anyone is told of it: a turn that is told of has ended.
         let record = run.into_record();
-        // The turn's record is the agent's own to keep, too.
         let kept = self
             .db
             .finished(turn.get(), &outcome, Some(&record), Utc::now());
-        if let Err(error) = kept.await {
-            warn!(%turn, error = format!("{error:#}"), "the turn's record wasn't kept");
+        kept.await?;
+        // Whoever the run left without an answer is told.
+        if let Some(why) = &why {
+            self.report_unanswered(&unhandled, why).await?;
         }
-        let record = Opaque(record);
-        let outcome = Opaque(outcome);
-        let finished = self
-            .calls
-            .finish(turn.get(), &record, &outcome, self.cursor);
-        let finished = finished.await;
-        if let Err(refused) = bus::sent(finished)? {
-            warn!(%turn, ?refused, "max didn't take the turn's end");
+        Ok(())
+    }
+
+    /// Lets go of the open turn, max being gone. One that waits for the
+    /// chat has answered what it was asked, and ends as an idle one does;
+    /// one at work has no end, and is lost to the agent that comes next.
+    pub(crate) async fn let_go(&mut self) {
+        let idle = |active: &Active| active.run.is_idle();
+        if !self.core.as_ref().is_some_and(idle) {
+            self.core = None;
+            return;
         }
-        // The turn is over: its stream is let go of.
-        drop(hold);
+        if let Err(error) = self.end(End::Idle).await {
+            warn!(
+                error = format!("{error:#}"),
+                "an idle turn's end wasn't kept"
+            );
+        }
+    }
+
+    /// Ends the turns that began and never ended, as lost: the agent that
+    /// ran them went, or max did while they ran. Whoever one left without
+    /// an answer is told, if nothing was said in it.
+    pub(crate) async fn recover(&mut self) -> Result<()> {
+        for left in self.db.left().await? {
+            warn!(turn = left.turn, "a turn never ended: it is lost");
+            let lost = self
+                .db
+                .finished(left.turn, &Outcome::Lost, None, Utc::now());
+            lost.await?;
+            if !left.said {
+                let why = failure("interrupted", "Max restarted");
+                self.report_unanswered(&left.trigger, &why).await?;
+            }
+        }
         Ok(())
     }
 

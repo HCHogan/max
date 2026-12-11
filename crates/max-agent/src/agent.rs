@@ -1,13 +1,13 @@
 //! The agent: what runs Max's turns in a conversation.
 //!
 //! It learns of the chat by following the ledger, as any program of the
-//! conversation does, and it writes through max: a turn is opened there,
-//! spoken in and finished there, and max may close it under the agent
-//! (`/kill`, `/stop`, max stopping). What the agent owns is the core: the
-//! `Run` state machine, the model stream and tool calls of the open turn,
-//! and when to call the model again; and the wakes the conversation's
-//! programs ask it for, which it keeps itself. See
-//! `docs/design/runtime.md`.
+//! conversation does, and what a turn says it sends through max, as any
+//! program's message. The turns are the agent's own: it begins one, ends
+//! it and keeps its record, and max knows of none. A `/kill` or a `/stop`
+//! is a row it reads, which ends the open turn. What the agent owns
+//! besides is the core: the `Run` state machine, the model stream and tool
+//! calls of the open turn, and when to call the model again; and the wakes
+//! the conversation's programs ask it for. See `docs/design/runtime.md`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -23,11 +23,9 @@ use max_core::message::Draft;
 use max_core::run::{FailReason, Run};
 use max_core::segment::Segment;
 use max_proto::Opaque;
-use max_proto::chat::{About, Chat as _};
+use max_proto::chat::{About, Chat as _, Sending};
 use max_proto::ledger::{Ledger as _, Row};
-use max_proto::turn::{Sent, Turn as _};
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
-use tokio::sync::oneshot;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until};
 use tokio_util::sync::CancellationToken;
@@ -35,7 +33,7 @@ use tracing::{debug, warn};
 
 use self::follow_up::Voice;
 use crate::asked::Asked;
-use crate::bus::{self, Closing, Conn, Hold};
+use crate::bus::{self, Conn};
 use crate::catalog::{Catalog, Chosen};
 use crate::db::Db;
 use crate::model::ModelFailed;
@@ -89,10 +87,6 @@ pub(crate) enum Did {
     },
 }
 
-/// How long a turn that is at work may go on once the agent is told to
-/// stop, before it is ended as interrupted: within the time systemd gives
-/// the agent's unit to stop.
-const STOP_GRACE: Duration = Duration::from_secs(15);
 /// How many rows' senders are remembered, to tell whether a message quotes
 /// its sender's own.
 const RECENT: usize = 256;
@@ -118,7 +112,7 @@ pub(crate) struct Agent {
     /// Whether the conversation is stopped (`/stop`): nothing wakes Max then.
     stopped: bool,
     /// Since when the agent is stopping, if it is: no turn starts, an idle
-    /// one ends, and one at work has [`STOP_GRACE`].
+    /// one ends, and one at work has the configuration's grace.
     stopping: Option<Instant>,
     /// The conversation's own idle window, if it has one: its setting as
     /// the last turn began or `/idle` left it.
@@ -158,11 +152,8 @@ struct Active {
     spoke: bool,
     /// Handle for the active typing-indicator task, if any.
     typing: Option<AbortHandle>,
-    /// Resolves when max closes the turn.
-    closed: oneshot::Receiver<Closing>,
-    /// The stream the turn was opened on: letting go of it is letting go
-    /// of the turn.
-    hold: Hold,
+    /// The rows the turn said itself, which are in its transcript.
+    said: HashSet<i64>,
 }
 
 enum End {
@@ -170,8 +161,7 @@ enum End {
     Failed(FailReason),
     /// Core ended cleanly after its idle window expired or on shutdown.
     Idle,
-    /// max closed the turn for a `/stop` or because it is stopping, or the
-    /// agent was stopped and the turn didn't end in time.
+    /// The agent was stopped and the turn didn't end in time.
     Stopped,
 }
 
@@ -233,7 +223,8 @@ impl Agent {
     /// # Errors
     ///
     /// Returns an error when max is gone: a call or a stream broke off. The
-    /// open turn is let go of, and max marks it as lost.
+    /// open turn is let go of, and is ended as lost by the agent that comes
+    /// to max next.
     pub(crate) async fn serve(
         &mut self,
         events: &mut UnboundedReceiver<Did>,
@@ -250,8 +241,8 @@ impl Agent {
         });
         loop {
             let deadline = self.deadline();
-            // Every branch is cancel safe: channels' `recv`, a oneshot's
-            // receiver by reference, a token, a sleep and an interval's tick.
+            // Every branch is cancel safe: channels' `recv`, a token, a
+            // sleep and an interval's tick.
             tokio::select! {
                 () = beat(&mut beats) => {
                     self.config.watchdog.beat();
@@ -263,7 +254,6 @@ impl Agent {
                     None => bail!("the ledger's stream ended"),
                 },
                 Some(asked) = asks.recv() => self.asked(asked).await?,
-                closing = closed(&mut self.core) => self.closed(closing).await?,
                 () = stop.cancelled(), if self.stopping.is_none() => {
                     self.stopping = Some(Instant::now());
                 }
@@ -311,7 +301,7 @@ impl Agent {
         if active.run.is_idle() {
             return Some(active.idle_since + self.idle_window(active));
         }
-        self.stopping.map(|since| since + STOP_GRACE)
+        self.stopping.map(|since| since + self.config.stop_grace)
     }
 
     /// Returns the idle timeout for `active` (per-conversation override, falling
@@ -325,7 +315,7 @@ impl Agent {
         if let Some(since) = self.stopping
             && self.core.as_ref().is_some_and(at_work)
         {
-            if Instant::now() >= since + STOP_GRACE {
+            if Instant::now() >= since + self.config.stop_grace {
                 self.end(End::Stopped).await?;
             }
             return Ok(());
@@ -342,28 +332,6 @@ impl Agent {
         Ok(())
     }
 
-    /// max closed the turn under the agent, or its stream ended without
-    /// that: max is gone, and the turn with it.
-    async fn closed(&mut self, closing: Option<Closing>) -> Result<()> {
-        match closing {
-            Some(Closing::Kill(reason)) => self.end(End::Kill(reason)).await,
-            // max is stopping: a run with nothing in flight has answered
-            // what it was asked, and ends as an idle one does.
-            Some(Closing::Stopped) => {
-                let idle = self
-                    .core
-                    .as_ref()
-                    .is_some_and(|active| active.run.is_idle());
-                let how = if idle { End::Idle } else { End::Stopped };
-                self.end(how).await
-            }
-            None => {
-                self.core = None;
-                bail!("the open turn's stream ended")
-            }
-        }
-    }
-
     async fn handle(&mut self, did: Did) -> Result<()> {
         match did {
             Did::Said { task, segment } => {
@@ -377,12 +345,17 @@ impl Agent {
                 };
                 let turn = active.turn;
                 active.voice.says(segment.source);
-                let said = self.say(turn, segment.draft).await?;
-                if let Some(said) = said
+                let said = self.say(segment.draft).await?;
+                if let Some(row) = said
                     && let Some(active) = self.core.as_mut()
                 {
                     active.spoke = true;
-                    active.last_at = DateTime::from_timestamp_micros(said.at).or(active.last_at);
+                    active.last_at = Some(Utc::now());
+                    // The first thing said in the turn is kept: a turn
+                    // that never ends is told of only if it said nothing.
+                    if active.said.insert(row) && active.said.len() == 1 {
+                        self.db.spoke(turn.get()).await?;
+                    }
                 }
                 Ok(())
             }
@@ -423,12 +396,28 @@ impl Agent {
         }
     }
 
-    /// Says `draft` in the open turn `turn` and returns the row it became,
-    /// or nothing if nothing was said: the draft was empty, or max has
-    /// closed the turn.
-    async fn say(&mut self, turn: TurnId, draft: Draft) -> Result<Option<Sent>> {
-        let said = self.calls.say(turn.get(), &Opaque(draft)).await;
-        Ok(bus::sent(said)?.ok().and_then(|said| said.sent))
+    /// Says `draft` as Max's own words and returns the row it became, or
+    /// nothing if nothing was said: the draft was empty, or a `/kill` or
+    /// a `/stop` came that the agent hasn't read yet.
+    async fn say(&mut self, draft: Draft) -> Result<Option<i64>> {
+        let message = Sending {
+            draft: Opaque(draft),
+            quiet: false,
+            level: None,
+            title: None,
+            components: None,
+            queued: false,
+            via: None,
+            seen: Some(self.cursor),
+            unit: None,
+        };
+        match bus::sent(self.calls.send(&message).await)? {
+            Ok(sent) => Ok(Some(sent.id)),
+            Err(refused) => {
+                debug!(?refused, "nothing was said");
+                Ok(None)
+            }
+        }
     }
 
     /// Removes `task` from the active core's live task set, returning `true` if
@@ -440,8 +429,6 @@ impl Agent {
     }
 }
 
-/// Resolves when max closes the open turn, with why, or with nothing if the
-/// turn's stream ended without that; never without a turn.
 /// The next time the watchdog is to hear of the agent; never, with nobody
 /// watching.
 async fn beat(beats: &mut Option<Interval>) {
@@ -449,13 +436,6 @@ async fn beat(beats: &mut Option<Interval>) {
         Some(beats) => {
             beats.tick().await;
         }
-        None => pending().await,
-    }
-}
-
-async fn closed(core: &mut Option<Active>) -> Option<Closing> {
-    match core {
-        Some(active) => (&mut active.closed).await.ok(),
         None => pending().await,
     }
 }

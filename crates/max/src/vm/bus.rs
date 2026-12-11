@@ -1900,7 +1900,9 @@ mod tests {
             maxx,
             defaults: defaults(&served.dir),
             watchdog: max_agent::Watchdog::default(),
+            stop_grace: crate::testing::STOP_GRACE,
         };
+        let work = config.work.clone();
 
         let me = InNode::MentionMe {
             display: "maxx".into(),
@@ -1962,8 +1964,7 @@ mod tests {
                 break message;
             }
         };
-        let answer = said("18446744073709551616").await;
-        let turn = answer.turn.expect("the answer is a turn's");
+        said("18446744073709551616").await;
         // The tool's output was before the model when it answered.
         {
             let asked = asked.lock().unwrap();
@@ -1981,12 +1982,12 @@ mod tests {
                 asked[1]
             );
         }
-        // Idle, the turn is finished as answered.
-        let ended = async |turn: TurnId| {
+        // Idle, the turn is finished as answered: the agent keeps that.
+        let ended = async |nth: usize| {
             let finished = async {
                 loop {
-                    let mut conn = pool.acquire().await.unwrap();
-                    if let Some(outcome) = turns::outcome(&mut conn, turn).await.unwrap() {
+                    let turns = crate::testing::turns_of(&work).await;
+                    if let Some((_, Some(outcome))) = turns.into_iter().nth(nth) {
                         break outcome;
                     }
                     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1994,14 +1995,13 @@ mod tests {
             };
             tokio::time::timeout(PATIENCE, finished).await.unwrap()
         };
-        assert_eq!(ended(turn).await, Outcome::Answered);
+        assert_eq!(ended(0).await, Outcome::Answered);
         // The agent answers the commands that are its own.
         let command = Event::Inbound(from_xiaohong(2, vec![me.clone(), text_node("/model")]));
         served.mailbox.send(command).unwrap();
         said("current: deep/deepseek-v4-pro").await;
-        // A turn at work is killed: the agent is told on the turn's stream,
-        // lets go of the model call and finishes the turn itself, sooner
-        // than max would end it.
+        // A turn at work is killed: the agent reads the order in the
+        // ledger, lets go of the model call and ends the turn.
         let again = Event::Inbound(from_xiaohong(3, vec![me.clone(), text_node("再算一次")]));
         served.mailbox.send(again).unwrap();
         let calls = async {
@@ -2012,8 +2012,7 @@ mod tests {
         tokio::time::timeout(PATIENCE, calls).await.unwrap();
         let kill = Event::Inbound(from_xiaohong(4, vec![me, text_node("/kill")]));
         served.mailbox.send(kill).unwrap();
-        let killed = TurnId::new(turn.get() + 1);
-        assert_eq!(ended(killed).await, Outcome::Interrupted);
+        assert_eq!(ended(1).await, Outcome::Interrupted);
         // What the calls cost was counted as the turn's, by max.
         scope.close(Duration::from_secs(5)).await;
         let mut conn = pool.acquire().await.unwrap();
@@ -2103,6 +2102,7 @@ mod tests {
             work,
             defaults: defaults(&served.dir),
             watchdog: max_agent::Watchdog::default(),
+            stop_grace: crate::testing::STOP_GRACE,
         };
         scope.spawn(move |stop| max_agent::judge(config, stop));
         // The classifier starts where the ledger ends.

@@ -62,7 +62,8 @@ fn record(transcript: Vec<Arc<Item>>) -> Record {
 /// A turn's tool calls read back as the text `history` searches, whatever
 /// the model wrote for arguments and whether a call has a result; a wake's
 /// place is after the row it came after and never before an earlier
-/// wake's; and a tool beside the agent reads what the agent wrote.
+/// wake's; a turn without an end is one that was left; and a tool beside
+/// the agent reads what the agent wrote.
 #[tokio::test]
 async fn a_turn_and_its_wakes_read_back_as_kept() -> Result<()> {
     let work = std::env::temp_dir().join(format!("max-agent-db-{}", std::process::id()));
@@ -97,8 +98,20 @@ async fn a_turn_and_its_wakes_read_back_as_kept() -> Result<()> {
         from,
         woken,
     };
+    assert_eq!((db.cursor().await?, db.next_turn().await?), (None, 1));
+    db.read_to(7).await?;
+    db.read_to(9).await?;
     db.began(began(1, (7, 0), Some(first.place()))).await?;
     db.began(began(2, (9, 2), None)).await?;
+    assert_eq!((db.cursor().await?, db.next_turn().await?), (Some(9), 3));
+    // Neither has an end yet, and something was said in the first.
+    db.spoke(1).await?;
+    let left = |turn, said| Left {
+        turn,
+        trigger: wakes.to_vec(),
+        said,
+    };
+    assert_eq!(db.left().await?, [left(1, true), left(2, false)]);
     let ran = record(vec![
         call(
             "a",
@@ -110,7 +123,9 @@ async fn a_turn_and_its_wakes_read_back_as_kept() -> Result<()> {
     ]);
     db.finished(1, &Outcome::Answered, Some(&ran), at(11))
         .await?;
+    assert_eq!(db.left().await?, [left(2, false)]);
     db.finished(2, &Outcome::Lost, None, at(21)).await?;
+    assert_eq!(db.left().await?, []);
 
     // Where the bases of the turns before the third ended.
     let ends = db.ends(3, 0).await?;

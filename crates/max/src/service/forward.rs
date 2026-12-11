@@ -349,6 +349,7 @@ async fn call(
     };
     let purpose = match (turn, named(PURPOSE)) {
         (Some(_), _) => Purpose::Turn,
+        (None, Some("turn")) => Purpose::Turn,
         (None, Some("intent")) => Purpose::Intent,
         (None, _) => Purpose::Job,
     };

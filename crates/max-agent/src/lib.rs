@@ -75,7 +75,14 @@ pub struct Config {
     pub defaults: PathBuf,
     /// systemd's watchdog over the process, if it runs under one.
     pub watchdog: Watchdog,
+    /// How long a turn that is at work may go on once the agent is told to
+    /// stop, before it is ended as interrupted.
+    pub stop_grace: Duration,
 }
+
+/// The agent's [`Config::stop_grace`] in a VM: within the time systemd
+/// gives the agent's unit to stop.
+const STOP_GRACE: Duration = Duration::from_secs(15);
 
 /// The first wait before coming again to a max that went away, doubled
 /// each time up to [`LONGEST`].
@@ -87,8 +94,9 @@ const SETTLED: Duration = Duration::from_secs(60);
 /// Runs the agent until `stop` is cancelled and no turn is open.
 ///
 /// max going away, as when it restarts, ends what the agent had with it:
-/// the open turn, which max marks as lost, and the streams. The agent comes
-/// again and follows the ledger after the last row it read, so what woke
+/// the streams, and the open turn, which ends there if it was idle and is
+/// lost if it was at work. The agent comes again, ends a lost turn as
+/// such, and follows the ledger after the last row it read, so what woke
 /// Max meanwhile still does; a program that wakes him meanwhile waits at
 /// the agent's socket.
 pub async fn run(config: Config, stop: CancellationToken) {
@@ -186,14 +194,24 @@ struct With {
 }
 
 /// Comes to max's bus and follows the ledger from `cursor`. The first time
-/// that is the ledger's end, or with `unread` the last row the
-/// conversation's turns have read, so that what came while the program
-/// wasn't there, as while its VM booted, is read.
-async fn come(config: &Config, cursor: &mut Option<i64>, unread: bool) -> Result<With> {
+/// that is the ledger's end, or with `unread` the last row the program
+/// read when it was last there (`kept`), so that what came while it
+/// wasn't, as while its VM booted, is read; one that kept none reads what
+/// came since max began with the conversation.
+async fn come(
+    config: &Config,
+    cursor: &mut Option<i64>,
+    unread: bool,
+    kept: Option<i64>,
+) -> Result<With> {
     let mut calls = bus::connect(&config.bus).await?;
     let about = bus::sent(calls.about().await)?.map_err(bus::refused)?;
     let head = bus::sent(calls.head().await)?.map_err(bus::refused)?.id;
-    let first = if unread { about.read.min(head) } else { head };
+    let first = if unread {
+        kept.unwrap_or(about.read).min(head)
+    } else {
+        head
+    };
     let after = *cursor.get_or_insert(first);
     let (passed, rows) = unbounded_channel();
     let mut follows = JoinSet::new();
@@ -215,7 +233,8 @@ async fn turns(
     db: &Db,
     asks: &mut Receiver<Asked>,
 ) -> Result<()> {
-    let with = come(config, cursor, true).await?;
+    let kept = db.cursor().await?;
+    let with = come(config, cursor, true, kept).await?;
     let catalog = Catalog::fetch(config).await?;
     let (conversation, after) = (with.about.conversation, with.after);
     info!(
@@ -225,7 +244,12 @@ async fn turns(
     let (mailbox, mut events) = unbounded_channel();
     let config = Arc::clone(config);
     let mut agent = Agent::new(config, with, catalog, mailbox, db.clone());
+    // What the agent before this one left unfinished ends first.
+    agent.recover().await?;
     let served = agent.serve(&mut events, asks, stop).await;
+    if served.is_err() {
+        agent.let_go().await;
+    }
     *cursor = Some(agent.cursor());
     served
 }
@@ -236,7 +260,7 @@ async fn judging(
     cursor: &mut Option<i64>,
     stop: &CancellationToken,
 ) -> Result<()> {
-    let with = come(config, cursor, false).await?;
+    let with = come(config, cursor, false, None).await?;
     let catalog = Catalog::fetch(config).await?;
     let (conversation, after) = (with.about.conversation, with.after);
     info!(
@@ -268,6 +292,7 @@ fn started() -> Config {
         maxx: PathBuf::from(setting("MAX_MAXX", "maxx")),
         defaults: PathBuf::from(setting("MAX_AGENT_DEFAULTS", "/etc/max/agent.json")),
         watchdog: Watchdog::of_the_unit(),
+        stop_grace: STOP_GRACE,
     }
 }
 
