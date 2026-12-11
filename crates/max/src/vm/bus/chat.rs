@@ -3,8 +3,8 @@
 //! its `Poster`, put on the wire.
 
 use max_core::ids::MessageId;
-use max_core::message::ConversationKind;
-use max_proto::chat::{About, Refused};
+use max_core::message::{self, ConversationKind};
+use max_proto::chat::{About, Judging, Refused};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use zlink::connection::PeerInfo;
@@ -12,7 +12,7 @@ use zlink::connection::socket::FetchPeerCredentials;
 use zlink::interface;
 
 use super::calling;
-use crate::conversation::{Act, Notice, Post, Signal};
+use crate::conversation::{Act, Notice, Post, Request, Signal};
 use crate::service::{self, Whose};
 
 /// `io.maxx.Chat`, for whichever conversation calls.
@@ -121,5 +121,63 @@ where
             None => Notice::Kept { text },
         };
         self.post(&mut peer, Act::Notice(notice)).await
+    }
+
+    /// Wakes Max with `text`, as a program's wake does.
+    async fn wake(
+        &self,
+        text: String,
+        source: String,
+        rows: Vec<i64>,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<(), Refused> {
+        let conversation = calling(&self.whose, &mut peer)
+            .await
+            .ok_or(Refused::NoConversation)?;
+        // The host's own sources say what only the host knows.
+        let hosts = [message::DIRECT, message::VM].contains(&source.as_str());
+        if source.is_empty() || source.chars().count() > 64 || hosts {
+            return Err(Refused::Unavailable);
+        }
+        let (reply, answer) = oneshot::channel();
+        let request = Request::Wake {
+            text,
+            source,
+            rows: rows.into_iter().map(MessageId::new).collect(),
+            reply,
+        };
+        let signal = Signal::Request {
+            conversation,
+            request,
+        };
+        self.signals
+            .send(signal)
+            .map_err(|_| Refused::Unavailable)?;
+        match answer.await {
+            Ok(Ok(_)) => Ok(()),
+            _ => Err(Refused::Unavailable),
+        }
+    }
+
+    /// The classifier's question about `rows`.
+    async fn judging(
+        &self,
+        rows: Vec<i64>,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Judging, Refused> {
+        let conversation = calling(&self.whose, &mut peer)
+            .await
+            .ok_or(Refused::NoConversation)?;
+        let (reply, answer) = oneshot::channel();
+        let signal = Signal::Judging {
+            conversation,
+            rows: rows.into_iter().map(MessageId::new).collect(),
+            reply,
+        };
+        self.signals
+            .send(signal)
+            .map_err(|_| Refused::Unavailable)?;
+        let user = answer.await.map_err(|_| Refused::Unavailable)?;
+        Ok(Judging { user })
     }
 }

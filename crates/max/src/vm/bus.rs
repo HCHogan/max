@@ -345,7 +345,7 @@ mod tests {
     use futures_util::{FutureExt, StreamExt};
     use max_core::ids::{MessageId, TurnId};
     use max_core::item::{ItemKind, ModelTag, Protocol};
-    use max_core::message::{Content, Draft, DraftNode, MediaRef, Node, Order};
+    use max_core::message::{Content, Draft, DraftNode, MediaRef, Message, Node, Order};
     use max_core::run::{Input, Outcome, Reason, Record, RunSpec, Wake};
     use max_db::{platform, turns};
     use max_proto::chat::Chat as _;
@@ -416,6 +416,8 @@ mod tests {
                         Signal::Turn { turning, .. } => Event::Turn(turning),
                         Signal::About { reply, .. } => Event::About(reply),
                         Signal::Typing { .. } => Event::Typing,
+                        Signal::Request { request, .. } => Event::Request(request),
+                        Signal::Judging { rows, reply, .. } => Event::Judging { rows, reply },
                         Signal::Post { post, taken, .. } => {
                             let _ = taken.send(());
                             Event::Post(post)
@@ -753,6 +755,44 @@ mod tests {
     /// picture for the model.
     const RAN: &str = r#"{"result":"success","code":"exited","status":"0","out":{"bytes":3,"head":"hi\n","tail":"","file":null},"err":null,"shown":[{"kind":"image","path":"shot.png"}],"failed":null}"#;
 
+    /// The models `/llm` passes calls to: one, at `base_url`, which is the
+    /// turns' and the classifier's.
+    fn deep(base_url: String) -> crate::llm::Upstreams {
+        use crate::llm::{Selected, TurnCalls, Upstream, Upstreams};
+
+        let model = Arc::new(Upstream {
+            provider: "deep".into(),
+            protocol: Protocol::Chat,
+            base_url,
+            api_key: None,
+            headers: Vec::new(),
+            model: "deepseek-v4-pro".into(),
+            window: 100_000,
+            max_output: None,
+            idle: Duration::from_secs(5),
+            turns: TurnCalls {
+                video: false,
+                retries: 0,
+                // An idle turn ends soon.
+                idle_window: Duration::from_secs(1),
+                temperature: None,
+                top_p: None,
+                cache_breakpoints: false,
+                cache_ttl: max_llm::Ttl::Short,
+            },
+        });
+        let selected = Selected {
+            model: Arc::clone(&model),
+            effort: None,
+        };
+        Upstreams {
+            job: None,
+            intent: Some(selected.clone()),
+            turn: selected,
+            all: [(model.reference(), model)].into(),
+        }
+    }
+
     /// The agent of a conversation's VM (`max-agent`), with max before it
     /// as a VM has it: the bus at a socket, `/llm` at a port. A message
     /// that addresses Max wakes it; it opens a turn, calls the model through
@@ -769,7 +809,6 @@ mod tests {
         use std::sync::Mutex;
         use tokio::net::TcpListener;
 
-        use crate::llm::{Selected, TurnCalls, Upstream, Upstreams};
         use crate::service::{self, testing::serve};
 
         let served = Served::new(&pool, true).await;
@@ -806,35 +845,7 @@ mod tests {
             let served = axum::serve(listener, provider);
             let _ = served.with_graceful_shutdown(stop.cancelled_owned()).await;
         });
-        let model = Arc::new(Upstream {
-            provider: "deep".into(),
-            protocol: Protocol::Chat,
-            base_url,
-            api_key: None,
-            headers: Vec::new(),
-            model: "deepseek-v4-pro".into(),
-            window: 100_000,
-            max_output: None,
-            idle: Duration::from_secs(5),
-            turns: TurnCalls {
-                video: false,
-                retries: 0,
-                // An idle turn ends soon.
-                idle_window: Duration::from_secs(1),
-                temperature: None,
-                top_p: None,
-                cache_breakpoints: false,
-                cache_ttl: max_llm::Ttl::Short,
-            },
-        });
-        let models = Upstreams {
-            job: None,
-            turn: Selected {
-                model: Arc::clone(&model),
-                effort: None,
-            },
-            all: [(model.reference(), model)].into(),
-        };
+        let models = deep(base_url);
         let services = &served.shared.services;
         let turns = services.turns.clone();
         let llm = service::agents(Arc::new(models), services.db.clone(), turns, &mut scope);
@@ -996,6 +1007,133 @@ mod tests {
             panic!("{used:?}");
         };
         assert_eq!((used.input, used.output), (648, 35));
+        served.stopped().await;
+    }
+
+    /// A classifier's answer that Max should wake, as Chat Completions
+    /// streams it.
+    const WAKES: &str = concat!(
+        r#"data: {"id":"a","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"{\"trigger\": true, \"reason\": \"有人问了没人答的问题\"}"},"finish_reason":null}]}"#,
+        "\n\n",
+        r#"data: {"id":"a","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}"#,
+        "\n\ndata: [DONE]\n\n",
+    );
+
+    /// The classifier of a conversation's VM (`max-intent`) follows the
+    /// ledger as the agent does. A message of the chat that addresses nobody
+    /// has it ask max for its question about the row, put that before its
+    /// model through `/llm`, and wake Max with a row that names the rows it
+    /// is for. It answers `/proactive`.
+    #[sqlx::test(migrator = "max_db::MIGRATOR")]
+    async fn the_vm_s_classifier_wakes_max(pool: SqlitePool) {
+        use axum::http::header::CONTENT_TYPE;
+        use axum::routing::post;
+        use std::sync::Mutex;
+        use tokio::net::TcpListener;
+
+        use crate::conversation::testing::from_xiaoming;
+        use crate::service::{self, testing::serve};
+
+        let served = Served::new(&pool, true).await;
+        let conversation = served.place.conversation;
+        let mut scope = Scope::new();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let bodies = Arc::clone(&asked);
+        let answers = move |body: String| {
+            bodies.lock().unwrap().push(body);
+            async move { ([(CONTENT_TYPE, "text/event-stream")], WAKES) }
+        };
+        let provider = axum::Router::new().route("/v1/chat/completions", post(answers));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        scope.spawn(move |stop| async move {
+            let served = axum::serve(listener, provider);
+            let _ = served.with_graceful_shutdown(stop.cancelled_owned()).await;
+        });
+        let services = &served.shared.services;
+        let turns = services.turns.clone();
+        let models = Arc::new(deep(base_url));
+        let llm = service::agents(models, services.db.clone(), turns, &mut scope);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        scope.spawn(move |stop| serve(conversation, listener, llm, stop));
+        let work = served.dir.join("work");
+        std::fs::create_dir(&work).unwrap();
+        let config = max_agent::Config {
+            bus: served.dir.join(SOCKET),
+            host,
+            maxx: work.join("maxx"),
+            work,
+        };
+        scope.spawn(move |stop| max_agent::judge(config, stop));
+        // The classifier starts where the ledger ends.
+        let follows = async {
+            while served.follows.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(PATIENCE, follows).await.unwrap();
+
+        let chatter = from_xiaoming(0, vec![text_node("谁知道 2 的 64 次方是多少")]);
+        served.mailbox.send(Event::Inbound(chatter)).unwrap();
+        let mut rows = served.connect().await;
+        let rows = rows.subscribe(Some(0)).await.unwrap();
+        let mut rows = pin!(rows);
+        let mut next = async || {
+            let row = tokio::time::timeout(PATIENCE, rows.next()).await;
+            row.expect("no row came").unwrap().unwrap().unwrap()
+        };
+        let said = |message: &Message, what: &str| match &message.content {
+            Content::Message { nodes, .. } => nodes.iter().any(|node| match node {
+                Node::Text { text } => text.contains(what),
+                _ => false,
+            }),
+            _ => false,
+        };
+        let asks = next().await.message.0;
+        assert!(asks.wake.is_none(), "{asks:?}");
+        // The wake is a row only Max reads, for the row that was judged.
+        let wake = next().await.message.0;
+        assert_eq!(wake.wake.as_deref(), Some(max_core::intent::SOURCE));
+        assert!(
+            wake.internal && said(&wake, "[判定：有人问了没人答的问题]"),
+            "{wake:?}"
+        );
+        assert_eq!(
+            wake.raw[max_core::render::FOR],
+            serde_json::json!([asks.id])
+        );
+        // What the model was asked is the classifier's prompt about the row.
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.len(), 1, "{asked:?}");
+            assert!(
+                asked[0].contains("触发判定器") && asked[0].contains("谁知道 2 的 64 次方是多少")
+            );
+        }
+        // The classifier answers the command that is its own.
+        let me = InNode::MentionMe {
+            display: "maxx".into(),
+        };
+        let command = Event::Inbound(from_xiaohong(1, vec![me, text_node("/proactive")]));
+        served.mailbox.send(command).unwrap();
+        loop {
+            let row = next().await.message.0;
+            if row.sender.identity == served.place.me.identity && said(&row, "proactive: on") {
+                break;
+            }
+        }
+        // What the call cost was counted, by max.
+        scope.close(Duration::from_secs(5)).await;
+        let mut conn = pool.acquire().await.unwrap();
+        let since = Utc::now() - chrono::Duration::hours(1);
+        let used = max_db::usage::used(&mut conn, conversation, since)
+            .await
+            .unwrap();
+        let [used] = used.as_slice() else {
+            panic!("{used:?}");
+        };
+        assert_eq!((used.input, used.output), (10, 5));
         served.stopped().await;
     }
 }

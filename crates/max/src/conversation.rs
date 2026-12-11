@@ -68,6 +68,12 @@ pub enum Event {
     /// An agent in the conversation's VM is working on an answer: the chat
     /// is shown that Max is typing.
     Typing,
+    /// The classifier in the conversation's VM asks for its question about
+    /// some rows.
+    Judging {
+        rows: Vec<MessageId>,
+        reply: oneshot::Sender<Option<String>>,
+    },
     /// Graceful shutdown signal: finish or abort the active core within the grace period, then exit.
     Stop,
 }
@@ -140,6 +146,22 @@ pub enum Signal {
     Typing {
         /// Conversation of the VM the agent runs in.
         conversation: ConversationId,
+    },
+    /// What a program of a conversation's VM asks of the conversation over
+    /// the bus: the classifier's wake.
+    Request {
+        /// Conversation of the VM the program runs in.
+        conversation: ConversationId,
+        request: Request,
+    },
+    /// The classifier in a conversation's VM asks for its question about
+    /// `rows`; `None` if none of them is there. Dropped unanswered if the
+    /// question can't be made.
+    Judging {
+        /// Conversation of the VM the classifier runs in.
+        conversation: ConversationId,
+        rows: Vec<MessageId>,
+        reply: oneshot::Sender<Option<String>>,
     },
     /// What an agent in a conversation's VM says outside a turn.
     Post {

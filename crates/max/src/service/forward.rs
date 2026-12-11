@@ -302,7 +302,8 @@ fn turn(upstreams: &Upstreams) -> max_proto::llm::Turn {
 
 /// `GET /llm`: for `fx`, the background agents' own model with its effort
 /// and under `models` those it can call, which are the ones of the two
-/// protocols it speaks; for an agent, `turn`.
+/// protocols it speaks; for an agent, `turn`; for the classifier beside
+/// it, `intent`.
 async fn about(State(forward): State<Forward>) -> Response {
     let upstreams = &forward.models;
     let mut about = match &upstreams.job {
@@ -320,6 +321,9 @@ async fn about(State(forward): State<Forward>) -> Response {
         None => json!({}),
     };
     about["turn"] = serde_json::to_value(turn(upstreams)).expect("the models are JSON");
+    if let Some(intent) = &upstreams.intent {
+        about["intent"] = json!({ "model": intent.model.reference(), "effort": intent.effort });
+    }
     let json = [(header::CONTENT_TYPE, "application/json")];
     (json, about.to_string()).into_response()
 }

@@ -241,10 +241,11 @@ pkgs.testers.runNixOSTest {
     assert "io.maxx.Ledger.Unavailable" in bus, bus
     described = machine.succeed("maxx-ssh 7 'varlinkctl introspect /run/max/bus.sock io.maxx.Ledger' < /dev/null")
     assert "method Subscribe(" in described, described
-    # The guest's agent is up. No chat leaves it turns here: it asks again.
+    # The guest's agent and classifier are up. No chat leaves them turns
+    # here: they ask again.
     # What it runs a call with is its unit's environment and nothing of a
     # login's: a call starts from there.
-    machine.succeed("maxx-ssh 7 'systemctl is-active max-agent.service' < /dev/null")
+    machine.succeed("maxx-ssh 7 'systemctl is-active max-agent.service max-intent.service' < /dev/null")
     ran = machine.succeed("maxx-ssh 7 'env -i $(systemctl show -P Environment max-agent.service) /bin/sh /work/call.sh' < /dev/null")
     assert '"status":"0"' in ran and '"head":"ran\\n"' in ran, ran
     # max restarts, as at a deploy. The socket the guests reach it at is

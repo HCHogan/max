@@ -51,8 +51,6 @@ pub struct Job {
     pub id: BatchId,
     /// Message IDs to evaluate.
     pub batch: Vec<MessageId>,
-    /// Number of preceding context rows to include.
-    pub context_lines: i64,
     /// Local timezone offset used for rendering message timestamps.
     pub offset: FixedOffset,
 }
@@ -72,21 +70,29 @@ pub(super) async fn classify(job: Job, mailbox: UnboundedSender<Answered>) {
     }
 }
 
-async fn run(job: &Job) -> Result<Option<Verdict>> {
-    let Some(first) = job.batch.first() else {
+/// The classifier's question about `batch`: the chat's lines before it and
+/// its own, as the classifier's prompt has them, rendered within the budget
+/// of a model with `window`. `None` if the batch is empty.
+pub(super) async fn question(
+    db: &Db,
+    place: &Place,
+    window: u32,
+    batch: &[MessageId],
+    offset: FixedOffset,
+) -> Result<Option<String>> {
+    let Some(first) = batch.first() else {
         return Ok(None);
     };
-    let place = &job.place;
-    let mut conn = job.db.read().await?;
+    let mut conn = db.read().await?;
     let mut new = Vec::new();
-    for id in &job.batch {
+    for id in batch {
         if let Some(row) = ledger::row(&mut conn, place.conversation, *id).await? {
             let mark = direct_mark(&mut conn, place, &row.message).await?;
             new.push((row.message, mark));
         }
     }
     let context: Vec<(Message, Mark)> =
-        ledger::recent(&mut conn, place.conversation, *first, job.context_lines)
+        ledger::recent(&mut conn, place.conversation, *first, CONTEXT_LINES)
             .await?
             .into_iter()
             // Exclude internal rows (wakes, VM notices, failures) not visible in chat.
@@ -98,9 +104,9 @@ async fn run(job: &Job) -> Result<Option<Verdict>> {
 
     let render = Render {
         people: &people,
-        offset: job.offset,
+        offset,
     };
-    let single = Budgets::for_window(job.chosen.window).single;
+    let single = Budgets::for_window(window).single;
     let lines = |rows: &[(Message, Mark)]| {
         rows.iter()
             .map(|(message, mark)| shown_line(&render, message, *mark, single))
@@ -119,11 +125,20 @@ async fn run(job: &Job) -> Result<Option<Verdict>> {
         .collect();
     names.insert(place.me.principal, place.my_name.clone());
     drop(conn);
-    let system = classify::SYSTEM.to_owned();
-    let user = classify::user(
+    Ok(Some(classify::user(
         &classify::named(&context, &names),
         &classify::named(&new, &names),
-    );
+    )))
+}
+
+async fn run(job: &Job) -> Result<Option<Verdict>> {
+    let place = &job.place;
+    let window = job.chosen.window;
+    let asked = question(&job.db, place, window, &job.batch, job.offset).await?;
+    let Some(user) = asked else {
+        return Ok(None);
+    };
+    let system = classify::SYSTEM.to_owned();
     let request = Request {
         model: job.chosen.tag.clone(),
         items: [

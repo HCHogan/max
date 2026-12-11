@@ -92,7 +92,7 @@ flowchart TD
 | `max-db` | SQLite schema, sqlx migrations, compile-time checked queries, and offline `.sqlx` metadata. |
 | `max-llm` | Translates `max-core` requests/outputs to and from [`avouch`](https://github.com/HCHogan/avouch) (OpenAI Responses, Chat Completions, and Anthropic Messages). |
 | `max-proto` | The Varlink interfaces `max` serves on its bus to the programs of a conversation (`io.maxx.Ledger`, `io.maxx.Turn`, `io.maxx.Chat`): the calls' types, their errors, and the proxy a Rust client calls them by. |
-| `max-agent` | The agent as a program of a conversation's VM: it follows the ledger and runs turns through `max`'s bus, calls models through `/llm`, and runs tool calls in the VM it is in. It depends on none of `max`, `max-db` or a platform. |
+| `max-agent` | The agent and the classifier as programs of a conversation's VM (`max-agent`, `max-intent`): they follow the ledger on `max`'s bus and call models through `/llm`; the agent runs turns through the bus and tool calls in the VM it is in, the classifier wakes Max. It depends on none of `max`, `max-db` or a platform. |
 | `max` | Platform-agnostic runtime: config, conversation table, actors and agents, intent classification, media workers, VM manager, host HTTP service and Varlink bus, tools, and slash commands. |
 | `max-qq` | Official QQ Bot API adapter on [`qqbot`](https://github.com/HCHogan/qqbot): gateway session resume, proactive rate limiting, media upload, and QQ markup. |
 | `max-discord` | Discord adapter on `twilight`: guild/DM routing, Markdown splitting, slash commands, interactive Components V2, and nonce-based delivery retries. |

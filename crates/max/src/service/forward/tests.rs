@@ -64,6 +64,7 @@ async fn proxied(
     let all = [upstream, other].map(|upstream| (upstream.reference(), upstream));
     let models = Upstreams {
         job: Some(selected.clone()),
+        intent: Some(selected.clone()),
         turn: selected,
         all: BTreeMap::from(all),
     };

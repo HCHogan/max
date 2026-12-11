@@ -2,7 +2,9 @@
 //!
 //! What the model says in a turn goes by `io.maxx.Turn`. These are the
 //! agent's own lines: the answer to a command that is the agent's, and the
-//! word that a turn failed for whoever it left without an answer.
+//! word that a turn failed for whoever it left without an answer. The
+//! classifier beside the agent asks here what it puts before its model,
+//! and wakes Max.
 
 use serde::{Deserialize, Serialize};
 use zlink::{ReplyError, introspect, proxy};
@@ -42,6 +44,15 @@ pub struct About {
     pub apis: String,
 }
 
+/// What the classifier puts before its model about some rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Judging {
+    /// The classifier's question: the chat's lines before the rows, and
+    /// the rows, as the classifier's prompt has them. `None` if none of
+    /// the rows is there.
+    pub user: Option<String>,
+}
+
 /// Why a call wasn't answered.
 #[derive(Debug, Clone, PartialEq, Eq, ReplyError, introspect::ReplyError)]
 #[zlink(interface = "io.maxx.Chat")]
@@ -73,4 +84,20 @@ pub trait Chat {
     /// to that row, which addressed Max and got no answer; without, a row
     /// that only later turns read.
     async fn notice(&mut self, to: Option<i64>, text: &str) -> zlink::Result<Result<(), Refused>>;
+
+    /// Wakes Max with `text`, a row only he reads, named `source`. With
+    /// `rows`, the wake is for those rows: they start the turn with it,
+    /// and a wake for rows a model has all seen by then wakes nobody. A
+    /// wake max doesn't take, as in a stopped conversation, is
+    /// `Unavailable`.
+    async fn wake(
+        &mut self,
+        text: &str,
+        source: &str,
+        rows: &[i64],
+    ) -> zlink::Result<Result<(), Refused>>;
+
+    /// The classifier's question about `rows`, rendered by max as its own
+    /// classifier's is.
+    async fn judging(&mut self, rows: &[i64]) -> zlink::Result<Result<Judging, Refused>>;
 }

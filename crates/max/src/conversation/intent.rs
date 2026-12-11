@@ -157,7 +157,6 @@ impl Judge {
                             chosen,
                             id,
                             batch,
-                            context_lines: classify::CONTEXT_LINES,
                             offset: self.shared.services.offset,
                         };
                         let answers = self.answers.clone();

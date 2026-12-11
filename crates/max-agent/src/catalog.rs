@@ -10,11 +10,11 @@ use std::time::Duration;
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use max_core::item::ModelTag;
 use max_llm::{Options, Ttl};
-use max_proto::llm::{About, Model, Turn};
+use max_proto::llm::{About, Intent, Model, Turn};
 
-/// The models of turns, as max told them.
+/// The models of turns, and the classifier's, as max told them.
 #[derive(Clone, Debug)]
-pub(crate) struct Catalog(Turn);
+pub(crate) struct Catalog(Turn, Option<Intent>);
 
 /// The model a turn is on, and how its calls are made.
 #[derive(Clone, Debug)]
@@ -49,7 +49,7 @@ impl Catalog {
             answer.json::<About>().await
         };
         let about = asked.await.wrap_err("asking max for the models")?;
-        Ok(Self(about.turn))
+        Ok(Self(about.turn, about.intent))
     }
 
     fn model(&self, reference: &str) -> Option<&Model> {
@@ -127,6 +127,18 @@ impl Catalog {
                 Ok((default, model))
             }
         }
+    }
+
+    /// The model the classifier asks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if max has none for it.
+    pub(crate) fn intent(&self) -> Result<Chosen> {
+        let Some(intent) = &self.1 else {
+            bail!("max has no model for the classifier");
+        };
+        self.choose(&intent.model, intent.effort.as_deref())
     }
 
     /// The default model's name.

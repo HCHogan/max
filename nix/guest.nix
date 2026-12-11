@@ -297,6 +297,24 @@ in
     };
   };
 
+  # The classifier beside it (max-agent's other program), which wakes Max
+  # when the chat seems to want him, where max leaves that to the VM. It
+  # runs nothing: it asks max and a model, through the same two sockets.
+  systemd.services.max-intent = {
+    wantedBy = [ "multi-user.target" ];
+    after = [
+      "max-bus.socket"
+      "max-host.socket"
+    ];
+    unitConfig.RequiresMountsFor = "/work";
+    serviceConfig = {
+      ExecStart = "${maxAgent}/bin/max-intent";
+      WorkingDirectory = "/work";
+      Restart = "always";
+      RestartSec = 1;
+    };
+  };
+
   # max asks the guest's systemd how the guest and its units are, and has
   # it stop the background commands, at systemd's own Varlink socket: the
   # hybrid vsock's port 7778 leads to it. What is trusted is the way, as

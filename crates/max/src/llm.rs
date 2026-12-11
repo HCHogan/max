@@ -159,6 +159,8 @@ pub struct Upstreams {
     /// The one a turn is on when its conversation chose none
     /// (`llm.default`).
     pub turn: Selected,
+    /// The classifier's (`llm.intent`), if it is a configured model.
+    pub intent: Option<Selected>,
     /// Every configured model keyed by `provider/model`.
     pub all: BTreeMap<String, Arc<Upstream>>,
 }
@@ -404,6 +406,7 @@ impl Models {
         Ok(Upstreams {
             job: job.map(|job| selected("llm.job", job)).transpose()?,
             turn: selected("llm.default", &self.llm.default)?,
+            intent: selected("llm.intent", &self.llm.intent).ok(),
             all,
         })
     }

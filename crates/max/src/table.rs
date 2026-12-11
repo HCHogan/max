@@ -258,12 +258,23 @@ impl Table {
             // Dropped, the call is answered `Unavailable`.
             Signal::Turn { conversation, .. }
             | Signal::Post { conversation, .. }
+            | Signal::Request { conversation, .. }
+            | Signal::Judging { conversation, .. }
             | Signal::Typing { conversation }
                 if !self.shared.guests.contains(&conversation) =>
             {
                 return Ok(());
             }
             Signal::Typing { conversation } => (conversation, Event::Typing),
+            Signal::Request {
+                conversation,
+                request,
+            } => (conversation, Event::Request(request)),
+            Signal::Judging {
+                conversation,
+                rows,
+                reply,
+            } => (conversation, Event::Judging { rows, reply }),
             // Any conversation's VM may ask: the answer says whose the
             // turns are.
             Signal::About {

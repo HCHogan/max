@@ -28,7 +28,9 @@ use tracing::{debug, warn};
 
 use super::agent::{Agent, Closing};
 use super::ingest;
-use super::{About, Event, Follow, Place, Poster, Receipt, Refusal, failure, intent, unanswered};
+use super::{
+    About, Event, Follow, Place, Poster, Receipt, Refusal, classify, failure, intent, unanswered,
+};
 use crate::bind::Binds;
 use crate::causes;
 use crate::code::Codes;
@@ -225,11 +227,13 @@ impl Conversation {
     /// turns are marked as lost before returning.
     pub async fn run(mut self, mut mailbox: UnboundedReceiver<Event>) -> Result<()> {
         self.learn_title();
-        self.classify();
-        // An agent in the VM comes and goes by the bus: nothing here ends
-        // when it does.
+        // An agent in the VM, and the classifier beside it, come and go by
+        // the bus: nothing here ends when they do.
         let (_outside, never) = oneshot::channel();
         let outside = self.shared.guests.contains(&self.place.conversation);
+        if !outside {
+            self.classify();
+        }
         let agent = if outside { never } else { self.agent() };
         let served = self.serve(&mut mailbox, agent, outside).await;
         if let Err(error) = &served {
@@ -304,6 +308,28 @@ impl Conversation {
             notes: platform.map_or("", |adapter| adapter.notes()).to_owned(),
             apis: vms.map_or("", |vms| vms.apis()).to_owned(),
         }
+    }
+
+    /// Makes the classifier's question about `rows` for the classifier in
+    /// the conversation's VM, as the one inside `max` is asked.
+    fn judging(&mut self, rows: Vec<MessageId>, reply: oneshot::Sender<Option<String>>) {
+        let (shared, place) = (Arc::clone(&self.shared), Arc::clone(&self.place));
+        self.side.spawn(move |_| async move {
+            let asked = async {
+                let window = shared.models.intent()?.window;
+                let (db, offset) = (&shared.services.db, shared.services.offset);
+                classify::question(db, &place, window, &rows, offset).await
+            };
+            match asked.await {
+                Ok(question) => {
+                    let _ = reply.send(question);
+                }
+                Err(error) => {
+                    let error = causes::chain(&*error);
+                    warn!(conversation = %place.conversation, error, "the classifier's question couldn't be made");
+                }
+            }
+        });
     }
 
     /// Shows the chat that Max is typing, where the platform has that.
@@ -425,6 +451,10 @@ impl Conversation {
             }
             Event::Typing => {
                 self.typing();
+                Ok(())
+            }
+            Event::Judging { rows, reply } => {
+                self.judging(rows, reply);
                 Ok(())
             }
             Event::Stop => {

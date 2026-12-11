@@ -12,6 +12,18 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct About {
     pub turn: Turn,
+    /// The classifier's model, one of `turn.models`, if it is configured
+    /// there.
+    #[serde(default)]
+    pub intent: Option<Intent>,
+}
+
+/// The model the classifier asks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Intent {
+    /// As `provider/model`.
+    pub model: String,
+    pub effort: Option<String>,
 }
 
 /// The models of turns.
