@@ -2,7 +2,8 @@
 //!
 //! Every program of a conversation is sent the same rows: all of them, in
 //! the order they were committed, each once. What to leave out is the
-//! reader's own business.
+//! reader's own business. The interface only reads: what is done in the chat
+//! is `io.maxx.Chat`'s.
 
 use futures_util::Stream;
 use max_core::message::Message;
@@ -39,8 +40,67 @@ pub struct Page {
     pub rows: Vec<Row>,
 }
 
-/// The most rows one call of [`Ledger::rows`] answers with.
+/// The most rows one call answers with.
 pub const PAGE: u32 = 200;
+/// The most terms a search takes.
+pub const TERMS: usize = 8;
+/// The most characters of a term, and of the part of a name rows are read
+/// by.
+pub const TERM_CHARS: usize = 50;
+
+/// The row a time falls on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct At {
+    /// The first row received at that time or later; none if the ledger
+    /// ends before it.
+    pub id: Option<i64>,
+}
+
+/// A row a search found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Hit {
+    pub id: i64,
+    /// Which of the terms it has, by their place among those asked for,
+    /// from 0.
+    pub has: Vec<u32>,
+}
+
+/// What a search found: those with the most of the terms first, and the
+/// newest first among them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Hits {
+    pub hits: Vec<Hit>,
+}
+
+/// The chat a conversation is, and Max's account in it: what the host
+/// knows of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Info {
+    pub conversation: i64,
+    /// Whether the chat is a group's.
+    pub group: bool,
+    /// The identity of Max's account in the chat: the sender of its rows.
+    pub me: i64,
+    /// Who Max's account is, among the chat's people.
+    pub principal: i64,
+    /// What Max is called in the chat.
+    pub name: String,
+    /// The chat's clock: seconds east of UTC.
+    pub offset_secs: i32,
+    /// Whether the conversation is stopped (`/stop`): nothing is said in
+    /// it then.
+    pub stopped: bool,
+    /// The conversations whose VMs this one's programs may enter.
+    pub enterable: Vec<String>,
+    /// The conversations whose programs may enter this one's VM.
+    pub enterers: Vec<String>,
+    /// What the platform's adapter says of the platform, for one who writes
+    /// to it.
+    pub platform: String,
+    /// The APIs the host calls with its keys, as it lists them; empty if
+    /// there are none.
+    pub apis: String,
+}
 
 /// Where a conversation's ledger ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
@@ -63,6 +123,9 @@ pub enum Refused {
     Unavailable,
     /// The rows couldn't be read.
     Failed,
+    /// What was asked for is not something the ledger is read by: too many
+    /// terms, or one too long.
+    Invalid,
 }
 
 /// The calls of `io.maxx.Ledger`.
@@ -89,4 +152,40 @@ pub trait Ledger {
 
     /// Those of the rows `ids` the conversation has.
     async fn picked(&mut self, ids: &[i64]) -> zlink::Result<Result<Page, Refused>>;
+
+    /// Rows from the row `from` on and before the row `until`, of a sender
+    /// whose name has `sender` in it, without regard to case: the first
+    /// `count` of them, or with `newest` the last, [`PAGE`] at most, oldest
+    /// first, without what commands ordered. One who wants more asks again,
+    /// from after the last it got or until the first.
+    async fn rows(
+        &mut self,
+        from: Option<i64>,
+        until: Option<i64>,
+        sender: Option<&str>,
+        newest: bool,
+        count: u32,
+    ) -> zlink::Result<Result<Page, Refused>>;
+
+    /// The row the time `secs`, in seconds since the epoch, falls on.
+    async fn at(&mut self, secs: i64) -> zlink::Result<Result<At, Refused>>;
+
+    /// The chat messages that have any of `terms`, in their text or in the
+    /// descriptions of their pictures, without regard to case, among the
+    /// rows [`Ledger::rows`] reads by `from`, `until` and `sender`:
+    /// `count` of them at most. Without terms, the newest of that sender.
+    /// A recalled message isn't found. At most [`TERMS`] terms, each of
+    /// [`TERM_CHARS`] characters at most.
+    async fn search(
+        &mut self,
+        terms: &[&str],
+        from: Option<i64>,
+        until: Option<i64>,
+        sender: Option<&str>,
+        count: u32,
+    ) -> zlink::Result<Result<Hits, Refused>>;
+
+    /// What the host knows of the chat. Asked again when it may have
+    /// changed: after a command, and now and then.
+    async fn info(&mut self) -> zlink::Result<Result<Info, Refused>>;
 }

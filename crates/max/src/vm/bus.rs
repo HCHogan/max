@@ -21,8 +21,10 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use color_eyre::eyre::{Result, WrapErr};
 use max_core::ids::{ConversationId, MessageId};
 use max_core::limits::CONNECTIONS_AT_ONCE;
+use max_core::message::ConversationKind;
+use max_db::recall;
 use max_proto::Opaque;
-use max_proto::ledger::{Head, PAGE, Page, Refused, Row};
+use max_proto::ledger::{At, Head, Hit, Hits, Info, PAGE, Page, Refused, Row, TERM_CHARS, TERMS};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -46,6 +48,10 @@ pub(crate) const SOCKET: &str = "bus.sock";
 /// How many times a conversation's programs follow its ledger at once. One
 /// that follows holds a task and reads the database as rows come.
 const FOLLOWS_AT_ONCE: usize = 64;
+
+/// How many searches run at once, of all conversations: each reads a
+/// conversation's every row.
+static SEARCHES: Semaphore = Semaphore::const_new(4);
 
 /// How many follow each conversation's ledger now.
 type Follows = Arc<Mutex<HashMap<ConversationId, usize>>>;
@@ -223,6 +229,26 @@ impl Ledger {
     }
 }
 
+/// The pattern a sender's name is matched by, for the part of a name
+/// `sender`.
+fn named(sender: Option<&str>) -> Result<Option<String>, Refused> {
+    let Some(sender) = sender else {
+        return Ok(None);
+    };
+    let folded: String = recall::fold(sender.trim()).into_iter().collect();
+    if folded.is_empty() || folded.chars().count() > TERM_CHARS {
+        return Err(Refused::Invalid);
+    }
+    Ok(Some(recall::pattern(&folded)))
+}
+
+/// Says that what a program asked of the ledger couldn't be read.
+fn unread(follow: &Follow, error: &sqlx::Error) -> Refused {
+    let conversation = follow.place.conversation;
+    warn!(%conversation, %error, "couldn't read what a program asked of the ledger");
+    Refused::Failed
+}
+
 /// A row as the bus sends it, with the `rank` of whoever sent it if that
 /// is told.
 fn sent(row: max_db::ledger::Row, rank: Option<max_core::command::Rank>) -> Row {
@@ -390,6 +416,136 @@ where
         };
         page(&follow, read.await)
     }
+
+    /// Rows of the caller's conversation between `from` and `until`, of a
+    /// sender named like `sender`: the first `count`, or the last.
+    async fn rows(
+        &self,
+        from: Option<i64>,
+        until: Option<i64>,
+        sender: Option<String>,
+        newest: bool,
+        count: u32,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Page, Refused> {
+        let follow = self.follow(&mut peer).await?;
+        let sender = named(sender.as_deref())?;
+        let read = async {
+            let mut conn = follow.shared.services.db.read().await?;
+            let conversation = follow.place.conversation;
+            let between = (from.map(MessageId::new), until.map(MessageId::new));
+            let count = i64::from(count.min(PAGE));
+            let sender = sender.as_deref();
+            let ids =
+                max_db::ledger::stretch(&mut conn, conversation, between, sender, newest, count)
+                    .await?;
+            max_db::ledger::picked(&mut conn, conversation, &ids).await
+        };
+        page(&follow, read.await)
+    }
+
+    /// The first row of the caller's conversation received at `secs` or
+    /// later.
+    async fn at(
+        &self,
+        secs: i64,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<At, Refused> {
+        let follow = self.follow(&mut peer).await?;
+        let at = chrono::DateTime::from_timestamp(secs, 0).ok_or(Refused::Invalid)?;
+        let read = async {
+            let mut conn = follow.shared.services.db.read().await?;
+            max_db::ledger::first_since(&mut conn, follow.place.conversation, at).await
+        };
+        let id = read.await.map_err(|error| unread(&follow, &error))?;
+        Ok(At {
+            id: id.map(MessageId::get),
+        })
+    }
+
+    /// The chat messages of the caller's conversation that have any of
+    /// `terms`.
+    async fn search(
+        &self,
+        terms: Vec<String>,
+        from: Option<i64>,
+        until: Option<i64>,
+        sender: Option<String>,
+        count: u32,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Hits, Refused> {
+        let follow = self.follow(&mut peer).await?;
+        let sender = named(sender.as_deref())?;
+        let terms: Vec<String> = terms
+            .iter()
+            .map(|term| recall::fold(term).into_iter().collect())
+            .collect();
+        let long = |term: &String| term.is_empty() || term.chars().count() > TERM_CHARS;
+        if terms.len() > TERMS || terms.iter().any(long) {
+            return Err(Refused::Invalid);
+        }
+        let Ok(_slot) = SEARCHES.acquire().await else {
+            return Err(Refused::Unavailable);
+        };
+        let read = async {
+            let mut conn = follow.shared.services.db.read().await?;
+            let query = recall::Query {
+                conversation: follow.place.conversation,
+                terms: &terms,
+                from: from.map(MessageId::new),
+                until: until.map(MessageId::new),
+                sender: sender.as_deref(),
+                limit: usize::try_from(count.min(PAGE)).unwrap_or(usize::MAX),
+            };
+            recall::messages(&mut conn, &query).await
+        };
+        let found = read.await.map_err(|error| unread(&follow, &error))?;
+        let hit = |(id, has): (MessageId, Vec<usize>)| Hit {
+            id: id.get(),
+            // A term's place is under `TERMS`.
+            has: has
+                .into_iter()
+                .filter_map(|n| u32::try_from(n).ok())
+                .collect(),
+        };
+        Ok(Hits {
+            hits: found.into_iter().map(hit).collect(),
+        })
+    }
+
+    /// What the host knows of the caller's chat.
+    async fn info(
+        &self,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Info, Refused> {
+        let conversation = self
+            .caller
+            .of(&mut peer)
+            .await
+            .ok_or(Refused::NoConversation)?;
+        let (reply, answer) = oneshot::channel();
+        let signal = Signal::About {
+            conversation,
+            reply,
+        };
+        self.signals
+            .send(signal)
+            .map_err(|_| Refused::Unavailable)?;
+        let about = answer.await.map_err(|_| Refused::Unavailable)?;
+        Ok(Info {
+            conversation: conversation.get(),
+            group: about.place.kind == ConversationKind::Group,
+            me: about.place.me.identity.get(),
+            principal: about.place.me.principal.get(),
+            name: about.place.my_name.clone(),
+            offset_secs: about.offset.local_minus_utc(),
+            stopped: about.stopped,
+            enterable: about.enterable,
+            enterers: about.enterers,
+            platform: about.notes,
+            apis: about.apis,
+        })
+    }
 }
 
 /// Listens at the bus's socket in `dir`, removing one an earlier max left,
@@ -515,7 +671,9 @@ mod tests {
 
     use super::turn::BEAT;
     use super::*;
-    use crate::conversation::testing::{from_xiaohong, group, shared, text, text as text_node};
+    use crate::conversation::testing::{
+        from_xiaohong, from_xiaoming, group, shared, text, text as text_node,
+    };
     use crate::conversation::{Conversation, Event, Outgoing, Place, Shared};
     use crate::inbound::InNode;
     use crate::scope::Scope;
@@ -764,6 +922,68 @@ mod tests {
         drop(next);
         let ended = read().await;
         assert!(matches!(ended, None | Some(Err(_))), "{ended:?}");
+        served.stopped().await;
+    }
+
+    /// A program reads rows that are there over Varlink: a stretch of them
+    /// from either end, by their sender, by a time, and those that have a
+    /// word; and what the host knows of the chat.
+    #[sqlx::test(migrator = "max_db::MIGRATOR")]
+    async fn a_program_reads_and_searches_its_conversation_s_rows(pool: SqlitePool) {
+        let served = Served::new(&pool).await;
+        let said = [
+            from_xiaohong(0, vec![text("早上吃了包子")]),
+            from_xiaoming(1, vec![text("午饭吃面")]),
+            from_xiaohong(2, vec![text("晚上还吃包子")]),
+        ];
+        for inbound in said {
+            served.mailbox.send(Event::Inbound(inbound)).unwrap();
+        }
+        let mut client = served.connect().await;
+        let last = loop {
+            let head = client.head().await.unwrap().unwrap();
+            if head.id >= 3 {
+                break head.id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let ids = |page: Page| page.rows.iter().map(|row| row.id).collect::<Vec<_>>();
+        let (first, second) = (last - 2, last - 1);
+
+        let read = client.rows(None, None, None, false, 2).await.unwrap();
+        assert_eq!(ids(read.unwrap()), [first, second]);
+        let read = client.rows(None, None, None, true, 2).await.unwrap();
+        assert_eq!(ids(read.unwrap()), [second, last]);
+        let read = client.rows(Some(second), Some(last), None, false, 9).await;
+        assert_eq!(ids(read.unwrap().unwrap()), [second]);
+        let read = client
+            .rows(None, None, Some("小红"), true, 9)
+            .await
+            .unwrap();
+        assert_eq!(ids(read.unwrap()), [first, last]);
+
+        assert_eq!(client.at(0).await.unwrap().unwrap().id, Some(first));
+        let later = Utc::now().timestamp() + 3600;
+        assert_eq!(client.at(later).await.unwrap().unwrap().id, None);
+
+        let found = client.search(&["面", "包子"], None, None, None, 9).await;
+        let hits = found.unwrap().unwrap().hits;
+        let found: Vec<(i64, Vec<u32>)> = hits.into_iter().map(|hit| (hit.id, hit.has)).collect();
+        assert_eq!(
+            found,
+            [(last, vec![1]), (second, vec![0]), (first, vec![1])],
+            "the newest first among those with as many of the terms"
+        );
+        let many = ["a"; TERMS + 1];
+        let refused = client.search(&many, None, None, None, 9).await.unwrap();
+        assert_eq!(refused, Err(max_proto::ledger::Refused::Invalid));
+
+        let info = client.info().await.unwrap().unwrap();
+        assert_eq!(
+            (info.conversation, info.group, info.stopped),
+            (served.place.conversation.get(), true, false)
+        );
+        assert_eq!(info.me, served.place.me.identity.get());
         served.stopped().await;
     }
 
