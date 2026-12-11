@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 /// Duration of the sliding window used for hourly rate limits and counters.
 pub const HOUR: Duration = Duration::from_secs(3600);
 
-// Shell commands and codemode programs (`run_code`).
+// Shell commands.
 
 /// Default wall-clock timeout for a foreground command or program before the
 /// guest terminates its systemd unit.

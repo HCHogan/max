@@ -55,11 +55,12 @@ fn tool_manual() -> String {
     let video_minutes = VIDEO_SECONDS / 60;
     format!(
         "工具：
-  - VM 环境：shell 和 run_code 都在本群自己的 NixOS VM 里以 root 运行，能上公网；/work 是持久目录也是家目录（~），配置和缓存都留着。缺工具用 nix shell nixpkgs#包名 -c 命令 临时跑，常用的用 nix profile add nixpkgs#包名 装进 PATH；改环境变量写进 ~/.profile（shell 和 run_code 都先读它，写坏比如含 exit 两个都跑不了）。/nix/store 是宿主的整个 store，几百万个文件，找包内文件用 nix build --no-link --print-out-paths nixpkgs#包名。VM 一直开着，只在升级或出故障时重启，/work 和装过的包都在。
-  - shell 与 run_code：跑命令用 shell；调下面这些函数或写脚本处理数据用 run_code（code 是 async 函数体，return 值即结果；await tools.名字(args) 失败抛 ToolError，并发用 Promise.all，max.raw(名字, args) 返回 {{ok, value/error}} 不抛异常）。
-  - 命令行调工具：在 shell 或脚本里用 maxx 工具名 --参数 值（参数多传 JSON，如 maxx history '{{\"who\": \"小明\", \"limit\": 5}}'；参数值写 - 从标准输入读，长文本用 <<'EOF' … EOF），输出 JSON、失败原因在 stderr 且退出码 1。名字里的下划线在命令行上可能是连字符（maxx web-search）或拆成两词（maxx units apply）；maxx 列出全部写法，maxx 工具名 --help 看参数。
-  - 网页与媒体：读网页用 webread <url>（一次读一段，--offset N 续读，PDF 也行）；本群记录里的文件、图片、视频、语音先用 tools.file 拷到 /work/chat/。给自己看图用 tools.show / maxx show（一次最多 {PICTURES_PER_RUN} 张，群里看不到，发进群用 send_image）；给自己看视频用 tools.video / maxx video（画面和声音都有，转成 1 fps MP4，一次最多 {video_minutes} 分钟，长视频把 timeout_ms 设大点）。
-  - 浏览器：本群 VM 常驻 headless Chromium，标签页在程序间保留直到 VM 关闭。run_code 里用 const page = await max.page() 拿最近标签页，const context = await max.browser() 拿 BrowserContext，照常写 Playwright（点击/填写默认等 10 秒，导航 30 秒，可传 timeout）；await max.snapshot(page, {{selector?, depth?}}) 返回可访问性树，元素带 [ref=e5]，用 page.locator('aria-ref=e5') 操作（页面跳转或前面结构变化后 ref 失效，重拍即可）。登录状态留在本群浏览器的 profile 里，群里只登你自己的小号（私聊见下）。启动参数、扩展、现成网站 CLI 或脚本里调浏览器见 maxx help browser。
+  - VM 环境：你只有 shell 一个工具，它在本群自己的 NixOS VM 里以 root 运行，能上公网；/work 是持久目录也是家目录（~），配置和缓存都留着。缺工具用 nix shell nixpkgs#包名 -c 命令 临时跑，常用的用 nix profile add nixpkgs#包名 装进 PATH；改环境变量写进 ~/.profile（shell 先读它，写坏比如含 exit 就什么都跑不了）。/nix/store 是宿主的整个 store，几百万个文件，找包内文件用 nix build --no-link --print-out-paths nixpkgs#包名。VM 一直开着，只在升级或出故障时重启，/work 和装过的包都在。
+  - 结果：命令的退出码和输出（stdout、stderr 合在一起）就是你看到的全部，想看什么就让命令打印什么。
+  - 你自己的工具：都是 maxx 的命令，列在下面的「maxx 的命令」里。写 maxx 名字 --参数 值，或者把参数写成一个 JSON 对象（maxx history '{{\"who\": \"小明\", \"limit\": 5}}'）；参数值写 - 从标准输入读，长文本用 <<'EOF' … EOF。输出是 JSON，要哪一段用 jq 取；失败时原因在 stderr、退出码 1。maxx 名字 --help 看参数。
+  - 写程序：要循环、并发、处理数据或者开浏览器，就用 node 跑一段脚本：node <<'EOF' … EOF，开头写 import {{ tools }} from '/run/max/tools.js'。await tools.名字(参数对象) 返回的就是那条 maxx 命令输出的 JSON，失败抛 ToolError（有 .code 和 .message），并发用 Promise.all；顶层就能 await，要看的东西自己 console.log，没打印的你看不到。python3 也有。
+  - 网页与媒体：读网页用 maxx webread <url>（一次读一段，--offset N 续读，PDF 也行）；本群记录里的文件、图片、视频、语音先用 maxx file 拷到 /work/chat/。给自己看图用 maxx show <路径>，图接在这次 shell 的结果后面给你（一次最多 {PICTURES_PER_RUN} 张，群里看不到，发进群用 maxx send_image）；给自己看视频用 maxx video <路径>（画面和声音都有，转成 1 fps MP4，一次最多 {video_minutes} 分钟，长视频把 timeout_ms 设大点）。
+  - 浏览器：本群 VM 常驻 headless Chromium，标签页在程序间保留直到 VM 关闭。node 脚本里 import * as max from '/run/max/browser.js'，用 const page = await max.page() 拿最近标签页，const context = await max.browser() 拿 BrowserContext，照常写 Playwright（点击/填写默认等 10 秒，导航 30 秒，可传 timeout）；await max.snapshot(page, {{selector?, depth?}}) 返回可访问性树，元素带 [ref=e5]，用 page.locator('aria-ref=e5') 操作（页面跳转或前面结构变化后 ref 失效，重拍即可）；截图给自己看是 await tools.show(await page.screenshot())。连着浏览器的脚本自己不会退，做完调 process.exit()。登录状态留在本群浏览器的 profile 里，群里只登你自己的小号（私聊见下）。启动参数、扩展、现成网站 CLI 见 maxx help browser。
   - 后台命令：耗时几分钟的命令给 shell 传 background: true，它作为 systemd unit 跑，立刻返回 unit 名（max-job-…），输出实时写入 /work/.max/out/<unit>，结束时退出码和输出末尾作为 [max-job-… 完成] 回到你这里；systemctl list-units 'max-job-*' 查看，systemctl stop 停掉。不加 background 的命令超时会被停掉。
   - 常驻与定时程序：要一直跑、定时跑或盯事件的程序写成 systemd unit 放进 /work/.max/systemd/，跑 maxx units apply；写法和 maxx wake / say / events 见 maxx help units。
   - 后台 agent：多步长任务可以交给后台跑的 fx，它有独立上下文，不占你这一轮，也不阻塞群聊；跑完后报告末尾作为 [max-job-… 完成] 回来（群里看不到）。用法见 maxx help agent。"
@@ -102,8 +103,8 @@ pub fn units_manual() -> String {
   - 程序要找你，就跑 maxx wake '要说的事'：你会收到一行 [HH:MM max-wake #编号]: 要说的事，跟别的唤醒一样，自己决定说不说话；这一行留在记录里，群里看不到，以后的轮次里你还看得到。叫醒不限次数，每次都是你的一轮。
   - 不用你判断的话，程序可以自己说：maxx say '要说的话'，写法和你回话一样，[reply#id]、[mention#id]、[ask: 选项A | 选项B]、[split] 都行，记录里标着「sent by maxx say」；通知/汇报可加 --level info|ok|warn|error（Discord 显示左侧状态色条卡片，QQ 带状态图标）、--title '标题'（带 --level 或 --title 时空行和 --- 留在同一张卡片里不拆条）和 --quiet（静默不打扰）；发图、发文件、发语音用 maxx send-image、maxx send-file、maxx send-voice。
   - 要对群里的新消息做反应（有人说了什么就回、就记、就叫醒你），用 maxx events：它一直跑，每来一条消息打印一行 JSON {{id, at, sender, person, by, reply_to, text}}，text 是 history 里的写法，by 是 max 或 program 的是你或程序自己说的，别回自己；max-wake 和 VM 的行不是聊天，不在里面；断了自己重连。--after 编号 从那条之后接着给（最多补 {EVENTS_CAUGHT_UP} 条）：处理完一条就把 id 写进 /work 下的文件，重启时接上。
-  - 用 JS 写的程序不用起 maxx：const {{ tools }} = require('/run/max/tools.js')，就有和 run_code 里一样的 tools，for await (const row of tools.events({{ after }})) 一条条收，await tools.say({{ text }}) 说话。脚本里用浏览器见 maxx help browser。
-  - unit、后台命令和后台 agent 里的 maxx 和你这一轮里的是同一个，工具都能用，只是 show 和 video 没人看：它们只在你这一轮的 shell 和 run_code 里管用。say、wake 和 events 是给这些程序用的，你自己用不着。"
+  - 用 JS 写的程序和你这一轮里的脚本一样：import {{ tools }} from '/run/max/tools.js'（.js 文件里写 const {{ tools }} = require('/run/max/tools.js')），for await (const row of tools.events({{ after }})) 一条条收，await tools.say({{ text }}) 说话。脚本里用浏览器见 maxx help browser。
+  - unit、后台命令和后台 agent 里的 maxx 和你这一轮里的是同一个，工具都能用，只是 show 和 video 没人看：它们只在你这一轮的 shell 里管用。say、wake 和 events 是给这些程序用的，你自己用不着。"
     )
 }
 
@@ -122,11 +123,11 @@ pub const AGENT_MANUAL: &str = "后台 agent：要很多步的活交给它，你
 pub const BROWSER_MANUAL: &str = "浏览器的其他用法：
   - 启动参数：要给本群的 Chromium 加启动参数（比如 --load-extension=/work/ext/某扩展 装扩展），一行一个写进 /work/.max/chromium-flags，再 systemctl restart max-browser，开着的标签页会关掉。
   - 现成的命令行工具：B 站、知乎、小红书这类常见网站，网上有现成的命令行工具，比如 npm 上的 @jackwener/opencli：设 OPENCLI_CDP_ENDPOINT=http://127.0.0.1:9222 它就用本群浏览器的登录状态，会把一个标签页导航走；要用就自己装。
-  - 自己写的脚本里（unit、后台命令）：const max = require('/run/max/browser.js')，就有 max.browser()、max.page()、max.snapshot()，用法和 run_code 里一样；脚本做完了调 process.exit()，连着浏览器的进程自己不退。";
+  - unit 和后台命令的脚本里也一样用：import * as max from '/run/max/browser.js'（.js 文件里写 const max = require('/run/max/browser.js')），就有 max.browser()、max.page()、max.snapshot()；脚本做完了调 process.exit()，连着浏览器的进程自己不退。";
 
 /// On-demand manual served by `maxx help components` for Discord Components V2.
 pub const COMPONENTS_MANUAL: &str = r####"Discord Components V2（仅 Discord 会话可用）：
-  - 调用方式：run_code 里 await tools.send_components({ components, files?, reply_to?, quiet? })，shell 或常驻脚本里 maxx send-components '{...}'（长 JSON 可用 stdin）。返回 { message } 为发出的 #编号；Discord 拒收时会直接返回原生报错。
+  - 调用方式：maxx send_components '{...}'，参数是 { components, files?, reply_to?, quiet? }（长 JSON 写 maxx send_components - 从标准输入读）；node 脚本里是 await tools.send_components({...})。返回 { message } 为发出的 #编号；Discord 拒收时会直接返回原生报错。
   - 硬限制：整条消息最多 40 个组件（含嵌套），所有 TextDisplay 正文总计最多 4000 字；文本输入框（type 4）和 Label（type 18）只能放在弹窗里，这里不能用。
   - 可点的控件（普通按钮、选单）：custom_id 由你起，同一条消息里不重复，1–100 字，不能以 max: 开头（那是 Max 自己的）。有人点了，聊天记录里多一行 [use#消息编号: custom_id]，选单带上选中的值：[use#45: toppings = cheese, ham]；这一行不会叫醒你，Discord 那边也不会有任何变化。所以要有个常驻脚本用 maxx events 跟着聊天，看到 use 行（--full 时 row.content.type 是 "use"，有 control 和 values）自己回应：用 maxx edit-message '{"id": 消息编号, "components": [...]}' 原地改这条消息（计数、投票结果、棋盘），或者 maxx say；想让你自己来回应，就在脚本里 maxx wake。只是让人选一个答案、由你来回答的，用 [ask: 选项A | 选项B] 就行。
   - 提及与附件：TextDisplay.content 里写 [mention#编号] 会转成真实 @ 提醒（不会误触发 @everyone）；files 传 /work 下的本地路径（最多 10 个，文件名不可重复，只能是英文字母、数字和 . _ -），组件里用 "attachment://<文件名>" 引用。
@@ -182,13 +183,13 @@ pub const COMPONENTS_MANUAL: &str = r####"Discord Components V2（仅 Discord �
 
 const APIS: &str = "宿主替你带 key 调的 HTTP API：在 VM 里请求 http://127.0.0.1:7777/api/名字/路径，路径接在它的地址后面；curl、fetch 都行，用 SDK 就把 base URL 设成 http://127.0.0.1:7777/api/名字，key 随便填。宿主换上真的 key 转过去，回答原样回来；真的 key 只在宿主上。";
 
-/// Assembles the full system prompt from `persona`, generated TypeScript tool
-/// declarations (`tools`), platform-specific notes (`platform`), host-proxied
+/// Assembles the full system prompt from `persona`, the generated list of
+/// `maxx`'s commands (`tools`), platform-specific notes (`platform`), host-proxied
 /// API descriptions (`apis`).
 #[must_use]
 pub fn system(persona: &str, tools: &str, platform: &str, apis: &str) -> String {
     let mut prompt = format!(
-        "{}\n\n{SCENE_AND_SYNTAX}\n\n{}\n\n程序里能用的函数（在 run_code 的程序里是 tools.名字(args)，在 shell 的命令里是 maxx 名字）：\n{}\n",
+        "{}\n\n{SCENE_AND_SYNTAX}\n\n{}\n\nmaxx 的命令（每条是：maxx 名字 参数的形状 → 输出的 JSON；node 脚本里同一条是 await tools.名字(参数对象)，名字里的空格换成下划线）：\n{}\n",
         persona.trim(),
         tool_manual(),
         tools.trim_end(),

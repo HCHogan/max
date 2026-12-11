@@ -28,7 +28,7 @@ flowchart LR
 
     subgraph Guest["Per-Chat NixOS microVM (systemd unit)"]
         AGENT[max-agent / max-intent\nmax-core state machines]
-        RUN[shell / run_code / maxx CLI]
+        RUN[shell / maxx CLI]
         CHR[Headless Chromium]
         JOBS[fx agents & resident units]
     end
@@ -56,8 +56,8 @@ flowchart LR
 1. **Ingest**: A platform adapter normalizes an inbound gateway event (message, reaction, edit, recall, or component click) into an `Inbound` event and sends it to the conversation table. Unbound groups are ignored except for `@maxx /bind <code>`.
 2. **Commit**: The conversation actor is the single writer for its conversation. It writes the event to the append-only `messages` ledger, tells the derived-data workers of it, and moves the head that those who follow the ledger wait on. The conversation's agent, a program of its VM that runs Max's turns, is one of those followers, over the bus.
 3. **Wake decision**: Slash commands are executed directly by the actor and never enter the agent loop. For ordinary messages, direct triggers (DMs, `@` mentions, replies to Max) are rows marked as wakes, which the agent starts a turn on as it reads them. Group chatter is batched and judged by a small classifier model (capped per hour) when `/proactive` is on: the classifier is a program of the VM too, follows the ledger and wakes Max with a row only he reads. Programs inside the VM wake Max the same way via `maxx wake`.
-4. **Context projection**: The agent asks the actor to open a turn, at most one per conversation, and projects a fixed base context from the ledger's rows, which the bus gives it: system prompt (persona, rules, tool TypeScript declarations, configured API docs), fixed two-tool schema, turn-aligned raw chat tail, and a volatile block (clock, participant roster, `/work/.max/memory.md`, quotes, recent images, and the wake trigger).
-5. **Agent loop (`max-core`)**: The agent drives `Run`, a synchronous state machine. Each `Step::CallModel` goes to the host's `/llm`, which adds the provider's key, and streams tokens through `max-llm` / `avouch` and the Lean-verified streaming chunker; completed reply segments are said through the actor, which commits them to the ledger and queues them to the platform's outbound sender while the model is still streaming. Each `Step::RunTools` runs `shell` or `run_code` as a unit of the VM the agent is in.
+4. **Context projection**: The agent asks the actor to open a turn, at most one per conversation, and projects a fixed base context from the ledger's rows, which the bus gives it: system prompt (persona, rules, the list of `maxx`'s commands, configured API docs), the one tool's schema, turn-aligned raw chat tail, and a volatile block (clock, participant roster, `/work/.max/memory.md`, quotes, recent images, and the wake trigger).
+5. **Agent loop (`max-core`)**: The agent drives `Run`, a synchronous state machine. Each `Step::CallModel` goes to the host's `/llm`, which adds the provider's key, and streams tokens through `max-llm` / `avouch` and the Lean-verified streaming chunker; completed reply segments are said through the actor, which commits them to the ledger and queues them to the platform's outbound sender while the model is still streaming. Each `Step::RunTools` runs `shell` calls, each a unit of the VM the agent is in.
 6. **Host callbacks**: Programs, background `fx` agents, and resident systemd units inside the VM call Max's tools by `maxx`, a program of the guest's that asks `max` over the bus (`bus.sock`, Varlink) for what only the host has: the chat's rows, its people, and what is done in the chat as Max's account. Host-keyed APIs (`/api/<name>/...`), LLM upstreams (`/llm/...`) and files (`/media`) go over plain HTTP via a vsock-forwarded Unix socket (`max.sock`). At both sockets the host identifies the calling VM from the peer PID's systemd unit, and it routes chat actions back through the conversation actor.
 7. **Turn completion**: After the model becomes idle and stays quiet for the idle window (default 5 minutes, configurable per provider or via `/idle`), the agent finishes the turn: the actor persists the final snapshot and outcome to `turns`, and the in-memory tool transcript is dropped.
 
@@ -153,10 +153,10 @@ These decisions shape the whole repository. Subsystem-level trade-offs are docum
 - **Why**: Group chat turns have unusual semantics — messages arrive mid-turn, replies stream out per segment while tools run, and reasoning blobs / cache breakpoints / multimodal attachments must round-trip across OpenAI Responses, Chat Completions, and Anthropic Messages without losing provider-specific opaque fields. Keeping `max-core` pure makes the state machine fast and deterministic to test without mocks or Tokio.
 - **Cost**: Maintaining protocol lowering and SSE parsers directly, though `avouch` stays small by parsing only the fields Max uses and passing raw JSON through.
 
-### Fixed Two-Tool Interface (`shell` + `run_code`)
-- **Choice**: The model always sees only two tools (`shell` and `run_code`). All chat and host capabilities live inside the VM as `tools.*` TypeScript APIs and the `maxx` CLI.
-- **Why**: Adding or gating dozens of JSON-schema tools bloats prompts, breaks provider prompt caches whenever capabilities change, and forces serial model round-trips for multi-step queries. With `run_code`, the model can batch calls with `Promise.all`, filter large outputs in JS, and read on-demand manuals only when needed.
-- **Cost**: Simple actions require a tiny code snippet or CLI invocation, and the model relies on clear TypeScript declarations in the system prompt.
+### One Model Tool (`shell`)
+- **Choice**: The model always sees one tool, `shell`. All chat and host capabilities live inside the VM as commands of `maxx`, which a script calls as `tools.*`.
+- **Why**: Adding or gating dozens of JSON-schema tools bloats prompts, breaks provider prompt caches whenever capabilities change, and forces serial model round-trips for multi-step queries. In a command or a script the model batches calls, filters large outputs, and reads on-demand manuals only when needed; and what it sees of a call is what the command printed.
+- **Cost**: Every action is a command line, and the model relies on the list of commands in the system prompt.
 
 ### Cache-First Projection Instead of Conversation Summaries
 - **Choice**: Context consists of a turn-aligned raw chat tail plus an agent-maintained `/work/.max/memory.md` file; older history is fetched on demand via `history`. There are no rolling summaries or mid-turn compaction.

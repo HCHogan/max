@@ -23,8 +23,8 @@ let
   # travels on the kernel command line (microvm.kernelParams stays out of the
   # toplevel), which avoids a self-reference.
   registration = pkgs.closureInfo { rootPaths = [ config.system.build.toplevel ]; };
-  # Max's tools in the guest, with run_code's runner and the SDK its
-  # programs drive the browser with.
+  # Max's tools in the guest, with what a program in JS calls them and
+  # drives the browser by.
   maxx = import ./maxx.nix {
     inherit pkgs;
     systemd = config.systemd.package;
@@ -228,12 +228,10 @@ in
       if [ -n "''${git:-}" ]; then
         printf '[user]\n\tname = %s\n\temail = %s\n' "''${git%%,*}" "''${git#*,}" > /etc/gitconfig
       fi
-      # run_code's runner, where max runs it, and Max's tools and the
-      # browser for a program of its own in JS, where one requires them
-      # (tools.js, browser.js).
-      ln -sfn ${maxx}/lib/max-runner/runner.js /run/max/runner.js
-      ln -sfn ${maxx}/lib/max-runner/tools.js /run/max/tools.js
-      ln -sfn ${maxx}/lib/max-runner/browser.js /run/max/browser.js
+      # Max's tools and the browser for a program in JS, where one
+      # imports them (tools.js, browser.js).
+      ln -sfn ${maxx}/lib/max-sdk/tools.js /run/max/tools.js
+      ln -sfn ${maxx}/lib/max-sdk/browser.js /run/max/browser.js
     '';
   };
 
@@ -351,7 +349,7 @@ in
     serviceConfig.ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd /run/systemd/io.systemd.Manager";
   };
 
-  # The browser run_code's programs share (browser.js): Chromium, driven
+  # The browser Max's programs share (browser.js): Chromium, driven
   # over CDP at 127.0.0.1:9222. The first program that wants it starts it,
   # and it keeps its tabs from one program to the next until the VM stops.
   # Root, as commands are: the VM is the sandbox. Max adds flags of its
@@ -565,7 +563,7 @@ in
     nano
     python3
     perl
-    # run_code's runner, and programs' own child processes.
+    # Max's programs in JS, and programs' own child processes.
     nodejs
     # A page's text, as Markdown; PDFs through pdftotext.
     (import ./webread.nix { inherit pkgs; })

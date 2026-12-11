@@ -1,8 +1,8 @@
 # maxx: Max's tools in a group's VM, on the command line and for a
 # program in JS, and all there is of Max's own on the guest's PATH. The
 # tools are a program of the agent's crate (crates/max-agent's `maxx`),
-# which asks max at the bus; run_code's runner and a program's `tools`
-# call it (runner.js, tools.js). Beside the tools are what the guest's
+# which asks max at the bus; a program's `tools` call it (tools.js).
+# Beside the tools are what the guest's
 # systemd does, scripts here: `maxx units apply` (max-units.sh), a tool,
 # and `maxx jobs` (max-jobs.sh), none: what max runs for a call and for a
 # background command, and the hooks of their units. And `maxx connect`
@@ -10,10 +10,11 @@
 # bin/maxx runs the scripts itself, and anything else goes to the
 # program, which reads the options.
 #
-# Beside them is what max.browser() needs: playwright-core, which
-# connects to the VM's Chromium (guest.nix) and has no dependencies of
-# its own. The guest links /run/max/runner.js here, and Node resolves the
-# link, so the runner finds the rest next to it.
+# Beside them is what a program's browser needs (browser.js):
+# playwright-core, which connects to the VM's Chromium (guest.nix) and
+# has no dependencies of its own. The guest links /run/max/tools.js and
+# /run/max/browser.js here, and Node resolves the links, so each finds
+# the rest next to it.
 {
   pkgs,
   systemd,
@@ -56,13 +57,12 @@ let
   };
 in
 pkgs.runCommand "maxx" { meta.mainProgram = "maxx"; } ''
-  mkdir -p $out/lib/max-runner/node_modules/playwright-core
+  mkdir -p $out/lib/max-sdk/node_modules/playwright-core
   tar -xzf ${playwright} --strip-components=1 \
-    -C $out/lib/max-runner/node_modules/playwright-core
-  cp ${./runner.js} $out/lib/max-runner/runner.js
-  cp ${./browser.js} $out/lib/max-runner/browser.js
-  cp ${./tools.js} $out/lib/max-runner/tools.js
-  cp ${./connect.js} $out/lib/max-runner/connect.js
+    -C $out/lib/max-sdk/node_modules/playwright-core
+  cp ${./browser.js} $out/lib/max-sdk/browser.js
+  cp ${./tools.js} $out/lib/max-sdk/tools.js
+  cp ${./connect.js} $out/lib/max-sdk/connect.js
   mkdir -p $out/bin
   cat > $out/bin/maxx <<EOF
   #!${pkgs.runtimeShell}
@@ -76,7 +76,7 @@ pkgs.runCommand "maxx" { meta.mainProgram = "maxx"; } ''
       ;;
     "connect "*)
       shift
-      exec ${pkgs.nodejs}/bin/node $out/lib/max-runner/connect.js "\$@"
+      exec ${pkgs.nodejs}/bin/node $out/lib/max-sdk/connect.js "\$@"
       ;;
     # Its words alone, or with a JSON object as a program's call has
     # one: there are no options to read.

@@ -1,7 +1,7 @@
 //! End-to-end VM smoke check (`max vm-check`).
 //!
-//! Boots a guest VM and exercises shell commands, a `run_code` program's
-//! call of a tool, persistent Chromium tabs and extensions, `maxx` CLI calls, user
+//! Boots a guest VM and exercises shell commands, a program's call of a
+//! tool, persistent Chromium tabs and extensions, `maxx` CLI calls, user
 //! systemd units in `/work/.max/systemd`, `maxx wake`, media attachment
 //! output, background commands, and background `fx` agents. Each call is
 //! run in the guest by `max-call`, the agent's own code for a turn's call,
@@ -243,27 +243,37 @@ fn hearing(
     (woken, told)
 }
 
-/// A tool call as a model makes it: the tool's name and its arguments.
-type Call = (&'static str, serde_json::Value);
+/// A `shell` call as a model makes it: its arguments.
+type Call = serde_json::Value;
 
-/// Builds a `run_code` tool invocation.
+/// Builds a `shell` invocation that runs a program in JS as a turn does:
+/// a script given to Node, with Max's tools and the browser imported.
+/// `code` is the body of a function, and what it returns is printed.
 fn program(code: &str) -> Call {
-    ("run_code", serde_json::json!({ "code": code }))
+    command(&format!(
+        "node <<'PROGRAM'\n\
+         import {{ request }} from '/run/max/tools.js';\n\
+         import * as max from '/run/max/browser.js';\n\
+         import {{ readFileSync }} from 'node:fs';\n\
+         const returned = await (async () => {{\n{code}\n}})();\n\
+         console.log(JSON.stringify(returned));\n\
+         process.exit();\n\
+         PROGRAM"
+    ))
 }
 
 /// Builds a foreground `shell` tool invocation.
 fn command(command: &str) -> Call {
-    ("shell", serde_json::json!({ "command": command }))
+    serde_json::json!({ "command": command })
 }
 
 /// Builds a background `shell` tool invocation with `secs` to run.
 fn background(command: &str, secs: u64) -> Call {
-    let arguments = serde_json::json!({
+    serde_json::json!({
         "command": command,
         "timeout_ms": secs * 1000,
         "background": true,
-    });
-    ("shell", arguments)
+    })
 }
 
 /// State for an in-progress `vm-check` run.
@@ -281,14 +291,14 @@ impl Check {
     /// Runs the call in the check's VM as the guest's agent runs a
     /// turn's, by the guest's `max-call`, which takes videos here so that
     /// the check covers them.
-    async fn run(&self, (tool, arguments): Call) -> ToolOutput {
+    async fn run(&self, arguments: Call) -> ToolOutput {
         let failed = |why: String| ToolOutput::text(why, true, 0);
         let vm = match self.vms.get(ConversationId::new(0)).await {
             Ok(vm) => vm,
             Err(error) => return failed(error.to_string()),
         };
         let arguments = arguments.to_string();
-        let command = ["env", "MAX_VIDEO=1", "max-call", tool, &arguments];
+        let command = ["env", "MAX_VIDEO=1", "max-call", "shell", &arguments];
         match vm.run(&command).await {
             Ok(output) => serde_json::from_str(&output)
                 .unwrap_or_else(|error| failed(format!("max-call said {output:?}: {error}"))),
@@ -298,7 +308,7 @@ impl Check {
 
     /// Runs all verification steps in order and returns their outputs.
     async fn steps(&mut self, asked: String) -> Vec<ToolOutput> {
-        let history = "const read = await max.raw('history', {around: 1});\n\
+        let history = "const read = await request('history', {around: 1});\n\
                        return {node: process.version, history: read.ok ? 'ok' : read.error.code}";
         let calls = [
             command(BASHRC),
@@ -508,5 +518,5 @@ const kept = await page.inputValue("input");
 await page.locator("aria-ref=e4").click();
 const clicked = await page.evaluate(() => document.getElementById("go").dataset.hit ?? null);
 await page.close();
-const peak = Number(require("node:fs").readFileSync("/sys/fs/cgroup/system.slice/max-browser.service/memory.peak", "utf8"));
+const peak = Number(readFileSync("/sys/fs/cgroup/system.slice/max-browser.service/memory.peak", "utf8"));
 return { kept, clicked, peak_mib: Math.round(peak / 2 ** 20) };"#;

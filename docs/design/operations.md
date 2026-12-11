@@ -56,7 +56,7 @@ How long an idle turn stays open is the agent's setting, not a limit of the host
 
 ### `max vm-check`
 
-`max vm-check --config <path>` boots a dedicated check VM on the last configured slot (under `<vm.dir>/check` with `check-` unit prefix so it never collides with production VMs) and runs end-to-end checks across `shell`, `run_code`, Playwright/Chromium + extensions, `maxx` CLI, `maxx show`/`video`, `/work/.max/systemd` units, `Vm::about`, background commands, and a mock-provider `fx` agent. Each call is run in the guest by `max-call <tool> <arguments>`, a program of the agent's crate that runs one call exactly as the agent runs a turn's and prints what the model would be shown, so the check covers the image's own tool code; `max` has none. `max-call` is on the guest's `PATH`, for trying a call by hand too.
+`max vm-check --config <path>` boots a dedicated check VM on the last configured slot (under `<vm.dir>/check` with `check-` unit prefix so it never collides with production VMs) and runs end-to-end checks across `shell`, programs in JS, Playwright/Chromium + extensions, `maxx` CLI, `maxx show`/`video`, `/work/.max/systemd` units, `Vm::about`, background commands, and a mock-provider `fx` agent. Each call is run in the guest by `max-call <tool> <arguments>`, a program of the agent's crate that runs one call exactly as the agent runs a turn's and prints what the model would be shown, so the check covers the image's own tool code; `max` has none. `max-call` is on the guest's `PATH`, for trying a call by hand too.
 
 ## Chat Commands
 
@@ -93,7 +93,7 @@ Key command behaviors:
 
 Tests run under `cargo-nextest` (with temporary `#[sqlx::test]` databases) and intentionally focus on high-cost, silent-failure paths rather than exhaustive coverage of trivial glue:
 
-- **Unit & integration tested**: `max-core` and `Intent` state machines; reply parser and segmenter; what a request shows the model, the base and the rows that follow, read from the requests the scripted provider gets; LLM lowering and recorded provider streams; ledger CRUD and migrations; actor turn lifecycles and cancellation, run by the VM's agent and classifier over the bus and `/llm`; group binding and crash recovery; QQ/Discord inbound and outbound; codemode runner; VM caller attribution; `/work` symlink and API base-URL confinement; command parser and `Scope`.
+- **Unit & integration tested**: `max-core` and `Intent` state machines; reply parser and segmenter; what a request shows the model, the base and the rows that follow, read from the requests the scripted provider gets; LLM lowering and recorded provider streams; ledger CRUD and migrations; actor turn lifecycles and cancellation, run by the VM's agent and classifier over the bus and `/llm`; group binding and crash recovery; QQ/Discord inbound and outbound; a script's calls of tools; VM caller attribution; `/work` symlink and API base-URL confinement; command parser and `Scope`.
 - **Verified elsewhere**: Chunker properties are formally proved in Lean 4 (`verify/`); guest jobs, `fx` wrapper, and full VM plumbing are covered by `scripts/check-fx`, NixOS `jobs` check, `max vm-check`, and the nested KVM test.
 
 ### Nightly Pin Updates

@@ -71,7 +71,7 @@ fn calls(calls: &[(&str, &str)]) -> ModelOutput {
     let items = calls
         .iter()
         .map(|(id, name)| {
-            let arguments = r#"{"command": "ls", "code": "return 1"}"#.into();
+            let arguments = r#"{"command": "ls"}"#.into();
             let call = ToolCall {
                 id: CallId::new(*id),
                 name: (*name).into(),
@@ -170,7 +170,7 @@ fn chatter_waits_for_a_trigger() {
 fn inputs_wait_for_the_tool_batch() {
     let mut run = Run::new(spec(400_000, None), base(100), vec![]);
     call_model(&mut run);
-    run.model_output(calls(&[("a", "shell"), ("b", "run_code")]))
+    run.model_output(calls(&[("a", "shell"), ("b", "shell")]))
         .unwrap();
     assert_eq!(run_tools(&mut run), [CallId::new("a"), CallId::new("b")]);
     run.input(messages(2, 5)).unwrap();

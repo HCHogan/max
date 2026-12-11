@@ -33,7 +33,7 @@ const LONGEST_REST: Duration = Duration::from_secs(24 * 3600);
 /// Minimum cooldown duration logged at `WARN` instead of `DEBUG`.
 const LOGGED_REST: Duration = Duration::from_secs(60);
 /// Character limits for returned result fields. Kept compact so batched
-/// searches fit within `run_code`'s [`SHOWN_BYTES`](max_core::limits::SHOWN_BYTES).
+/// searches fit within a call's [`SHOWN_BYTES`](max_core::limits::SHOWN_BYTES).
 const TITLE: usize = 200;
 pub(crate) const SNIPPET: usize = 400;
 /// Maximum characters retained from an upstream error response body.

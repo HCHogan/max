@@ -1,4 +1,4 @@
-// Playwright-over-CDP browser helper for `run_code` and standalone scripts
+// Playwright-over-CDP browser helper for a program in JS
 // (`/run/max/browser.js`). Connects to the VM's lazy-started `max-browser.service`
 // Chromium instance with persistent tabs and profile. See docs/design/tools.md.
 "use strict";
@@ -60,7 +60,7 @@ async function connect() {
     ({ chromium } = require("playwright-core"));
   } catch (error) {
     if (error.code !== "MODULE_NOT_FOUND") throw error;
-    throw new Error("there is no browser here: only the runner in a chat's VM has one");
+    throw new Error("there is no browser here: only a chat's VM has one");
   }
   // Returns once the browser takes connections.
   await promisify(execFile)("systemctl", ["start", "max-browser.service"]);

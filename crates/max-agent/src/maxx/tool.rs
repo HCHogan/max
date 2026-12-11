@@ -3,7 +3,7 @@
 //!
 //! A tool's arguments and output are Rust types with `schemars` bounds: the
 //! schemas the command line makes its flags of and checks a call by, and the
-//! TypeScript declarations a turn's system prompt shows, come from them.
+//! list of commands a turn's system prompt shows, come from them.
 //! The tools that are programs of the guest's own are in `nix/local.json`
 //! ([`LOCAL`]). See `docs/design/tools.md`.
 
@@ -55,7 +55,8 @@ pub struct Spec {
     pub input: Map<String, Value>,
     /// The JSON Schema of its output.
     pub output: Map<String, Value>,
-    /// Its TypeScript declaration, for the system prompt.
+    /// Its command for the system prompt: its guide, then the shapes of
+    /// its arguments and its output as TypeScript types.
     pub declaration: String,
     run: for<'a> fn(&'a Context, Value) -> BoxFuture<'a, Result<Value, Failure>>,
 }
@@ -78,7 +79,7 @@ pub(super) fn spec<T: Tool>() -> Spec {
     let (input, output) = (schema::<T::Args>(true), schema::<T::Output>(false));
     let guide = T::guide();
     let declaration = format!(
-        "/** {guide} */\n{}(args: {}): Promise<{}>;",
+        "/** {guide} */\nmaxx {} {} → {}",
         T::NAME,
         typescript(&input),
         typescript(&output),
@@ -133,20 +134,21 @@ pub struct Local {
 }
 
 impl Local {
-    /// Renders a TypeScript declaration matching [`Spec::declaration`],
-    /// omitting `args` when the input schema has no properties.
+    /// Renders its command as [`Spec::declaration`] is, by its words on
+    /// the command line, with no arguments when the input schema has no
+    /// properties.
     pub(super) fn declaration(&self) -> String {
         let properties = self.input.get("properties").and_then(Value::as_object);
         let takes = match properties {
             Some(properties) if !properties.is_empty() => {
-                format!("args: {}", typescript(&self.input))
+                format!(" {}", typescript(&self.input))
             }
             _ => String::new(),
         };
         format!(
-            "/** {} */\n{}({takes}): Promise<{}>;",
+            "/** {} */\nmaxx {}{takes} → {}",
             self.guide,
-            self.name,
+            self.words.join(" "),
             typescript(&self.output)
         )
     }

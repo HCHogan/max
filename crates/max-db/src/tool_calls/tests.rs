@@ -70,10 +70,10 @@ async fn a_runs_tool_calls_read_back_as_text(pool: SqlitePool) -> sqlx::Result<(
         )),
         call(
             "a",
-            "run_code",
-            r#"{"code": "return 1 + 1;\n", "timeout_ms": 5000}"#,
+            "shell",
+            r#"{"command": "expr 1 + 1\n", "timeout_ms": 5000}"#,
         ),
-        result("a", &["returned:", "2"]),
+        result("a", &["exit status 0", "2"]),
         call("b", "shell", "{not json"),
         Arc::new(Item::new(
             ItemKind::Assistant {
@@ -95,9 +95,9 @@ async fn a_runs_tool_calls_read_back_as_text(pool: SqlitePool) -> sqlx::Result<(
     let first = Call {
         turn: started.ordinal,
         n: 1,
-        name: "run_code".into(),
-        arguments: "code: return 1 + 1;\n\ntimeout_ms: 5000".into(),
-        output: "returned:\n2".into(),
+        name: "shell".into(),
+        arguments: "command: expr 1 + 1\n\ntimeout_ms: 5000".into(),
+        output: "exit status 0\n2".into(),
         started: at(1),
     };
     let second = Call {
@@ -114,7 +114,7 @@ async fn a_runs_tool_calls_read_back_as_text(pool: SqlitePool) -> sqlx::Result<(
     assert_eq!(read(3).await?, None);
     assert_eq!(call_of(&pool, conversation, lost.ordinal, 1).await?, None);
 
-    let terms = ["not json".to_owned(), "returned".to_owned()];
+    let terms = ["not json".to_owned(), "exit status".to_owned()];
     let query = Query {
         conversation,
         terms: &terms,

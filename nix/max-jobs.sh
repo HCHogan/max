@@ -19,12 +19,10 @@
 #                              and none has begun or ended in that long
 #
 # The object: .command, what bash -lc runs; .limit, the seconds it may
-# run; .title, what it is, in systemd's list and in the notice, the
-# command's first line without it; .workdir, /work without it, and under
-# /work if it isn't absolute; and for a call, .shown, how many bytes of
-# an output the line carries, .split, which keeps stderr apart from
-# stdout, and .input, which gives the command that many bytes of this
-# command's own input.
+# run; .workdir, /work without it, and under /work if it isn't absolute;
+# and for a call, .shown, how many bytes of its output the line carries.
+# What it is, in systemd's list and in the notice, is the command's first
+# line.
 #
 # A unit is a call or a background command from its start to its end,
 # which its name says, and neither becomes the other. What it is and when
@@ -88,7 +86,7 @@ took() {
 # object asks for it.
 launch() {
   local kind=$1 parsed
-  local command="" title="" workdir="" limit=0 shown=0 input=0 split=""
+  local command="" title="" workdir="" limit=0 shown=0
   # A title is the command's first line, as a shell shows a command:
   # enough of it to tell runs of one program apart by their arguments.
   if ! parsed=$(jq -r '
@@ -97,10 +95,8 @@ launch() {
         | if type == "number" and . == floor and . >= 0 then . else error("\(name) is a whole number") end;
       if type == "object" then . else error("the arguments are a JSON object") end
       | (text("command") | sub("^\\s+"; "") | split("\n")[0] // "") as $line
-      | (text("title") | if . != "" then . else
-          "$ " + $line[:200] + (if ($line | length) > 200 then "…" else "" end)
-        end) as $title
-      | @sh "command=\(text("command")) title=\($title) workdir=\(text("workdir")) limit=\(count("limit")) shown=\(count("shown")) input=\(count("input")) split=\(if .split == true then "1" else "" end)"
+      | ("$ " + $line[:200] + (if ($line | length) > 200 then "…" else "" end)) as $title
+      | @sh "command=\(text("command")) title=\($title) workdir=\(text("workdir")) limit=\(count("limit")) shown=\(count("shown"))"
     ' <<< "$2" 2>&1); then
     usage "${parsed#jq: error (at <stdin>:*): }"
   fi
@@ -160,14 +156,6 @@ launch() {
   # killed sooner than systemd's 90 seconds, within the time max waits
   # for the line.
   args+=(--setenv=MAX_CALL="$dir" --property=TimeoutStopSec=15)
-  if [ -n "$split" ]; then
-    args+=(--property=StandardError="append:$out/$unit.log")
-  fi
-  if [ "$input" != 0 ]; then
-    # So many bytes and no more: what follows is the caller's, below.
-    head -c "$input" > "$dir/input"
-    args+=(--property=StandardInput="file:$dir/input")
-  fi
   # Held for as long as the call waits: without it, the unit's end is
   # nobody's, and its hook clears up. This shell's alone: it must go when
   # the caller does.
@@ -199,7 +187,7 @@ launch() {
   [ -z "$caller" ] || kill "$caller" 2> /dev/null || true
   if [ -e "$dir/gone" ]; then
     # Its caller is gone: it leaves nothing, and says nothing.
-    rm -rf "$dir" "$out/$unit.txt" "$out/$unit.log"
+    rm -rf "$dir" "$out/$unit.txt"
     return
   fi
   # The directory is this command's to remove from here, whatever becomes
@@ -213,21 +201,16 @@ launch() {
     echo "the unit ended without saying how" > "$dir/failed"
   fi
   piece "$out/$unit.txt" "$dir" > "$dir/out.json"
-  if [ -n "$split" ]; then
-    piece "$out/$unit.log" "$dir" > "$dir/err.json"
-  else
-    echo null > "$dir/err.json"
-  fi
   # What it left to show, a line each; one that isn't such a line is
   # nothing to show. The first 32: max shows half as many, and the line
   # has to stay one it reads whole.
   touch "$dir/shown"
   jq -nc --arg result "$result" --arg code "$code" --arg status "$status" \
     --rawfile failed "$dir/failed" \
-    --slurpfile out "$dir/out.json" --slurpfile err "$dir/err.json" \
+    --slurpfile out "$dir/out.json" \
     --rawfile left "$dir/shown" \
     '{result: $result, code: $code, status: $status,
-      out: $out[0], err: $err[0],
+      out: $out[0],
       shown: ([$left | split("\n")[] | fromjson?
         | select(type == "object" and (.kind | type) == "string" and (.path | type) == "string")
         | select(.path | length <= 1024)
@@ -303,7 +286,7 @@ ended() {
       # went away, the call ends here.
       exec 8> "$dir/waiting"
       if flock -n 8; then
-        rm -rf "$dir" "$out/$unit.txt" "$out/$unit.log"
+        rm -rf "$dir" "$out/$unit.txt"
       fi
       ;;
     max-job-*)

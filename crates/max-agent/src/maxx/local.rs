@@ -14,7 +14,8 @@ use tokio::process::Command;
 use super::tool::Local;
 use super::{Context, Failure};
 
-const NOBODY: &str = "nobody is there to see it: only a shell or run_code call of Max's own shows Max a picture or a video";
+const NOBODY: &str =
+    "nobody is there to see it: only a shell call of Max's own shows Max a picture or a video";
 /// The most seconds one piece of video shows; the agent holds a call's
 /// videos to it together.
 const MOST_SECONDS: f64 = 600.0;

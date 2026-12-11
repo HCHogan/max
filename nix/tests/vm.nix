@@ -59,7 +59,7 @@ let
   '';
   # A call, as the guest's agent runs one.
   call = pkgs.writeText "call.sh" ''
-    exec "$MAX_MAXX" jobs run '{"limit": 10, "shown": 100, "split": false, "command": "echo ran"}' < /dev/null
+    exec "$MAX_MAXX" jobs run '{"limit": 10, "shown": 100, "command": "echo ran"}' < /dev/null
   '';
   probeUnit = pkgs.writeText "probe.service" ''
     [Service]

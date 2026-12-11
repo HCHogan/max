@@ -15,7 +15,7 @@
 ## 核心特性
 
 - **按会话隔离的 NixOS microVM**：每个群聊或私聊运行一台独立的 `cloud-hypervisor` microVM，挂载持久化 `/work`，内部具备 root 权限、`nix` 与常驻无头 Chromium（Playwright over CDP）。所有 API Key 均留在宿主机代理中，不进入虚拟机。
-- **固定两工具模型接口（`shell` 与 `run_code`）**：其余能力（历史检索、网页搜索、读网页、看图/看视频、发文件/语音/组件、群管理等）均通过 vsock 暴露为虚拟机内的 `tools.*` JS 接口与 `maxx` CLI。工具列表永不变动，避免破坏 Prompt Cache，并允许模型在代码里批量并发调用。
+- **模型只有一个固定工具（`shell`）**：其余能力（历史检索、网页搜索、读网页、看图/看视频、发文件/语音/组件、群管理等）都是虚拟机内 `maxx` 的命令，脚本里是 `tools.*`。工具列表永不变动，避免破坏 Prompt Cache，并允许模型在代码里批量并发调用。
 - **缓存优先的上下文投影**：SQLite 保存完整聊天账本，`/work/.max/memory.md` 保存长期记忆。会话空闲超时（默认 5 分钟）后当前轮次结束、丢弃工具调用轨迹；下一轮直接从账本按轮次边界重新投影前缀稳定的上下文，无需轮内压缩即可保持高缓存命中率。
 - **无 I/O 核心与 Lean 4 形式化验证**：`max-core` 为纯同步状态机，CI 强制其仅依赖 4 个 crate（`serde`、`serde_json`、`thiserror` 及关闭时钟的 `chrono`）。流式回复分片器（[`chunk.rs`](crates/max-core/src/segment/chunk.rs)）经 Aeneas 提取并在 Lean 4 中证明了流式等价性、UTF-8 合法性、代码块闭合、内容不丢失与无 panic 终止。
 - **QQ 与 Discord 适配**：支持群聊与私聊、引用回复、表情回应、编辑与撤回、卡片/组件、表情包、图片、语音，以及在虚拟机内转码后直接观看视频。
@@ -36,7 +36,7 @@ SQLite 账本（只追加时间线 + 轮次记录 + 派生表）
          │  经 vsock 的 Varlink 与 HTTP
          ▼
 按会话隔离的 NixOS microVM（cloud-hypervisor，由宿主机 systemd 托管）
-  ├── shell & run_code   （Node 运行器、tools.*、maxx CLI；宿主机代理注入密钥）
+  ├── shell              （maxx CLI、脚本里的 tools.*；宿主机代理注入密钥）
   ├── 常驻无头 Chromium   （Playwright over CDP，保留登录态）
   ├── 后台 Agent         （作为临时 systemd unit 运行的 fx）
   └── 常驻服务与定时任务   （/work/.max/systemd → maxx wake / say / events）
@@ -56,7 +56,7 @@ SQLite 账本（只追加时间线 + 轮次记录 + 派生表）
 | `crates/max-discord` | Discord 适配器（基于 `twilight`）：频道、私聊、斜杠命令、Components V2、回应与媒体。 |
 | `crates/max-cli` | `max` 可执行文件（`run`、`check-config`、`vm-check`）。 |
 | `verify/` | 针对 `max-core` 流式分片器的 Aeneas 翻译与 Lean 4 证明（[verify/README.md](verify/README.md)）。 |
-| `nix/` | NixOS microVM 镜像（`guest.nix`、`runner.js`、`maxx`、Chromium）与宿主机模块（`module.nix`）。 |
+| `nix/` | NixOS microVM 镜像（`guest.nix`、`maxx`、JS SDK、Chromium）与宿主机模块（`module.nix`）。 |
 | `docs/` | 架构与子系统设计文档（[docs/README.md](docs/README.md)）。 |
 
 ## 本地开发

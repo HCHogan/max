@@ -1,10 +1,10 @@
-//! Model tool execution (`shell` and `run_code`); see `docs/design/tools.md`
-//! and `docs/design/vm-and-jobs.md`.
+//! Model tool execution (`shell`); see `docs/design/tools.md` and
+//! `docs/design/vm-and-jobs.md`.
 //!
-//! Both tools run in the VM the agent is in, as transient systemd units
+//! A command runs in the VM the agent is in, as a transient systemd unit
 //! managed by `maxx jobs` (`nix/max-jobs.sh`), which the agent runs as a
-//! command of its own. Foreground calls block until the unit exits or hits
-//! its time limit; `shell` with `background: true` launches an independent
+//! command of its own. A foreground call blocks until the unit exits or
+//! hits its time limit; `background: true` launches an independent
 //! background unit that notifies Max on completion.
 
 use std::process::Stdio;
@@ -15,9 +15,9 @@ use color_eyre::eyre::{Result, WrapErr, bail};
 use max_core::item::{Part, ToolOutput};
 use max_core::limits::{BACKGROUND_TIME, BACKGROUND_TIME_MAX, RUN_TIME, RUN_TIME_MAX, SHOWN_BYTES};
 use max_core::project::{PICTURE_TOKENS, VIDEO_TOKENS_PER_SECOND};
-use max_core::tools::{Call as Asked, Tool};
+use max_core::tools::{Call as Asked, SHELL, Tool};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::{Instant, timeout};
@@ -28,11 +28,9 @@ use crate::pictures::Pictures;
 use crate::report::Report;
 use crate::{Config, tokens};
 
-mod run_code;
 mod shell;
 mod show;
 
-use self::run_code::run_code;
 use self::shell::shell;
 
 /// What a tool call runs with.
@@ -66,9 +64,9 @@ struct Told {
 const GUEST_MARGIN: Duration = Duration::from_secs(30);
 /// Maximum characters of raw `maxx` output included in protocol error messages.
 const SAID_SHOWN: usize = 300;
-/// Maximum bytes kept from `maxx jobs run` stdout/stderr. Sized for two
-/// truncated output streams plus worst-case JSON escaping (6x per char).
-const LINE_KEPT: usize = 16 * SHOWN_BYTES;
+/// Maximum bytes kept from `maxx jobs run` stdout/stderr. Sized for the
+/// truncated output plus worst-case JSON escaping (6x per char).
+const LINE_KEPT: usize = 8 * SHOWN_BYTES;
 
 /// Tool call task among the open turn's tasks; always delivers a single
 /// `Did::ToolDone` back to the agent.
@@ -94,18 +92,11 @@ pub(crate) async fn call(
 
 /// Executes `tool` and logs call metrics.
 pub(crate) async fn run(tool: Tool, context: &Context) -> ToolOutput {
-    let (name, browser) = match &tool {
-        Tool::RunCode { code, .. } => (tool.name(), browses(code)),
-        Tool::Shell {
-            background: true, ..
-        } => ("background", false),
-        Tool::Shell { .. } => (tool.name(), false),
-    };
+    let name = if tool.background { "background" } else { SHELL };
     let started = Instant::now();
     let output = told(tool, context).await;
     info!(
         tool = name,
-        browser,
         took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         error = output.error,
         tokens = output.tokens,
@@ -114,29 +105,19 @@ pub(crate) async fn run(tool: Tool, context: &Context) -> ToolOutput {
     output
 }
 
-/// Heuristic check for whether a `run_code` snippet invokes browser helpers.
-fn browses(code: &str) -> bool {
-    ["max.browser(", "max.page(", "max.snapshot("]
-        .iter()
-        .any(|call| code.contains(call))
-}
-
 /// Executes `tool` and constructs the [`ToolOutput`] returned to the model.
 async fn told(tool: Tool, context: &Context) -> ToolOutput {
     let text = |text: String, error| {
         let tokens = tokens::count(&text);
         ToolOutput::text(text, error, tokens)
     };
-    let name = tool.name();
-    let (Tool::RunCode { timeout_ms, .. } | Tool::Shell { timeout_ms, .. }) = &tool;
-    let timeout_ms = *timeout_ms;
-    if let Tool::Shell {
+    let Tool {
         command,
         workdir,
-        background: true,
-        ..
-    } = tool
-    {
+        timeout_ms,
+        background,
+    } = tool;
+    if background {
         let limit = timeout_ms
             .map_or(BACKGROUND_TIME, Duration::from_millis)
             .clamp(Duration::from_secs(1), BACKGROUND_TIME_MAX);
@@ -149,15 +130,9 @@ async fn told(tool: Tool, context: &Context) -> ToolOutput {
     let limit = timeout_ms
         .map_or(RUN_TIME, Duration::from_millis)
         .clamp(Duration::from_secs(1), RUN_TIME_MAX);
-    let ran = match tool {
-        Tool::RunCode { code, .. } => run_code(context, &code, limit).await,
-        Tool::Shell {
-            command, workdir, ..
-        } => shell(context, &command, workdir.as_deref(), limit).await,
-    };
-    let mut told = match ran {
+    let mut told = match shell(context, &command, workdir.as_deref(), limit).await {
         Ok(told) => told,
-        Err(error) => return text(format!("{name} failed: {error:#}"), true),
+        Err(error) => return text(format!("{SHELL} failed: {error:#}"), true),
     };
     // What the call left for the model to look at, and why some of it
     // couldn't be shown.
@@ -179,15 +154,11 @@ async fn told(tool: Tool, context: &Context) -> ToolOutput {
 
 /// Parameters for a foreground `maxx jobs run` invocation.
 struct Run<'a> {
-    /// Optional systemd unit description; defaults to the first command line.
-    title: Option<&'a str>,
     /// Working directory; relative paths resolve under `/work` (default
     /// `/work`).
     workdir: Option<&'a str>,
     /// Execution time limit enforced by the unit.
     limit: Duration,
-    /// Whether to capture stderr separately from stdout.
-    split: bool,
 }
 
 /// JSON summary line printed by `maxx jobs run` when a call unit finishes.
@@ -201,7 +172,6 @@ struct Ended {
     /// Exit code number or signal name.
     status: String,
     out: Option<Piece>,
-    err: Option<Piece>,
     /// Media files queued by the call for display to the model, in order.
     #[serde(default)]
     shown: Vec<Left>,
@@ -209,7 +179,7 @@ struct Ended {
     failed: Option<String>,
 }
 
-/// Captured stdout or stderr stream. Fits entirely in `head` when within
+/// The captured output, stdout and stderr together. Fits entirely in `head` when within
 /// `SHOWN_BYTES`; otherwise holds head/tail excerpts and the full `file`
 /// path.
 #[derive(Debug, Deserialize)]
@@ -269,15 +239,9 @@ struct Job<'a> {
     /// Time limit in seconds.
     limit: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    title: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     workdir: Option<&'a str>,
-    /// Maximum inline output bytes to include per stream.
+    /// Maximum inline output bytes to include.
     shown: usize,
-    split: bool,
-    /// Number of stdin bytes to forward to the command.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    input: Option<usize>,
     command: &'a str,
 }
 
@@ -307,25 +271,17 @@ async fn kept(from: Option<impl AsyncRead + Unpin>) -> Vec<u8> {
     kept
 }
 
-/// Executes `command` as a foreground unit, optionally feeding `input` on
-/// its stdin, and waits for its [`Ended`] summary.
+/// Executes `command` as a foreground unit and waits for its [`Ended`]
+/// summary.
 ///
 /// `maxx jobs run` ends the unit when its own input ends, so the pipe is
 /// held open for as long as this waits: dropping the future, as when the
 /// turn is killed, closes it and stops the call.
-async fn wait(
-    context: &Context,
-    call: Run<'_>,
-    command: &str,
-    input: Option<&[u8]>,
-) -> Result<Ended> {
+async fn wait(context: &Context, call: Run<'_>, command: &str) -> Result<Ended> {
     let asked = Job {
         limit: call.limit.as_secs(),
-        title: call.title,
         workdir: call.workdir,
         shown: SHOWN_BYTES,
-        split: call.split,
-        input: input.map(<[u8]>::len),
         command,
     };
     let mut running = jobs(context, "run", &asked);
@@ -334,11 +290,7 @@ async fn wait(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut running = running.spawn().wrap_err("it didn't start")?;
-    let mut held = running.stdin.take();
-    if let (Some(input), Some(pipe)) = (input, held.as_mut()) {
-        pipe.write_all(input).await.wrap_err("it didn't start")?;
-        pipe.flush().await.wrap_err("it didn't start")?;
-    }
+    let held = running.stdin.take();
     let (out, err) = (running.stdout.take(), running.stderr.take());
     let ended = async {
         let (out, err, status) = tokio::join!(kept(out), kept(err), running.wait());

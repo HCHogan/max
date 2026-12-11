@@ -27,7 +27,7 @@ stateDiagram-v2
 ### Fixed Inputs and Request Construction
 
 - A turn starts with a fixed `RunSpec` (`model`, context `window` $C$, optional `max_output` defaulting to $C/8$), an immutable `base` context (system prompt, fixed tools, turn-aligned raw tail, volatile block), and an append-only `transcript`.
-- Every `Step::CallModel(Request)` sends `base + transcript` with the two fixed tools (`run_code`, `shell`). Requests are never trimmed mid-turn: a message keeps the pictures the turn's first call that showed it was sent with (one that was still downloading or unreadable then stays out for the rest of the turn), so earlier messages stay byte-identical for the prompt cache and for thinking blocks bound to the conversation. Only tool-result videos past the per-request duration budget are dropped, oldest first.
+- Every `Step::CallModel(Request)` sends `base + transcript` with the one fixed tool (`shell`). Requests are never trimmed mid-turn: a message keeps the pictures the turn's first call that showed it was sent with (one that was still downloading or unreadable then stays out for the rest of the turn), so earlier messages stay byte-identical for the prompt cache and for thinking blocks bound to the conversation. Only tool-result videos past the per-request duration budget are dropped, oldest first.
 - Malformed tool calls receive an immediate error result inside `Run` and never reach the actor.
 - Inputs arriving during `Calling` queue in `pending` and render as one `[新消息]` block on the next model call; inputs arriving during `Running` take effect once the current tool batch finishes. Plain messages never trigger a model call — only `Wake` inputs do.
 

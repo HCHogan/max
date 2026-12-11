@@ -1,10 +1,11 @@
-// Max's tools for a program in JS: run_code's (`runner.js`), and one of
-// Max's own, as a unit's is:
+// Max's tools for a program in JS, which a script imports or requires:
 //
-//   const { tools } = require("/run/max/tools.js");
-//   await tools.say({ text: "好了" });
+//   import { tools } from "/run/max/tools.js";
+//   console.log(await tools.history({ who: "小明", limit: 5 }));
 //   for await (const row of tools.events({ after: 123 })) …
 //
+// A call gives the tool's output, or throws a ToolError with the
+// failure's code.
 // A tool is `maxx`'s, the guest's program (crates/max-agent): a call runs
 // `maxx --outcome <name> -` with its arguments as JSON on standard input,
 // and reads the one line it prints, {ok: true, value} or {ok: false,

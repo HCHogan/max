@@ -195,8 +195,9 @@ pub fn find(name: &str) -> Option<&'static Spec> {
     TOOLS.iter().find(|spec| spec.name == name)
 }
 
-/// The TypeScript declarations of the tools a turn's program calls, for
-/// the system prompt: those that ask the host, then the guest's own.
+/// `maxx`'s commands as a turn's system prompt lists them, each with the
+/// shapes of its arguments and its output: the tools that ask the host,
+/// then the guest's own.
 #[must_use]
 pub fn declarations() -> String {
     let asking = TOOLS

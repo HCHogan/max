@@ -1,5 +1,5 @@
 //! Replays SSE fixtures recorded with `avouch`'s `examples/record.rs` (the
-//! model asked for `2^64`, calling `run_code`, then answering) through
+//! model asked for `2^64`, calling a tool, then answering) through
 //! [`Call::replay`]. The wire protocols are tested in `avouch`; these check
 //! what Max adds: the text [`Call::next`] streams, each item's source and
 //! share of the output tokens, and that a model's items lowered back from

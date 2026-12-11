@@ -39,7 +39,7 @@ fn from(model: &ModelTag, kind: ItemKind) -> Item {
 fn call(id: &str, arguments: &str) -> ToolCall {
     ToolCall {
         id: CallId::new(id),
-        name: "run_code".into(),
+        name: "shell".into(),
         arguments: arguments.into(),
     }
 }
@@ -82,7 +82,7 @@ fn a_request() {
         Item::new(ItemKind::user("12:00\n[4] 小明：@你 算一下"), 5),
         from(
             &claude(),
-            ItemKind::ToolCall(call("c1", r#"{"code": "2**64"}"#)),
+            ItemKind::ToolCall(call("c1", r#"{"command": "echo $((2**62))"}"#)),
         ),
         result("c1"),
     ]);
@@ -199,7 +199,7 @@ fn pictures() {
         ),
         from(
             &claude(),
-            ItemKind::ToolCall(call("c1", r#"{"code":"shot()"}"#)),
+            ItemKind::ToolCall(call("c1", r#"{"command":"maxx show shot.png"}"#)),
         ),
         Item::new(
             ItemKind::ToolResult {

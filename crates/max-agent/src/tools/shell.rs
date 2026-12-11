@@ -18,13 +18,8 @@ pub(super) async fn shell(
     workdir: Option<&str>,
     limit: Duration,
 ) -> Result<Told> {
-    let call = Run {
-        title: None,
-        workdir,
-        limit,
-        split: false,
-    };
-    let ended = wait(context, call, command, None).await?;
+    let call = Run { workdir, limit };
+    let ended = wait(context, call, command).await?;
     if let Some(why) = &ended.failed {
         return Ok(Told {
             text: format!("the command didn't run: {}", why.trim()),

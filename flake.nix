@@ -289,7 +289,7 @@
                 # is built, even one that only talks to a local server.
                 nativeBuildInputs = [
                   pkgs.cacert
-                  # Run the guest's runner and webread.
+                  # Run the guest's SDK and webread.
                   pkgs.nodejs
                   (pkgs.python3.withPackages (p: [ p.trafilatura ]))
                   pkgs.poppler-utils

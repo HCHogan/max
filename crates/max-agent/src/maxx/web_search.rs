@@ -48,7 +48,7 @@ impl Tool for WebSearch {
     // current facts rather than answering stale questions from training memory.
     fn guide() -> String {
         format!(
-            "Searches the web (knowledge ends at training, before [现在]; prefer results nearest [现在] for recent facts). limit 1..={MOST} (default {DEFAULT}); snippets up to {SNIPPET} chars. Use tools.webread({{url}}) to read a page in full."
+            "Searches the web (knowledge ends at training, before [现在]; prefer results nearest [现在] for recent facts). limit 1..={MOST} (default {DEFAULT}); snippets up to {SNIPPET} chars. Use maxx webread <url> to read a page in full."
         )
     }
 

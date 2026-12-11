@@ -53,7 +53,7 @@ the new image right after, a few at a time (see
 [docs/design/vm-and-jobs.md](docs/design/vm-and-jobs.md#boot-attach-resets-and-deploy-restarts)).
 So both ends of what a guest and max say to each
 other change together: the arguments of what max runs with `maxx`, the
-line a call prints, the runner's input, the routes a guest calls. Any
+line a call prints, the routes a guest calls. Any
 change to a guest file is such a deploy, a comment's too.
 
 What the host gives a VM at its boot isn't the image's: the link its
@@ -146,7 +146,7 @@ the design might want has a stable alternative.
   machines, what the segmenter sends to the chat, what a request shows the
   model, the protocols against recorded responses, the ledger's rows
   read back as written, one pass through the actor for each way a turn
-  starts and ends, a program's call through the runner, and the checks that
+  starts and ends, a script's call of a tool by `maxx`, and the checks that
   keep a guest in its `/work`, an API call under its base and a call with
   its own VM. The rest has none: a tool's own rules, the commands' wording,
   the workers, the VM service, the configuration's parsing. A change brings
@@ -162,7 +162,7 @@ the design might want has a stable alternative.
   the crate's `target/sqlx`.
 - Prompt rendering uses insta snapshots; what a turn's request shows the
   model is read from the requests the scripted provider gets.
-- The codemode runner runs with Node locally and the `maxx` of the
+- A script's calls of tools run with Node locally and the `maxx` of the
   agent's crate, with no VM and no max; what a tool asks the bus is run
   against max in `crates/max/src/vm/bus.rs`.
 - The platform layer uses recorded QQ gateway events as fixtures, with fake

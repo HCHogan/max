@@ -131,15 +131,13 @@ pkgs.testers.runNixOSTest {
         # As max asks: the words, and the arguments as a JSON object.
         return f"maxx {words} {shlex.quote(json.dumps(arguments, ensure_ascii=False))}"
 
-    def call(command, given="", **options):
-        # Its caller gives the command its input, says nothing more, and
-        # holds on for as long as it waits.
+    def call(command, **options):
+        # Its caller says nothing on its input, and holds on to it for as
+        # long as it waits.
         options = {"limit": 30, "shown": 16384} | options
-        if given:
-            options["input"] = len(given.encode())
         line = machine.succeed(
             maxx("jobs run", command=command, **options)
-            + f" < <(printf %s {shlex.quote(given)}; exec sleep 300 2> /dev/null)"
+            + " < <(exec sleep 300 2> /dev/null)"
         )
         return json.loads(line)
 
@@ -167,7 +165,7 @@ pkgs.testers.runNixOSTest {
         said = call("echo hi; (exit 3)")
         assert (said["result"], said["code"], said["status"]) == ("exit-code", "exited", "3"), said
         assert said["out"] == {"bytes": 3, "head": "hi\n", "tail": "", "file": None}, said
-        assert said["err"] is None and said["failed"] is None and said["shown"] == [], said
+        assert said["failed"] is None and said["shown"] == [], said
         assert left() == [], left()
 
     with subtest("a call at its limit is stopped, and says so"):
@@ -185,11 +183,10 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed(f"wc -l < {file}").strip() == "200"
         machine.succeed(f"rm {file}")
 
-    with subtest("a call has its input, a directory and a name of its own, its working directory, and its stderr apart"):
+    with subtest("a call has no input, a directory and a name of its own, its working directory, and its stderr with its output"):
         machine.succeed("mkdir -p /work/project")
-        said = call("cat; echo $MAX_CALL >&2; pwd >&2", given="given", split=True, workdir="/work/project")
-        assert said["out"]["head"] == "given", said
-        own, where = said["err"]["head"].split()
+        said = call("cat; echo $MAX_CALL >&2; pwd", workdir="/work/project")
+        own, where = said["out"]["head"].split()
         assert own.startswith("/run/max/jobs/max-call-") and len(own) == len("/run/max/jobs/max-call-") + 16, said
         assert where == "/work/project", said
         # A directory that isn't absolute is under /work.
@@ -283,32 +280,33 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a background command returns at once, and its end wakes Max once"):
         started = json.loads(machine.succeed(
-            "timeout 2 " + maxx("jobs start", limit=60, title="$ make", command="echo building; sleep 3; echo built; (exit 1)")
+            "timeout 2 " + maxx("jobs start", limit=60, command="echo building; sleep 3; echo built; (exit 1)")
         ))
         made = started["unit"]
         assert made.startswith("max-job-") and len(made) == len("max-job-") + 16, started
         assert started == {"unit": made, "out": f"/work/.max/out/{made}.txt"}, started
-        # What it is is systemd's to keep: its name, and its title.
+        # What it is is systemd's to keep: its name, and its title, the
+        # command's first line.
         assert running() == [made], running()
-        assert machine.succeed(f"systemctl show -P Description {made}").strip() == "$ make"
+        assert machine.succeed(f"systemctl show -P Description {made}").strip() == "$ echo building; sleep 3; echo built; (exit 1)"
         machine.wait_until_succeeds("test $(wc -l < /run/wakes) -eq 1", timeout=30)
         notice = wakes()[0]
         print(notice)
-        assert notice.splitlines()[0] == f"[{made} 完成] $ make", notice
+        assert notice.splitlines()[0] == f"[{made} 完成] $ echo building; sleep 3; echo built; (exit 1)", notice
         assert notice.splitlines()[1].startswith("exit status 1, ran for "), notice
         assert f"building\nbuilt\n(the whole output: /work/.max/out/{made}.txt)" in notice, notice
         machine.wait_until_fails(f"test -e /run/max/jobs/{made}.json")
         assert running() == [], running()
         assert machine.succeed(f"cat /work/.max/out/{made}.txt") == "building\nbuilt\n"
 
-    with subtest("a command without a title has its first line for one, 200 characters of it"):
+    with subtest("a command's title is its first line, 200 characters of it"):
         line = "sleep 60 # " + "参" * 300
         long = start(f"\n  {line}\necho second line")
         assert machine.succeed(f"systemctl show -P Description {long}").strip() == "$ " + line[:200] + "…"
         machine.succeed(f"systemctl stop {long}")
 
     with subtest("a background command at its limit is told as stopped"):
-        slow = start("sleep 60", limit=2, title="$ sleep 60")
+        slow = start("sleep 60", limit=2)
         machine.wait_until_succeeds("test $(wc -l < /run/wakes) -eq 2", timeout=30)
         notice = wakes()[1]
         assert notice.splitlines()[0] == f"[{slow} 到点了，下面是做到一半的] $ sleep 60", notice
@@ -335,7 +333,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("while max is away the notice waits, and arrives once it is back"):
         machine.succeed("systemctl stop fake-max.service")
-        meanwhile = start("echo ran", title="$ true")
+        meanwhile = start("echo ran")
         machine.wait_until_succeeds(
             f"systemctl show -P NRestarts max-notify@{meanwhile}.service | grep -qx '[2-9]'", timeout=60
         )
@@ -344,7 +342,7 @@ pkgs.testers.runNixOSTest {
         assert f"max-notify@{meanwhile}.service" in waiting, waiting
         machine.succeed("systemctl start fake-max.service")
         machine.wait_until_succeeds("test $(wc -l < /run/wakes) -eq 3", timeout=90)
-        assert wakes()[2].startswith(f"[{meanwhile} 完成] $ true\nexit status 0, ran for "), wakes()[2]
+        assert wakes()[2].startswith(f"[{meanwhile} 完成] $ echo ran\nexit status 0, ran for "), wakes()[2]
         machine.wait_until_fails(f"test -e /run/max/jobs/{meanwhile}.json")
 
     with subtest("a call whose caller went away is stopped, and nobody is told"):
@@ -407,9 +405,9 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed("sort -u /run/llm-asked") == '["test/m",null]\n'
         # The same name in the same directory goes on with all of it, on
         # the model and effort named.
-        again = start("cd /work/proj && fx ask --session weather --model test/team/wide --effort xhigh 顺便看后天", limit=600, title="$ again")
+        again = start("cd /work/proj && fx ask --session weather --model test/team/wide --effort xhigh 顺便看后天", limit=600)
         notice = woken(6)
-        assert notice.startswith(f"[{again} 完成] $ again\nexit status 0, "), notice
+        assert notice.startswith(f"[{again} 完成] $ cd /work/proj && fx ask --session weather --model test/team/wide --effort xhigh 顺便看后天\nexit status 0, "), notice
         heard = json.loads(machine.succeed("tail -n 1 /run/llm-heard"))
         assert "查一下明天的天气" in heard[0] and "顺便看后天" in heard[-1], heard
         assert machine.succeed("tail -n 1 /run/llm-asked") == '["test/team/wide","xhigh"]\n'
@@ -421,14 +419,14 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a background command that removes its own directory is still told of"):
         machine.succeed("mkdir -p /work/tmp/gone")
-        gone = start("echo going; cd / && rm -rf /work/tmp/gone", title="$ rm", workdir="/work/tmp/gone")
+        gone = start("echo going; cd / && rm -rf /work/tmp/gone", workdir="/work/tmp/gone")
         notice = woken(7)
-        assert notice.startswith(f"[{gone} 完成] $ rm\nexit status 0, ran for "), notice
+        assert notice.startswith(f"[{gone} 完成] $ echo going; cd / && rm -rf /work/tmp/gone\nexit status 0, ran for "), notice
 
     with subtest("a background command that ends itself with SIGTERM is told of, as nobody asked"):
-        own = start("echo bye; kill -TERM $$", title="$ kill")
+        own = start("echo bye; kill -TERM $$")
         notice = woken(8)
-        assert notice.startswith(f"[{own} 完成] $ kill\nended by SIGTERM, after "), notice
+        assert notice.startswith(f"[{own} 完成] $ echo bye; kill -TERM $$\nended by SIGTERM, after "), notice
 
     with subtest("what /work/.max/systemd keeps is installed, and a program has the tool by its name"):
         machine.succeed("mkdir -p /work/.max/systemd")
@@ -452,7 +450,7 @@ pkgs.testers.runNixOSTest {
         # Gone from the directory, it is stopped and removed: by a
         # program, which has the tool by its name.
         machine.succeed("rm /work/.max/systemd/keep.service /work/.max/systemd/link.service")
-        program = "const { tools } = require('${maxx}/lib/max-runner/tools.js'); (async () => console.log(JSON.stringify(await tools.units_apply())))()"
+        program = "const { tools } = require('${maxx}/lib/max-sdk/tools.js'); (async () => console.log(JSON.stringify(await tools.units_apply())))()"
         applied = json.loads(machine.succeed(f"node -e {shlex.quote(program)}"))
         assert applied["removed"] == ["keep.service"] and applied["skipped"] == [], applied
         machine.fail("systemctl is-active keep.service")

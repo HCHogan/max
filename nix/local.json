@@ -5,7 +5,7 @@
     "run": "node",
     "turn": true,
     "description": "Reads a web page's main text as Markdown, or a PDF's text: maxx webread <url> [--offset N] [--max N]",
-    "guide": "Reads a page of the web by its address: a web page's main text as Markdown, a PDF's text, plain text and JSON as they are. text is max characters of it from offset, 12000 from the start by default; length is how long the whole text is, and file where the whole of it is kept, under /work/.max/web/: a read with an offset reads on from there without fetching again. For several pages use Promise.all, and return the parts you need or give a smaller max: run_code shows 16 KiB of a result. A page that needs JavaScript or a login is the browser's.",
+    "guide": "Reads a page of the web by its address: a web page's main text as Markdown, a PDF's text, plain text and JSON as they are. text is max characters of it from offset, 12000 from the start by default; length is how long the whole text is, and file where the whole of it is kept, under /work/.max/web/: a read with an offset reads on from there without fetching again. A result over 16 KiB is shown as its head and tail: take the parts you need, or give a smaller max. A page that needs JavaScript or a login is the browser's.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -34,8 +34,8 @@
     "words": ["show"],
     "run": "node",
     "turn": true,
-    "description": "Shows yourself a picture under /work, after the result of this shell or run_code: maxx show <path>",
-    "guide": "Shows yourself a picture, after the result of this run_code or shell; the chat doesn't see it. path is a PNG, JPEG, GIF or WebP under /work. In run_code a picture's bytes do as well, in place of args: tools.show(await page.screenshot()).",
+    "description": "Shows yourself a picture under /work, after the result of this shell call: maxx show <path>",
+    "guide": "Shows yourself a picture, after the result of this shell call; the chat doesn't see it. path is a PNG, JPEG, GIF or WebP under /work. In a node script a picture's bytes do as well, in place of the arguments: tools.show(await page.screenshot()).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -54,8 +54,8 @@
     "words": ["video"],
     "run": "node",
     "turn": true,
-    "description": "Shows yourself a piece of video, after the result of this shell or run_code, at most 10 minutes at a time: maxx video <path> [--start 1:30] [--end 2:00]",
-    "guide": "Shows yourself a piece of video, picture and sound, after the result of this run_code or shell. path is a video file in the VM; start and end are seconds, or a time such as '1:30'. seconds is how long the piece is.",
+    "description": "Shows yourself a piece of video, after the result of this shell call, at most 10 minutes at a time: maxx video <path> [--start 1:30] [--end 2:00]",
+    "guide": "Shows yourself a piece of video, picture and sound, after the result of this shell call. path is a video file in the VM; start and end are seconds, or a time such as '1:30'. seconds is how long the piece is.",
     "inputSchema": {
       "type": "object",
       "properties": {
