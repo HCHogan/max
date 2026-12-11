@@ -20,7 +20,7 @@ use std::time::Duration;
 use color_eyre::eyre::{Result, bail};
 use max_core::ids::{ConversationId, EndpointId, IdentityId, PrincipalId};
 use max_core::item::{Part, ToolOutput};
-use max_core::message::Platform;
+use max_core::message::{Platform, PlatformLimits};
 use max_db::Db;
 use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc;
@@ -199,8 +199,8 @@ fn hearing(
                         offset: called.services.offset,
                         enterable: Vec::new(),
                         enterers: Vec::new(),
-                        notes: String::new(),
-                        apis: String::new(),
+                        limits: PlatformLimits::default(),
+                        apis: Vec::new(),
                     });
                 }
                 // vm-check has no ledger to follow, and no turns: the

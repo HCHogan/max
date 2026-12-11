@@ -21,8 +21,9 @@ use max_core::command::{self, Rank};
 use max_core::ids::{IdentityId, MessageId, PrincipalId, TurnId};
 use max_core::intent::classify;
 use max_core::item::{Item, ItemKind};
-use max_core::message::{Content, ConversationKind, Delivery, Message};
+use max_core::message::{Content, ConversationKind, Delivery, Message, PlatformLimits};
 use max_core::project::{self, Budgets, Known, Principals, Volatile};
+use max_core::prompt;
 use max_core::render::{Mark, Render};
 use max_core::run::{Context, Input, Wake};
 use max_proto::ledger::Info;
@@ -97,6 +98,26 @@ struct Span<'a> {
     /// The rows and the wakes that woke the turn, apart from the tail.
     woke: &'a BTreeSet<MessageId>,
     woke_wakes: &'a [i64],
+}
+
+/// The system prompt of a turn in the chat `about` is of: the persona, the
+/// rules, `maxx`'s commands, and what the host says of the platform and of
+/// the APIs it calls, told as the prompt tells them.
+pub(crate) fn system(persona: &str, about: &Info) -> String {
+    let limits = PlatformLimits {
+        recall_minutes: about.platform.recall_minutes,
+        mute_days: about.platform.mute_days,
+    };
+    let platform = about.platform.name.parse();
+    let platform = platform.map_or_else(|_| String::new(), |on| prompt::platform(on, limits));
+    let apis = prompt::apis(about.apis.iter().map(|api| prompt::Api {
+        name: &api.name,
+        base_url: &api.base_url,
+        about: &api.about,
+        allow: api.allow.as_deref(),
+        per_hour: api.per_hour,
+    }));
+    prompt::system(persona, &crate::maxx::declarations(), &platform, &apis)
 }
 
 /// A wake's line and what it costs: its beginning, if the whole is over

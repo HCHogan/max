@@ -9,7 +9,7 @@ Every platform adapter is responsible for:
 1. **Startup verification**: Validate credentials and fetch the bot's identity and display name before serving.
 2. **Inbound intake**: Maintain the platform gateway connection, normalize events into `Inbound`, and send them to the conversation table. Permanent lockouts fail the listener and stop `max`.
 3. **Outbound delivery**: Consume `Outgoing` rows per chat in ledger commit order and act as the sole writer of delivery receipts. The per-chat queues and the refused-or-unknown outcome are `max::adapter`'s, shared by every adapter; an adapter supplies how one row is sent and recorded. On startup, rows left without a response from a previous crash are marked `unknown` and never resent. On shutdown, queued rows drain within the 15s drain budget.
-4. **Platform capabilities**: Typing indicators (where supported), one-time chat title lookup on actor start, prompt notes (formatting rules, platform limits, and red lines), and moderation/message-mutation rules (`recall_message`, `edit_message`, `mute_member`).
+4. **Platform capabilities**: Typing indicators (where supported), one-time chat title lookup on actor start, the platform's limits (how long a message can be recalled for, how long a member is muted for at most), which the agent's prompt names in what it tells the model of the platform, and moderation/message-mutation rules (`recall_message`, `edit_message`, `mute_member`).
 
 ### Shared Moderation and Message Mutation Rules
 
@@ -43,7 +43,7 @@ Before invoking an adapter, the host enforces platform-independent checks:
 - **Unsupported features**: Reactions fail; edits are rejected before committing a row; outgoing QQ faces render literally.
 - **Media uploads (`msg_type = 7`)**: `file_info` is cached in memory by `(endpoint, sha256, filename)` until 1 hour before its 24h expiry. WebP images are transcoded to PNG. Payloads above **5 MiB** switch from direct base64 to multipart upload (`upload_prepare` with MD5, SHA-1, and `md5_10m` over the first 10,002,432 bytes, followed by 10 MiB file chunks or single-part image uploads).
 - **Moderation limits**: Recall requires age ≤ 2 minutes (`40064004`) and admin privileges for non-owner/non-admin members' messages (`40062003`). Muting (`restrict_chat_setting`) is capped at **30 days** (`+08:00` RFC 3339 expiry) for ordinary members only. Member-listing endpoints are allowlist-only (`40012010`), so silent members cannot be enumerated.
-- **Platform red lines**: QQ-specific prompt notes (applied in both groups and DMs regardless of `/persona`) prohibit engagement on Chinese politics, GFW circumvention, pornography, gambling, drugs, and cults.
+- **Platform red lines**: The prompt's notes for QQ, which are the agent's as all of the prompt is (applied in both groups and DMs regardless of `/persona`) prohibit engagement on Chinese politics, GFW circumvention, pornography, gambling, drugs, and cults.
 
 ## Discord (`max-discord`)
 

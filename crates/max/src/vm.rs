@@ -263,11 +263,10 @@ impl Vms {
         self.listening.cancel();
     }
 
-    /// Formatted list of host-proxied HTTP APIs for inclusion in the system
-    /// prompt.
+    /// The host-proxied HTTP APIs, as `Ledger.Info` lists them.
     #[must_use]
-    pub fn apis(&self) -> &str {
-        self.apis.prompt()
+    pub fn apis(&self) -> &[max_proto::ledger::Api] {
+        self.apis.listed()
     }
 
     /// Has `conversation`'s VM on from now: it boots when its turn comes, and

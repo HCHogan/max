@@ -13,7 +13,7 @@ use chrono::FixedOffset;
 
 use max_core::ids::{ConversationId, EndpointId, MessageId};
 use max_core::limits::Setting;
-use max_core::message::{Draft, Platform};
+use max_core::message::{Draft, Platform, PlatformLimits};
 use max_core::render::Via;
 use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc::UnboundedSender;
@@ -165,11 +165,11 @@ pub struct Info {
     /// whose Max may enter this one's, as a turn is told of them.
     pub enterable: Vec<String>,
     pub enterers: Vec<String>,
-    /// What the platform's adapter has the system prompt say of it.
-    pub notes: String,
-    /// The APIs the host calls with its keys, as the system prompt lists
-    /// them.
-    pub apis: String,
+    /// The limits the platform's adapter keeps to; none known without
+    /// an adapter.
+    pub limits: PlatformLimits,
+    /// The APIs the host calls with its keys.
+    pub apis: Vec<max_proto::ledger::Api>,
 }
 
 /// Out-of-band message or action requested by a VM tool.

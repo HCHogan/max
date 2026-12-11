@@ -94,12 +94,41 @@ pub struct Info {
     pub enterable: Vec<String>,
     /// The conversations whose programs may enter this one's VM.
     pub enterers: Vec<String>,
-    /// What the platform's adapter says of the platform, for one who writes
-    /// to it.
-    pub platform: String,
-    /// The APIs the host calls with its keys, as it lists them; empty if
-    /// there are none.
-    pub apis: String,
+    /// The platform the chat is on.
+    pub platform: Platform,
+    /// The APIs the host calls with its keys; empty if there are none.
+    pub apis: Vec<Api>,
+}
+
+/// The platform a chat is on, and the limits its adapter keeps to: what
+/// the host knows of it, for one who writes to it. What to tell a model
+/// of the platform is its reader's to say.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Platform {
+    /// The platform's name, as the ledger's rows have it (`qq`, `discord`).
+    pub name: String,
+    /// The minutes after which a message can't be recalled; none where one
+    /// of any age can be, or where the host has no adapter for the
+    /// platform.
+    pub recall_minutes: Option<i64>,
+    /// The most days a member is muted for at once; none where the host
+    /// has no adapter for the platform.
+    pub mute_days: Option<i64>,
+}
+
+/// An HTTP API the host calls with its key (`/api/<name>/…`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Api {
+    pub name: String,
+    /// Where the host sends a call on to.
+    pub base_url: String,
+    /// What the API is for, as whoever configured it wrote.
+    pub about: String,
+    /// The requests the host lets through, each as its rule is written;
+    /// none if it lets all through.
+    pub allow: Option<Vec<String>>,
+    /// The most calls an hour, if there is a limit.
+    pub per_hour: Option<i64>,
 }
 
 /// Where a conversation's ledger ends.

@@ -625,7 +625,11 @@ where
             began: info.began.map_or(0, MessageId::get),
             enterable: info.enterable,
             enterers: info.enterers,
-            platform: info.notes,
+            platform: max_proto::ledger::Platform {
+                name: info.place.platform.as_str().to_owned(),
+                recall_minutes: info.limits.recall_minutes,
+                mute_days: info.limits.mute_days,
+            },
             apis: info.apis,
         })
     }

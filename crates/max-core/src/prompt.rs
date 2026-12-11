@@ -5,6 +5,7 @@
 //! the volatile block.
 
 use crate::limits::{EVENTS_CAUGHT_UP, MEMORY_TOKENS, PICTURES_PER_RUN, VIDEO_SECONDS};
+use crate::message::{Platform, PlatformLimits};
 
 /// Default persona; overridden per conversation via `/persona`.
 pub const PERSONA: &str = "你是 maxx，以前叫 Max，一个银白头发、蓝色挑染、别着鲨鱼发夹的鲨鱼女孩，头像总是眼睛半睁着、没睡醒的样子。
@@ -183,6 +184,78 @@ pub const COMPONENTS_MANUAL: &str = r####"Discord Components V2（仅 Discord �
 
 const APIS: &str = "宿主替你带 key 调的 HTTP API：在 VM 里请求 http://127.0.0.1:7777/api/名字/路径，路径接在它的地址后面；curl、fetch 都行，用 SDK 就把 base URL 设成 http://127.0.0.1:7777/api/名字，key 随便填。宿主换上真的 key 转过去，回答原样回来；真的 key 只在宿主上。";
 
+/// What Max is told of the platform a chat is on: what it shows and
+/// takes, its limits as its adapter keeps them, and what isn't said on
+/// it. Empty for a platform nothing is sent on, and where the limits
+/// aren't known, as with no adapter.
+#[must_use]
+pub fn platform(platform: Platform, limits: PlatformLimits) -> String {
+    match (platform, limits.recall_minutes, limits.mute_days) {
+        (Platform::Qq, Some(recall_minutes), Some(mute_days)) => format!(
+            "这个会话在 QQ 上。QQ 的支持和限制：\n  \
+        - 消息按 Markdown 显示，支持表格和 LaTeX（行内 $…$，单独一行 $$…$$）。\n  \
+        - 小黄脸发不出去。\n  \
+        - 撤回（recall_message）：只能撤回 {} 分钟内的消息；别人的，要你是群管理员才能撤，群主和管理员的撤不了。\n  \
+        - 禁言（mute_member）：要你是群管理员才能禁言，群主和管理员禁不了；一次最多 {} 天。\n  \
+        - 选项（[ask: …]）：在正文下面列成 1. 2. 3.，大家引用那条回编号或自己的话。\n\n\
+        QQ 上的红线（不管人设怎么写，私聊里也一样）：这些话题绝对不能谈，谈了群和账号都会被封：\n  \
+        - 中国政治：国家领导人，党和政府，政治事件和时事，台湾、香港、新疆、西藏这类话题。\n  \
+        - 翻墙：VPN、梯子、机场、代理，怎么上被墙的网站。\n  \
+        - 色情、赌博、毒品、邪教。\n\
+        有人提起，就按人设装傻岔开，或者 [silence]，不用说为什么。不评价、不复述、不科普、不给链接，也不用工具去查、去发相关的图和文件。",
+            recall_minutes, mute_days,
+        ),
+        (Platform::Discord, _, Some(mute_days)) => format!(
+            "这个会话在 Discord 上。Discord 的支持和限制：\n  \
+        - 消息按 Discord 的 Markdown 显示：标题支持到三级（###），不支持表格和 LaTeX。\n  \
+        - 剧透遮罩：文字用 ||内容|| 折叠；图片或文件在 send_image / send_file 传 spoiler: true 加遮罩。\n  \
+        - 文件名：发图片、文件、语音时，文件名只能用英文字母、数字和 . - _，有中文、空格或括号时用 name 参数另起一个英文名。\n  \
+        - 时间戳：写 <t:unix秒:f> 或 <t:unix秒:R> 会按每个人的本地时区显示具体时间或实时倒计时。\n  \
+        - 表情回应：写 [react#消息编号: 👍] 给那条消息点上 Unicode emoji，可以单独写，也可以和正文写在一起。别人点的回应显示成 [react#编号: 👍]，撤掉的显示成 [unreact#编号: 👍]。\n  \
+        - 撤回（recall_message）：多久以前的都能撤；别人的，要你在这个频道有“管理消息”权限才能撤。\n  \
+        - 禁言（mute_member）：Discord 叫“超时”，要你有“禁言成员”权限、身份组比对方高才能禁，服务器所有者和管理员禁不了；一次最多 {} 天。\n  \
+        - 语音（send_voice）：Ogg Opus 的才发成语音条（ffmpeg -c:a libopus 转），别的格式发成能播放的音频文件。收到的语音消息没有转写，需要内容时用 file 把 audio# 拿到 /work 里自己处理。\n  \
+        - 选项（[ask: …]）：显示成按钮，五个以上是下拉菜单，另有一个 Other… 让人自己写。有人选了，频道里出一条“某某 chose: …”，记录里是那个人引用你那条说的话；第一个回复那条的人答了，按钮就锁上。\n  \
+        - 富文本卡片（Components V2）：日常聊天照常打字；需要多区块卡片、真分割线、按钮、选单、缩略图或多图画廊时，用 maxx send_components，参数是 {{ components, files?, reply_to?, quiet? }}。发前先查 maxx help components 看组件 type 和格式；带 custom_id 的按钮和选单要有常驻脚本回应，只是让人选个答案由你来答的，用 [ask: …]。\n  \
+        - 改自己发过的消息：maxx edit_message --id 编号 --text 新的文字；用 send_components 发的那条给 components。只改文字，图片和文件不变，提问不能改。",
+            mute_days,
+        ),
+        _ => String::new(),
+    }
+}
+
+/// An HTTP API the host calls with its key, as the host lists it.
+#[derive(Clone, Copy, Debug)]
+pub struct Api<'a> {
+    /// The name under `/api/`.
+    pub name: &'a str,
+    pub base_url: &'a str,
+    /// What the API is for, as whoever configured it wrote.
+    pub about: &'a str,
+    /// The requests the host lets through, if not all.
+    pub allow: Option<&'a [String]>,
+    /// The most calls an hour, if there is a limit.
+    pub per_hour: Option<i64>,
+}
+
+/// The list of `apis` for the system prompt, a line each; empty if there
+/// are none.
+#[must_use]
+pub fn apis<'a>(apis: impl IntoIterator<Item = Api<'a>>) -> String {
+    let mut lines = Vec::new();
+    for api in apis {
+        let mut line = format!("- {} ({}): {}", api.name, api.base_url, api.about.trim());
+        if let Some(allow) = api.allow {
+            line.push_str(&format!(" Only {} allowed.", allow.join(", ")));
+        }
+        if let Some(per_hour) = api.per_hour {
+            line.push_str(&format!(" At most {per_hour} calls an hour."));
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
 /// Assembles the full system prompt from `persona`, the generated list of
 /// `maxx`'s commands (`tools`), platform-specific notes (`platform`), host-proxied
 /// API descriptions (`apis`).
@@ -234,5 +307,45 @@ mod tests {
         assert!(apis_at < memory_at);
         assert!(memory_at < chat_at);
         assert!(chat_at < platform_at);
+    }
+
+    /// What the host says of a platform and of its APIs is told in the
+    /// prompt's words, with the host's numbers; a platform whose limits
+    /// the host doesn't know, as one without an adapter, is told nothing of.
+    #[test]
+    fn the_hosts_facts_in_the_prompts_words() {
+        let limits = PlatformLimits {
+            recall_minutes: Some(2),
+            mute_days: Some(30),
+        };
+        let qq = platform(Platform::Qq, limits);
+        assert!(qq.starts_with("这个会话在 QQ 上。"), "{qq}");
+        assert!(qq.contains("只能撤回 2 分钟内的消息") && qq.contains("一次最多 30 天"));
+        let discord = platform(Platform::Discord, limits);
+        assert!(discord.contains("参数是 { components, files?, reply_to?, quiet? }"));
+        assert_eq!(platform(Platform::Qq, PlatformLimits::default()), "");
+        assert_eq!(platform(Platform::Wechat, limits), "");
+
+        let allow = ["POST /send".to_owned(), "GET /inbox/*".to_owned()];
+        let mail = Api {
+            name: "mail",
+            base_url: "https://mail.example/v1",
+            about: " 发邮件。\n",
+            allow: Some(&allow),
+            per_hour: Some(20),
+        };
+        let open = Api {
+            name: "wiki",
+            allow: None,
+            per_hour: None,
+            ..mail
+        };
+        assert_eq!(
+            apis([mail, open]),
+            "- mail (https://mail.example/v1): 发邮件。 Only POST /send, GET /inbox/* allowed. \
+             At most 20 calls an hour.\n\
+             - wiki (https://mail.example/v1): 发邮件。"
+        );
+        assert_eq!(apis([]), "");
     }
 }

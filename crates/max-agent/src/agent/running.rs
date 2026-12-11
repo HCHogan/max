@@ -28,7 +28,7 @@ use crate::db::{Began, Waking, Woke};
 use crate::pictures::Pictures;
 use crate::project::{self, Look};
 use crate::settings::Settings;
-use crate::{bus, maxx, model, tokens, tools};
+use crate::{bus, model, tokens, tools};
 
 /// What says to max's `/llm` that a model call is a turn's, which it is
 /// counted as.
@@ -147,7 +147,7 @@ impl Agent {
         let look = Look {
             about,
             work: &self.config.work,
-            system: prompt::system(persona, &maxx::declarations(), &about.platform, &about.apis),
+            system: project::system(persona, about),
             window: chosen.window,
             memory: self.memory().await,
             now,

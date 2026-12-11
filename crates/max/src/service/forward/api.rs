@@ -28,6 +28,7 @@ use super::{CONNECT, LARGEST, chunks, refuse};
 use crate::config::{self, Rule};
 use crate::service::Calling;
 use max_core::limits::HOUR;
+use max_proto::ledger::Api as Listed;
 
 /// Idle timeout for response headers and between body chunks (no total timeout).
 const IDLE: Duration = Duration::from_secs(60);
@@ -60,7 +61,8 @@ const UNANSWERED: [HeaderName; 4] = [
 #[derive(Default)]
 pub struct Apis {
     table: BTreeMap<String, Api>,
-    prompt: String,
+    /// The APIs as a program of a conversation is told of them.
+    listed: Vec<Listed>,
 }
 
 /// Formats `Apis` by API names only so secrets are never printed.
@@ -97,32 +99,31 @@ impl Apis {
         }
         Ok(Self {
             table,
-            prompt: prompt(configured),
+            listed: listed(configured),
         })
     }
 
-    /// Pre-formatted API summary for the system prompt (empty if none configured).
+    /// The configured APIs, without their secrets: what `Ledger.Info` lists.
     #[must_use]
-    pub fn prompt(&self) -> &str {
-        &self.prompt
+    pub fn listed(&self) -> &[Listed] {
+        &self.listed
     }
 }
 
-/// Formats configured APIs into bullet lines for the system prompt.
-fn prompt(configured: &BTreeMap<String, config::Api>) -> String {
-    let mut lines = Vec::new();
-    for (name, api) in configured {
-        let mut line = format!("- {name} ({}): {}", api.base_url, api.about.trim());
-        if let Some(allow) = &api.allow {
-            let allow: Vec<String> = allow.iter().map(Rule::to_string).collect();
-            line.push_str(&format!(" Only {} allowed.", allow.join(", ")));
-        }
-        if let Some(per_hour) = api.per_hour {
-            line.push_str(&format!(" At most {per_hour} calls an hour."));
-        }
-        lines.push(line);
-    }
-    lines.join("\n")
+/// The configured APIs as a program is told of them: where each leads,
+/// what it is for, and what the host lets through.
+fn listed(configured: &BTreeMap<String, config::Api>) -> Vec<Listed> {
+    let listed = |(name, api): (&String, &config::Api)| Listed {
+        name: name.clone(),
+        base_url: api.base_url.to_string(),
+        about: api.about.trim().to_owned(),
+        allow: api
+            .allow
+            .as_ref()
+            .map(|allow| allow.iter().map(Rule::to_string).collect()),
+        per_hour: api.per_hour.map(i64::from),
+    };
+    configured.iter().map(listed).collect()
 }
 
 impl Api {

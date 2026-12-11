@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use color_eyre::eyre::Result;
-use max_core::message::{Message, Platform, Role};
+use max_core::message::{Message, Platform, PlatformLimits, Role};
 use max_db::Db;
 use max_db::platform::Speaker;
 use qqbot::Chat;
@@ -49,7 +49,6 @@ pub struct Qq {
     /// Content store backing outbound media uploads, if configured.
     store: Option<Arc<Store>>,
     me: Bot,
-    notes: String,
 }
 
 impl std::fmt::Debug for Qq {
@@ -75,21 +74,6 @@ impl Qq {
         };
         let client = Arc::new(qqbot::Client::new(credentials)?);
         let bot = client.me().await?;
-        let notes = format!(
-            "这个会话在 QQ 上。QQ 的支持和限制：\n  \
-            - 消息按 Markdown 显示，支持表格和 LaTeX（行内 $…$，单独一行 $$…$$）。\n  \
-            - 小黄脸发不出去。\n  \
-            - 撤回（recall_message）：只能撤回 {} 分钟内的消息；别人的，要你是群管理员才能撤，群主和管理员的撤不了。\n  \
-            - 禁言（mute_member）：要你是群管理员才能禁言，群主和管理员禁不了；一次最多 {} 天。\n  \
-            - 选项（[ask: …]）：在正文下面列成 1. 2. 3.，大家引用那条回编号或自己的话。\n\n\
-            QQ 上的红线（不管人设怎么写，私聊里也一样）：这些话题绝对不能谈，谈了群和账号都会被封：\n  \
-            - 中国政治：国家领导人，党和政府，政治事件和时事，台湾、香港、新疆、西藏这类话题。\n  \
-            - 翻墙：VPN、梯子、机场、代理，怎么上被墙的网站。\n  \
-            - 色情、赌博、毒品、邪教。\n\
-            有人提起，就按人设装傻岔开，或者 [silence]，不用说为什么。不评价、不复述、不科普、不给链接，也不用工具去查、去发相关的图和文件。",
-            RECALL.num_minutes(),
-            groups::LONGEST.num_days(),
-        );
         Ok(Self {
             client,
             db,
@@ -98,7 +82,6 @@ impl Qq {
                 id: bot.id,
                 name: bot.username,
             },
-            notes,
         })
     }
 }
@@ -112,8 +95,11 @@ impl Adapter for Qq {
         &self.me
     }
 
-    fn notes(&self) -> &str {
-        &self.notes
+    fn limits(&self) -> PlatformLimits {
+        PlatformLimits {
+            recall_minutes: Some(RECALL.num_minutes()),
+            mute_days: Some(groups::LONGEST.num_days()),
+        }
     }
 
     fn send(&self, outbound: UnboundedReceiver<Outgoing>, drain: Duration) -> Answer<'static, ()> {

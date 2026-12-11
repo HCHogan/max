@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::Result;
-use max_core::message::{Message, Platform};
+use max_core::message::{Message, Platform, PlatformLimits};
 use max_db::platform::Speaker;
 use max_db::{Db, ledger};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -46,9 +46,8 @@ pub trait Adapter: Send + Sync + 'static {
     /// Bot account identity on this platform.
     fn me(&self) -> &Bot;
 
-    /// Platform-specific notes appended to the system prompt (e.g., tool
-    /// constraints); empty if none.
-    fn notes(&self) -> &str;
+    /// The limits the adapter keeps to, which the agent tells the model of.
+    fn limits(&self) -> PlatformLimits;
 
     /// Sends outbound messages for each conversation in commit order and
     /// records delivery results as the sole writer for this platform's

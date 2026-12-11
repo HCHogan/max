@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, Utc};
 use color_eyre::eyre::{Result, WrapErr};
-use max_core::message::{Content, MediaKind, Message, Node, Platform};
+use max_core::message::{Content, MediaKind, Message, Node, Platform, PlatformLimits};
 use max_db::Db;
 use max_db::platform::{self, ConversationKind, Speaker};
 use serde::Deserialize;
@@ -55,7 +55,6 @@ pub struct Discord {
     offset: FixedOffset,
     guilds: Arc<Guilds>,
     commands: Arc<Commands>,
-    notes: String,
 }
 
 impl std::fmt::Debug for Discord {
@@ -128,21 +127,6 @@ impl Discord {
         if let Err(error) = commands.declare().await {
             warn!(%error, "Discord didn't take the slash commands");
         }
-        let notes = format!(
-            "这个会话在 Discord 上。Discord 的支持和限制：\n  \
-            - 消息按 Discord 的 Markdown 显示：标题支持到三级（###），不支持表格和 LaTeX。\n  \
-            - 剧透遮罩：文字用 ||内容|| 折叠；图片或文件在 send_image / send_file 传 spoiler: true 加遮罩。\n  \
-            - 文件名：发图片、文件、语音时，文件名只能用英文字母、数字和 . - _，有中文、空格或括号时用 name 参数另起一个英文名。\n  \
-            - 时间戳：写 <t:unix秒:f> 或 <t:unix秒:R> 会按每个人的本地时区显示具体时间或实时倒计时。\n  \
-            - 表情回应：写 [react#消息编号: 👍] 给那条消息点上 Unicode emoji，可以单独写，也可以和正文写在一起。别人点的回应显示成 [react#编号: 👍]，撤掉的显示成 [unreact#编号: 👍]。\n  \
-            - 撤回（recall_message）：多久以前的都能撤；别人的，要你在这个频道有“管理消息”权限才能撤。\n  \
-            - 禁言（mute_member）：Discord 叫“超时”，要你有“禁言成员”权限、身份组比对方高才能禁，服务器所有者和管理员禁不了；一次最多 {} 天。\n  \
-            - 语音（send_voice）：Ogg Opus 的才发成语音条（ffmpeg -c:a libopus 转），别的格式发成能播放的音频文件。收到的语音消息没有转写，需要内容时用 file 把 audio# 拿到 /work 里自己处理。\n  \
-            - 选项（[ask: …]）：显示成按钮，五个以上是下拉菜单，另有一个 Other… 让人自己写。有人选了，频道里出一条“某某 chose: …”，记录里是那个人引用你那条说的话；第一个回复那条的人答了，按钮就锁上。\n  \
-            - 富文本卡片（Components V2）：日常聊天照常打字；需要多区块卡片、真分割线、按钮、选单、缩略图或多图画廊时，用 maxx send_components，参数是 {{ components, files?, reply_to?, quiet? }}。发前先查 maxx help components 看组件 type 和格式；带 custom_id 的按钮和选单要有常驻脚本回应，只是让人选个答案由你来答的，用 [ask: …]。\n  \
-            - 改自己发过的消息：maxx edit_message --id 编号 --text 新的文字；用 send_components 发的那条给 components。只改文字，图片和文件不变，提问不能改。",
-            groups::LONGEST.num_days(),
-        );
         Ok(Self {
             token,
             client,
@@ -153,7 +137,6 @@ impl Discord {
             offset,
             guilds,
             commands,
-            notes,
         })
     }
 }
@@ -180,8 +163,12 @@ impl Adapter for Discord {
         &self.me
     }
 
-    fn notes(&self) -> &str {
-        &self.notes
+    fn limits(&self) -> PlatformLimits {
+        PlatformLimits {
+            // A message of any age is recalled.
+            recall_minutes: None,
+            mute_days: Some(groups::LONGEST.num_days()),
+        }
     }
 
     fn send(&self, outbound: UnboundedReceiver<Outgoing>, drain: Duration) -> Answer<'static, ()> {

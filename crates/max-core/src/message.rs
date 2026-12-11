@@ -37,6 +37,18 @@ crate::names!(Platform, "platform", {
     Discord => "discord",
 });
 
+/// The limits a platform's adapter keeps to, which what Max is told of the
+/// platform names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlatformLimits {
+    /// The minutes after which a message can't be recalled; none where one
+    /// of any age can be, or where nothing is known of the platform.
+    pub recall_minutes: Option<i64>,
+    /// The most days a member is muted for at once; none where nothing is
+    /// known of the platform.
+    pub mute_days: Option<i64>,
+}
+
 /// A single row in a conversation timeline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
