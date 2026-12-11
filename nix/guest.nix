@@ -508,7 +508,7 @@ in
   services.timesyncd.enable = false;
   services.fstrim.enable = false;
   systemd.oomd.enable = false;
-  services.journald.storage = "volatile";
+  services.journald.settings.Journal.Storage = "volatile";
   security.sudo.enable = false;
   users.manageLingering = false;
   users.mutableUsers = false;

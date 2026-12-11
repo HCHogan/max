@@ -3,7 +3,7 @@
 
   inputs = {
     # The nixpkgs revision nix-config deploys with.
-    nixpkgs.url = "github:NixOS/nixpkgs/cd4ea8d57de16f4810bc5f14207bac45fbf19f67";
+    nixpkgs.url = "github:NixOS/nixpkgs/d76a7190dcdf93c0c404c651123dd0b6b5a0134a";
     crane.url = "github:ipetkov/crane";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -28,7 +28,7 @@
     # and nix-vm-test boots Ubuntu for its test. system-manager's branch is
     # the nixpkgs release's above.
     system-manager = {
-      url = "github:numtide/system-manager/release-26.05";
+      url = "github:numtide/system-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nix-vm-test = {
