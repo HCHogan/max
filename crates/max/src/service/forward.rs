@@ -14,7 +14,7 @@
 //! conversation.
 //!
 //! A call that names its turn (`X-Max-Turn`) is the turn's: it is made only
-//! while the turn is open, cut when the turn is closed, and counted as the
+//! while the turn is open, cut when the turn ends, and counted as the
 //! turn's. See `docs/design/vm-and-jobs.md`.
 
 use std::collections::HashMap;

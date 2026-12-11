@@ -5,9 +5,12 @@
 //! writes. What the turn's model reads is the agent's own to make of the
 //! ledger's rows. The actor closes a turn under the agent by itself (`/kill`,
 //! `/stop`, a shutdown's grace running out): from then on nothing is said in
-//! it, whatever the agent does, its model calls through `/llm` are cut, and
-//! the agent is told so that it stops and finishes the turn with what its
-//! run came to.
+//! it, whatever the agent does, and the agent is told so that it stops and
+//! finishes the turn with what its run came to. The turn's model calls
+//! through `/llm` are cut when the turn ends, by the agent's finish or the
+//! actor's: cut at the closing, a call's failure could reach the agent
+//! before the word that the turn was closed, and the run would end as a
+//! failed one.
 //! See `docs/design/runtime.md`.
 
 use chrono::Utc;
@@ -162,7 +165,9 @@ impl Conversation {
     }
 
     /// Closes the open turn under the agent, if one is open and not closed
-    /// yet: nothing more is said in it, and the agent is told `why`.
+    /// yet: nothing more is said in it, and the agent is told `why`. Its
+    /// model calls go on until the turn ends, which the agent's letting go
+    /// of them comes before.
     pub(super) fn close_turn(&mut self, why: Closing) {
         let Some(open) = self.open.as_mut() else {
             return;
@@ -172,7 +177,6 @@ impl Conversation {
         };
         info!(turn = %open.turn, ?why, "the turn is closed");
         open.closed = Some(Instant::now());
-        self.shared.services.turns.close(open.turn);
         // An agent that is gone doesn't finish the turn: the actor ends with
         // it and marks the turn as lost.
         let _ = close.send(why);
