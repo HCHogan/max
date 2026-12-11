@@ -6,8 +6,9 @@
 //! the base a turn starts from ([`base`]), a row that comes while it runs
 //! ([`shown`]), and what the classifier asks its model about ([`question`]).
 //! The layout and the rendering are `max-core`'s; this module asks for the
-//! rows and the people they take. Where the tail begins is the
-//! conversation's own state, a file of its directory ([`Tail`]).
+//! rows and the people they take, and puts among them the wakes the agent
+//! keeps itself, each where it came ([`crate::db`]). Where the tail begins
+//! is the conversation's own state, a file of its directory ([`Tail`]).
 //! See `docs/design/storage-and-context.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,14 +21,14 @@ use max_core::ids::{IdentityId, MessageId, PrincipalId, TurnId};
 use max_core::intent::classify;
 use max_core::item::{Item, ItemKind};
 use max_core::message::{Content, Delivery, Message};
-use max_core::project::{self, Budgets, Known, Principals, TailEnd, Volatile};
+use max_core::project::{self, Budgets, Known, Principals, Volatile};
 use max_core::render::{Mark, Render};
 use max_core::run::{Context, Input, Wake};
 use max_proto::chat::{About, Chat as _};
 use max_proto::ledger::{Ledger as _, PAGE, Row};
-use max_proto::turn::Turn as _;
 
 use crate::bus::{self, Conn};
+use crate::db::{Db, Place, Woke};
 use crate::settings::Tail;
 use crate::tokens;
 
@@ -62,53 +63,102 @@ fn chat(rows: Vec<Row>) -> Vec<Read> {
         .collect()
 }
 
-/// The rows a base is made of, as they were read back from its end.
+/// A line of the tail: a row's or a wake's, at its place among them.
+struct Line {
+    place: Place,
+    at: DateTime<Utc>,
+    text: String,
+    /// What the line costs, in tokens.
+    cost: u32,
+}
+
+/// What a base is made of, as it was read back from its end.
 struct Back {
     /// The rows that woke the turn.
     triggers: Vec<Read>,
+    /// The wakes that woke the turn.
+    wakes: Vec<Woke>,
     /// The tail's rows, oldest first.
     tail: Vec<Read>,
-    /// Each of the tail's rows as its line, and what the line costs.
-    lines: Vec<(String, u32)>,
+    /// The tail's lines, its rows' and its wakes', in their order.
+    lines: Vec<Line>,
     /// The oldest row that was read, if any was.
     oldest: Option<i64>,
 }
 
-/// Reads the rows of a base back from its last, `upto`, a page at a time:
-/// the rows after `after`, those in `woke` apart from the tail. It stops
-/// before `after` is reached once the tail is over its budget, which is
-/// when the tail is cut and the cut kept, so that the next base begins
-/// there. What a base reads is so bounded by the tail's budget, whatever
-/// `after` is: nothing, in a conversation whose file is new or gone, or a
-/// row far behind. It is never the whole ledger.
+/// Where a base begins and ends, and what woke its turn.
+struct Span<'a> {
+    /// The row and the wake the tail begins after.
+    after: (Option<MessageId>, i64),
+    /// The last row of the base.
+    upto: MessageId,
+    /// The rows and the wakes that woke the turn, apart from the tail.
+    woke: &'a BTreeSet<MessageId>,
+    woke_wakes: &'a [i64],
+}
+
+/// A wake's line and what it costs: its beginning, if the whole is over
+/// `single` tokens.
+fn wake_line<P: max_core::render::People>(
+    render: &Render<'_, P>,
+    woke: &Woke,
+    single: u32,
+) -> (String, u32) {
+    let line = render.wake(woke.at, &woke.source, &woke.text, true);
+    let cost = tokens::count(&line);
+    if cost <= single {
+        return (line, cost);
+    }
+    let line = render.wake(woke.at, &woke.source, &woke.text, false);
+    let cost = tokens::count(&line);
+    (line, cost)
+}
+
+/// Reads what a base is made of back from its last row, a page of rows at
+/// a time with the wakes that came among them: the rows and wakes after
+/// where the tail begins, those that woke the turn apart from the tail. It
+/// stops before the tail's beginning is reached once the tail is over its
+/// budget, which is when the tail is cut and the cut kept, so that the next
+/// base begins there. What a base reads is so bounded by the tail's
+/// budget, wherever the tail begins: at nothing, in a conversation whose
+/// file is new or gone, or at a row far behind. It is never the whole
+/// ledger.
 async fn back(
     calls: &mut Conn,
+    db: &Db,
     about: &About,
     budgets: &Budgets,
-    after: Option<MessageId>,
-    upto: MessageId,
-    woke: &BTreeSet<MessageId>,
+    span: Span<'_>,
 ) -> Result<Back> {
+    let (after, after_wake) = span.after;
     let after = after.map_or(0, MessageId::get);
     let offset = offset(about);
     let mut pages = Vec::new();
     let mut oldest = None;
-    let mut before = upto.get() + 1;
+    let mut before = span.upto.get() + 1;
     let mut cost = 0_u64;
     loop {
         let page = bus::sent(calls.before(before, PAGE).await)?.map_err(bus::refused)?;
-        let Some(first) = page.rows.first().map(|row| row.id) else {
-            break;
-        };
-        // The last page: the ledger begins in it, or `after` is in it or
-        // before it.
-        let last = page.rows.len() < PAGE as usize || first <= after;
-        before = first;
-        oldest = Some(first);
+        let first = page.rows.first().map(|row| row.id);
+        // The last page: the ledger begins in it, or the tail's beginning
+        // is in it or before it.
+        let last = first.is_none_or(|first| page.rows.len() < PAGE as usize || first <= after);
+        // The wakes that came after one of the page's rows; in the last
+        // page, those from before its rows too.
+        let came = db
+            .wakes(after_wake, first.filter(|_| !last), before)
+            .await?;
+        if let Some(first) = first {
+            before = first;
+            oldest = Some(first);
+        }
         let rows = chat(page.rows).into_iter();
         let (triggers, tail): (Vec<Read>, Vec<Read>) = rows
             .filter(|row| row.message.id.get() > after)
-            .partition(|row| woke.contains(&row.message.id));
+            .partition(|row| span.woke.contains(&row.message.id));
+        let (wakes, among): (Vec<Woke>, Vec<Woke>) = came
+            .into_iter()
+            .partition(|woke| span.woke_wakes.contains(&woke.id));
         // A line names only the people of its own row, so a page's lines
         // are what the whole tail's would be.
         let people = people(calls, about, tail.iter().map(|row| &row.message)).await?;
@@ -116,25 +166,45 @@ async fn back(
             people: &people,
             offset,
         };
-        let counted = |row: &Read| {
+        let of_row = |row: &Read| {
             let (message, mark) = (&row.message, row.own_mark());
-            project::counted_line(&render, message, mark, budgets.single, tokens::count)
+            let count = tokens::count;
+            let (text, cost) = project::counted_line(&render, message, mark, budgets.single, count);
+            Line {
+                place: (message.id.get(), 0),
+                at: message.at,
+                text,
+                cost,
+            }
         };
-        let lines: Vec<(String, u32)> = tail.iter().map(counted).collect();
-        cost += lines.iter().map(|(_, cost)| u64::from(*cost)).sum::<u64>();
-        pages.push((triggers, tail, lines));
+        let of_wake = |woke: &Woke| {
+            let (text, cost) = wake_line(&render, woke, budgets.single);
+            Line {
+                place: woke.place(),
+                at: woke.at,
+                text,
+                cost,
+            }
+        };
+        let mut lines: Vec<Line> = tail.iter().map(of_row).collect();
+        lines.extend(among.iter().map(of_wake));
+        lines.sort_by_key(|line| line.place);
+        cost += lines.iter().map(|line| u64::from(line.cost)).sum::<u64>();
+        pages.push((triggers, wakes, tail, lines));
         if last || cost > u64::from(budgets.tail_high) {
             break;
         }
     }
     let mut read = Back {
         triggers: Vec::new(),
+        wakes: Vec::new(),
         tail: Vec::new(),
         lines: Vec::new(),
         oldest,
     };
-    for (triggers, tail, lines) in pages.into_iter().rev() {
+    for (triggers, wakes, tail, lines) in pages.into_iter().rev() {
         read.triggers.extend(triggers);
+        read.wakes.extend(wakes);
         read.tail.extend(tail);
         read.lines.extend(lines);
     }
@@ -213,20 +283,23 @@ pub(crate) struct Look<'a> {
 
 /// Projects the base of the open turn `turn`, which ends at the row
 /// `from`: the chat's tail up to it, in the blocks earlier turns had, and
-/// last the block that changes, with the rows of `wakes`.
+/// last the block that changes, with the rows of `wakes` and the wakes
+/// `woke`, which the agent keeps.
 ///
 /// A tail over its budget is cut, and where it begins now is saved, so
 /// that the next turn's begins there too.
 ///
 /// # Errors
 ///
-/// Returns an error if max can't be asked.
+/// Returns an error if max can't be asked, or the agent's database read.
 pub(crate) async fn base(
     calls: &mut Conn,
+    db: &Db,
     look: Look<'_>,
     turn: TurnId,
     from: MessageId,
     wakes: &[Wake],
+    woke: &[i64],
 ) -> Result<Context> {
     let about = look.about;
     let me = IdentityId::new(about.me);
@@ -234,12 +307,19 @@ pub(crate) async fn base(
     let budgets = Budgets::for_window(look.window);
     let mut kept = Tail::load(look.work).await;
     let cursor = kept.tail_after.max(kept.cleared_upto);
+    let cursor_wake = kept.tail_after_wake.max(kept.cleared_upto_wake);
 
     let trigger_ids: BTreeSet<MessageId> = wakes
         .iter()
         .flat_map(|wake| wake.ids.iter().copied())
         .collect();
-    let read = back(calls, about, &budgets, cursor, from, &trigger_ids).await?;
+    let span = Span {
+        after: (cursor, cursor_wake.unwrap_or(0)),
+        upto: from,
+        woke: &trigger_ids,
+        woke_wakes: woke,
+    };
+    let read = back(calls, db, about, &budgets, span).await?;
     let (triggers, mut tail, mut tail_lines) = (read.triggers, read.tail, read.lines);
     // Where the rows that were read begin: the turns that ended before it
     // cut nothing of this tail.
@@ -248,13 +328,21 @@ pub(crate) async fn base(
 
     // Trim the tail before computing roster and quotes so dropped rows are
     // excluded from the roster and pulled into `[quoted]` if referenced.
-    let costs: Vec<u32> = tail_lines.iter().map(|(_, tokens)| *tokens).collect();
+    let costs: Vec<u32> = tail_lines.iter().map(|line| line.cost).collect();
     let start = project::tail_start(&costs, &budgets);
-    if let Some(last_cut) = start.checked_sub(1).and_then(|last| tail.get(last)) {
-        kept.tail_after = Some(last_cut.message.id);
+    if let Some(last_cut) = start.checked_sub(1).and_then(|last| tail_lines.get(last)) {
+        // What is cut stays cut: the rows and the wakes before the place.
+        let cut = last_cut.place;
+        let cut_lines = tail_lines[..start].iter();
+        let wake = cut_lines
+            .map(|line| line.place.1)
+            .max()
+            .filter(|id| *id > 0);
+        kept.tail_after = Some(MessageId::new(cut.0)).max(kept.tail_after);
+        kept.tail_after_wake = wake.max(kept.tail_after_wake);
         kept.save(look.work).await?;
+        tail.retain(|row| (row.message.id.get(), 0) > cut);
     }
-    tail.drain(..start);
     tail_lines.drain(..start);
 
     let shown: BTreeSet<MessageId> = tail
@@ -279,22 +367,12 @@ pub(crate) async fn base(
 
     // Reuse tail lines rendered during trimming: each line only references
     // identities from its own row, which are present in both maps.
-    let lines: Vec<(&Message, String)> = tail
-        .iter()
-        .zip(tail_lines)
-        .map(|(row, (line, _))| (&row.message, line))
+    let lines: Vec<(Place, DateTime<Utc>, String)> = tail_lines
+        .into_iter()
+        .map(|line| (line.place, line.at, line.text))
         .collect();
-    let ends = bus::sent(calls.ends(turn.get(), began).await)?.map_err(bus::refused)?;
-    let end = |end: &max_proto::turn::End| TailEnd {
-        from: MessageId::new(end.from),
-        woken: end.woken.map(MessageId::new),
-    };
-    let ends: Vec<TailEnd> = ends.ends.iter().map(end).collect();
-    let placed: Vec<(MessageId, DateTime<Utc>, String)> = lines
-        .iter()
-        .map(|(message, line)| (message.id, message.at, line.clone()))
-        .collect();
-    let pieces = project::pieces(&render, &placed, &ends);
+    let ends = db.ends(turn.get(), began).await?;
+    let pieces = project::pieces(&render, &lines, &ends);
 
     // Whoever a row replies to is among the rows read: in the tail, among
     // those that woke, or quoted.
@@ -315,25 +393,20 @@ pub(crate) async fn base(
             own => own,
         };
         let line = line(&render, &row.message, mark, budgets.single);
-        first_lines.push((&row.message, line));
+        first_lines.push((row.message.at, line));
     }
-    let last_shown = lines.last().map(|(message, _)| message.at);
-    let timed = |lines: &[(&Message, String)]| -> Vec<(DateTime<Utc>, String)> {
-        let timed = lines
-            .iter()
-            .map(|(message, line)| (message.at, line.clone()));
-        timed.collect()
-    };
-    let first_text = render.joined(timed(&first_lines), last_shown);
+    // A wake comes after the rows it is for.
+    for woke in &read.wakes {
+        first_lines.push((woke.at, wake_line(&render, woke, budgets.single).0));
+    }
+    let last_shown = lines.last().map(|(_, at, _)| *at);
+    let first_text = render.joined(first_lines, last_shown);
 
-    let quoted_lines: Vec<(&Message, String)> = quoted
-        .iter()
-        .map(|row| {
-            let line = line(&render, &row.message, Mark::None, budgets.single);
-            (&row.message, line)
-        })
-        .collect();
-    let quoted_text = render.joined(timed(&quoted_lines), None);
+    let quoted_lines = quoted.iter().map(|row| {
+        let line = line(&render, &row.message, Mark::None, budgets.single);
+        (row.message.at, line)
+    });
+    let quoted_text = render.joined(quoted_lines, None);
 
     let my_principal = PrincipalId::new(about.principal);
     let mut everyone: BTreeSet<PrincipalId> = people.values().copied().collect();
@@ -367,6 +440,27 @@ pub(crate) async fn base(
         project::attach(Arc::make_mut(volatile), messages);
     }
     Ok(context)
+}
+
+/// Renders the wake `woke`, kept since the turn began, as the turn's model
+/// reads it and as a later turn's base will have it. `after` is when the
+/// last row the turn read or said was.
+pub(crate) fn woke(about: &About, window: u32, after: Option<DateTime<Utc>>, woke: &Woke) -> Input {
+    let people = Principals::new();
+    let render = Render {
+        people: &people,
+        offset: offset(about),
+    };
+    let single = Budgets::for_window(window).single;
+    let (line, _) = wake_line(&render, woke, single);
+    let text = render.joined([(woke.at, line)], after);
+    let text = text.trim_end().to_owned();
+    let tokens = tokens::count(&text);
+    Input::Messages {
+        ids: Vec::new(),
+        item: Item::new(ItemKind::user(text), tokens),
+        people: Vec::new(),
+    }
 }
 
 /// What an open turn has read, by which a row that comes is rendered.

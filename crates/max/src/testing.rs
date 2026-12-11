@@ -31,6 +31,9 @@ use crate::scope::Scope;
 use crate::service::{self, Whose, testing::serve};
 use crate::vm::bus;
 
+/// The socket the conversation's agent is asked at, in the guest's directory.
+const AGENT: &str = "agent.sock";
+
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 
 /// What the `maxx` of these tests prints for every job: it ran, and wrote
@@ -190,6 +193,7 @@ impl Guest {
         std::fs::write(&defaults, image).unwrap();
         let config = || max_agent::Config {
             bus: dir.join(bus::SOCKET),
+            agent: dir.join(AGENT),
             host: host.clone(),
             work: work.clone(),
             maxx: maxx.clone(),
@@ -224,6 +228,28 @@ impl Guest {
 
     pub(crate) fn send(&self, inbound: Inbound) {
         self.mailbox.send(Event::Inbound(inbound)).unwrap();
+    }
+
+    /// Wakes Max as a program of the conversation does: by asking its agent,
+    /// at the agent's socket.
+    pub(crate) async fn wake(
+        &self,
+        text: &str,
+        source: &str,
+        rows: &[i64],
+    ) -> Result<(), max_proto::agent::Refused> {
+        use max_proto::agent::Agent as _;
+        let socket = self.dir.join(AGENT);
+        // The agent listens once it has started.
+        let deadline = Instant::now() + PATIENCE;
+        let mut agent = loop {
+            match zlink::tokio::unix::connect(&socket).await {
+                Ok(agent) => break agent,
+                Err(error) => assert!(Instant::now() < deadline, "no agent to ask: {error}"),
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        agent.wake(text, source, rows).await.unwrap()
     }
 
     /// A [`Poster`] as a tool call from the conversation's VM has.

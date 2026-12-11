@@ -83,8 +83,9 @@ pub enum Reason {
     /// Someone addressed Max: an `@`, a reply to him, or a private message.
     /// A turn that fails owes this one an answer.
     Direct,
-    /// A wake that is itself a row only Max reads: a program's `maxx wake`,
-    /// the classifier's verdict, or a notice of the VM service.
+    /// A wake a program asked Max's agent for: a `maxx wake`, the
+    /// classifier's verdict, or a notice of the guest's own. With `ids`,
+    /// the rows of the chat it is for.
     Program,
 }
 

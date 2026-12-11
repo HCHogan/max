@@ -41,7 +41,7 @@ pub(crate) struct Settings {
 const CONTEXT: &str = ".max/context.json";
 
 /// Where the chat's tail begins in a turn's base: after the later of the
-/// two rows.
+/// two rows, and among the agent's own wakes after the later of the two.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Tail {
     /// The last row a tail over its budget was cut at: what is cut stays
@@ -52,6 +52,13 @@ pub(crate) struct Tail {
     /// The row of the `/clear` that is in force, which a base begins after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cleared_upto: Option<MessageId>,
+    /// The last of the agent's own wakes that was cut with `tail_after`:
+    /// a base has those after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tail_after_wake: Option<i64>,
+    /// The last wake before the `/clear` that is in force.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cleared_upto_wake: Option<i64>,
 }
 
 impl Tail {

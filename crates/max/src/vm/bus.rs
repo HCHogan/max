@@ -1083,6 +1083,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let context = max_agent::maxx::Context {
             bus: served.dir.join(SOCKET),
+            agent: served.dir.join("agent.sock"),
             host: format!("http://{}", listener.local_addr().unwrap()),
             work: work.clone(),
             unit: None,
@@ -1283,6 +1284,7 @@ mod tests {
         // with whose each account in them is.
         let context = max_agent::maxx::Context {
             bus: served.dir.join(SOCKET),
+            agent: served.dir.join("agent.sock"),
             host: String::new(),
             work: served.dir.clone(),
             unit: None,
@@ -1468,6 +1470,7 @@ mod tests {
         // that called.
         let context = max_agent::maxx::Context {
             bus: served.dir.join(SOCKET),
+            agent: served.dir.join("agent.sock"),
             host: String::new(),
             work: served.dir.clone(),
             unit: Some("watch.service".into()),
@@ -1634,9 +1637,6 @@ mod tests {
         assert_eq!(person.identity, sender);
         let roster = calls.roster(&[person.principal]).await.unwrap().unwrap();
         assert_eq!(roster.known[0].name, "小红");
-        // No turn before this one.
-        let ends = calls.ends(started.turn, 0).await.unwrap().unwrap();
-        assert!(ends.ends.is_empty(), "{ends:?}");
         // What the agent goes by besides the ledger.
         let about = calls.about().await.unwrap().unwrap();
         assert!(about.group && !about.stopped);
@@ -1894,6 +1894,7 @@ mod tests {
         std::fs::write(work.join("shot.png"), png(200)).unwrap();
         let config = max_agent::Config {
             bus: served.dir.join(SOCKET),
+            agent: served.dir.join("agent.sock"),
             host,
             work,
             maxx,
@@ -2076,8 +2077,27 @@ mod tests {
         scope.spawn(move |stop| serve(conversation, listener, llm, stop));
         let work = served.dir.join("work");
         std::fs::create_dir(&work).unwrap();
+        // The agent the classifier asks: one that keeps what it was asked.
+        let agent = served.dir.join("agent.sock");
+        let asks = tokio::net::UnixListener::bind(&agent).unwrap();
+        let (woke, mut woken) = tokio::sync::mpsc::unbounded_channel();
+        scope.spawn(move |stop| async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            let asking = async {
+                let (mut call, _) = asks.accept().await.unwrap();
+                let mut asked = Vec::new();
+                let mut reader = BufReader::new(&mut call);
+                reader.read_until(0, &mut asked).await.unwrap();
+                asked.pop();
+                let asked: serde_json::Value = serde_json::from_slice(&asked).unwrap();
+                let _ = woke.send(asked);
+                call.write_all(b"{}\0").await.unwrap();
+            };
+            stop.run_until_cancelled(asking).await;
+        });
         let config = max_agent::Config {
             bus: served.dir.join(SOCKET),
+            agent,
             host,
             maxx: work.join("maxx"),
             work,
@@ -2111,17 +2131,16 @@ mod tests {
         };
         let asks = next().await.message.0;
         assert!(asks.wake.is_none(), "{asks:?}");
-        // The wake is a row only Max reads, for the row that was judged.
-        let wake = next().await.message.0;
-        assert_eq!(wake.wake.as_deref(), Some(max_core::intent::SOURCE));
-        assert!(
-            wake.internal && said(&wake, "[判定：有人问了没人答的问题]"),
-            "{wake:?}"
-        );
-        assert_eq!(
-            wake.raw[max_core::render::FOR],
-            serde_json::json!([asks.id])
-        );
+        // The wake is asked of the agent, for the row that was judged.
+        let wake = tokio::time::timeout(PATIENCE, woken.recv()).await;
+        let wake = wake.expect("the agent wasn't asked").unwrap();
+        assert_eq!(wake["method"], "io.maxx.Agent.Wake");
+        let expected = serde_json::json!({
+            "text": "[判定：有人问了没人答的问题]",
+            "source": max_core::intent::SOURCE,
+            "rows": [asks.id],
+        });
+        assert_eq!(wake["parameters"], expected);
         // What the model was asked is the classifier's prompt about the row.
         {
             let asked = asked.lock().unwrap();

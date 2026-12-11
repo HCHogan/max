@@ -13,6 +13,7 @@ workspace = true
 chrono = { workspace = true, features = ["clock"] }
 color-eyre.workspace = true
 futures-util.workspace = true
+listenfd.workspace = true
 max-core.workspace = true
 max-llm.workspace = true
 max-proto.workspace = true
@@ -20,6 +21,7 @@ reqwest.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sqlx.workspace = true
 thiserror.workspace = true
 tiktoken-rs.workspace = true
 tokio = { workspace = true, features = ["rt", "signal", "macros", "time", "sync", "process", "fs", "io-util", "io-std"] }

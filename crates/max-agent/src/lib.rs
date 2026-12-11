@@ -5,33 +5,37 @@
 //! follows the conversation's ledger on max's bus, opens a turn there when a
 //! row wakes Max, calls the model through max's `/llm`, says what the model
 //! says through the bus, runs the model's tools in the VM it is in, and
-//! finishes the turn with its run's record. It has no database and no key:
-//! max is the one that writes, and the one that reaches a provider. The
-//! classifier is another follower of the same ledger: it asks a small
-//! model about the chat's rows that don't address Max, and wakes him with a
-//! row, as any program may. See
+//! finishes the turn with its run's record. It has no key: max is the one
+//! that writes the chat, and the one that reaches a provider. What only
+//! the agent knows of is its own to keep, in a database of the
+//! conversation's directory: the wakes the conversation's programs ask it
+//! for, at a socket of the VM's own. The classifier is another follower
+//! of the same ledger: it asks a small model about the chat's rows that
+//! don't address Max, and wakes him there, as any program may. See
 //! `docs/design/vm-and-jobs.md` and `docs/design/runtime.md`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use color_eyre::eyre::Result;
+use color_eyre::eyre::{Report, Result};
 use max_core::ids::CallId;
 use max_core::item::{ToolCall, ToolOutput};
 use max_proto::chat::About;
 use max_proto::ledger::Row;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::mpsc::{Receiver, UnboundedReceiver, unbounded_channel};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 mod agent;
+mod asked;
 mod bus;
 mod catalog;
 mod causes;
+mod db;
 mod intent;
 pub mod maxx;
 mod model;
@@ -44,7 +48,9 @@ mod tools;
 mod watchdog;
 
 use agent::Agent;
+use asked::Asked;
 use catalog::Catalog;
+use db::Db;
 use intent::Judge;
 use max_proto::chat::Chat as _;
 use max_proto::ledger::Ledger as _;
@@ -56,6 +62,8 @@ pub use watchdog::Watchdog;
 pub struct Config {
     /// The socket of max's bus (`/run/max/bus.sock` in a VM).
     pub bus: PathBuf,
+    /// The socket the agent is asked at (`/run/max/agent.sock` in a VM).
+    pub agent: PathBuf,
     /// max's HTTP, without a path (`http://127.0.0.1:7777` in a VM).
     pub host: String,
     /// The conversation's directory (`/work` in a VM).
@@ -81,49 +89,86 @@ const SETTLED: Duration = Duration::from_secs(60);
 /// max going away, as when it restarts, ends what the agent had with it:
 /// the open turn, which max marks as lost, and the streams. The agent comes
 /// again and follows the ledger after the last row it read, so what woke
-/// Max meanwhile still does.
+/// Max meanwhile still does; a program that wakes him meanwhile waits at
+/// the agent's socket.
 pub async fn run(config: Config, stop: CancellationToken) {
-    forever(config, stop, turns).await;
+    let own = async {
+        let db = Db::open(&config.work).await?;
+        let asks = asked::start(&config.agent, stop.clone())?;
+        Ok::<_, Report>((db, asks))
+    };
+    let (db, mut asks) = match own.await {
+        Ok(own) => own,
+        Err(error) => {
+            let error = format!("{error:#}");
+            warn!(error, "the agent has nowhere to keep or take a wake");
+            return;
+        }
+    };
+    let config = Arc::new(config);
+    let mut cursor = None;
+    let mut waits = Waits::new();
+    loop {
+        config.watchdog.beat();
+        let began = Instant::now();
+        let time = turns(&config, &mut cursor, &stop, &db, &mut asks);
+        let Err(error) = time.await else { return };
+        if !waits.again(began, &error, &stop).await {
+            return;
+        }
+    }
 }
 
 /// Runs the classifier, which wakes Max when the chat seems to want him,
 /// until `stop` is cancelled. It comes again to a max that went away, as
 /// the agent does.
 pub async fn judge(config: Config, stop: CancellationToken) {
-    forever(config, stop, judging).await;
-}
-
-/// Runs `one` time with max after another, waiting between them, until one
-/// ends without an error: the program was stopped.
-async fn forever<F>(config: Config, stop: CancellationToken, mut one: F)
-where
-    F: AsyncFnMut(&Arc<Config>, &mut Option<i64>, &CancellationToken) -> Result<()>,
-{
     let config = Arc::new(config);
     let mut cursor = None;
-    let mut wait = FIRST;
+    let mut waits = Waits::new();
     loop {
         config.watchdog.beat();
         let began = Instant::now();
-        match one(&config, &mut cursor, &stop).await {
-            Ok(()) => return,
-            Err(error) => {
-                warn!(
-                    error = format!("{error:#}"),
-                    ?wait,
-                    "max is lost: coming again"
-                );
-            }
+        let Err(error) = judging(&config, &mut cursor, &stop).await else {
+            return;
+        };
+        if !waits.again(began, &error, &stop).await {
+            return;
         }
+    }
+}
+
+/// The waits between one time with max and the next: a program runs one
+/// time after another until one ends without an error, which is when it
+/// was stopped.
+struct Waits {
+    wait: Duration,
+}
+
+impl Waits {
+    fn new() -> Self {
+        Self { wait: FIRST }
+    }
+
+    /// Waits before the program comes again to max, after a time with it
+    /// that began at `began` and ended with `error`. False if the program
+    /// was stopped meanwhile.
+    async fn again(&mut self, began: Instant, error: &Report, stop: &CancellationToken) -> bool {
+        warn!(
+            error = format!("{error:#}"),
+            wait = ?self.wait,
+            "max is lost: coming again"
+        );
         if began.elapsed() >= SETTLED {
-            wait = FIRST;
+            self.wait = FIRST;
         }
         // Both branches are cancel safe: a sleep and a token.
         tokio::select! {
-            () = sleep(wait) => {}
-            () = stop.cancelled() => return,
+            () = sleep(self.wait) => {}
+            () = stop.cancelled() => return false,
         }
-        wait = (wait * 2).min(LONGEST);
+        self.wait = (self.wait * 2).min(LONGEST);
+        true
     }
 }
 
@@ -137,7 +182,7 @@ struct With {
     rows: UnboundedReceiver<Row>,
     after: i64,
     /// The task that follows the ledger, which ends with this.
-    _follows: JoinSet<()>,
+    follows: JoinSet<()>,
 }
 
 /// Comes to max's bus and follows the ledger from `cursor`. The first time
@@ -158,7 +203,7 @@ async fn come(config: &Config, cursor: &mut Option<i64>, unread: bool) -> Result
         calls,
         rows,
         after,
-        _follows: follows,
+        follows,
     })
 }
 
@@ -167,6 +212,8 @@ async fn turns(
     config: &Arc<Config>,
     cursor: &mut Option<i64>,
     stop: &CancellationToken,
+    db: &Db,
+    asks: &mut Receiver<Asked>,
 ) -> Result<()> {
     let with = come(config, cursor, true).await?;
     let catalog = Catalog::fetch(config).await?;
@@ -177,10 +224,8 @@ async fn turns(
     );
     let (mailbox, mut events) = unbounded_channel();
     let config = Arc::clone(config);
-    let mut agent = Agent::new(
-        config, with.about, catalog, with.calls, with.rows, after, mailbox,
-    );
-    let served = agent.serve(&mut events, stop).await;
+    let mut agent = Agent::new(config, with, catalog, mailbox, db.clone());
+    let served = agent.serve(&mut events, asks, stop).await;
     *cursor = Some(agent.cursor());
     served
 }
@@ -217,6 +262,7 @@ fn started() -> Config {
         .init();
     Config {
         bus: PathBuf::from(setting("MAX_BUS", "/run/max/bus.sock")),
+        agent: PathBuf::from(setting("MAX_AGENT", "/run/max/agent.sock")),
         host: setting("MAX_HOST", "http://127.0.0.1:7777"),
         work: PathBuf::from(setting("MAX_WORK", "/work")),
         maxx: PathBuf::from(setting("MAX_MAXX", "maxx")),

@@ -15,6 +15,7 @@ async fn main() -> ExitCode {
         |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_owned());
     let context = Context {
         bus: PathBuf::from(setting("MAX_BUS", "/run/max/bus.sock")),
+        agent: PathBuf::from(setting("MAX_AGENT", "/run/max/agent.sock")),
         host: setting("MAX_HOST", "http://127.0.0.1:7777"),
         work: PathBuf::from(setting("MAX_WORK", "/work")),
         unit: cli::unit(),

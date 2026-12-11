@@ -1,9 +1,8 @@
 //! `wake`: wakes Max and shows it some text, for the programs Max leaves
 //! running. See `docs/design/vm-and-jobs.md`.
 
-use max_core::message;
 use max_core::render::PROGRAM;
-use max_proto::chat::Chat as _;
+use max_proto::agent::{Agent as _, SOURCE_CHARS};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +21,7 @@ pub(super) struct WakeArgs {
     )]
     text: String,
     #[schemars(
-        length(min = 1, max = 64),
+        length(min = 1, max = SOURCE_CHARS),
         description = "what the wake is from, as the records name it; the calling unit's name if left out"
     )]
     source: Option<String>,
@@ -48,24 +47,13 @@ impl Tool for Wake {
     }
 
     async fn run(context: &Context, WakeArgs { text, source }: WakeArgs) -> Result<Woken, Failure> {
-        // The host's own sources say what only the host knows.
-        if let Some(source) = &source
-            && (source.is_empty()
-                || source.chars().count() > 64
-                || [message::DIRECT, message::VM].contains(&source.as_str()))
-        {
-            return Err(Failure::new(
-                "bad_source",
-                "a wake's source is 1 to 64 characters, and not `direct` or `vm`, which are the host's",
-            ));
-        }
         // Named by the unit that wakes, or as a program of a turn's own.
         let source = source
             .or_else(|| context.unit.clone())
             .unwrap_or_else(|| PROGRAM.to_owned());
-        let source: String = source.chars().take(64).collect();
-        let mut bus = context.bus().await?;
-        match bus.wake(&text, &source, &[]).await {
+        let source: String = source.chars().take(SOURCE_CHARS).collect();
+        let mut agent = context.agent().await?;
+        match agent.wake(&text, &source, &[]).await {
             Ok(Ok(())) => Ok(Woken {
                 said: "woke Max".to_owned(),
             }),
@@ -74,7 +62,7 @@ impl Tool for Wake {
                 Err(Failure::new("not_woken", message))
             }
             Err(error) => {
-                let message = format!("max went away before it answered ({error})");
+                let message = format!("Max's agent went away before it answered ({error})");
                 Err(Failure::new("unreachable", message))
             }
         }

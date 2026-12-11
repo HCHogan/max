@@ -55,7 +55,7 @@ in
   };
 
   # A background command's end, told to Max: `maxx wake`, tried again for
-  # as long as max doesn't take it, as while it restarts. One that waits
+  # as long as Max's agent doesn't take it, as while max restarts. One that waits
   # is a unit still activating, so `systemctl list-units 'max-notify@*'`
   # lists what Max hasn't heard yet.
   systemd.services."max-notify@" = {

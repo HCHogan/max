@@ -217,6 +217,7 @@ impl Agent {
     async fn clear(&self, command: MessageId) -> Result<String> {
         let mut tail = Tail::load(&self.config.work).await;
         tail.cleared_upto = Some(command);
+        tail.cleared_upto_wake = Some(self.db.last_wake().await?);
         tail.save(&self.config.work).await?;
         let kind = match self.about.group {
             true => ConversationKind::Group,
@@ -234,6 +235,7 @@ impl Agent {
         if tail.cleared_upto.take().is_none() {
             return Ok("nothing to restore".to_owned());
         }
+        tail.cleared_upto_wake = None;
         tail.save(&self.config.work).await?;
         Ok(format!("context restored ({})", self.takes_effect()))
     }

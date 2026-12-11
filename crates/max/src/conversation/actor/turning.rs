@@ -130,11 +130,15 @@ impl Conversation {
         if self.open.is_some() {
             return Ok(Err(NotOpened::Open));
         }
+        // What a `/kill` ended isn't begun after it: a turn on rows that all
+        // came before the kill. A wake the agent was asked for itself has
+        // no row, and is the agent's to order.
         let rows = || wakes.iter().flat_map(|wake| &wake.ids);
-        if rows().all(|id| Some(*id) <= self.killed) {
+        if rows().next().is_some() && rows().all(|id| Some(*id) <= self.killed) {
             return Ok(Err(NotOpened::Killed));
         }
-        // Every wake is a row, so a conversation that is woken has one.
+        // A turn's base ends at a row: a chat nothing was said in has no
+        // turn.
         let Some(from) = self.head else {
             return Ok(Err(NotOpened::Empty));
         };

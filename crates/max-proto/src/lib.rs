@@ -1,9 +1,10 @@
 //! The Varlink interfaces max serves on its bus, where the programs of a
 //! conversation reach it: the types of each call, its errors, and the proxy
 //! a client in Rust calls it by. Beside them, what `/llm` tells an agent of
-//! the models ([`llm`]).
+//! the models ([`llm`]), and the one interface that isn't max's: what a
+//! conversation's programs ask its agent, in the VM ([`agent`]).
 //!
-//! The service is in `max` (`vm/bus.rs`). A client that isn't in Rust speaks
+//! max's service is in `max` (`vm/bus.rs`). A client that isn't in Rust speaks
 //! Varlink itself: a JSON object and a NUL for each message, as
 //! `varlinkctl` does. See `docs/design/vm-and-jobs.md`.
 
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use zlink::idl;
 use zlink::introspect::Type;
 
+pub mod agent;
 pub mod chat;
 pub mod ledger;
 pub mod llm;

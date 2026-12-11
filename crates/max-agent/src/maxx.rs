@@ -42,6 +42,8 @@ use crate::bus::{self, Conn};
 pub struct Context {
     /// The bus's socket.
     pub bus: PathBuf,
+    /// The socket the conversation's agent is asked at.
+    pub agent: PathBuf,
     /// max's HTTP, which a file's bytes go and come by.
     pub host: String,
     /// The conversation's directory.
@@ -56,6 +58,15 @@ impl Context {
     pub(crate) async fn bus(&self) -> Result<Conn, Failure> {
         bus::connect(&self.bus).await.map_err(|error| {
             let message = format!("max didn't answer ({error:#})");
+            Failure::new("unreachable", message)
+        })
+    }
+
+    /// A connection to the conversation's agent, for one call's asking.
+    pub(crate) async fn agent(&self) -> Result<Conn, Failure> {
+        let connected = zlink::tokio::unix::connect(&self.agent).await;
+        connected.map_err(|error| {
+            let message = format!("Max's agent didn't answer ({error})");
             Failure::new("unreachable", message)
         })
     }

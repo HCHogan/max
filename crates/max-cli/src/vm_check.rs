@@ -5,13 +5,16 @@
 //! systemd units in `/work/.max/systemd`, `maxx wake`, media attachment
 //! output, background commands, and background `fx` agents. Each call is
 //! run in the guest by `max-call`, the agent's own code for a turn's call,
-//! so what is checked is what a turn has. Prints each step's tool output
-//! and exits with an error if any step fails.
+//! so what is checked is what a turn has. What wakes Max is the guest's
+//! own to keep: the check has no ledger for the guest's agent to follow,
+//! so it puts a listener in the agent's place, and reads what that heard.
+//! Prints each step's tool output and exits with an error if any step
+//! fails.
 
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use color_eyre::eyre::{Result, bail};
@@ -23,7 +26,7 @@ use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc;
 
 use max::config::{self, Config};
-use max::conversation::{About, Place, Request, Signal};
+use max::conversation::{About, Place, Signal};
 use max::llm::{Models, Upstreams};
 use max::media::store::Store;
 use max::scope::Scope;
@@ -114,13 +117,8 @@ async fn checked(config: Config, vm: config::Vm, command: String) -> Result<Vec<
     };
     let vms = Vms::start(vm, &mut services, signals, reached)?;
     let called = called(&config, &store, db);
-    let (woken, told) = hearing(&mut services, heard, called);
-    let mut check = Check {
-        vms,
-        told,
-        asked,
-        woken,
-    };
+    hearing(&mut services, heard, called);
+    let mut check = Check { vms, asked };
     let outs = check.steps(command).await;
     // Explicitly shut down the check VM (normally VMs outlive Max) so each
     // vm-check run starts from a clean boot.
@@ -180,31 +178,20 @@ fn called(config: &Config, store: &Arc<Store>, db: Db) -> service::Context {
 }
 
 /// Dispatches incoming VM [`Signal`]s: does the bus's acts against
-/// `called`, and records wakes and VM notifications (including background
-/// job completion notices). Returns the recorded wake list and a
-/// stream of wake messages.
+/// `called`, and says what the guest's programs ask of the conversation.
 fn hearing(
     services: &mut Scope,
     mut heard: mpsc::UnboundedReceiver<Signal>,
     called: service::Context,
-) -> (Arc<Mutex<Vec<String>>>, mpsc::UnboundedReceiver<String>) {
-    let woken = Arc::new(Mutex::new(Vec::new()));
-    let noted = Arc::clone(&woken);
-    let (tell, told) = mpsc::unbounded_channel::<String>();
+) {
     services.spawn(move |_| async move {
         while let Some(signal) = heard.recv().await {
-            let (text, reply) = match signal {
-                Signal::Request {
-                    request: Request::Wake { text, reply, .. },
-                    ..
-                } => (text, Some(reply)),
+            match signal {
                 Signal::Call {
                     act, args, reply, ..
                 } => {
                     let _ = reply.send(service::call(&act, &called, args).await);
-                    continue;
                 }
-                Signal::Vm { text, .. } => (text, None),
                 // What the guest's agent asks as it starts.
                 Signal::About { reply, .. } => {
                     let _ = reply.send(About {
@@ -217,7 +204,6 @@ fn hearing(
                         notes: String::new(),
                         apis: String::new(),
                     });
-                    continue;
                 }
                 // vm-check has no ledger to follow, and no turns: the
                 // guest's agent and classifier find none, and a program
@@ -226,21 +212,11 @@ fn hearing(
                 | Signal::Turn { .. }
                 | Signal::Post { .. }
                 | Signal::Request { .. }
-                | Signal::Typing { .. } => continue,
-            };
-            // Record the wake message before acknowledging `maxx wake` so subsequent
-            // steps observe it immediately.
-            noted
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(text.clone());
-            let _ = tell.send(text);
-            if let Some(reply) = reply {
-                let _ = reply.send(Ok("vm-check 收到了".to_owned()));
+                | Signal::Vm { .. }
+                | Signal::Typing { .. } => {}
             }
         }
     });
-    (woken, told)
 }
 
 /// A `shell` call as a model makes it: its arguments.
@@ -279,12 +255,8 @@ fn background(command: &str, secs: u64) -> Call {
 /// State for an in-progress `vm-check` run.
 struct Check {
     vms: Vms,
-    /// Stream of wake messages received from the guest.
-    told: mpsc::UnboundedReceiver<String>,
     /// Number of LLM requests received by the mock agent provider.
     asked: Arc<AtomicUsize>,
-    /// All wake messages recorded during the check.
-    woken: Arc<Mutex<Vec<String>>>,
 }
 
 impl Check {
@@ -311,6 +283,7 @@ impl Check {
         let history = "const read = await request('history', {around: 1});\n\
                        return {node: process.version, history: read.ok ? 'ok' : read.error.code}";
         let calls = [
+            command(HEARS),
             command(BASHRC),
             command(&asked),
             program(history),
@@ -329,17 +302,26 @@ impl Check {
         outs.push(about(&self.vms).await);
         outs.extend(self.background().await);
         outs.extend(self.agent().await);
-        let woken = self
-            .woken
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .join("\n");
+        let woken = self.run(command(&format!("jq -r . {WAKES}"))).await;
+        let woken = said(&woken).unwrap_or_default();
         outs.push(ToolOutput::text(
             format!("叫醒：{woken}"),
             woken.is_empty(),
             0,
         ));
         outs
+    }
+
+    /// Waits up to `secs` seconds in the guest for the `nth` wake that
+    /// begins with `[max-job-`, a background command's end as the guest
+    /// tells Max of it, and returns its text.
+    async fn told_of(&self, nth: usize, secs: u64) -> Option<String> {
+        let waits = format!(
+            "timeout {secs} sh -c 'until [ \"$(grep -c \"^.\\[max-job-\" {WAKES} 2> /dev/null)\" -ge {nth} ]; \
+             do sleep 0.5; done' && grep '^.\\[max-job-' {WAKES} | sed -n {nth}p | jq -r ."
+        );
+        let call = serde_json::json!({ "command": waits, "timeout_ms": (secs + 10) * 1000 });
+        said(&self.run(call).await)
     }
 
     /// Verifies background shell jobs: immediate return, live output logging
@@ -350,7 +332,7 @@ impl Check {
                        grep -c 后台起了 \"$(ls -t /work/.max/out/max-job-*.txt | head -1)\"; \
                        maxx wake 'vm-check 叫醒了自己' | jq -r .said";
         let started = self.run(background(command, 60)).await;
-        let ended = match told_of(&mut self.told, "[max-job-", 60).await {
+        let ended = match self.told_of(1, 60).await {
             Some(text) => {
                 let whole = text.contains("完成] $ echo 后台起了")
                     && text.contains("exit status 0")
@@ -366,7 +348,7 @@ impl Check {
     /// mock provider, and the guest wakes Max with the final report.
     async fn agent(&mut self) -> [ToolOutput; 3] {
         let started = self.run(background("fx ask <<< '说一句话就行'", 180)).await;
-        let report = match told_of(&mut self.told, "[max-job-", 180).await {
+        let report = match self.told_of(2, 180).await {
             Some(text) => {
                 let whole = text.contains("完成] $ fx ask <<<")
                     && text.contains("exit status 0")
@@ -409,23 +391,52 @@ async fn about(vms: &Vms) -> ToolOutput {
     }
 }
 
-/// Waits up to `secs` seconds for a wake message starting with `prefix`.
-async fn told_of(
-    told: &mut mpsc::UnboundedReceiver<String>,
-    prefix: &str,
-    secs: u64,
-) -> Option<String> {
-    let next = async {
-        while let Some(text) = told.recv().await {
-            if text.starts_with(prefix) {
-                return Some(text);
-            }
-        }
-        None
-    };
-    let waited = tokio::time::timeout(Duration::from_secs(secs), next).await;
-    waited.ok().flatten()
+/// What a call that ended well printed, without its first line, which
+/// says how it ended; nothing of one that didn't.
+fn said(output: &ToolOutput) -> Option<String> {
+    if output.error {
+        return None;
+    }
+    let text = output.parts.iter().find_map(|part| match part {
+        Part::Text { text } => Some(text.as_str()),
+        _ => None,
+    })?;
+    let (ended, printed) = text.split_once('\n')?;
+    (ended == "exit status 0").then(|| printed.trim_end().to_owned())
 }
+
+/// Where the check's listener keeps what woke Max, a line of JSON each.
+const WAKES: &str = "/run/check-wakes";
+
+/// Puts a listener in the place of the guest's agent, which has no ledger
+/// to follow here: it keeps the text of each wake it is asked for
+/// (`io.maxx.Agent.Wake`), as the agent would keep the wake.
+const HEARS: &str = r#"systemctl stop max-agent.socket max-agent.service max-intent.service
+rm -f /run/max/agent.sock /run/check-wakes
+cat > /run/check-agent.js <<'EOF'
+const net = require("node:net");
+const fs = require("node:fs");
+net.createServer(socket => {
+  let read = Buffer.alloc(0);
+  socket.on("error", () => {});
+  socket.on("data", chunk => {
+    read = Buffer.concat([read, chunk]);
+    let end;
+    while ((end = read.indexOf(0)) >= 0) {
+      const call = JSON.parse(read.subarray(0, end).toString("utf8"));
+      read = read.subarray(end + 1);
+      let reply = { error: "org.varlink.service.MethodNotFound", parameters: { method: call.method } };
+      if (call.method === "io.maxx.Agent.Wake") {
+        fs.appendFileSync("/run/check-wakes", JSON.stringify(call.parameters.text) + "\n");
+        reply = {};
+      }
+      socket.write(JSON.stringify(reply) + "\0");
+    }
+  });
+}).listen("/run/max/agent.sock");
+EOF
+systemd-run --quiet --collect --unit=check-agent node /run/check-agent.js
+timeout 10 sh -c 'until [ -S /run/max/agent.sock ]; do sleep 0.1; done' && echo 在听唤醒了"#;
 
 /// Canned SSE response returned by the mock provider for background agent calls.
 const AGENT_SAYS: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"vm-check 的 agent 说完了\"}}]}\n\n\

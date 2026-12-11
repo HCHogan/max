@@ -523,8 +523,9 @@ async fn stopping_interrupts_a_call_that_outlasts_the_grace(pool: SqlitePool) {
     );
 }
 
-/// The classifier follows the ledger as a program does and wakes Max with
-/// a row only he reads, which says which rows it is for.
+/// The classifier follows the ledger as a program does and wakes Max by
+/// asking his agent, saying which rows the wake is for: the turn starts
+/// with them and the wake after them.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_judged_wake_starts_a_core(pool: SqlitePool) {
     let mut h = Harness::new(pool, 300).await;
@@ -537,7 +538,7 @@ async fn a_judged_wake_starts_a_core(pool: SqlitePool) {
     let (asked, woke) = volatile.rsplit_once("\n--- ").unwrap();
     assert!(asked.ends_with(" 小明 #1]: max 你怎么看"), "{volatile}");
     assert!(
-        woke.ends_with(" max-wake #2 (intent)]: [判定：在叫 Max]\n"),
+        woke.ends_with(" max-wake (intent)]: [判定：在叫 Max]\n"),
         "{volatile}"
     );
     h.stop().await;
@@ -545,13 +546,13 @@ async fn a_judged_wake_starts_a_core(pool: SqlitePool) {
         .count("select count(*) from llm_usage where purpose = 'intent'")
         .await;
     assert_eq!(intent, 1);
-    let row = "select count(*) from messages where id = 2 and wake = 'intent' and internal
-               and raw->>'for' = '[1]'";
-    assert_eq!(h.count(row).await, 1);
+    // The wake is the agent's to keep, and no row of the ledger.
+    let rows = "select count(*) from messages where internal";
+    assert_eq!(h.count(rows).await, 0);
 }
 
 /// A verdict about rows a model has seen by the time it comes wakes nobody:
-/// someone addressed Max meanwhile. Its row stays, for later turns.
+/// someone addressed Max meanwhile.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_wake_for_rows_a_model_has_seen_wakes_nobody(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
@@ -559,16 +560,11 @@ async fn a_wake_for_rows_a_model_has_seen_wakes_nobody(pool: SqlitePool) {
     h.script.push(Answer::says("我看行"));
     h.send(at_max(1, " 你说呢"));
     assert_eq!(h.said().await.1, "我看行");
-    let rows = vec![MessageId::new(1)];
-    let source = Some(max_core::intent::SOURCE.to_owned());
-    let poster = h.poster();
-    let woke = poster.wake("[判定：在叫 Max]".into(), source, rows).await;
-    assert_eq!(woke, Ok("woke Max".to_owned()));
+    let woke = h.wake("[判定：在叫 Max]", max_core::intent::SOURCE, &[1]);
+    assert_eq!(woke.await, Ok(()));
     h.stop().await;
     assert_eq!(h.script.calls(), 1);
     assert_eq!(h.turns().await.len(), 1);
-    let kept = "select count(*) from messages where wake = 'intent' and internal";
-    assert_eq!(h.count(kept).await, 1);
 }
 
 /// `/proactive` is the classifier's command: it reads the row in the ledger,
@@ -635,23 +631,22 @@ async fn kill_stops_the_core_quietly(pool: SqlitePool) {
     assert_eq!(h.count(ordered).await, 1);
 }
 
-/// Verifies that a program wake commits an unsent timeline row visible to both
-/// the woken core and subsequent turns (ordered before Max's reply).
+/// Verifies that a program's wake, which the agent keeps and the chat never
+/// sees, is shown to both the woken core and subsequent turns (ordered
+/// before Max's reply).
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_wake_is_a_row_later_cores_read(pool: SqlitePool) {
+async fn a_wake_is_kept_for_later_cores_to_read(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
+    // A turn's base ends at a row of the chat.
+    h.send(from_xiaohong(100, vec![text("水")]));
     h.script.push(Answer::says("CI 挂了，我去看看"));
-    let woke = h.poster().wake("CI 挂了".into(), None, Vec::new()).await;
-    assert_eq!(woke, Ok("woke Max".to_owned()));
-    // First outbound message is Max's reply; the wake row itself is never sent.
+    assert_eq!(h.wake("CI 挂了", "program", &[]).await, Ok(()));
+    // First outbound message is Max's reply; the wake itself is never sent.
     let (answer, said) = h.said().await;
     assert_eq!(said, "CI 挂了，我去看看");
-    let row: i64 = h
-        .count("select id from messages where raw->>'said_by' = 'wake'")
-        .await;
-    let line = format!(" max-wake #{row}]: CI 挂了\n");
+    let line = " max-wake]: CI 挂了\n";
     let shown = h.request_tail(0);
-    assert!(shown.contains(&line), "{shown}");
+    assert!(shown.contains(line), "{shown}");
 
     h.send(from_xiaohong(1, vec![me(), text("/kill")]));
     let deadline = Instant::now() + PATIENCE;
@@ -663,20 +658,18 @@ async fn a_wake_is_a_row_later_cores_read(pool: SqlitePool) {
     h.send(at_max(2, " 修好了吗"));
     assert_eq!(h.said().await.1, "还没好");
     let shown = h.request_text(1);
-    let woken = shown.find(&line).unwrap_or_else(|| panic!("{shown}"));
+    let woken = shown.find(line).unwrap_or_else(|| panic!("{shown}"));
     let answered = shown.find(&format!(" #{}]: CI 挂了，我去看看", answer.id));
     assert!(answered.is_some_and(|answered| woken < answered), "{shown}");
-    // What wakes is on the row: the program's wake under its name and out
-    // of the chat, the message that addressed Max as `direct`, and the
-    // command, which addressed Max too, as nothing.
-    let programs = "select count(*) from messages where wake = 'program' and internal";
-    assert_eq!(h.count(programs).await, 1);
+    // What wakes is on the row where it is the chat's: the message that
+    // addressed Max as `direct`, and the command, which addressed Max too,
+    // as nothing. The program's wake is no row.
     let direct = "select count(*) from messages where wake = 'direct' and not internal";
     assert_eq!(h.count(direct).await, 1);
     assert_eq!(
-        h.count("select count(*) from messages where wake is not null")
+        h.count("select count(*) from messages where wake is not null or internal")
             .await,
-        2
+        1
     );
     h.stop().await;
 }
@@ -690,11 +683,8 @@ async fn a_failed_wake_is_told_to_later_turns(pool: SqlitePool) {
         status: 400,
         body: "nope".into(),
     }));
-    let woke = h
-        .poster()
-        .wake("agent 做完了".into(), None, Vec::new())
-        .await;
-    assert_eq!(woke, Ok("woke Max".to_owned()));
+    h.send(from_xiaohong(100, vec![text("水")]));
+    assert_eq!(h.wake("agent 做完了", "program", &[]).await, Ok(()));
     let deadline = Instant::now() + PATIENCE;
     // Wait for both the turn outcome and the subsequent failure row to commit.
     let told = "select count(*) from messages where raw->>'said_by' = 'failed'";
@@ -702,9 +692,6 @@ async fn a_failed_wake_is_told_to_later_turns(pool: SqlitePool) {
         assert!(Instant::now() < deadline, "the core didn't end");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let wake: i64 = h
-        .count("select id from messages where raw->>'said_by' = 'wake'")
-        .await;
     let failed: i64 = h
         .count("select id from messages where raw->>'said_by' = 'failed'")
         .await;
@@ -714,7 +701,7 @@ async fn a_failed_wake_is_told_to_later_turns(pool: SqlitePool) {
     // First outbound message is the next turn's reply.
     assert_eq!(h.said().await.1, "刚才没接上，我看看");
     let line = format!(
-        " 出错 #{failed}]: error: model request failed: the provider answered 400: nope（这一轮停在这里，没处理完的：#{wake}）\n"
+        " 出错 #{failed}]: error: model request failed: the provider answered 400: nope（这一轮停在这里，叫醒它的事没处理完）\n"
     );
     let shown = h.request_text(1);
     assert!(shown.contains(&line), "{shown}");
@@ -1006,11 +993,8 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
     });
     h.mailbox.send(Event::Post(say)).unwrap();
     assert_eq!(sent.await.unwrap(), Err(stopped.clone()));
-    assert_eq!(
-        h.poster().wake("CI 挂了".into(), None, Vec::new()).await,
-        Err(stopped.clone())
-    );
-    h.mailbox.send(Event::Vm("VM 起不来了".into())).unwrap();
+    let unavailable = max_proto::agent::Refused::Unavailable;
+    assert_eq!(h.wake("CI 挂了", "program", &[]).await, Err(unavailable));
     let (reply, muted) = oneshot::channel();
     let call = Event::Call {
         act: service::acts::MUTE.into(),
@@ -1082,8 +1066,8 @@ async fn one_rule_says_what_is_refused(pool: SqlitePool) {
 }
 
 /// Verifies that one who follows the ledger reads every row in the order it
-/// was committed, however far behind: the chat's messages, the row a wake
-/// left that the chat never saw, and what a command ordered.
+/// was committed, however far behind: the chat's messages and what a
+/// command ordered.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn one_who_follows_the_ledger_reads_every_row_in_order(pool: SqlitePool) {
     let owned = Start {
@@ -1106,27 +1090,22 @@ async fn one_who_follows_the_ledger_reads_every_row_in_order(pool: SqlitePool) {
     // Another follows from the head as it is then, and reads what comes after.
     let mut live = follow(&h).await;
     h.script.push(Answer::says("我去看看"));
-    assert!(
-        h.poster()
-            .wake("CI 挂了".into(), None, Vec::new())
-            .await
-            .is_ok()
-    );
+    assert_eq!(h.wake("CI 挂了", "program", &[]).await, Ok(()));
     assert_eq!(h.said().await.1, "我去看看");
     h.send(from_xiaoming(1200, vec![me(), text("/stop")]));
     h.said().await;
 
     let mut ids = Vec::new();
-    while ids.len() < 1205 {
+    while ids.len() < 1204 {
         let rows = tokio::time::timeout(PATIENCE, behind.next()).await;
         let rows = rows.expect("no more rows").unwrap().unwrap();
         ids.extend(rows.iter().map(|row| row.message.id.get()));
     }
-    assert_eq!(ids, (ids[0]..ids[0] + 1205).collect::<Vec<_>>());
+    assert_eq!(ids, (ids[0]..ids[0] + 1204).collect::<Vec<_>>());
     assert_eq!(behind.cursor(), behind.head());
 
     let mut read = Vec::new();
-    while read.len() < 5 {
+    while read.len() < 4 {
         let rows = tokio::time::timeout(PATIENCE, live.next()).await;
         read.extend(rows.expect("no more rows").unwrap().unwrap());
     }
@@ -1149,8 +1128,7 @@ async fn one_who_follows_the_ledger_reads_every_row_in_order(pool: SqlitePool) {
     assert_eq!(
         shown,
         [
-            // The wake, Max's answer to it, /stop, what it orders, its answer.
-            (Some("program"), true, false, None),
+            // Max's answer to a wake, /stop, what it orders, its answer.
             (None, false, false, None),
             (None, false, true, None),
             (None, false, false, Some(Order::Stop)),

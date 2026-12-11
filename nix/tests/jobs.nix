@@ -7,8 +7,8 @@
 # background command against a model that says what the test has it say,
 # and the same agent going on; and a unit that /work/.max/systemd keeps
 # (nix/max-units.sh). The machine has the guest's jobs without a VM's
-# shares; a fake max keeps what wakes it, at the bus, and answers for the
-# agents' model at 127.0.0.1:7777.
+# shares; a fake max keeps what wakes it, at the socket Max's agent is
+# asked at, and answers for the agents' model at 127.0.0.1:7777.
 {
   pkgs,
   fx,
@@ -67,11 +67,12 @@ let
         res.end();
       });
     }).listen(7777, "127.0.0.1");
-    // The bus, where maxx asks max: Varlink, a call and its reply each a
-    // JSON object and a NUL. A wake is kept; nothing else is served.
+    // Where maxx wakes Max, by asking his agent: Varlink, a call and its
+    // reply each a JSON object and a NUL. A wake is kept; nothing else is
+    // served.
     fs.mkdirSync("/run/max", { recursive: true });
-    // A max that went away left its socket's file behind.
-    fs.rmSync("/run/max/bus.sock", { force: true });
+    // One that went away left its socket's file behind.
+    fs.rmSync("/run/max/agent.sock", { force: true });
     net.createServer(socket => {
       let read = Buffer.alloc(0);
       socket.on("error", () => {});
@@ -83,14 +84,14 @@ let
           read = read.subarray(end + 1);
           while (fs.existsSync("/run/away")) await new Promise(resolve => setTimeout(resolve, 200));
           let reply = { error: "org.varlink.service.MethodNotFound", parameters: { method: call.method } };
-          if (call.method === "io.maxx.Chat.Wake") {
+          if (call.method === "io.maxx.Agent.Wake") {
             fs.appendFileSync("/run/wakes", JSON.stringify(call.parameters.text) + "\n");
             reply = {};
           }
           socket.write(JSON.stringify(reply) + "\0");
         }
       });
-    }).listen("/run/max/bus.sock");
+    }).listen("/run/max/agent.sock");
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -124,7 +125,7 @@ pkgs.testers.runNixOSTest {
 
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_open_port(7777)
-    machine.wait_for_file("/run/max/bus.sock")
+    machine.wait_for_file("/run/max/agent.sock")
     machine.succeed("touch /run/wakes")
 
     def maxx(words, **arguments):

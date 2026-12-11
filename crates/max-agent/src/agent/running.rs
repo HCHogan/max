@@ -26,6 +26,7 @@ use tracing::{debug, info, warn};
 
 use super::follow_up::Voice;
 use super::{Active, Agent, End, TaskId};
+use crate::db::{Waking, Woke};
 use crate::pictures::Pictures;
 use crate::project::{self, Look};
 use crate::settings::Settings;
@@ -67,8 +68,10 @@ impl Agent {
 
     /// Opens a turn on `wake` and starts a core in it, unless max opens
     /// none: the conversation is stopped, max is stopping, or a turn is open
-    /// that the agent doesn't know of.
-    pub(super) async fn start_core(&mut self, wake: Wake) -> Result<()> {
+    /// that the agent doesn't know of. `asked` is the wake itself where a
+    /// program asked for it: it is kept as the turn's, at the end of its
+    /// base, or as nobody's if no turn opens.
+    pub(super) async fn start_core(&mut self, wake: Wake, asked: Option<Waking<'_>>) -> Result<()> {
         if self.stopped || self.stopping.is_some() {
             return Ok(());
         }
@@ -93,12 +96,35 @@ impl Agent {
             Ok(held) => held,
             Err(why) => {
                 debug!(conversation, ?why, "no turn was opened");
+                if let Some(asked) = asked {
+                    self.db.wake(asked).await?;
+                }
                 return Ok(());
             }
         };
         let started = held.started;
         let turn = TurnId::new(started.turn);
         let from = MessageId::new(started.from);
+        // Where the base ends among the agent's wakes, and where what woke
+        // the turn begins: later turns cut their tails there.
+        let before = self.db.last_wake().await?;
+        let woke = match asked {
+            Some(asked) => {
+                let kept = Waking {
+                    after: started.from,
+                    turn: started.turn,
+                    ..asked
+                };
+                Some(self.db.wake(kept).await?)
+            }
+            None => None,
+        };
+        let rows = wakes.iter().flat_map(|wake| &wake.ids);
+        let first = rows.map(|row| (row.get(), 0));
+        let first = first.chain(woke.iter().map(Woke::place)).min();
+        let base_end = (started.from, before);
+        self.db.began(started.turn, base_end, first).await?;
+        let woke: Vec<i64> = woke.iter().map(|woke| woke.id).collect();
         // The turn's base ends at the ledger's head as max opened the turn;
         // the rows after it are shown as they are read.
         let now = Utc::now();
@@ -111,7 +137,8 @@ impl Agent {
             memory: self.memory().await,
             now,
         };
-        let context = project::base(&mut self.calls, look, turn, from, &wakes).await?;
+        let based = project::base(&mut self.calls, &self.db, look, turn, from, &wakes, &woke);
+        let context = based.await?;
         let spec = RunSpec {
             model: chosen.tag.clone(),
             window: chosen.window,

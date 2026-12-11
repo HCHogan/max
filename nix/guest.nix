@@ -280,6 +280,15 @@ in
     serviceConfig.ExecStart = "${pkgs.socat}/bin/socat ACCEPT-FD:3,fork VSOCK-CONNECT:2:7776";
   };
 
+  # Where the conversation's programs ask its agent (io.maxx.Agent), as
+  # `maxx wake` does. The socket is systemd's, so a wake made while the
+  # agent starts, or starts again, waits here and the agent answers it.
+  systemd.sockets.max-agent = {
+    wantedBy = [ "sockets.target" ];
+    listenStreams = [ "/run/max/agent.sock" ];
+    socketConfig.Symlinks = [ "/run/varlink/registry/io.maxx.Agent" ];
+  };
+
   # The agent that runs the conversation's turns (crates/max-agent), in
   # the VMs of the conversations max leaves theirs to; in any other it
   # only follows the rows. It reaches max by the two sockets above, and
@@ -287,7 +296,9 @@ in
   # its turn at max, not the agent.
   systemd.services.max-agent = {
     wantedBy = [ "multi-user.target" ];
+    requires = [ "max-agent.socket" ];
     after = [
+      "max-agent.socket"
       "max-bus.socket"
       "max-host.socket"
     ];
@@ -419,6 +430,23 @@ in
       Type = "oneshot";
       RemainAfterExit = true;
       ExecStart = "${maxx}/bin/maxx units apply '{}'";
+    };
+  };
+  # A boot without those units (max.units=off, which max boots a VM with
+  # that didn't come up twice, or stopped by itself) is told to Max, who
+  # is the one to mend them. The wake waits at the agent's socket until
+  # the agent takes it.
+  systemd.services.max-units-off = {
+    wantedBy = [ "multi-user.target" ];
+    after = [ "max-agent.socket" ];
+    unitConfig.ConditionKernelCommandLine = "max.units=off";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = pkgs.writeShellScript "max-units-off" ''
+        exec ${maxx}/bin/maxx wake --source vm --text - <<'EOF'
+        这个群的 VM 最近两次没开起来，或者开着开着自己停了，这次开机就没装 /work/.max/systemd 里的 unit。多半是哪个 unit 的问题：用 systemctl、journalctl 查清楚、改好，再跑 maxx units apply。
+        EOF
+      '';
     };
   };
   systemd.slices.max-units.sliceConfig = {

@@ -186,13 +186,26 @@ impl Judge {
                 Decision::Wake { ids, note } => {
                     let text = format!("[判定：{note}]");
                     let rows: Vec<i64> = ids.iter().map(|id| id.get()).collect();
-                    let woken = self.calls.wake(&text, SOURCE, &rows).await;
-                    if let Err(refused) = bus::sent(woken)? {
-                        debug!(
+                    // The agent is asked at its own socket: one that is
+                    // away, or takes no wake, leaves the chat unanswered.
+                    let woken = async {
+                        let mut agent = zlink::tokio::unix::connect(&self.config.agent).await?;
+                        // The bus has a call of the same name, which max no longer
+                        // answers for the agent.
+                        max_proto::agent::Agent::wake(&mut agent, &text, SOURCE, &rows).await
+                    };
+                    match woken.await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(refused)) => debug!(
                             conversation = self.about.conversation,
                             ?refused,
                             "the classifier's wake was refused"
-                        );
+                        ),
+                        Err(error) => warn!(
+                            conversation = self.about.conversation,
+                            %error,
+                            "the classifier couldn't reach the agent"
+                        ),
                     }
                 }
                 Decision::Classify { id, batch } => match self.catalog.intent() {

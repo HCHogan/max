@@ -7,19 +7,23 @@
 //! and a message that continues a recent request may take back the model
 //! call in flight. A model call is issued only when the agent has read up
 //! to the ledger's head, so every row committed before a call is in it.
-//! See `docs/design/runtime.md`.
+//!
+//! A wake a program of the conversation asks for is no row: the agent is
+//! asked at its own socket, keeps the wake where it came among the rows,
+//! and it wakes Max as a row would. See `docs/design/runtime.md`.
 
 use std::time::Duration;
 
+use chrono::Utc;
 use color_eyre::eyre::{Result, bail};
 use max_core::command::Rank;
 use max_core::ids::{IdentityId, MessageId};
 use max_core::message::{self, Content, Message, Order};
-use max_core::render::FOR;
 use max_core::run::{Input, Reason, Wake};
+use max_proto::agent::Refused;
 use max_proto::ledger::Row;
 use tokio::time::timeout;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use super::{Agent, RECENT};
 
@@ -28,6 +32,8 @@ use super::{Agent, RECENT};
 /// stalled: the agent lets go of max and comes again, as when max is gone,
 /// rather than wait at a turn that then never goes on.
 const CAUGHT_UP: Duration = Duration::from_secs(30);
+use crate::asked::Asked;
+use crate::db::Waking;
 use crate::project::{self, Reading};
 
 impl Agent {
@@ -108,11 +114,6 @@ impl Agent {
                 return Ok(());
             }
         }
-        // A wake that wakes nobody is a row for later turns only.
-        if message.internal && message.wake.is_some() && wake.is_none() {
-            debug!(row = %message.id, "a wake for rows a model has seen wakes nobody");
-            return Ok(());
-        }
         self.show(row).await?;
         let chat = matches!(message.content, Content::Message { .. }) && !message.internal;
         if theirs && !row.command && chat {
@@ -124,30 +125,16 @@ impl Agent {
         }
     }
 
-    /// What `message` wakes Max as, if it does: nothing wakes him in a
-    /// stopped conversation, nor a wake for rows a model has all seen.
+    /// What `message` wakes Max as, if it does: a row of the chat that
+    /// addresses him, which the host marks. Nothing wakes him in a stopped
+    /// conversation. What a program wakes him with is no row: the agent is
+    /// asked for it (`asked`).
     fn wake_of(&self, message: &Message) -> Option<Wake> {
-        let source = message.wake.as_deref()?;
-        if self.stopped {
-            return None;
-        }
-        if source == message::DIRECT {
-            return Some(Wake {
-                ids: vec![message.id],
-                reason: Reason::Direct,
-            });
-        }
-        // The rows a wake is for start the turn with it, as the row that
-        // addresses Max starts his.
-        let rows = message.raw.get(FOR).cloned();
-        let rows = rows.and_then(|rows| serde_json::from_value(rows).ok());
-        let mut ids: Vec<MessageId> = rows.unwrap_or_default();
-        if !ids.is_empty() && ids.iter().all(|id| Some(*id) <= self.seen) {
-            return None;
-        }
-        ids.push(message.id);
-        let reason = Reason::Program;
-        Some(Wake { ids, reason })
+        let direct = message.wake.as_deref() == Some(message::DIRECT);
+        (direct && !self.stopped).then(|| Wake {
+            ids: vec![message.id],
+            reason: Reason::Direct,
+        })
     }
 
     /// Wakes Max: the running core takes the wake in, or a core starts on it.
@@ -159,8 +146,72 @@ impl Agent {
                 }
                 Ok(())
             }
-            None => self.start_core(wake).await,
+            None => self.start_core(wake, None).await,
         }
+    }
+
+    /// Takes a wake a program of the conversation asks for, and answers
+    /// once it is kept: the running core reads it and goes on, or a core
+    /// starts on it. Nothing wakes Max in a stopped conversation, which is
+    /// refused; a wake for rows a model has all seen wakes nobody, and is
+    /// kept for later turns to read.
+    pub(super) async fn asked(&mut self, asked: Asked) -> Result<()> {
+        let Asked {
+            text,
+            source,
+            rows,
+            reply,
+        } = asked;
+        if self.stopped || self.stopping.is_some() {
+            let _ = reply.send(Err(Refused::Unavailable));
+            return Ok(());
+        }
+        info!(
+            conversation = self.about.conversation,
+            source, "a program wakes Max"
+        );
+        let ids: Vec<MessageId> = rows.iter().copied().map(MessageId::new).collect();
+        let seen = !ids.is_empty() && ids.iter().all(|id| Some(*id) <= self.seen);
+        let waking = Waking {
+            at: Utc::now(),
+            source: &source,
+            text: &text,
+            rows: &rows,
+            after: self.cursor,
+            turn: 0,
+        };
+        let wake = Wake {
+            ids,
+            reason: Reason::Program,
+        };
+        match self.core.as_mut() {
+            _ if seen => {
+                debug!("a wake for rows a model has seen wakes nobody");
+                self.db.wake(waking).await?;
+            }
+            Some(active) => {
+                // The core's base has the rows up to `from`, read or not.
+                let after = self.cursor.max(active.from.get());
+                let turn = active.turn.get();
+                let woke = self.db.wake(Waking {
+                    after,
+                    turn,
+                    ..waking
+                });
+                let woke = woke.await?;
+                let window = active.chosen.window;
+                let shown = project::woke(&self.about, window, active.last_at, &woke);
+                active.last_at = Some(woke.at);
+                for input in [shown, Input::Wake(wake)] {
+                    if let Err(rejected) = active.run.input(input) {
+                        warn!(turn = %active.turn, %rejected, "a wake didn't fit the core");
+                    }
+                }
+            }
+            None => self.start_core(wake, Some(waking)).await?,
+        }
+        let _ = reply.send(Ok(()));
+        Ok(())
     }
 
     /// Shows `row` to the running core, rendered as later turns will read

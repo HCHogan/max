@@ -47,12 +47,15 @@ pub fn unanswered(unhandled: &[Wake], why: &str) -> Option<Notice> {
         let text = crate::command::fenced("text", why);
         return Some(Notice::Reply { to, text });
     }
+    // A wake a program asked the agent for is no row, and has none to name.
     let left: Vec<String> = unhandled
         .iter()
         .filter_map(|wake| wake.ids.last())
         .map(|id| format!("#{id}"))
         .collect();
-    (!left.is_empty()).then(|| Notice::Kept {
-        text: format!("{why}（这一轮停在这里，没处理完的：{}）", left.join("、")),
-    })
+    let text = match left.is_empty() {
+        true => format!("{why}（这一轮停在这里，叫醒它的事没处理完）"),
+        false => format!("{why}（这一轮停在这里，没处理完的：{}）", left.join("、")),
+    };
+    (!unhandled.is_empty()).then_some(Notice::Kept { text })
 }

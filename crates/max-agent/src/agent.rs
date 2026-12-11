@@ -5,7 +5,9 @@
 //! spoken in and finished there, and max may close it under the agent
 //! (`/kill`, `/stop`, max stopping). What the agent owns is the core: the
 //! `Run` state machine, the model stream and tool calls of the open turn,
-//! and when to call the model again. See `docs/design/runtime.md`.
+//! and when to call the model again; and the wakes the conversation's
+//! programs ask it for, which it keeps itself. See
+//! `docs/design/runtime.md`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -24,7 +26,7 @@ use max_proto::Opaque;
 use max_proto::chat::{About, Chat as _};
 use max_proto::ledger::{Ledger as _, Row};
 use max_proto::turn::{Sent, Turn as _};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until};
@@ -32,12 +34,14 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use self::follow_up::Voice;
+use crate::asked::Asked;
 use crate::bus::{self, Closing, Conn, Hold};
 use crate::catalog::{Catalog, Chosen};
+use crate::db::Db;
 use crate::model::ModelFailed;
 use crate::pictures::Pictures;
 use crate::settings::Settings;
-use crate::{Config, causes};
+use crate::{Config, With, causes};
 
 mod commands;
 mod follow_up;
@@ -101,8 +105,12 @@ pub(crate) struct Agent {
     catalog: Catalog,
     /// The connection the agent's calls share.
     calls: Conn,
+    /// The agent's own records.
+    db: Db,
     /// The ledger's rows, as they come.
     rows: UnboundedReceiver<Row>,
+    /// The task that follows the ledger, which ends with the agent.
+    _follows: JoinSet<()>,
     /// The id of the last row read.
     cursor: i64,
     /// The agent's own mailbox, for the tasks of a turn.
@@ -178,19 +186,26 @@ impl fmt::Debug for Agent {
 }
 
 impl Agent {
-    /// An agent for the conversation `about` tells of, which has read the
-    /// ledger up to the row `after` and is sent the rows after it at `rows`.
+    /// An agent for the conversation `with` tells of, which has read the
+    /// ledger up to its row `after` and is sent the rows after it.
     pub(crate) fn new(
         config: Arc<Config>,
-        about: About,
+        with: With,
         catalog: Catalog,
-        calls: Conn,
-        rows: UnboundedReceiver<Row>,
-        after: i64,
         mailbox: UnboundedSender<Did>,
+        db: Db,
     ) -> Self {
+        let With {
+            about,
+            calls,
+            rows,
+            after,
+            follows,
+        } = with;
         Self {
             config,
+            db,
+            _follows: follows,
             stopped: about.stopped,
             idle_window: None,
             about,
@@ -222,6 +237,7 @@ impl Agent {
     pub(crate) async fn serve(
         &mut self,
         events: &mut UnboundedReceiver<Did>,
+        asks: &mut Receiver<Asked>,
         stop: &CancellationToken,
     ) -> Result<()> {
         // The watchdog hears of the agent when this loop comes round: one
@@ -246,6 +262,7 @@ impl Agent {
                     Some(row) => self.take(row).await?,
                     None => bail!("the ledger's stream ended"),
                 },
+                Some(asked) = asks.recv() => self.asked(asked).await?,
                 closing = closed(&mut self.core) => self.closed(closing).await?,
                 () = stop.cancelled(), if self.stopping.is_none() => {
                     self.stopping = Some(Instant::now());
