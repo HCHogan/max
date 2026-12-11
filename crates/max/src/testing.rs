@@ -140,13 +140,8 @@ impl Guest {
                         followed.fetch_add(1, Ordering::SeqCst);
                         Event::Follow(reply)
                     }
-                    Signal::About { reply, .. } => Event::About(reply),
+                    Signal::Info { reply, .. } => Event::Info(reply),
                     Signal::Typing { .. } => Event::Typing,
-                    Signal::Request { request, .. } => Event::Request(request),
-                    Signal::Post { post, taken, .. } => {
-                        let _ = taken.send(());
-                        Event::Post(post)
-                    }
                     Signal::Call {
                         act,
                         args,

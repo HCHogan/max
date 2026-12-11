@@ -606,27 +606,27 @@ where
             .await
             .ok_or(Refused::NoConversation)?;
         let (reply, answer) = oneshot::channel();
-        let signal = Signal::About {
+        let signal = Signal::Info {
             conversation,
             reply,
         };
         self.signals
             .send(signal)
             .map_err(|_| Refused::Unavailable)?;
-        let about = answer.await.map_err(|_| Refused::Unavailable)?;
+        let info = answer.await.map_err(|_| Refused::Unavailable)?;
         Ok(Info {
             conversation: conversation.get(),
-            group: about.place.kind == ConversationKind::Group,
-            me: about.place.me.identity.get(),
-            principal: about.place.me.principal.get(),
-            name: about.place.my_name.clone(),
-            offset_secs: about.offset.local_minus_utc(),
-            stopped: about.stopped,
-            began: about.began.map_or(0, MessageId::get),
-            enterable: about.enterable,
-            enterers: about.enterers,
-            platform: about.notes,
-            apis: about.apis,
+            group: info.place.kind == ConversationKind::Group,
+            me: info.place.me.identity.get(),
+            principal: info.place.me.principal.get(),
+            name: info.place.my_name.clone(),
+            offset_secs: info.offset.local_minus_utc(),
+            stopped: info.stopped,
+            began: info.began.map_or(0, MessageId::get),
+            enterable: info.enterable,
+            enterers: info.enterers,
+            platform: info.notes,
+            apis: info.apis,
         })
     }
 }
@@ -825,13 +825,8 @@ mod tests {
                             followed.fetch_add(1, Ordering::SeqCst);
                             Event::Follow(reply)
                         }
-                        Signal::About { reply, .. } => Event::About(reply),
+                        Signal::Info { reply, .. } => Event::Info(reply),
                         Signal::Typing { .. } => Event::Typing,
-                        Signal::Request { request, .. } => Event::Request(request),
-                        Signal::Post { post, taken, .. } => {
-                            let _ = taken.send(());
-                            Event::Post(post)
-                        }
                         Signal::Call {
                             act,
                             args,
@@ -906,7 +901,7 @@ mod tests {
         let waits = slow.info();
         let meanwhile = async {
             // The first connection's call waits for an answer nobody gives.
-            let Some(Signal::About { reply, .. }) = asked.recv().await else {
+            let Some(Signal::Info { reply, .. }) = asked.recv().await else {
                 panic!("the call didn't come");
             };
             for _ in 0..2 {

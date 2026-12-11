@@ -249,22 +249,10 @@ impl Table {
                 reply,
             } => (conversation, Event::Follow(reply)),
             Signal::Typing { conversation } => (conversation, Event::Typing),
-            Signal::Request {
-                conversation,
-                request,
-            } => (conversation, Event::Request(request)),
-            Signal::About {
+            Signal::Info {
                 conversation,
                 reply,
-            } => (conversation, Event::About(reply)),
-            Signal::Post {
-                conversation,
-                post,
-                taken,
-            } => {
-                let _ = taken.send(());
-                (conversation, Event::Post(post))
-            }
+            } => (conversation, Event::Info(reply)),
         };
         if let Some(key) = self.chats.get(&conversation)
             && let Some(actor) = self.actors.get(key)

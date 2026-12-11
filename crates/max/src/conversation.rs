@@ -50,8 +50,9 @@ pub enum Event {
     },
     /// A request to follow the conversation's ledger.
     Follow(oneshot::Sender<Follow>),
-    /// What an agent in the conversation's VM asks of the conversation.
-    About(oneshot::Sender<About>),
+    /// What the host knows of the chat, asked by a program of its VM
+    /// (`Ledger.Info`).
+    Info(oneshot::Sender<Info>),
     /// An agent in the conversation's VM is working on an answer: the chat
     /// is shown that Max is typing.
     Typing,
@@ -84,32 +85,17 @@ pub enum Signal {
         /// Channel for returning the place in the ledger.
         reply: oneshot::Sender<Follow>,
     },
-    /// What an agent in a conversation's VM asks of the conversation.
-    About {
-        /// Conversation of the VM the agent runs in.
+    /// What the host knows of a chat, asked by a program of its VM
+    /// (`Ledger.Info`).
+    Info {
+        /// Conversation of the VM the caller runs in.
         conversation: ConversationId,
-        reply: oneshot::Sender<About>,
+        reply: oneshot::Sender<Info>,
     },
     /// An agent in a conversation's VM is working on an answer.
     Typing {
         /// Conversation of the VM the agent runs in.
         conversation: ConversationId,
-    },
-    /// What a program of a conversation's VM asks of the conversation over
-    /// the bus: the classifier's wake.
-    Request {
-        /// Conversation of the VM the program runs in.
-        conversation: ConversationId,
-        request: Request,
-    },
-    /// What an agent in a conversation's VM says outside a turn.
-    Post {
-        /// Conversation of the VM the agent runs in.
-        conversation: ConversationId,
-        post: Post,
-        /// Told when the post is on its way to the conversation's actor;
-        /// dropped when the conversation takes none from its VM.
-        taken: oneshot::Sender<()>,
     },
 }
 
@@ -162,9 +148,10 @@ impl Request {
     }
 }
 
-/// What an agent in a conversation's VM goes by, besides the ledger.
+/// What the host knows of a chat and of Max's account in it: what
+/// `Ledger.Info` answers a program of the conversation with.
 #[derive(Clone, Debug)]
-pub struct About {
+pub struct Info {
     /// The chat, and Max's account in it.
     pub place: Arc<Place>,
     /// Whether the conversation is stopped (`/stop`).

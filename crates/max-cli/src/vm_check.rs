@@ -26,7 +26,7 @@ use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc;
 
 use max::config::{self, Config};
-use max::conversation::{About, Place, Signal};
+use max::conversation::{Info, Place, Signal};
 use max::llm::{Models, Upstreams};
 use max::media::store::Store;
 use max::scope::Scope;
@@ -191,8 +191,8 @@ fn hearing(
                     let _ = reply.send(service::call(&act, &called, args).await);
                 }
                 // What the guest's agent asks as it starts.
-                Signal::About { reply, .. } => {
-                    let _ = reply.send(About {
+                Signal::Info { reply, .. } => {
+                    let _ = reply.send(Info {
                         place: Arc::clone(&called.place),
                         stopped: false,
                         began: None,
@@ -206,10 +206,7 @@ fn hearing(
                 // vm-check has no ledger to follow, and no turns: the
                 // guest's agent and classifier find none, and a program
                 // that reads the records is told they can't be.
-                Signal::Follow { .. }
-                | Signal::Post { .. }
-                | Signal::Request { .. }
-                | Signal::Typing { .. } => {}
+                Signal::Follow { .. } | Signal::Typing { .. } => {}
             }
         }
     });

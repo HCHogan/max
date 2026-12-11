@@ -24,7 +24,7 @@ use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use super::ingest;
-use super::{About, Event, Follow, Place, Receipt, Refused};
+use super::{Event, Follow, Info, Place, Receipt, Refused};
 use crate::bind::Binds;
 use crate::code::Codes;
 use crate::config::Limits;
@@ -183,8 +183,8 @@ impl Conversation {
         });
     }
 
-    /// What an agent in the conversation's VM goes by.
-    async fn about(&self) -> Result<About> {
+    /// What the host knows of the chat, for `Ledger.Info`.
+    async fn info(&self) -> Result<Info> {
         let services = &self.shared.services;
         let platform = services.platforms.get(&self.place.platform);
         let vms = self.shared.vms.as_ref();
@@ -193,7 +193,7 @@ impl Conversation {
         let enterable = max_db::links::enterable(&mut conn, conversation).await?;
         let enterers = max_db::links::enterers(&mut conn, conversation).await?;
         drop(conn);
-        Ok(About {
+        Ok(Info {
             place: Arc::clone(&self.place),
             stopped: self.settings.stopped,
             began: self.began,
@@ -238,8 +238,8 @@ impl Conversation {
                 let _ = reply.send(self.follow());
                 Ok(())
             }
-            Event::About(reply) => {
-                let _ = reply.send(self.about().await?);
+            Event::Info(reply) => {
+                let _ = reply.send(self.info().await?);
                 Ok(())
             }
             Event::Typing => {
