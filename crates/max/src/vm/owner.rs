@@ -11,23 +11,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt;
-use futures_util::future::BoxFuture;
+use futures_util::future::{BoxFuture, join_all};
 use max_core::ids::ConversationId;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 use tracing::{info, warn};
 
-use super::machine::{self, BOOT, Boot, Booted, Guest, Machine};
-use super::ssh::Connection;
+use super::machine::{self, BOOT, Boot, Guest, Machine};
 use super::{NoVm, Request, Vm, with_units, work};
 use crate::config;
 use crate::conversation::Signal;
 use crate::scope::Scope;
 
-/// Interval between sweeps for VMs whose connection closed and VMs that are
-/// to be on and aren't.
+/// Interval between sweeps for VMs whose guest no longer answers and VMs
+/// that are to be on and aren't.
 const SWEEP: Duration = Duration::from_secs(60);
+/// How long a guest has to answer a sweep's question, most of the time to
+/// the next: a guest that is slow under its own load is left alone, and one
+/// that says nothing for this long is attached to again, or stopped.
+const ANSWER: Duration = Duration::from_secs(50);
 /// Cold boots that nobody waits for, at most at a time: after a deploy that
 /// changes the guest image every VM boots again, and a boot is a few seconds
 /// of several cores.
@@ -51,7 +54,6 @@ enum State {
 
 struct Running {
     slot: usize,
-    connection: Arc<Connection>,
     work: Arc<Path>,
     /// Host path to the VM's hybrid vsock socket.
     vsock: Arc<Path>,
@@ -65,16 +67,10 @@ struct Running {
 impl Running {
     fn lend(&self) -> Vm {
         Vm {
-            connection: Arc::clone(&self.connection),
             work: Arc::clone(&self.work),
             vsock: Arc::clone(&self.vsock),
             version: Arc::clone(&self.version),
         }
-    }
-
-    /// Returns whether the SSH connection has closed.
-    fn dead(&self) -> bool {
-        self.connection.is_closed()
     }
 }
 
@@ -90,7 +86,7 @@ struct Waiter {
 
 /// Reason a boot or attach attempt did not yield a usable VM.
 enum Unusable {
-    /// Boot or SSH login failed.
+    /// The VM didn't boot, or its guest didn't answer.
     Failed(String),
     /// The previously running VM exited before we could attach.
     Gone,
@@ -104,7 +100,9 @@ struct Service {
     /// Stack of unoccupied slot indices.
     free: Vec<usize>,
     boots: Scope,
-    booted: UnboundedSender<(ConversationId, Result<Booted, Unusable>)>,
+    booted: UnboundedSender<(ConversationId, Result<Machine, Unusable>)>,
+    /// The VMs whose guest didn't answer a sweep's question.
+    lost: UnboundedSender<ConversationId>,
     /// Pending non-blocking `systemctl stop` calls; a new boot for the same
     /// conversation awaits its entry first so the stop cannot cancel the start.
     stopping: HashMap<ConversationId, BoxFuture<'static, ()>>,
@@ -126,6 +124,7 @@ pub(super) async fn run(
     mut requests: UnboundedReceiver<Request>,
 ) {
     let (booted, mut booted_rx) = mpsc::unbounded_channel();
+    let (lost, mut lost_rx) = mpsc::unbounded_channel();
     let dir = config.dir.clone();
     let mut service = Service {
         free: (0..config.slots.len()).rev().collect(),
@@ -135,6 +134,7 @@ pub(super) async fn run(
         vms: HashMap::new(),
         boots: Scope::new(),
         booted,
+        lost,
         stopping: HashMap::new(),
         on: BTreeSet::new(),
         queued: VecDeque::new(),
@@ -172,6 +172,7 @@ pub(super) async fn run(
                 None => break,
             },
             Some((conversation, result)) = booted_rx.recv() => service.booted(conversation, result),
+            Some(conversation) = lost_rx.recv() => service.reattach(conversation),
             _ = sweep.tick() => service.sweep(),
         }
     }
@@ -191,11 +192,7 @@ impl Service {
         }
         match self.vms.get_mut(&conversation) {
             Some(State::Running(running)) => {
-                if !running.dead() {
-                    let _ = reply.send(Ok(running.lend()));
-                    return;
-                }
-                self.reattach(conversation, vec![Waiter { boot, reply }]);
+                let _ = reply.send(Ok(running.lend()));
                 return;
             }
             Some(State::Booting { waiting, .. }) => {
@@ -331,22 +328,21 @@ impl Service {
         self.attaching(conversation);
     }
 
-    /// Re-attaches to `conversation`'s VM after its SSH connection drops (for
-    /// example, if guest `sshd` restarted). If the VM is unreachable it is
-    /// stopped; if it already exited, waiters requesting a boot trigger a fresh
-    /// start.
-    fn reattach(&mut self, conversation: ConversationId, waiting: Waiting) {
+    /// Re-attaches to `conversation`'s VM after its guest didn't answer a
+    /// sweep. A VM that still doesn't is stopped, and one that has exited is
+    /// booted at the next sweep if it is to be on.
+    fn reattach(&mut self, conversation: ConversationId) {
         let Some(State::Running(running)) = self.vms.remove(&conversation) else {
             return;
         };
-        warn!(%conversation, "the connection to a VM is gone; attaching to it again");
+        warn!(%conversation, "a VM's guest doesn't answer; attaching to it again");
         let (slot, units) = (running.slot, running.units);
         drop(running);
         self.vms.insert(
             conversation,
             State::Booting {
                 slot,
-                waiting,
+                waiting: Vec::new(),
                 units,
                 attached: true,
             },
@@ -396,7 +392,7 @@ impl Service {
         }
     }
 
-    fn booted(&mut self, conversation: ConversationId, result: Result<Booted, Unusable>) {
+    fn booted(&mut self, conversation: ConversationId, result: Result<Machine, Unusable>) {
         let Some(State::Booting {
             slot,
             waiting,
@@ -410,11 +406,8 @@ impl Service {
             self.cold -= 1;
             self.pump();
         }
-        let Booted {
-            machine,
-            connection,
-        } = match result {
-            Ok(booted) => booted,
+        let machine = match result {
+            Ok(machine) => machine,
             Err(unusable) => {
                 let machine = Machine::of(&self.config, conversation);
                 self.free.push(slot);
@@ -450,11 +443,9 @@ impl Service {
                 return;
             }
         };
-        let connection = Arc::new(connection);
         let vsock = machine.dir.join(machine::VSOCK).into();
         let running = Running {
             slot,
-            connection,
             work: work(&self.config.dir, conversation).into(),
             vsock,
             units,
@@ -472,21 +463,33 @@ impl Service {
         }
     }
 
-    /// Re-attaches to VMs with closed SSH connections and queues the VMs that
-    /// are to be on and aren't.
+    /// Asks the guests of the VMs that run whether they are still there, and
+    /// queues the VMs that are to be on and aren't.
     fn sweep(&mut self) {
         // Drop completed `systemctl stop --no-block` futures.
         self.stopping
             .retain(|_, stopping| stopping.as_mut().now_or_never().is_none());
-        let lost: Vec<ConversationId> = self
+        // A VM whose guest doesn't answer comes back by `lost`.
+        let running: Vec<(ConversationId, Arc<Path>)> = self
             .vms
             .iter()
-            .filter(|(_, state)| matches!(state, State::Running(running) if running.dead()))
-            .map(|(&conversation, _)| conversation)
+            .filter_map(|(&conversation, state)| match state {
+                State::Running(running) => Some((conversation, Arc::clone(&running.vsock))),
+                State::Booting { .. } => None,
+            })
             .collect();
-        for conversation in lost {
-            self.reattach(conversation, Vec::new());
-        }
+        let lost = self.lost.clone();
+        self.boots.spawn(move |_| async move {
+            let asked = running.into_iter().map(|(conversation, vsock)| {
+                let lost = lost.clone();
+                async move {
+                    if !machine::answers(&vsock, ANSWER).await {
+                        let _ = lost.send(conversation);
+                    }
+                }
+            });
+            join_all(asked).await;
+        });
         let down: Vec<ConversationId> = self
             .on
             .iter()

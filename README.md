@@ -33,7 +33,7 @@ SQLite Ledger (append-only timeline + turn records + derived tables)
   └──▶ max-core           (sans-I/O turn state machine + Lean-verified chunker)
          ├──▶ max-llm / avouch   (OpenAI Responses, Chat Completions, Anthropic Messages)
          │
-         │  SSH & HTTP over vsock
+         │  Varlink & HTTP over vsock
          ▼
 Per-Chat NixOS microVM (cloud-hypervisor, managed as host systemd units)
   ├── shell & run_code    (Node runner, tools.*, maxx CLI; host proxy holds API keys)

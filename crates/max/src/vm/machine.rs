@@ -3,8 +3,9 @@
 //! VMs run as independent systemd template units (`nix/module.nix`) so they
 //! outlive Max restarts. Max prepares the VM directory, store disk,
 //! `boot.env`, and `boot.json`, starts or stops the unit via `systemctl`, asks
-//! systemd's Varlink service about units (`systemd`), and connects to the
-//! guest over SSH. See `docs/design/vm-and-jobs.md`.
+//! systemd's Varlink service about units (`systemd`), and tells that the
+//! guest is up by its service manager's answer. See
+//! `docs/design/vm-and-jobs.md`.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -15,18 +16,17 @@ use max_core::ids::ConversationId;
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 use tokio::process::Command;
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tracing::warn;
 
-use super::ssh::{self, Connection};
 use super::systemd;
 use crate::config::{self, Slot};
 
-/// Maximum wait for a fresh VM to boot and accept SSH login.
+/// Maximum wait for a fresh VM to boot as far as its service manager answers.
 pub(super) const BOOT: Duration = Duration::from_secs(60);
-/// Maximum wait to establish SSH login when attaching to an already-running VM.
+/// Maximum wait for the guest's answer when attaching to an already-running VM.
 const ATTACH: Duration = Duration::from_secs(10);
-/// Delay between SSH connection retries during boot or attach.
+/// Delay between the times a guest is asked during boot or attach.
 const RETRY: Duration = Duration::from_millis(100);
 
 /// `EnvironmentFile` consumed by the VM systemd unit (`nix/module.nix`).
@@ -271,12 +271,6 @@ pub(super) async fn whose(config: &config::Vm, pid: i32) -> Option<ConversationI
     conversation(&unit, &prefix)
 }
 
-/// A ready VM handle and its established SSH connection.
-pub(super) struct Booted {
-    pub machine: Machine,
-    pub connection: Connection,
-}
-
 /// Boots `conversation`'s VM on `(index, slot)`. Passes `max.units=off` when
 /// `units` is `false`.
 pub(super) async fn boot(
@@ -285,7 +279,7 @@ pub(super) async fn boot(
     conversation: ConversationId,
     (index, slot): (usize, &Slot),
     units: bool,
-) -> Result<Booted> {
+) -> Result<Machine> {
     let machine = Machine::of(config, conversation);
     let dir = &machine.dir;
     fs::create_dir_all(dir.join("work")).await?;
@@ -330,14 +324,10 @@ pub(super) async fn boot(
     let socket = dir.join(VSOCK);
     let deadline = Instant::now() + BOOT;
     loop {
-        let error = match ssh::connect(&socket).await {
-            Ok(connection) => {
-                return Ok(Booted {
-                    machine,
-                    connection,
-                });
-            }
-            Err(error) => error,
+        let error = match timeout_at(deadline, systemd::up(&socket)).await {
+            Ok(Ok(())) => return Ok(machine),
+            Ok(Err(error)) => error,
+            Err(_) => eyre!("it took the connection and said nothing"),
         };
         let gone = !machine.active().await;
         if gone || Instant::now() >= deadline {
@@ -346,43 +336,40 @@ pub(super) async fn boot(
                 let log = fs::read_to_string(dir.join("cloud-hypervisor.log")).await;
                 bail!("the VM's unit ended: {}", log.unwrap_or_default().trim());
             }
-            return Err(error.wrap_err(format!("the guest didn't let max in within {BOOT:?}")));
+            return Err(error.wrap_err(format!("the guest didn't answer max within {BOOT:?}")));
         }
         sleep(RETRY).await;
     }
 }
 
-/// Attaches to an already-running VM for `conversation` and opens an SSH
-/// session. Returns `Ok(None)` if the systemd unit is no longer active.
+/// Attaches to an already-running VM for `conversation`, once its guest
+/// answers. Returns `Ok(None)` if the systemd unit is no longer active.
 pub(super) async fn attach(
     config: &config::Vm,
     conversation: ConversationId,
-) -> Result<Option<Booted>> {
+) -> Result<Option<Machine>> {
     let machine = Machine::of(config, conversation);
     if !machine.active().await {
         return Ok(None);
     }
     let dir = &machine.dir;
-    let connection = match let_in(&dir.join(VSOCK), ATTACH).await {
-        Ok(connection) => connection,
-        // The unit exited while we were connecting.
-        Err(_) if !machine.active().await => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    Ok(Some(Booted {
-        machine,
-        connection,
-    }))
+    match answered(&dir.join(VSOCK), ATTACH).await {
+        Ok(()) => Ok(Some(machine)),
+        // The unit exited while we were asking.
+        Err(_) if !machine.active().await => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
-/// Retries SSH login on `socket` up to `within`. Caps stalled handshakes with
-/// `timeout_at` so a hung guest cannot block attachment indefinitely.
-async fn let_in(socket: &Path, within: Duration) -> Result<Connection> {
+/// Asks the guest behind `socket` whether it is there until it answers, up
+/// to `within`. Caps a question with `timeout_at` so a hung guest cannot
+/// block attachment indefinitely.
+async fn answered(socket: &Path, within: Duration) -> Result<()> {
     let deadline = Instant::now() + within;
     let mut refused = None;
     while Instant::now() < deadline {
-        match timeout_at(deadline, ssh::connect(socket)).await {
-            Ok(Ok(connection)) => return Ok(connection),
+        match timeout_at(deadline, systemd::up(socket)).await {
+            Ok(Ok(())) => return Ok(()),
             Ok(Err(error)) => refused = Some(error),
             Err(_) => break,
         }
@@ -390,7 +377,13 @@ async fn let_in(socket: &Path, within: Duration) -> Result<Connection> {
     }
     Err(refused
         .unwrap_or_else(|| eyre!("it took the connection and said nothing"))
-        .wrap_err(format!("the guest didn't let max in within {within:?}")))
+        .wrap_err(format!("the guest didn't answer max within {within:?}")))
+}
+
+/// Whether the guest behind `socket` answers within `within`, asked once:
+/// how max tells that a VM it holds is still there.
+pub(super) async fn answers(socket: &Path, within: Duration) -> bool {
+    matches!(timeout(within, systemd::up(socket)).await, Ok(Ok(())))
 }
 
 /// Formats `variables` as double-quoted `KEY="VALUE"` lines for a systemd

@@ -33,7 +33,7 @@ SQLite 账本（只追加时间线 + 轮次记录 + 派生表）
   └──▶ max-core          （无 I/O 轮次状态机 + Lean 验证分片器）
          ├──▶ max-llm / avouch   （Responses / Chat Completions / Messages 流式协议）
          │
-         │  经 vsock 的 SSH 与 HTTP
+         │  经 vsock 的 Varlink 与 HTTP
          ▼
 按会话隔离的 NixOS microVM（cloud-hypervisor，由宿主机 systemd 托管）
   ├── shell & run_code   （Node 运行器、tools.*、maxx CLI；宿主机代理注入密钥）

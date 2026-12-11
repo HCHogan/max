@@ -261,8 +261,8 @@ let
 
   # A shell in a conversation's VM, or a command there, as root in the
   # guest: for debugging, by whoever reads max's files on the host, which
-  # is root. It goes in as max does, to the guest's sshd on the VM's vsock
-  # socket, which asks for nothing.
+  # is root. It goes to the guest's sshd on the VM's vsock socket, which
+  # asks for nothing.
   vmSsh = pkgs.writeShellApplication {
     name = "${name}-ssh";
     runtimeInputs = [ pkgs.openssh ];

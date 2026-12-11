@@ -1,8 +1,8 @@
 //! Per-conversation VMs, each on for as long as max serves its conversation:
 //! booted when max starts or a caller first asks for it, and booted again
 //! when it has ended. The VM service owns all VM lifecycles, and tells that
-//! a VM is up by an SSH connection to it; what runs in a VM for its
-//! conversation is run there, by the guest's own programs. See
+//! a VM is up by its guest's service manager answering; what runs in a VM
+//! for its conversation is run there, by the guest's own programs. See
 //! `docs/design/vm-and-jobs.md`.
 
 mod about;
@@ -11,8 +11,8 @@ mod enter;
 mod events;
 mod machine;
 mod owner;
-pub mod ssh;
 mod systemd;
+mod vsock;
 
 use std::fmt;
 use std::os::fd::AsFd;
@@ -32,7 +32,6 @@ use tracing::info;
 
 pub use self::about::{About, Unit, taken};
 use self::machine::Guest;
-use self::ssh::Connection;
 use crate::config;
 use crate::conversation::Signal;
 use crate::llm::Upstreams;
@@ -125,15 +124,15 @@ pub enum NoVm {
     /// Every VM slot is taken by another conversation's VM.
     #[error("every slot for a VM is taken; the host needs more of them")]
     Full,
-    /// Boot or SSH login failed; carries the formatted error chain for all waiters.
+    /// The VM didn't boot or its guest didn't answer; carries the formatted
+    /// error chain for all waiters.
     #[error("the VM didn't start: {0}")]
     Failed(String),
 }
 
-/// A running VM, as a caller holds it: its SSH connection and its paths.
+/// A running VM, as a caller holds it: its paths.
 #[derive(Clone)]
 pub struct Vm {
-    connection: Arc<Connection>,
     work: Arc<Path>,
     /// Host path to the VM's hybrid vsock socket.
     vsock: Arc<Path>,
@@ -313,15 +312,38 @@ impl Vms {
 }
 
 impl Vm {
-    /// Runs the command `line` in the guest, with no input, and returns
-    /// what it wrote, up to 64 KiB: for a check of the guest (`max vm-check`).
+    /// Runs `command`, a program on the guest's `PATH` and its arguments,
+    /// as a unit of its own in the guest, with no input, and returns what
+    /// it wrote to its output once it has ended: for a check of the guest
+    /// (`max vm-check`). What it writes goes to files under `/work/.max`,
+    /// which max reads from the host.
     ///
     /// # Errors
     ///
-    /// Returns an error if the command fails to run or exits with a non-zero
-    /// status.
-    pub async fn ask(&self, line: &str) -> Result<String> {
-        ssh::ask(&self.connection, line).await
+    /// Returns an error if the guest's service manager can't be reached or
+    /// refuses the unit, or if the command exits with a non-zero status.
+    pub async fn run(&self, command: &[&str]) -> Result<String> {
+        const SCRIPT: &str = r#"mkdir -p "${0%/*}" && exec "$@" > "$0.out" 2> "$0.err""#;
+        let name = format!("max-run-{:016x}", rand::random::<u64>());
+        let written = format!("/work/.max/{name}");
+        let mut arguments = vec!["bash", "-c", SCRIPT, &written];
+        arguments.extend_from_slice(command);
+        let mut guest = systemd::guest(&self.vsock).await?;
+        let unit = format!("{name}.service");
+        let ran = systemd::run(&mut guest, &unit, systemd::BASH, &arguments).await;
+        let mut wrote = [String::new(), String::new()];
+        for (wrote, kind) in wrote.iter_mut().zip(["out", "err"]) {
+            let path = self.work.join(".max").join(format!("{name}.{kind}"));
+            if let Ok(bytes) = tokio::fs::read(&path).await {
+                *wrote = String::from_utf8_lossy(&bytes).into_owned();
+            }
+            let _ = tokio::fs::remove_file(&path).await;
+        }
+        let [output, complaint] = wrote;
+        match ran {
+            Ok(()) => Ok(output),
+            Err(error) => Err(error.wrap_err(complaint.trim().to_owned())),
+        }
     }
 
     /// Asks the guest's service manager for system metrics and the status of
@@ -357,7 +379,7 @@ impl Vm {
     /// Returns an error if the VM's vsock cannot be reached or port 22 refuses
     /// the connection.
     pub async fn sshd(&self) -> Result<tokio::net::UnixStream> {
-        ssh::sshd(&self.vsock).await
+        vsock::port(&self.vsock, 22).await
     }
 
     /// Host path to the guest's `/work` directory.

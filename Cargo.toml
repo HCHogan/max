@@ -83,13 +83,8 @@ tiktoken-rs = "0.12.1"
 # Errors a caller matches on are thiserror types instead.
 color-eyre = "0.6.5"
 
-# SSH to the groups' VMs, over cloud-hypervisor's hybrid vsock socket: one
-# connection per VM, one channel per command. On aws-lc-rs, which rustls
-# already brings; no RSA, no compression.
-russh = { version = "0.65", default-features = false, features = ["aws-lc-rs"] }
-# The key max logs in to a VM with, made for each boot, the codes of
-# /bind and /link, and the names of files while they are written. The
-# version russh uses.
+# The codes of /bind and /link, and the names of units and of files while
+# they are written.
 rand = { version = "0.10", default-features = false, features = ["thread_rng"] }
 # Max's MCP service, which programs in a VM call Max's tools through:
 # JSON-RPC posted over HTTP on a unix socket per VM, stateless, JSON
@@ -107,7 +102,7 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"
 # from them.
 schemars = { version = "1.2", default-features = false, features = ["derive", "std"] }
 # The content store names media by their SHA-256. 0.11 is in the tree
-# already, through sqlx and russh.
+# already, through sqlx.
 sha2 = "0.11"
 # What the model is sent of a picture: its size, and a smaller JPEG when
 # the original is large. Only the four formats QQ sends; no rayon, so it

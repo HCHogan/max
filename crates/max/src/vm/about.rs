@@ -160,7 +160,7 @@ mod tests {
     const RUNNING: &str = r#"{"parameters":{"context":{"Type":"service","ID":"feed.service"},"runtime":{"LoadState":"loaded","ActiveState":"active","SubState":"running","StateChangeTimestamp":{"realtime":1796908948928552,"monotonic":60000000},"CGroup":{"MemoryCurrent":21319680,"EffectiveMemoryMax":16766013440},"Service":{"MainPID":{"pid":812},"NRestarts":2,"Result":"success"}}}}"#;
     const FAILED: &str = r#"{"parameters":{"context":{"Type":"service","ID":"notes.service"},"runtime":{"LoadState":"loaded","ActiveState":"failed","SubState":"failed","StateChangeTimestamp":{"realtime":1796908978928552,"monotonic":90000000},"CGroup":{"EffectiveMemoryMax":16766013440},"Service":{"NRestarts":0,"Result":"exit_code"}}}}"#;
     const WAITING: &str = r#"{"parameters":{"context":{"Type":"timer","ID":"feed.timer"},"runtime":{"LoadState":"loaded","ActiveState":"active","SubState":"waiting","StateChangeTimestamp":{"realtime":0,"monotonic":0},"Timer":{"Result":"success"}}}}"#;
-    const NONE: &str = r#"{"error":"io.systemd.Unit.NoSuchUnit","parameters":{}}"#;
+    const NONE: &str = r#"{"error":"io.systemd.Unit.NoSuchUnit"}"#;
 
     #[tokio::test]
     async fn a_guest_is_as_its_systemd_says() {

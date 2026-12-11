@@ -7,25 +7,33 @@
 //!
 //! A guest's service manager is reached at the VM's vsock port 7778, which
 //! the guest forwards to the same socket (`nix/guest.nix`). There max is
-//! root: it reads how the guest and its units are (`about`), and starts a
-//! transient unit to stop the guest's background jobs.
+//! root: it learns that the guest is up and still there (`up`), reads how
+//! the guest and its units are (`about`), and starts transient units, to
+//! stop the guest's background jobs and to run a check's command.
 //! See `docs/design/vm-and-jobs.md`.
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::{Result, bail, eyre};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::time::sleep;
 use tracing::warn;
 use zlink::{ReplyError, proxy};
 
-use super::ssh;
+use super::vsock;
 
 /// The vsock port at which a guest forwards to its service manager's socket.
 const GUEST_PORT: u32 = 7778;
 /// `systemctl` in a guest.
 const SYSTEMCTL: &str = "/run/current-system/sw/bin/systemctl";
+/// `bash` in a guest.
+pub(super) const BASH: &str = "/run/current-system/sw/bin/bash";
+/// How long after a unit that runs a command is found still there it is
+/// asked after again.
+const ENDED: Duration = Duration::from_millis(100);
 
 /// A connection to a service manager's Varlink socket.
 pub(super) type Connection = zlink::tokio::unix::Connection;
@@ -122,7 +130,21 @@ pub(super) struct Service<'a> {
 #[derive(Debug, Serialize)]
 pub(super) struct Exec<'a> {
     path: &'a str,
-    arguments: &'a [&'a str],
+    arguments: Vec<String>,
+}
+
+impl<'a> Exec<'a> {
+    /// The command at `path` with `arguments` as they are written: systemd
+    /// puts the unit's environment in for each `${…}` of an argument before
+    /// the command sees it, and makes each `$$` a `$`. (`StartTransient`
+    /// refuses a command with `noEnvExpand`.)
+    fn written(path: &'a str, arguments: &[&str]) -> Self {
+        let arguments = arguments
+            .iter()
+            .map(|argument| argument.replace('$', "$$"))
+            .collect();
+        Self { path, arguments }
+    }
 }
 
 /// `StartTransient`'s reply, of which max reads nothing: the unit's job is
@@ -183,9 +205,25 @@ pub(super) trait Manager {
 /// Returns an error if the VM's socket can't be connected to or nothing in
 /// the guest listens at the port.
 pub(super) async fn guest(vsock: &Path) -> Result<Connection> {
-    let stream = ssh::port(vsock, GUEST_PORT).await?;
+    let stream = vsock::port(vsock, GUEST_PORT).await?;
     let stream = zlink::tokio::unix::Stream::try_from(stream)?;
     Ok(Connection::new(stream))
+}
+
+/// Asks the service manager of the guest behind the VM socket `vsock`
+/// whether it is there. It answers once the guest has booted as far as its
+/// sockets, which is when everything max asks of a guest can be asked.
+///
+/// # Errors
+///
+/// Returns an error if the guest's service manager can't be reached or
+/// doesn't say how it is.
+pub(super) async fn up(vsock: &Path) -> Result<()> {
+    let mut connection = guest(vsock).await?;
+    match connection.describe().await? {
+        Ok(_) => Ok(()),
+        Err(refused) => Err(eyre!("systemd refused to describe itself: {refused:?}")),
+    }
 }
 
 /// Asks the service manager on `connection` for the unit `name`; `None` when
@@ -195,11 +233,21 @@ pub(super) async fn guest(vsock: &Path) -> Result<Connection> {
 ///
 /// Returns an error if the manager couldn't be asked.
 pub(super) async fn named(connection: &mut Connection, name: &str) -> Result<Option<Listed>> {
-    match connection.list(Some(name), None).await? {
-        Ok(unit) => Ok(Some(unit)),
-        Err(Refused::NoSuchUnit { .. }) => Ok(None),
-        Err(refused) => Err(eyre!("systemd refused to list {name}: {refused:?}")),
+    match connection.list(Some(name), None).await {
+        Ok(Ok(unit)) => Ok(Some(unit)),
+        Ok(Err(Refused::NoSuchUnit { .. })) => Ok(None),
+        Err(error) if none_named(&error) => Ok(None),
+        Ok(Err(refused)) => Err(eyre!("systemd refused to list {name}: {refused:?}")),
+        Err(error) => Err(error.into()),
     }
+}
+
+/// Whether `error` is systemd's reply that it has no unit of the name asked
+/// for. That reply has no parameters at all, where the one for a process
+/// names the parameter, and an error with fields is read only from a reply
+/// that has parameters: this one comes as an error zlink doesn't know.
+fn none_named(error: &zlink::Error) -> bool {
+    matches!(error, zlink::Error::UnknownErrorReply(name) if name == "io.systemd.Unit.NoSuchUnit")
 }
 
 /// Stops every unit that matches one of `patterns` in the guest on
@@ -220,15 +268,64 @@ pub(super) async fn stop(connection: &mut Connection, patterns: &[&str]) -> Resu
         id: &id,
         service: Service {
             kind: "oneshot",
-            exec_start: [Exec {
-                path: SYSTEMCTL,
-                arguments: &arguments,
-            }],
+            exec_start: [Exec::written(SYSTEMCTL, &arguments)],
         },
     };
     match connection.start_transient(context).await? {
         Ok(Enqueued {}) => Ok(()),
         Err(refused) => Err(eyre!("systemd refused to start {id}: {refused:?}")),
+    }
+}
+
+/// Runs the command at `path` with `arguments`, the first its name, once in
+/// the guest on `connection`, as the transient unit `id`, and returns when
+/// it has exited with 0.
+///
+/// The unit is asked after until it has ended. systemd would tell of the
+/// unit's job as it changes, but forgets whom it was telling when it
+/// reloads its units, which `maxx units apply` has it do, at every boot
+/// and in a command that changes them: one waiting to be told would wait
+/// forever.
+///
+/// # Errors
+///
+/// Returns an error if the manager couldn't be asked or refused the unit,
+/// or if the command didn't exit with 0.
+pub(super) async fn run(
+    connection: &mut Connection,
+    id: &str,
+    path: &str,
+    arguments: &[&str],
+) -> Result<()> {
+    let context = Transient {
+        id,
+        service: Service {
+            kind: "oneshot",
+            exec_start: [Exec::written(path, arguments)],
+        },
+    };
+    if let Err(refused) = connection.start_transient(context).await? {
+        bail!("systemd refused to start {id}: {refused:?}");
+    }
+    loop {
+        // A unit that ended well is unloaded: systemd has none of the name.
+        let Some(unit) = named(connection, id).await? else {
+            return Ok(());
+        };
+        let main = unit.runtime.of_type("ExecMain");
+        let status = main
+            .and_then(|main| main.get("Status"))
+            .and_then(Value::as_i64);
+        match (unit.runtime.active_state.as_deref(), status) {
+            (Some("failed"), Some(status)) => {
+                bail!("{id} failed: its command exited with {status}")
+            }
+            (Some("failed"), None) => bail!("{id} failed"),
+            // Ended well, and not unloaded yet.
+            (Some("inactive"), Some(_)) => return Ok(()),
+            // Its job waits, or its command runs.
+            _ => sleep(ENDED).await,
+        }
     }
 }
 
@@ -245,6 +342,7 @@ async fn unit(socket: &Path, name: Option<&str>, pid: Option<i32>) -> Option<Lis
     match asked.await {
         Ok(Ok(unit)) => Some(unit),
         Ok(Err(Refused::NoSuchUnit { .. })) => None,
+        Err(error) if none_named(&error) => None,
         Ok(Err(refused)) => {
             warn!(socket = %socket.display(), ?refused, "systemd refused to list a unit");
             None
@@ -317,7 +415,7 @@ pub(super) mod tests {
     // Replies as systemd 262 sends them, cut to a few of their fields.
     const VM: &str = r#"{"parameters":{"context":{"Type":"service","ID":"maxx-vm@7.service","Names":["maxx-vm@7.service"]},"runtime":{"LoadState":"loaded","ActiveState":"active","SubState":"running"}}}"#;
     const FAILED: &str = r#"{"parameters":{"context":{"Type":"service","ID":"maxx-vm@7.service"},"runtime":{"LoadState":"loaded","ActiveState":"failed","SubState":"failed"}}}"#;
-    const NO_NAME: &str = r#"{"error":"io.systemd.Unit.NoSuchUnit","parameters":{}}"#;
+    const NO_NAME: &str = r#"{"error":"io.systemd.Unit.NoSuchUnit"}"#;
     const NO_PID: &str =
         r#"{"error":"io.systemd.Unit.NoSuchUnit","parameters":{"parameter":"pid"}}"#;
 
@@ -370,6 +468,55 @@ pub(super) mod tests {
             exec["arguments"],
             serde_json::json!(["systemctl", "stop", "max-job-*.service"])
         );
+    }
+
+    /// A command is run by a unit that is asked after until it has ended,
+    /// and how the command exited is what systemd says of the unit.
+    #[tokio::test]
+    async fn a_command_runs_as_a_unit_asked_after_until_it_ended() {
+        // The replies of systemd 262, cut to a few fields.
+        const ENQUEUED: &str =
+            r#"{"parameters":{"context":{"Type":"service","ID":"max-run-1.service"}}}"#;
+        const RUNS: &str = r#"{"parameters":{"context":{"Type":"service","ID":"max-run-1.service"},"runtime":{"ActiveState":"activating","SubState":"start","Service":{"Result":"success","ExecMain":{"PID":{"pid":7}}}}}}"#;
+        const FAILED: &str = r#"{"parameters":{"context":{"Type":"service","ID":"max-run-1.service"},"runtime":{"ActiveState":"failed","SubState":"failed","Service":{"Result":"exit_code","ExecMain":{"PID":{"pid":8},"Code":1,"Status":3}}}}}"#;
+        let replies = &[ENQUEUED, RUNS, NO_NAME, ENQUEUED, FAILED];
+        let calls = answered(replies, async |socket| {
+            let command = ["max-call", "shell", r#"{"command":"echo $HOME"}"#];
+            let mut connection = zlink::tokio::unix::connect(socket).await.unwrap();
+            run(
+                &mut connection,
+                "max-run-1.service",
+                "/bin/max-call",
+                &command,
+            )
+            .await
+            .unwrap();
+            let failed = run(
+                &mut connection,
+                "max-run-1.service",
+                "/bin/max-call",
+                &command,
+            )
+            .await;
+            let failed = failed.unwrap_err().to_string();
+            assert_eq!(
+                failed,
+                "max-run-1.service failed: its command exited with 3"
+            );
+        })
+        .await;
+        let call: serde_json::Value = serde_json::from_str(&calls[0]).unwrap();
+        assert_eq!(call["method"], "io.systemd.Unit.StartTransient");
+        let exec = &call["parameters"]["context"]["Service"]["ExecStart"][0];
+        assert_eq!(exec["path"], "/bin/max-call");
+        // Each `$` doubled: systemd makes it one again, and puts nothing in.
+        assert_eq!(
+            exec["arguments"],
+            serde_json::json!(["max-call", "shell", r#"{"command":"echo $$HOME"}"#])
+        );
+        let asked: serde_json::Value = serde_json::from_str(&calls[1]).unwrap();
+        assert_eq!(asked["method"], "io.systemd.Unit.List");
+        assert_eq!(asked["parameters"]["name"], "max-run-1.service");
     }
 
     #[tokio::test]

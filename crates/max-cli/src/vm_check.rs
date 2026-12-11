@@ -28,7 +28,6 @@ use max::llm::{Models, Upstreams};
 use max::media::store::Store;
 use max::scope::Scope;
 use max::service;
-use max::vm::ssh::quote;
 use max::vm::{Reached, Vms};
 
 use super::{SHUTDOWN, logging};
@@ -291,9 +290,9 @@ impl Check {
             Ok(vm) => vm,
             Err(error) => return failed(error.to_string()),
         };
-        let arguments = quote(&arguments.to_string());
-        let line = format!("MAX_VIDEO=1 max-call {tool} {arguments}");
-        match vm.ask(&line).await {
+        let arguments = arguments.to_string();
+        let command = ["env", "MAX_VIDEO=1", "max-call", tool, &arguments];
+        match vm.run(&command).await {
             Ok(output) => serde_json::from_str(&output)
                 .unwrap_or_else(|error| failed(format!("max-call said {output:?}: {error}"))),
             Err(error) => failed(format!("max-call failed: {error:#}")),
@@ -427,8 +426,8 @@ const AGENT_SAYS: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\
      data: [DONE]\n\n";
 
 /// Writes a failing `/work/.bashrc` to verify that neither what max runs
-/// over SSH, whose `HOME` isn't `/work` (`nix/guest.nix`), nor a call's
-/// command reads the conversation's dotfiles.
+/// in the guest, a unit's command, nor a call's command reads the
+/// conversation's dotfiles.
 const BASHRC: &str = "echo 'echo 这一行不该出现; exit 7' > /work/.bashrc";
 
 /// Exercises `maxx` from a shell command: verifies error propagation on a

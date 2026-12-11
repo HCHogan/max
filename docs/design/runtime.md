@@ -133,7 +133,8 @@ Max does not use async drop. All resource lifecycles follow three patterns:
 | The actor's main loop | One `sleep_until`: `stop_grace` (20s) for an open turn at a shutdown, and again for one closed under its agent and not finished; no turn wall-clock limit |
 | VM tool calls | Guest `RuntimeMaxSec` (120s default / 600s max; background 6h / 24h) + 30s host margin (`GUEST_MARGIN`) |
 | Host tool calls from VM | Per-chat `call_time_secs` (default 60s, range 10–600s); HTTP service outer cap 600s |
-| VM boot / attach / SSH | Boot 60s, attach 10s (100ms poll); SSH keepalive 30s × 3 missed; sweep every 1m for VMs to attach to or boot again |
+| VM boot / attach / sweep | Boot 60s, attach 10s (100ms poll, each question to the guest's systemd capped by the same deadline); sweep every 1m for VMs to boot again, in which a running VM's guest has 50s to answer before it is attached to again |
+| `max vm-check`'s commands | Each command's unit is asked after every 100ms until it has ended; no limit of its own, since what a call runs has the guest's `RuntimeMaxSec` |
 | `/status` VM query | `VM_WAIT = 2s` combined for the guest's systemd + host `/work` disk walk |
 | Event stream (`GET /events`) and the bus's `io.maxx.Ledger` | 10s wait for the conversation's actor to give a place in its ledger; 30s heartbeat (`maxx events` reconnects after 90s idle, 1–30s backoff) |
 | `max-agent` | One `sleep_until` in its main loop for the idle turn's `idle_window_secs` (default 300s); 30s for the rows up to the ledger's head to come by its stream before a run goes on, after which it comes to `max` again; model retry backoff 1/2/4/8s; the tool calls' 30s margin over the guest's `RuntimeMaxSec`; 1–30s backoff before it comes again to a `max` that went away; 15s for a turn at work to end once the agent is told to stop; a model's next chunk is waited for 30s longer than `/llm` waits, so that `max` is the one to give up; the classifier's model call 60s |

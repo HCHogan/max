@@ -83,7 +83,9 @@ in
     ];
     # Freed guest pages go back to the host (free page reporting).
     balloon = true;
-    # max reaches sshd through the hybrid vsock socket.
+    # sshd is reached through the hybrid vsock socket: by another
+    # conversation's VM along a link, which max joins to it, and by the
+    # host's root.
     vsock.cid = 3;
     vsock.ssh.enable = true;
     kernelParams = [ "regInfo=${registration}/registration" ];
@@ -333,8 +335,11 @@ in
   # hybrid vsock's port 7778 leads to it. What is trusted is the way, as
   # with sshd below: on the host only root and max's user can open the VM's
   # socket.
+  # A guest that answers here is up, to max: sshd's socket comes first, so
+  # that what comes along a link to a VM that has just booted is taken.
   systemd.sockets.max-pid1 = {
     wantedBy = [ "sockets.target" ];
+    after = [ "sshd-vsock.socket" ];
     listenStreams = [ "vsock::7778" ];
   };
   systemd.services.max-pid1 = {
@@ -455,17 +460,17 @@ in
     openFirewall = false;
     settings = {
       # Root uses empty-password ("none") auth because sshd listens only on
-      # vsock port 22, which is reachable solely by max and authorized cross-VM
-      # links (see docs/design/vm-and-jobs.md). On the host, only root and the
+      # vsock port 22, which is reachable solely from the host: by max, for an
+      # authorized cross-VM link (see docs/design/vm-and-jobs.md), and by root. On the host, only root and the
       # max service user can open the VM socket.
       PermitRootLogin = "yes";
       PasswordAuthentication = true;
       PermitEmptyPasswords = true;
       # sshd runs a command in root's shell, and bash reads ~/.bashrc
       # for one sshd runs. Root's home is /work, so a group's .bashrc
-      # would run before every command of max's own, and one that ends
-      # the shell would leave the VM taking none. What Max runs has its
-      # home from systemd, not from here.
+      # would run before every command that comes this way, and one that
+      # ends the shell would leave the VM taking none. What Max runs has
+      # its home from systemd, not from here.
       SetEnv = "HOME=/var/empty";
     };
     # / is a tmpfs, so host keys are generated every boot; RSA takes seconds.
