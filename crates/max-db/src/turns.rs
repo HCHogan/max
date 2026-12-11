@@ -220,41 +220,5 @@ pub async fn unfinished(
     Ok(ids.into_iter().map(TurnId::new).collect())
 }
 
-pub use max_core::project::TailEnd;
-
-/// Returns [`TailEnd`] records for the turns of `conversation` before the
-/// turn `before` with `from_id` after `after`, ordered oldest first.
-pub async fn tail_ends(
-    conn: &mut Conn,
-    conversation: ConversationId,
-    after: Option<MessageId>,
-    before: TurnId,
-) -> sqlx::Result<Vec<TailEnd>> {
-    // Extract the minimum wake message ID directly in SQL to avoid fetching
-    // full trigger payloads.
-    let rows = sqlx::query!(
-        r#"select t.from_id,
-                  (select min(cast(woke.value as integer))
-                     from json_each(t.trigger) as input,
-                          json_each(input.value, '$.ids') as woke
-                    where input.value ->> 'type' = 'wake') as "woken: i64"
-           from turns t
-           where t.conversation_id = $1 and t.from_id > $2 and t.id < $3
-           order by t.id"#,
-        conversation.get(),
-        after.map_or(0, MessageId::get),
-        before.get()
-    )
-    .fetch_all(conn)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| TailEnd {
-            from: MessageId::new(row.from_id),
-            woken: row.woken.map(MessageId::new),
-        })
-        .collect())
-}
-
 #[cfg(test)]
 mod tests;

@@ -14,7 +14,7 @@ use color_eyre::eyre::Result;
 use max_core::message::{Draft, DraftNode, Order};
 use max_db::platform::{self, ConversationKind};
 use max_db::usage;
-use tokio::time::{Instant, timeout};
+use tokio::time::timeout;
 use tracing::warn;
 
 use super::Conversation;
@@ -204,9 +204,6 @@ impl Conversation {
         state_line.push(format!("**core**: {core}"));
         if settings.stopped {
             state_line.push("**state**: stopped".to_owned());
-        }
-        if let Some(woken) = self.woken.summary(Instant::now()) {
-            state_line.push(format!("**wakes**: {woken}"));
         }
         head.push(state_line.join(" · "));
 

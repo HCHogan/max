@@ -17,7 +17,7 @@ use max_core::limits::Setting;
 use max_core::message::{Draft, Platform};
 pub use max_core::notice::Notice;
 pub(crate) use max_core::notice::{failure, unanswered};
-use max_core::render::{PROGRAM, Via};
+use max_core::render::Via;
 use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
@@ -43,8 +43,6 @@ pub enum Event {
     Turn(Turning),
     /// Synchronous request from a tool awaiting a reply from the actor.
     Request(Request),
-    /// Status notice from the VM service about this conversation's VM.
-    Vm(String),
     /// An act in the chat that a program inside the conversation's VM asks
     /// for over the bus (`service::acts`).
     Call {
@@ -85,13 +83,6 @@ pub enum Signal {
         unit: Option<String>,
         /// Channel for returning what the act came to.
         reply: oneshot::Sender<Result<serde_json::Value, service::Failure>>,
-    },
-    /// Notice from the VM service directed to a conversation.
-    Vm {
-        /// Target conversation.
-        conversation: ConversationId,
-        /// Notice text.
-        text: String,
     },
     /// A request to follow a conversation's ledger, from a program inside its VM.
     Follow {
@@ -175,18 +166,6 @@ pub type Reply<T> = oneshot::Sender<Result<T, Refused>>;
 /// Synchronous requests that tools send to a conversation actor.
 #[derive(Debug)]
 pub enum Request {
-    /// Wake the conversation with text from a VM program.
-    Wake {
-        /// Message text from the program.
-        text: String,
-        /// The name the program gives its wake.
-        source: String,
-        /// The rows the wake is for, if it says: one for rows a model has
-        /// all seen wakes nobody.
-        rows: Vec<MessageId>,
-        /// Reply channel receiving the acknowledgment message.
-        reply: Reply<String>,
-    },
     /// Check whether a tool may perform a direct platform action outside the
     /// actor (such as muting); allowed unless `/stop` is active.
     Act {
@@ -200,7 +179,6 @@ impl Request {
     pub fn refuse(self, why: Refused) {
         match self {
             Self::Act { reply } => drop(reply.send(Err(why))),
-            Self::Wake { reply, .. } => drop(reply.send(Err(why))),
         }
     }
 }
@@ -333,32 +311,6 @@ impl Poster {
     #[must_use]
     pub fn new(mailbox: UnboundedSender<Event>, unit: Option<String>) -> Self {
         Self { mailbox, unit }
-    }
-
-    /// Wakes the conversation with `text` from a VM program and returns the
-    /// reply. The wake is named `source`, or else after the unit that called,
-    /// or `program` for a call of a turn's own. A wake for `rows` that a
-    /// model has all seen by then is recorded and wakes nobody.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refused`] if the actor is stopped, shutting down, or gone.
-    pub async fn wake(
-        &self,
-        text: String,
-        source: Option<String>,
-        rows: Vec<MessageId>,
-    ) -> Result<String, Refused> {
-        let source = source
-            .or_else(|| self.unit.clone())
-            .unwrap_or_else(|| PROGRAM.to_owned());
-        self.request(|reply| Request::Wake {
-            text,
-            source,
-            rows,
-            reply,
-        })
-        .await
     }
 
     /// Submits `text` as the answer to a command, said as the host's answers

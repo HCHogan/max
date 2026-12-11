@@ -14,12 +14,10 @@ use std::time::Duration;
 use max_core::ids::{ConversationId, MessageId, TurnId};
 use max_core::message::Draft;
 use max_core::run::{Outcome, Record, Wake};
-use max_db::{recall, tool_calls, turns};
+use max_db::{recall, tool_calls};
 use max_proto::Opaque;
 use max_proto::ledger::TERMS;
-use max_proto::turn::{
-    CALLS, Called, Calls, Closed, End, Ends, Frame, Refused, Said, Sent, Started,
-};
+use max_proto::turn::{CALLS, Called, Calls, Closed, Frame, Refused, Said, Sent, Started};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio::time::sleep;
@@ -218,35 +216,6 @@ where
             at: at.timestamp_micros(),
         });
         Ok(Said { sent })
-    }
-
-    /// Where the bases of the caller's conversation's turns before `turn`
-    /// ended, for those that ended after the row `after`.
-    async fn ends(
-        &self,
-        turn: i64,
-        after: i64,
-        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
-    ) -> Result<Ends, Refused> {
-        let conversation = self.calling(&mut peer).await?;
-        let follow = super::follow(&self.signals, conversation).await;
-        let follow = follow.ok_or(Refused::Unavailable)?;
-        let read = async {
-            let mut conn = follow.shared.services.db.read().await?;
-            let after = (after > 0).then(|| MessageId::new(after));
-            turns::tail_ends(&mut conn, conversation, after, TurnId::new(turn)).await
-        };
-        let ends = read.await.map_err(|error| {
-            warn!(%conversation, %error, "couldn't read where the turns' bases ended");
-            Refused::Unavailable
-        })?;
-        let end = |end: &max_db::turns::TailEnd| End {
-            from: end.from.get(),
-            woken: end.woken.map(MessageId::get),
-        };
-        Ok(Ends {
-            ends: ends.iter().map(end).collect(),
-        })
     }
 
     /// Finishes the caller's conversation's open turn `turn`.

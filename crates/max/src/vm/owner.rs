@@ -21,7 +21,6 @@ use tracing::{info, warn};
 use super::machine::{self, BOOT, Boot, Guest, Machine};
 use super::{NoVm, Request, Vm, with_units, work};
 use crate::config;
-use crate::conversation::Signal;
 use crate::scope::Scope;
 
 /// Interval between sweeps for VMs whose guest no longer answers and VMs
@@ -95,7 +94,6 @@ enum Unusable {
 struct Service {
     config: Arc<config::Vm>,
     guest: Arc<Guest>,
-    signals: UnboundedSender<Signal>,
     vms: HashMap<ConversationId, State>,
     /// Stack of unoccupied slot indices.
     free: Vec<usize>,
@@ -120,7 +118,6 @@ struct Service {
 pub(super) async fn run(
     config: Arc<config::Vm>,
     guest: Guest,
-    signals: UnboundedSender<Signal>,
     mut requests: UnboundedReceiver<Request>,
 ) {
     let (booted, mut booted_rx) = mpsc::unbounded_channel();
@@ -130,7 +127,6 @@ pub(super) async fn run(
         free: (0..config.slots.len()).rev().collect(),
         config,
         guest: Arc::new(guest),
-        signals,
         vms: HashMap::new(),
         boots: Scope::new(),
         booted,
@@ -456,11 +452,6 @@ impl Service {
         }
         self.vms
             .insert(conversation, State::Running(Box::new(running)));
-        // Notify the conversation once on a fresh unitless recovery boot.
-        if !units && !attached {
-            let text = "这个群的 VM 最近两次没开起来，或者开着开着自己停了，这次开机就没装 /work/.max/systemd 里的 unit。多半是哪个 unit 的问题：用 systemctl、journalctl 查清楚、改好，再跑 maxx units apply。".to_owned();
-            let _ = self.signals.send(Signal::Vm { conversation, text });
-        }
     }
 
     /// Asks the guests of the VMs that run whether they are still there, and

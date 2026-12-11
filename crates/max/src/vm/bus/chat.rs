@@ -3,7 +3,7 @@
 //! and what it asks about the chat and its people.
 
 use max_core::ids::{IdentityId, MessageId, PrincipalId};
-use max_core::message::{self, ConversationKind, Draft};
+use max_core::message::{ConversationKind, Draft};
 use max_db::platform;
 use max_proto::Opaque;
 use max_proto::chat::{About, Known, People, Person, Refused, Roster, Sending, Sent};
@@ -17,7 +17,7 @@ use zlink::interface;
 
 use super::{Caller, Undone, act};
 use crate::conversation::Follow;
-use crate::conversation::{Act, Notice, Post, Request, Signal};
+use crate::conversation::{Act, Notice, Post, Signal};
 use crate::service::acts;
 
 /// `io.maxx.Chat`, for whichever conversation calls.
@@ -156,44 +156,6 @@ where
             None => Notice::Kept { text },
         };
         self.post(&mut peer, Act::Notice(notice)).await
-    }
-
-    /// Wakes Max with `text`, as a program's wake does.
-    async fn wake(
-        &self,
-        text: String,
-        source: String,
-        rows: Vec<i64>,
-        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
-    ) -> Result<(), Refused> {
-        let conversation = self
-            .caller
-            .of(&mut peer)
-            .await
-            .ok_or(Refused::NoConversation)?;
-        // The host's own sources say what only the host knows.
-        let hosts = [message::DIRECT, message::VM].contains(&source.as_str());
-        if source.is_empty() || source.chars().count() > 64 || hosts {
-            return Err(Refused::Unavailable);
-        }
-        let (reply, answer) = oneshot::channel();
-        let request = Request::Wake {
-            text,
-            source,
-            rows: rows.into_iter().map(MessageId::new).collect(),
-            reply,
-        };
-        let signal = Signal::Request {
-            conversation,
-            request,
-        };
-        self.signals
-            .send(signal)
-            .map_err(|_| Refused::Unavailable)?;
-        match answer.await {
-            Ok(Ok(_)) => Ok(()),
-            _ => Err(Refused::Unavailable),
-        }
     }
 
     /// Sends `message` to the caller's chat as Max's account.

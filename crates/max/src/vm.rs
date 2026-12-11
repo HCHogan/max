@@ -248,14 +248,14 @@ impl Vms {
         // stops is finished over the bus, by the agent it is closed under,
         // while the conversations wind up.
         let ends = CancellationToken::new();
-        let bus = bus::start(&config.dir, signals.clone(), callers, ends.clone())?;
+        let bus = bus::start(&config.dir, signals, callers, ends.clone())?;
         scope.spawn(move |stop| async move {
             let ends = ends.drop_guard();
             stop.cancelled().await;
             drop(ends);
             let _ = bus.await;
         });
-        scope.spawn(move |_| owner::run(config, guest, signals, rx));
+        scope.spawn(move |_| owner::run(config, guest, rx));
         Ok(vms)
     }
 

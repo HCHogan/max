@@ -128,8 +128,6 @@ pub struct Conversation {
     side: Scope,
     stopping: Option<Instant>,
     mailbox: UnboundedSender<Event>,
-    /// Recent wake rate-limiting state and held wakes from VM programs.
-    woken: woken::Woken,
     /// The id of the latest committed row, 0 before the first, for those who
     /// follow the ledger: they read the rows themselves, and this says when.
     heads: watch::Sender<i64>,
@@ -197,7 +195,6 @@ impl Conversation {
             side: Scope::new(),
             stopping: None,
             mailbox,
-            woken: woken::Woken::default(),
             heads,
         })
     }
@@ -353,7 +350,6 @@ impl Conversation {
             Event::Post(post) => self.post(post).await,
             Event::Turn(turning) => self.turning(turning).await,
             Event::Request(request) => self.request(request).await,
-            Event::Vm(text) => self.vm_notice(&text).await,
             Event::Call {
                 act,
                 args,
@@ -463,4 +459,3 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod turning;
-mod woken;

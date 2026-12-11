@@ -51,8 +51,7 @@ pub struct Message {
     /// Core turn that produced this message, if authored by Max.
     pub turn: Option<TurnId>,
     /// What wakes Max with this message, if anything does: [`DIRECT`] on a
-    /// message that addresses Max, [`VM`] on a notice of the VM's, and the
-    /// name a program in the VM gave its wake. A row without it is context.
+    /// message that addresses Max. A row without it is context.
     pub wake: Option<String>,
     /// Whether the row is kept in the ledger for turns to read and never sent
     /// to the chat.
@@ -66,9 +65,6 @@ pub struct Message {
 /// chat, mentioning Max, or replying to a message of Max's. Only the host
 /// writes it.
 pub const DIRECT: &str = "direct";
-/// The source of the wake of a notice from the VM service. Only the host
-/// writes it.
-pub const VM: &str = "vm";
 
 /// Snapshot of the message sender at send time so later renames do not rewrite
 /// historical lines.

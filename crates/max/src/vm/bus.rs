@@ -864,7 +864,6 @@ mod tests {
                             unit,
                             reply,
                         },
-                        other @ Signal::Vm { .. } => panic!("{other:?}"),
                     };
                     let _ = actor.send(event);
                 }

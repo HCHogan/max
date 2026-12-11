@@ -121,8 +121,6 @@ pub const UNIT: &str = "unit";
 pub const LEVEL: &str = "level";
 /// `raw` JSON key for a structured notice title.
 pub const TITLE: &str = "title";
-/// `raw` JSON key of a wake's row: the ids of the rows the wake is for.
-pub const FOR: &str = "for";
 /// `raw` JSON key storing `[ask: A | B]` choice options for platform UI rendering.
 pub const ASK: &str = "ask";
 /// `raw` JSON key storing raw Discord Components V2 JSON.

@@ -212,7 +212,6 @@ fn hearing(
                 | Signal::Turn { .. }
                 | Signal::Post { .. }
                 | Signal::Request { .. }
-                | Signal::Vm { .. }
                 | Signal::Typing { .. } => {}
             }
         }

@@ -50,21 +50,6 @@ pub struct Closed {
     pub killed_by: Option<String>,
 }
 
-/// Where an earlier turn's base ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
-pub struct End {
-    /// The last row its base had.
-    pub from: i64,
-    /// The first of the rows that woke it, if any.
-    pub woken: Option<i64>,
-}
-
-/// Where earlier turns' bases ended, oldest first.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
-pub struct Ends {
-    pub ends: Vec<End>,
-}
-
 /// What became of something said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
 pub struct Said {
@@ -146,11 +131,6 @@ pub trait Turn {
         turn: i64,
         draft: &Opaque<Draft>,
     ) -> zlink::Result<Result<Said, Refused>>;
-
-    /// Where the bases of the turns before the open turn `turn` ended,
-    /// for those that ended after the row `after`: a turn's tail is cut
-    /// into blocks there, so that it begins as the earlier turns' did.
-    async fn ends(&mut self, turn: i64, after: i64) -> zlink::Result<Result<Ends, Refused>>;
 
     /// Finishes `turn` with its run's record and what it came to. `read`
     /// is the last row of the ledger the turn was given.

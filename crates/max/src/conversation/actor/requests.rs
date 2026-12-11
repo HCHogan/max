@@ -15,15 +15,6 @@ impl Conversation {
             return Ok(());
         }
         match request {
-            Request::Wake {
-                text,
-                source,
-                rows,
-                reply,
-            } => {
-                let woke = self.woken(&text, source, rows).await?;
-                let _ = reply.send(Ok(woke));
-            }
             Request::Act { reply } => {
                 let _ = reply.send(Ok(()));
             }
@@ -35,7 +26,6 @@ impl Conversation {
 /// Classifies the side effects of a [`Request`] for stop/shutdown enforcement.
 fn does(request: &Request) -> Does {
     match request {
-        Request::Wake { .. } => Does::STARTS,
         Request::Act { .. } => Does::ACTS,
     }
 }

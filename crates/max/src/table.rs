@@ -247,7 +247,6 @@ impl Table {
                     reply,
                 },
             ),
-            Signal::Vm { conversation, text } => (conversation, Event::Vm(text)),
             Signal::Follow {
                 conversation,
                 reply,

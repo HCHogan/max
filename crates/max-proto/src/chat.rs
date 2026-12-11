@@ -155,18 +155,6 @@ pub trait Chat {
     /// that only later turns read.
     async fn notice(&mut self, to: Option<i64>, text: &str) -> zlink::Result<Result<(), Refused>>;
 
-    /// Wakes Max with `text`, a row only he reads, named `source`. With
-    /// `rows`, the wake is for those rows: they start the turn with it,
-    /// and a wake for rows a model has all seen by then wakes nobody. A
-    /// wake max doesn't take, as in a stopped conversation, is
-    /// `Unavailable`.
-    async fn wake(
-        &mut self,
-        text: &str,
-        source: &str,
-        rows: &[i64],
-    ) -> zlink::Result<Result<(), Refused>>;
-
     /// Sends `message` to the chat. Answered when the platform has taken
     /// it, or for a queued one when its row is committed.
     async fn send(&mut self, message: &Sending) -> zlink::Result<Result<Sent, Refused>>;
