@@ -421,9 +421,10 @@ pub async fn row(
 
 /// Fetches the subset of `ids` belonging to `conversation`, ordered ascending.
 ///
-/// A row's `raw` reads back only on rows of Max's account (written by a turn,
-/// or carrying `said_by`); on other rows it holds the platform's payload,
-/// which stays in the database and reads back as `null`.
+/// A row's `raw` reads back only on the rows max wrote as its account:
+/// those of Max's account that no platform sent. On other rows it holds
+/// the platform's payload, which stays in the database and reads back as
+/// `null`.
 pub async fn picked(
     conn: &mut Conn,
     conversation: ConversationId,
@@ -436,11 +437,12 @@ pub async fn picked(
         select m.id, m.conversation_id, m.endpoint_id, m.sender_identity_id, m.sender_name,
                m.sender_role, m.sent_at, m.kind, m.event, m.reply_to_id, m.target_id, m.control,
                m.nodes as "nodes: Json<Vec<Node>>",
-               case when m.turn_id is not null or m.raw ->> 'said_by' is not null
+               case when m.native_id is null and m.sender_identity_id = e.self_identity_id
                     then m.raw end as "raw?: Json<serde_json::Value>",
                m.turn_id, m.wake, m.internal as "internal: bool",
                d.status as "delivery?"
         from messages m
+        join endpoints e on e.id = m.endpoint_id
         left join deliveries d on d.message_id = m.id and d.endpoint_id = m.endpoint_id
         where m.conversation_id = $1 and m.id in (select value from json_each($2))
         order by m.id

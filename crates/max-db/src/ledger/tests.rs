@@ -95,7 +95,6 @@ async fn raw_reads_back_on_rows_of_max_s(pool: SqlitePool) -> sqlx::Result<()> {
     let xiaoming = sender(group.xiaoming, "小明", None);
     let max = sender(group.max, "Max", None);
     let theirs = commit(&mut conn, &group, &xiaoming, &said("怎么办？"), 0).await?;
-    let turn = crate::turns::start(&mut conn, conversation, &[], theirs, at(0)).await?;
     let asked = commit(&mut conn, &group, &max, &said("旧备份呢？"), 1).await?;
     let program = commit(&mut conn, &group, &max, &said("盘满了"), 2).await?;
     let options = serde_json::json!(["保留", "归档"]);
@@ -104,15 +103,10 @@ async fn raw_reads_back_on_rows_of_max_s(pool: SqlitePool) -> sqlx::Result<()> {
         serde_json::json!({ SAID_BY: "program", TITLE: "备份", QUIET: true, ASK: options });
     // Third-party rows carry raw platform payloads, which read back as `null`.
     let payload = serde_json::json!({ ASK: options, TITLE: "备份" });
-    for (id, turn, raw) in [
-        (theirs, None, &payload),
-        (asked, Some(turn.turn.get()), &max_s),
-        (program, None, &program_s),
-    ] {
-        sqlx::query("update messages set raw = $2, turn_id = $3 where id = $1")
+    for (id, raw) in [(theirs, &payload), (asked, &max_s), (program, &program_s)] {
+        sqlx::query("update messages set raw = $2 where id = $1")
             .bind(id.get())
             .bind(raw)
-            .bind(turn)
             .execute(&mut *conn)
             .await?;
     }
