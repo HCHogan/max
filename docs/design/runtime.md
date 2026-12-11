@@ -115,7 +115,7 @@ What wakes Max is a property of a row: its `wake` names the source, and a row wi
 Max does not use async drop. All resource lifecycles follow three patterns:
 
 1. **Synchronous `Drop` only**: `Drop` may only initiate cleanup synchronously (never block or spawn).
-2. **Bind external lifetimes to connections/OS primitives**: Model streams end when their HTTP request drops; VM tool calls end when the SSH channel sends EOF (triggering the guest to stop the unit); browser processes live inside their systemd unit cgroups; microVMs live as host systemd units.
+2. **Bind external lifetimes to connections/OS primitives**: Model streams end when their HTTP request drops; VM tool calls end when the agent closes the call's stdin (triggering the guest to stop the unit); browser processes live inside their systemd unit cgroups; microVMs live as host systemd units.
 3. **Explicit `close(self).await`**: Used only where draining, flushing, or exit status matters (`Scope::close`, shutdown order). `close` must remain drop-safe.
 
 ### Cancellation Safety Rules

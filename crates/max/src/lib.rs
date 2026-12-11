@@ -27,6 +27,5 @@ pub mod table;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod tokens;
-pub mod tools;
 pub mod vm;
 pub mod worker;

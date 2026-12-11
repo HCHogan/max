@@ -1,22 +1,21 @@
 //! SSH client over `cloud-hypervisor`'s hybrid vsock.
 //!
 //! Max connects to the VM's Unix socket, sends `CONNECT 22`, and speaks SSH
-//! after the `OK` line. Each VM shares one SSH connection with one channel per
-//! command. Foreground tool calls run as transient guest units that stop when
-//! their SSH channel closes.
+//! after the `OK` line. Each VM has one SSH connection, by which max tells
+//! that the guest is up and still there, and on which a check runs a
+//! command ([`ask`]). What runs in a VM for a conversation is run there by
+//! its own programs, not from here.
 
 use std::path::Path;
-use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use color_eyre::eyre::{Result, bail, ensure};
-use russh::client::{self, Handle, Msg};
+use russh::ChannelMsg;
+use russh::client::{self, Handle};
 use russh::keys::PublicKeyOrCertificate;
-use russh::{Channel, ChannelMsg};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 /// SSH keepalive interval. Combined with [`KEEPALIVES`], a silent or stalled
 /// guest `sshd` is detected and closed within ~2 minutes so channel opens do
@@ -109,151 +108,6 @@ pub async fn port(socket: &Path, port: u32) -> Result<UnixStream> {
         String::from_utf8_lossy(&line)
     );
     Ok(stream)
-}
-
-/// Sender for asynchronously closing abandoned SSH channels via [`closer`].
-pub type Closes = UnboundedSender<Channel<Msg>>;
-
-/// Running guest call (`maxx jobs run`) whose unit stops when stdin/channel
-/// closes. Stdin remains open for the lifetime of this handle; dropping it
-/// early sends the channel to [`closer`] so async cleanup runs outside `Drop`.
-#[derive(Debug)]
-pub struct Command {
-    /// `None` once the channel has closed.
-    channel: Option<Channel<Msg>>,
-    closes: Closes,
-    status: Option<u32>,
-}
-
-impl Command {
-    /// Executes `line` as `root` and writes `input` to stdin without sending
-    /// EOF; the guest reads the length specified on `line`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if opening the channel or sending the command or input
-    /// fails.
-    pub async fn start(
-        connection: &Connection,
-        line: &str,
-        input: &[u8],
-        closes: Closes,
-    ) -> Result<Self> {
-        let channel = connection.channel_open_session().await?;
-        let command = Self {
-            channel: Some(channel),
-            closes,
-            status: None,
-        };
-        if let Some(channel) = &command.channel {
-            channel.exec(true, line).await?;
-            if !input.is_empty() {
-                channel.data(input).await?;
-            }
-        }
-        Ok(command)
-    }
-
-    /// Streams output chunks to `sink` until the channel closes or `until`
-    /// resolves. Checks `until` only between chunks so `sink` calls are never
-    /// cancelled mid-write; unread messages remain queued for a subsequent wait.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `sink` returns an error.
-    pub async fn wait_or<T>(
-        &mut self,
-        sink: &mut impl Sink,
-        until: impl Future<Output = T>,
-    ) -> Result<Waited<T>> {
-        let Some(channel) = &mut self.channel else {
-            return Ok(Waited::Exited(self.status));
-        };
-        let waited = relay(channel, &mut self.status, sink, until).await?;
-        if let Waited::Exited(_) = waited {
-            // Channel is finished; nothing left for `Drop` to close.
-            self.channel = None;
-        }
-        Ok(waited)
-    }
-}
-
-impl Drop for Command {
-    fn drop(&mut self) {
-        if let Some(channel) = self.channel.take() {
-            let _ = self.closes.send(channel);
-        }
-    }
-}
-
-/// Destination for streaming command output.
-pub trait Sink {
-    /// Receives a chunk of bytes written to `stream`.
-    fn output(&mut self, stream: Stream, data: &[u8]) -> impl Future<Output = Result<()>> + Send;
-}
-
-/// Source of SSH channel messages (abstracted for testing).
-trait Messages {
-    /// Returns the next channel message, or `None` on EOF. Must be cancel-safe.
-    fn next(&mut self) -> impl Future<Output = Option<ChannelMsg>> + Send;
-}
-
-impl Messages for Channel<Msg> {
-    fn next(&mut self) -> impl Future<Output = Option<ChannelMsg>> + Send {
-        self.wait()
-    }
-}
-
-/// Inner loop of [`Command::wait_or`]: forwards output from `messages` to
-/// `sink` and records exit status until EOF or `until` completes.
-async fn relay<T>(
-    messages: &mut impl Messages,
-    status: &mut Option<u32>,
-    sink: &mut impl Sink,
-    until: impl Future<Output = T>,
-) -> Result<Waited<T>> {
-    let mut until = pin!(until);
-    loop {
-        // `messages.next()` is cancel-safe; `sink.output` is not, so it runs
-        // outside `select!`. Poll `until` first so interruption takes priority
-        // over buffered output.
-        let message = tokio::select! {
-            biased;
-            interrupted = &mut until => return Ok(Waited::Interrupted(interrupted)),
-            message = messages.next() => message,
-        };
-        match message {
-            Some(ChannelMsg::Data { data }) => sink.output(Stream::Out, &data).await?,
-            Some(ChannelMsg::ExtendedData { data, .. }) => sink.output(Stream::Err, &data).await?,
-            Some(ChannelMsg::ExitStatus { exit_status }) => *status = Some(exit_status),
-            Some(_) => {}
-            None => return Ok(Waited::Exited(*status)),
-        }
-    }
-}
-
-/// Outcome of [`Command::wait_or`].
-#[derive(Debug, PartialEq, Eq)]
-pub enum Waited<T> {
-    /// Command finished, with its exit status if reported by the guest.
-    Exited(Option<u32>),
-    /// `until` resolved first; the command may still be running.
-    Interrupted(T),
-}
-
-/// Output stream of a guest command.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stream {
-    Out,
-    Err,
-}
-
-/// Sequentially closes channels dropped before completion, signalling the
-/// guest to stop their corresponding call units.
-pub async fn closer(mut channels: UnboundedReceiver<Channel<Msg>>) {
-    while let Some(channel) = channels.recv().await {
-        let _ = channel.close().await;
-    }
 }
 
 /// Runs a short control command `line` as `root`, closes stdin, and returns

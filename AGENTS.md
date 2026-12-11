@@ -38,10 +38,11 @@ After changing `nix/max-jobs.sh`, `nix/max-units.sh`, `nix/fx.nix`,
 `nix/maxx.nix`, `nix/local.json` or `nix/jobs.nix`, build
 `.#checks.<system>.jobs` for a Linux system (`aarch64-linux` on a Mac
 with a Linux builder): a NixOS test of what Max runs in a VM as units,
-with no VM inside it. What the host makes of a call's line is in
-`crates/max/src/tools.rs`; the two meet only in `max vm-check` and the
-nested test, `.#nestedChecks.x86_64-linux.vm`, which needs nested KVM
-and runs on tank.
+with no VM inside it. What the agent makes of a call's line is in
+`crates/max-agent/src/tools.rs`; the two meet only in `max vm-check`,
+which runs its calls by the guest's `max-call`, and the nested test,
+`.#nestedChecks.x86_64-linux.vm`, which needs nested KVM and runs on
+tank.
 
 ## A guest and its image
 

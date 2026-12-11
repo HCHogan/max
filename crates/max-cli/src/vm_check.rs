@@ -3,8 +3,10 @@
 //! Boots a guest VM and exercises shell commands, `run_code` host service
 //! calls, persistent Chromium tabs and extensions, `maxx` CLI calls, user
 //! systemd units in `/work/.max/systemd`, `maxx wake`, media attachment
-//! output, call cancellation, background commands, and background `fx` agents.
-//! Prints each step's tool output and exits with an error if any step fails.
+//! output, background commands, and background `fx` agents. Each call is
+//! run in the guest by `max-call`, the agent's own code for a turn's call,
+//! so what is checked is what a turn has. Prints each step's tool output
+//! and exits with an error if any step fails.
 
 use std::io::Write;
 use std::path::Path;
@@ -16,18 +18,17 @@ use color_eyre::eyre::{Result, bail};
 use max_core::ids::{ConversationId, EndpointId, IdentityId, PrincipalId};
 use max_core::item::{Part, ToolOutput};
 use max_core::message::Platform;
-use max_core::tools::Tool;
 use max_db::Db;
 use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc;
 
 use max::config::{self, Config};
-use max::conversation::{Place, Signal};
+use max::conversation::{About, Place, Signal};
 use max::llm::{Models, Upstreams};
 use max::media::store::Store;
 use max::scope::Scope;
 use max::service;
-use max::tools;
+use max::vm::ssh::quote;
 use max::vm::{Reached, Vms};
 
 use super::{SHUTDOWN, logging};
@@ -117,12 +118,6 @@ async fn checked(config: Config, vm: config::Vm, command: String) -> Result<Vec<
     let (woken, told) = hearing(&mut services, heard, called);
     let mut check = Check {
         vms,
-        // Enable video support so the check exercises media ingestion.
-        context: tools::Context {
-            conversation: ConversationId::new(0),
-            store: Some(store),
-            video: true,
-        },
         told,
         asked,
         woken,
@@ -214,11 +209,26 @@ fn hearing(
                     continue;
                 }
                 Signal::Vm { text, .. } => (text, None),
-                // vm-check has no ledger to follow, and no turns.
+                // What `max-call` asks before a call: the tools max serves
+                // a program, which the bus adds.
+                Signal::About { reply, .. } => {
+                    let _ = reply.send(About {
+                        place: Arc::clone(&called.place),
+                        stopped: false,
+                        read: None,
+                        offset: called.services.offset,
+                        enterable: Vec::new(),
+                        enterers: Vec::new(),
+                        notes: String::new(),
+                        apis: String::new(),
+                    });
+                    continue;
+                }
+                // vm-check has no ledger to follow, and no turns: the
+                // guest's agent and classifier find none.
                 Signal::Follow { .. }
                 | Signal::Turn { .. }
                 | Signal::Post { .. }
-                | Signal::About { .. }
                 | Signal::Request { .. }
                 | Signal::Typing { .. } => continue,
             };
@@ -237,28 +247,32 @@ fn hearing(
     (woken, told)
 }
 
+/// A tool call as a model makes it: the tool's name and its arguments.
+type Call = (&'static str, serde_json::Value);
+
 /// Builds a `run_code` tool invocation.
-fn program(code: &str) -> Tool {
-    Tool::RunCode {
-        code: code.into(),
-        timeout_ms: None,
-    }
+fn program(code: &str) -> Call {
+    ("run_code", serde_json::json!({ "code": code }))
 }
 
 /// Builds a foreground `shell` tool invocation.
-fn command(command: &str) -> Tool {
-    Tool::Shell {
-        command: command.into(),
-        workdir: None,
-        timeout_ms: None,
-        background: false,
-    }
+fn command(command: &str) -> Call {
+    ("shell", serde_json::json!({ "command": command }))
+}
+
+/// Builds a background `shell` tool invocation with `secs` to run.
+fn background(command: &str, secs: u64) -> Call {
+    let arguments = serde_json::json!({
+        "command": command,
+        "timeout_ms": secs * 1000,
+        "background": true,
+    });
+    ("shell", arguments)
 }
 
 /// State for an in-progress `vm-check` run.
 struct Check {
     vms: Vms,
-    context: tools::Context,
     /// Stream of wake messages received from the guest.
     told: mpsc::UnboundedReceiver<String>,
     /// Number of LLM requests received by the mock agent provider.
@@ -268,8 +282,22 @@ struct Check {
 }
 
 impl Check {
-    async fn run(&self, tool: Tool) -> ToolOutput {
-        tools::run(tool, Some(&self.vms), &self.context).await
+    /// Runs the call in the check's VM as the guest's agent runs a
+    /// turn's, by the guest's `max-call`, which takes videos here so that
+    /// the check covers them.
+    async fn run(&self, (tool, arguments): Call) -> ToolOutput {
+        let failed = |why: String| ToolOutput::text(why, true, 0);
+        let vm = match self.vms.get(ConversationId::new(0)).await {
+            Ok(vm) => vm,
+            Err(error) => return failed(error.to_string()),
+        };
+        let arguments = quote(&arguments.to_string());
+        let line = format!("MAX_VIDEO=1 max-call {tool} {arguments}");
+        match vm.ask(&line).await {
+            Ok(output) => serde_json::from_str(&output)
+                .unwrap_or_else(|error| failed(format!("max-call said {output:?}: {error}"))),
+            Err(error) => failed(format!("max-call failed: {error:#}")),
+        }
     }
 
     /// Runs all verification steps in order and returns their outputs.
@@ -293,7 +321,6 @@ impl Check {
             outs.push(self.run(tool).await);
         }
         outs.push(about(&self.vms).await);
-        outs.push(self.let_go().await);
         outs.extend(self.background().await);
         outs.extend(self.agent().await);
         let woken = self
@@ -309,36 +336,14 @@ impl Check {
         outs
     }
 
-    /// Verifies that cancelling a foreground call closes its SSH channel and
-    /// stops the corresponding `max-call-*.service` unit in the guest.
-    async fn let_go(&self) -> ToolOutput {
-        let long = command("touch /work/.max/let-go; sleep 300");
-        let waited = Duration::from_secs(3);
-        let _ = tokio::time::timeout(waited, self.run(long)).await;
-        let left = command(
-            "for n in $(seq 30); do \
-             others=$(($(systemctl list-units --no-legend --plain --state=active,activating,deactivating 'max-call-*.service' | wc -l) - 1)); \
-             [ $others = 0 ] && break; sleep 1; done; \
-             echo \"放手的调用跑起来过 $(ls /work/.max/let-go | wc -l) 个，还剩 $others 个\"; \
-             rm -f /work/.max/let-go",
-        );
-        self.run(left).await
-    }
-
     /// Verifies background shell jobs: immediate return, live output logging
     /// under `/work/.max/out/`, `maxx wake` access, and automatic completion
     /// wake notification from the guest.
     async fn background(&mut self) -> [ToolOutput; 2] {
-        let background = Tool::Shell {
-            command: "echo 后台起了; sleep 1; \
-                      grep -c 后台起了 \"$(ls -t /work/.max/out/max-job-*.txt | head -1)\"; \
-                      maxx wake 'vm-check 叫醒了自己' | jq -r .said"
-                .into(),
-            workdir: None,
-            timeout_ms: Some(60_000),
-            background: true,
-        };
-        let started = self.run(background).await;
+        let command = "echo 后台起了; sleep 1; \
+                       grep -c 后台起了 \"$(ls -t /work/.max/out/max-job-*.txt | head -1)\"; \
+                       maxx wake 'vm-check 叫醒了自己' | jq -r .said";
+        let started = self.run(background(command, 60)).await;
         let ended = match told_of(&mut self.told, "[max-job-", 60).await {
             Some(text) => {
                 let whole = text.contains("完成] $ echo 后台起了")
@@ -354,13 +359,7 @@ impl Check {
     /// Verifies background `fx` agents: model calls proxy through Max to the
     /// mock provider, and the guest wakes Max with the final report.
     async fn agent(&mut self) -> [ToolOutput; 3] {
-        let agent = Tool::Shell {
-            command: "fx ask <<< '说一句话就行'".into(),
-            workdir: None,
-            timeout_ms: Some(180_000),
-            background: true,
-        };
-        let started = self.run(agent).await;
+        let started = self.run(background("fx ask <<< '说一句话就行'", 180)).await;
         let report = match told_of(&mut self.told, "[max-job-", 180).await {
             Some(text) => {
                 let whole = text.contains("完成] $ fx ask <<<")
@@ -427,8 +426,9 @@ const AGENT_SAYS: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\
      data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":7}}\n\n\
      data: [DONE]\n\n";
 
-/// Writes a failing `/work/.bashrc` to verify that `sshd` runs Max's commands
-/// with a separate `HOME` (`nix/guest.nix`) and does not source user dotfiles.
+/// Writes a failing `/work/.bashrc` to verify that neither what max runs
+/// over SSH, whose `HOME` isn't `/work` (`nix/guest.nix`), nor a call's
+/// command reads the conversation's dotfiles.
 const BASHRC: &str = "echo 'echo 这一行不该出现; exit 7' > /work/.bashrc";
 
 /// Exercises `maxx` from a shell command: verifies error propagation on a

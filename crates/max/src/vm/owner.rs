@@ -19,7 +19,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 use tracing::{info, warn};
 
 use super::machine::{self, BOOT, Boot, Booted, Guest, Machine};
-use super::ssh::{self, Closes, Connection};
+use super::ssh::Connection;
 use super::{NoVm, Request, Vm, with_units, work};
 use crate::config;
 use crate::conversation::Signal;
@@ -52,10 +52,6 @@ enum State {
 struct Running {
     slot: usize,
     connection: Arc<Connection>,
-    closes: Closes,
-    /// Owns the SSH channel-closer task; cancelled when this VM handle is
-    /// dropped.
-    _tasks: Scope,
     work: Arc<Path>,
     /// Host path to the VM's hybrid vsock socket.
     vsock: Arc<Path>,
@@ -70,7 +66,6 @@ impl Running {
     fn lend(&self) -> Vm {
         Vm {
             connection: Arc::clone(&self.connection),
-            closes: self.closes.clone(),
             work: Arc::clone(&self.work),
             vsock: Arc::clone(&self.vsock),
             version: Arc::clone(&self.version),
@@ -456,15 +451,10 @@ impl Service {
             }
         };
         let connection = Arc::new(connection);
-        let (closes, closed) = mpsc::unbounded_channel();
-        let mut tasks = Scope::new();
-        tasks.spawn(move |_| ssh::closer(closed));
         let vsock = machine.dir.join(machine::VSOCK).into();
         let running = Running {
             slot,
             connection,
-            closes,
-            _tasks: tasks,
             work: work(&self.config.dir, conversation).into(),
             vsock,
             units,

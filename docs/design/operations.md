@@ -56,7 +56,7 @@ How long an idle turn stays open is the agent's setting, not a limit of the host
 
 ### `max vm-check`
 
-`max vm-check --config <path>` boots a dedicated check VM on the last configured slot (under `<vm.dir>/check` with `check-` unit prefix so it never collides with production VMs) and runs end-to-end checks across `shell`, `run_code`, Playwright/Chromium + extensions, `maxx` CLI, `maxx show`/`video`, `/work/.max/systemd` units, `Vm::about`, cancellation, background commands, and a mock-provider `fx` agent.
+`max vm-check --config <path>` boots a dedicated check VM on the last configured slot (under `<vm.dir>/check` with `check-` unit prefix so it never collides with production VMs) and runs end-to-end checks across `shell`, `run_code`, Playwright/Chromium + extensions, `maxx` CLI, `maxx show`/`video`, `/work/.max/systemd` units, `Vm::about`, background commands, and a mock-provider `fx` agent. Each call is run in the guest by `max-call <tool> <arguments>`, a program of the agent's crate that runs one call exactly as the agent runs a turn's and prints what the model would be shown, so the check covers the image's own tool code; `max` has none. `max-call` is on the guest's `PATH`, for trying a call by hand too.
 
 ## Chat Commands
 

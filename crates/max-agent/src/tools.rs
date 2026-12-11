@@ -95,7 +95,7 @@ pub(crate) async fn call(
 }
 
 /// Executes `tool` and logs call metrics.
-async fn run(tool: Tool, context: &Context) -> ToolOutput {
+pub(crate) async fn run(tool: Tool, context: &Context) -> ToolOutput {
     let (name, browser) = match &tool {
         Tool::RunCode { code, .. } => (tool.name(), browses(code)),
         Tool::Shell {

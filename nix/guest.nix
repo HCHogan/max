@@ -461,8 +461,6 @@ in
       PermitRootLogin = "yes";
       PasswordAuthentication = true;
       PermitEmptyPasswords = true;
-      # max runs concurrent commands over one connection.
-      MaxSessions = 100;
       # sshd runs a command in root's shell, and bash reads ~/.bashrc
       # for one sshd runs. Root's home is /work, so a group's .bashrc
       # would run before every command of max's own, and one that ends
@@ -572,5 +570,8 @@ in
     jq
     ripgrep
     gnumake
+    # max-call, which runs one call as the agent runs a turn's: what
+    # max vm-check checks a guest's calls by.
+    maxAgent
   ];
 }

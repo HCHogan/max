@@ -141,7 +141,7 @@ pkgs.testers.runNixOSTest {
     assert "浏览器重启了" in shown and '"hello":"扩展在"' in shown, shown
     # The guest's ffmpeg made a clip and the model's copy of it, and
     # left it and a picture for the model in the call's directory; the
-    # host read both from /work, and said what it couldn't show.
+    # guest gave max both, which said what it couldn't show.
     assert '{"seconds":3}' in shown and '{"path":"/work/.max/check.png"}' in shown, shown
     assert "给模型看的视频：3 秒" in shown and "给模型看的图片" in shown, shown
     assert "/work/.max/check.txt wasn't shown: it isn't a PNG, JPEG, GIF or WebP that decodes" in shown, shown
@@ -151,9 +151,6 @@ pkgs.testers.runNixOSTest {
     # What /status asks of a guest: its NixOS and its memory, and how its
     # systemd has the unit of Max's.
     assert "客户机：NixOS 2" in shown and "unit：boot-note.service loaded exited" in shown, shown
-    # A call max lets go of, as a killed turn's, closes its channel, and
-    # the guest stops its unit: nothing of it runs for the call after.
-    assert "放手的调用跑起来过 1 个，还剩 0 个" in shown, shown
     # A background command is a unit of the guest's: the call comes back
     # with its name at once, its output is in its file while it runs, and
     # the guest tells of its end.

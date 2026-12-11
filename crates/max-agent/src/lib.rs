@@ -17,6 +17,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use color_eyre::eyre::Result;
+use max_core::ids::CallId;
+use max_core::item::{ToolCall, ToolOutput};
 use max_proto::chat::About;
 use max_proto::ledger::Row;
 use tokio::signal::unix::{SignalKind, signal};
@@ -44,6 +46,7 @@ use catalog::Catalog;
 use intent::Judge;
 use max_proto::chat::Chat as _;
 use max_proto::ledger::Ledger as _;
+use pictures::Pictures;
 
 /// Where the agent finds what it works with.
 #[derive(Clone, Debug)]
@@ -196,6 +199,58 @@ async fn judging(
     served
 }
 
+/// Starts a process of a VM: its log goes to standard error, and what it
+/// works with is as in every VM, or as the environment says.
+fn started() -> Config {
+    let setting =
+        |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_owned());
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .without_time()
+        .init();
+    Config {
+        bus: PathBuf::from(setting("MAX_BUS", "/run/max/bus.sock")),
+        host: setting("MAX_HOST", "http://127.0.0.1:7777"),
+        work: PathBuf::from(setting("MAX_WORK", "/work")),
+        maxx: PathBuf::from(setting("MAX_MAXX", "maxx")),
+        defaults: PathBuf::from(setting("MAX_AGENT_DEFAULTS", "/etc/max/agent.json")),
+    }
+}
+
+/// Runs the tool `name` with `arguments`, JSON as a model gives them, as
+/// the agent runs a call of a turn's, and returns what the model would be
+/// shown, as JSON: `max-call`, by which a guest's calls are checked
+/// (`max vm-check`) and one is tried by hand. A video is taken if
+/// `MAX_VIDEO` is set.
+///
+/// # Errors
+///
+/// Returns an error if max can't be asked which tools it serves a program.
+pub async fn call(name: &str, arguments: &str) -> Result<String> {
+    let config = Arc::new(started());
+    let mut calls = bus::connect(&config.bus).await?;
+    let about = bus::sent(calls.about().await)?.map_err(bus::refused)?;
+    let call = ToolCall {
+        id: CallId::new("max-call"),
+        name: name.to_owned(),
+        arguments: arguments.to_owned(),
+    };
+    let output = match max_core::tools::parse(&call) {
+        Ok(call) => {
+            let context = tools::Context {
+                pictures: Arc::new(Pictures::new(&config.host)),
+                config,
+                served: about.served,
+                video: std::env::var_os("MAX_VIDEO").is_some(),
+            };
+            tools::run(call.tool, &context).await
+        }
+        Err(malformed) => ToolOutput::text(malformed.to_string(), true, 0),
+    };
+    Ok(serde_json::to_string(&output)?)
+}
+
 /// Which of the conversation's programs a process is.
 #[derive(Clone, Copy, Debug)]
 pub enum Program {
@@ -214,20 +269,7 @@ pub enum Program {
 ///
 /// Returns an error if the signals can't be listened for.
 pub async fn main(program: Program) -> std::io::Result<()> {
-    let setting =
-        |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_owned());
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .without_time()
-        .init();
-    let config = Config {
-        bus: PathBuf::from(setting("MAX_BUS", "/run/max/bus.sock")),
-        host: setting("MAX_HOST", "http://127.0.0.1:7777"),
-        work: PathBuf::from(setting("MAX_WORK", "/work")),
-        maxx: PathBuf::from(setting("MAX_MAXX", "maxx")),
-        defaults: PathBuf::from(setting("MAX_AGENT_DEFAULTS", "/etc/max/agent.json")),
-    };
+    let config = started();
     let stop = CancellationToken::new();
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;

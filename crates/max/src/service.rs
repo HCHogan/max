@@ -21,7 +21,6 @@ mod send_image;
 mod send_voice;
 pub mod tool;
 mod web_search;
-pub(crate) mod work;
 
 pub use forward::{Opened, Turns, api, router as agents};
 pub use http::{Caller, Calling, Waited, Whose, router, serve};

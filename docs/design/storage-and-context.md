@@ -104,7 +104,7 @@ Where the tail begins is the conversation's own state, the file `/work/.max/cont
 
 ### Agent-Maintained Memory (`/work/.max/memory.md`)
 
-Long-term notes live in `/work/.max/memory.md` inside each conversation's VM. At turn start, the host reads it safely (no symlinks) and injects it into the volatile block under `[记忆]`. Keeping memory in the volatile block avoids busting the system prefix cache and keeps user-influenced notes out of the system prompt. Max updates and tidies the file itself via `shell` (moving lengthy details to `/work/.max/memory/`).
+Long-term notes live in `/work/.max/memory.md` inside each conversation's VM. At turn start, the agent reads it and puts it into the volatile block under `[记忆]`. Keeping memory in the volatile block avoids busting the system prefix cache and keeps user-influenced notes out of the system prompt. Max updates and tidies the file itself via `shell` (moving lengthy details to `/work/.max/memory/`).
 
 ### Unified `history` Tool
 

@@ -1,7 +1,9 @@
 //! Per-conversation VMs, each on for as long as max serves its conversation:
 //! booted when max starts or a caller first asks for it, and booted again
-//! when it has ended. The VM service owns all VM lifecycles; tool calls share
-//! an SSH connection to a running VM. See `docs/design/vm-and-jobs.md`.
+//! when it has ended. The VM service owns all VM lifecycles, and tells that
+//! a VM is up by an SSH connection to it; what runs in a VM for its
+//! conversation is run there, by the guest's own programs. See
+//! `docs/design/vm-and-jobs.md`.
 
 mod about;
 pub(crate) mod bus;
@@ -30,7 +32,7 @@ use tracing::info;
 
 pub use self::about::{About, Unit, taken};
 use self::machine::Guest;
-use self::ssh::{Closes, Command, Connection};
+use self::ssh::Connection;
 use crate::config;
 use crate::conversation::Signal;
 use crate::llm::Upstreams;
@@ -132,7 +134,6 @@ pub enum NoVm {
 #[derive(Clone)]
 pub struct Vm {
     connection: Arc<Connection>,
-    closes: Closes,
     work: Arc<Path>,
     /// Host path to the VM's hybrid vsock socket.
     vsock: Arc<Path>,
@@ -312,20 +313,8 @@ impl Vms {
 }
 
 impl Vm {
-    /// Starts `line` (a `maxx jobs run` command) in the guest shell and writes
-    /// `input` to its stdin. Dropping the returned [`Command`] or losing the
-    /// SSH connection causes the guest to stop the call unit.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the SSH channel cannot be opened or the command or
-    /// input cannot be sent.
-    pub async fn command(&self, line: &str, input: &[u8]) -> Result<Command> {
-        Command::start(&self.connection, line, input, self.closes.clone()).await
-    }
-
-    /// Runs a short host control command `line` in the guest and returns its
-    /// stdout.
+    /// Runs the command `line` in the guest, with no input, and returns
+    /// what it wrote, up to 64 KiB: for a check of the guest (`max vm-check`).
     ///
     /// # Errors
     ///
@@ -358,11 +347,6 @@ impl Vm {
     pub async fn stop_jobs(&self) -> Result<()> {
         let mut guest = systemd::guest(&self.vsock).await?;
         systemd::stop(&mut guest, &[JOBS]).await
-    }
-
-    #[must_use]
-    pub fn connection(&self) -> &Connection {
-        &self.connection
     }
 
     /// Opens a raw, unauthenticated Unix stream to the guest's `sshd` for

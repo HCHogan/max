@@ -101,7 +101,7 @@ The host does not open `/work` for these tools: a file's bytes cross between gue
 - **`GET /media/{handle}?variant=model`**: Answers with the copy of a picture of the caller's own conversation that a model is sent, for the agent in the VM. A picture whose download is still on its way is waited for as the agent inside `max` waits for it, 10s past its row's receipt; one that has no copy by then is `not_found`, and the model call goes without it.
 - **`POST /media/shown?kind=image|video`**: Takes what a tool call left for the model, from the agent in the VM, and checks and stores it. A picture (≤ 10 MiB) is decoded, and the answer is its copy for the model with the copy's hash in `X-Max-Sha256`: that hash is the name the tool's output gives it. A video (≤ 32 MiB) has its length read from the MP4 header, and the answer is `{sha256, seconds}`; the per-call budgets (pictures, seconds of video) are the agent's to keep.
 
-The host's remaining reads of `/work` (pictures left by `show`, the memory file, unit files, disk usage) go through `max::service::work`, opening directories component-by-component with `O_NOFOLLOW` so guest symlinks cannot escape `/work`.
+The host opens no file of a guest's `/work`. What it still reads there is names and sizes: whether `/work/.max/systemd/` holds unit files, and the disk usage `/status` shows, neither of which follows a symlink.
 
 ## Design Rationale
 
