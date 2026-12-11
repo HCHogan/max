@@ -14,9 +14,12 @@ use std::time::Duration;
 use max_core::ids::{ConversationId, MessageId, TurnId};
 use max_core::message::Draft;
 use max_core::run::{Outcome, Record, Wake};
-use max_db::turns;
+use max_db::{recall, tool_calls, turns};
 use max_proto::Opaque;
-use max_proto::turn::{Closed, End, Ends, Frame, Refused, Said, Sent, Started};
+use max_proto::ledger::TERMS;
+use max_proto::turn::{
+    CALLS, Called, Calls, Closed, End, Ends, Frame, Refused, Said, Sent, Started,
+};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio::time::sleep;
@@ -267,4 +270,92 @@ where
         };
         self.ask(conversation, turning, answer).await
     }
+
+    /// The tool calls of the caller's conversation's past turns that have
+    /// any of `terms`, or the latest without terms.
+    async fn calls(
+        &self,
+        terms: Vec<String>,
+        from: Option<i64>,
+        until: Option<i64>,
+        count: u32,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Calls, Refused> {
+        let conversation = self.calling(&mut peer).await?;
+        let follow = events::follow(&self.signals, conversation).await;
+        let follow = follow.ok_or(Refused::Unavailable)?;
+        let terms: Vec<String> = terms
+            .iter()
+            .take(TERMS)
+            .map(|term| recall::fold(term).into_iter().collect())
+            .collect();
+        let (from, until) = (from.map(MessageId::new), until.map(MessageId::new));
+        let limit = count.min(CALLS);
+        let read = async {
+            let mut conn = follow.shared.services.db.read().await?;
+            if terms.is_empty() {
+                let latest =
+                    tool_calls::latest(&mut conn, conversation, from, until, limit.into()).await?;
+                return Ok(latest.into_iter().map(|call| (call, Vec::new())).collect());
+            }
+            let query = recall::Query {
+                conversation,
+                terms: &terms,
+                from,
+                until,
+                sender: None,
+                limit: usize::try_from(limit).unwrap_or(usize::MAX),
+            };
+            tool_calls::matching(&mut conn, &query).await
+        };
+        let found: Vec<recall::Found<tool_calls::Call>> = read.await.map_err(unread)?;
+        Ok(Calls {
+            calls: found.into_iter().map(called).collect(),
+        })
+    }
+
+    /// The call `n` of the caller's conversation's turn numbered `turn`.
+    async fn call(
+        &self,
+        turn: i32,
+        n: i32,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Calls, Refused> {
+        let conversation = self.calling(&mut peer).await?;
+        let follow = events::follow(&self.signals, conversation).await;
+        let follow = follow.ok_or(Refused::Unavailable)?;
+        let read = async {
+            let mut conn = follow.shared.services.db.read().await?;
+            tool_calls::call(&mut conn, conversation, turn, n).await
+        };
+        let call = read.await.map_err(unread)?;
+        Ok(Calls {
+            calls: call
+                .into_iter()
+                .map(|call| called((call, Vec::new())))
+                .collect(),
+        })
+    }
+}
+
+/// A tool call as the bus sends it.
+fn called((call, has): recall::Found<tool_calls::Call>) -> Called {
+    Called {
+        turn: call.turn,
+        n: call.n,
+        name: call.name,
+        arguments: call.arguments,
+        output: call.output,
+        started_secs: call.started.timestamp(),
+        has: has
+            .into_iter()
+            .filter_map(|n| u32::try_from(n).ok())
+            .collect(),
+    }
+}
+
+/// Says that the turns' tool calls couldn't be read.
+fn unread(error: sqlx::Error) -> Refused {
+    warn!(%error, "couldn't read the tool calls a program asked for");
+    Refused::Unavailable
 }

@@ -80,6 +80,32 @@ pub struct Sent {
     pub at: i64,
 }
 
+/// A tool call of a past turn, as the records keep it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Called {
+    /// The turn's number in its conversation: `t#12`.
+    pub turn: i32,
+    /// The call's place in the turn, from 1.
+    pub n: i32,
+    /// The tool called.
+    pub name: String,
+    pub arguments: String,
+    pub output: String,
+    /// When the turn started, in seconds of the Unix epoch.
+    pub started_secs: i64,
+    /// Which of the terms asked for it has, by their places, from 0.
+    pub has: Vec<u32>,
+}
+
+/// Some tool calls of past turns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Calls {
+    pub calls: Vec<Called>,
+}
+
+/// The most calls [`Turn::calls`] answers with.
+pub const CALLS: u32 = 30;
+
 /// Why a call wasn't answered, or a turn's stream ended.
 #[derive(Debug, Clone, PartialEq, Eq, ReplyError, introspect::ReplyError)]
 #[zlink(interface = "io.maxx.Turn")]
@@ -135,4 +161,20 @@ pub trait Turn {
         outcome: &Opaque<Outcome>,
         read: i64,
     ) -> zlink::Result<Result<(), Refused>>;
+
+    /// The tool calls of the conversation's past turns that have any of
+    /// `terms`, or the latest without terms, newest first: `count` of them
+    /// at most, and no more than [`CALLS`], of the turns that began at the
+    /// row `from` or after and before the row `until`. At most
+    /// `max_proto::ledger::TERMS` terms are looked for.
+    async fn calls(
+        &mut self,
+        terms: &[&str],
+        from: Option<i64>,
+        until: Option<i64>,
+        count: u32,
+    ) -> zlink::Result<Result<Calls, Refused>>;
+
+    /// The call `n` of the turn numbered `turn`, if there is one.
+    async fn call(&mut self, turn: i32, n: i32) -> zlink::Result<Result<Calls, Refused>>;
 }
