@@ -273,23 +273,6 @@ where
         Ok(Head { id: follow.head() })
     }
 
-    /// The caller's conversation's rows after `after` up to `upto`, a page
-    /// of them at most.
-    async fn rows(
-        &self,
-        after: i64,
-        upto: i64,
-        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
-    ) -> Result<Page, Refused> {
-        let follow = self.follow(&mut peer).await?;
-        let read = async {
-            let mut conn = follow.shared.services.db.read().await?;
-            let conversation = follow.place.conversation;
-            max_db::ledger::span(&mut conn, conversation, after, upto, i64::from(PAGE)).await
-        };
-        page(&follow, read.await)
-    }
-
     /// The last `count` rows of the caller's conversation before `id`.
     async fn before(
         &self,
@@ -674,7 +657,7 @@ mod tests {
             }
         };
         let came = tokio::time::timeout(PATIENCE, came).await.unwrap();
-        let page = calls.rows(before, came).await.unwrap().unwrap();
+        let page = calls.before(came + 1, 1).await.unwrap().unwrap();
         let [row] = &page.rows[..] else {
             panic!("{page:?}");
         };

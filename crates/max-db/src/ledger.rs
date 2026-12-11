@@ -333,30 +333,6 @@ pub async fn after(
     picked(conn, conversation, &ids).await
 }
 
-/// Returns up to `limit` rows of `conversation` after the row `after` up to
-/// and including the row `upto`, oldest first: every row, as [`after`]
-/// gives them.
-pub async fn span(
-    conn: &mut Conn,
-    conversation: ConversationId,
-    after: i64,
-    upto: i64,
-    limit: i64,
-) -> sqlx::Result<Vec<Row>> {
-    let ids = sqlx::query_scalar!(
-        "select id from messages where conversation_id = $1 and id > $2 and id <= $3
-         order by id limit $4",
-        conversation.get(),
-        after,
-        upto,
-        limit
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    let ids: Vec<MessageId> = ids.into_iter().map(MessageId::new).collect();
-    picked(conn, conversation, &ids).await
-}
-
 /// Backfills missing media descriptions on `rows` from `media_captions`.
 /// Skips the database query when all media nodes already have descriptions.
 async fn captioned(conn: &mut Conn, rows: &mut [Row]) -> sqlx::Result<()> {

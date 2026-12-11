@@ -62,33 +62,95 @@ fn chat(rows: Vec<Row>) -> Vec<Read> {
         .collect()
 }
 
-/// The rows after `after` up to `upto`, without what commands ordered.
-async fn span(calls: &mut Conn, after: i64, upto: i64) -> Result<Vec<Read>> {
-    let mut rows = Vec::new();
-    let mut after = after;
-    while after < upto {
-        let page = bus::sent(calls.rows(after, upto).await)?.map_err(bus::refused)?;
-        let Some(last) = page.rows.last() else {
+/// The rows a base is made of, as they were read back from its end.
+struct Back {
+    /// The rows that woke the turn.
+    triggers: Vec<Read>,
+    /// The tail's rows, oldest first.
+    tail: Vec<Read>,
+    /// Each of the tail's rows as its line, and what the line costs.
+    lines: Vec<(String, u32)>,
+    /// The oldest row that was read, if any was.
+    oldest: Option<i64>,
+}
+
+/// Reads the rows of a base back from its last, `upto`, a page at a time:
+/// the rows after `after`, those in `woke` apart from the tail. It stops
+/// before `after` is reached once the tail is over its budget, which is
+/// when the tail is cut and the cut kept, so that the next base begins
+/// there. What a base reads is so bounded by the tail's budget, whatever
+/// `after` is: nothing, in a conversation whose file is new or gone, or a
+/// row far behind. It is never the whole ledger.
+async fn back(
+    calls: &mut Conn,
+    about: &About,
+    budgets: &Budgets,
+    after: Option<MessageId>,
+    upto: MessageId,
+    woke: &BTreeSet<MessageId>,
+) -> Result<Back> {
+    let after = after.map_or(0, MessageId::get);
+    let offset = offset(about);
+    let mut pages = Vec::new();
+    let mut oldest = None;
+    let mut before = upto.get() + 1;
+    let mut cost = 0_u64;
+    loop {
+        let page = bus::sent(calls.before(before, PAGE).await)?.map_err(bus::refused)?;
+        let Some(first) = page.rows.first().map(|row| row.id) else {
             break;
         };
-        after = last.id;
-        let full = page.rows.len() >= PAGE as usize;
-        rows.extend(page.rows);
-        if !full {
+        // The last page: the ledger begins in it, or `after` is in it or
+        // before it.
+        let last = page.rows.len() < PAGE as usize || first <= after;
+        before = first;
+        oldest = Some(first);
+        let rows = chat(page.rows).into_iter();
+        let (triggers, tail): (Vec<Read>, Vec<Read>) = rows
+            .filter(|row| row.message.id.get() > after)
+            .partition(|row| woke.contains(&row.message.id));
+        // A line names only the people of its own row, so a page's lines
+        // are what the whole tail's would be.
+        let people = people(calls, about, tail.iter().map(|row| &row.message)).await?;
+        let render = Render {
+            people: &people,
+            offset,
+        };
+        let counted = |row: &Read| {
+            let (message, mark) = (&row.message, row.own_mark());
+            project::counted_line(&render, message, mark, budgets.single, tokens::count)
+        };
+        let lines: Vec<(String, u32)> = tail.iter().map(counted).collect();
+        cost += lines.iter().map(|(_, cost)| u64::from(*cost)).sum::<u64>();
+        pages.push((triggers, tail, lines));
+        if last || cost > u64::from(budgets.tail_high) {
             break;
         }
     }
-    Ok(chat(rows))
+    let mut read = Back {
+        triggers: Vec::new(),
+        tail: Vec::new(),
+        lines: Vec::new(),
+        oldest,
+    };
+    for (triggers, tail, lines) in pages.into_iter().rev() {
+        read.triggers.extend(triggers);
+        read.tail.extend(tail);
+        read.lines.extend(lines);
+    }
+    Ok(read)
 }
 
 /// Those of the rows `ids` the conversation has.
 async fn picked(calls: &mut Conn, ids: impl Iterator<Item = MessageId>) -> Result<Vec<Read>> {
     let ids: Vec<i64> = ids.map(MessageId::get).collect();
-    if ids.is_empty() {
-        return Ok(Vec::new());
+    let mut rows = Vec::new();
+    // max gives a page's worth of rows to a call.
+    for ids in ids.chunks(PAGE as usize) {
+        let page = bus::sent(calls.picked(ids).await)?.map_err(bus::refused)?;
+        rows.extend(page.rows.into_iter().map(Read::of));
     }
-    let page = bus::sent(calls.picked(&ids).await)?.map_err(bus::refused)?;
-    Ok(page.rows.into_iter().map(Read::of).collect())
+    Ok(rows)
 }
 
 /// Whose the identities `messages` show are, Max's account among them.
@@ -177,23 +239,15 @@ pub(crate) async fn base(
         .iter()
         .flat_map(|wake| wake.ids.iter().copied())
         .collect();
-    let rows = span(calls, cursor.map_or(0, MessageId::get), from.get()).await?;
-    let (triggers, mut tail): (Vec<Read>, Vec<Read>) = rows
-        .into_iter()
-        .partition(|row| trigger_ids.contains(&row.message.id));
+    let read = back(calls, about, &budgets, cursor, from, &trigger_ids).await?;
+    let (triggers, mut tail, mut tail_lines) = (read.triggers, read.tail, read.lines);
+    // Where the rows that were read begin: the turns that ended before it
+    // cut nothing of this tail.
+    let began = read.oldest.map_or(from.get(), |oldest| oldest - 1);
+    let began = began.max(cursor.map_or(0, MessageId::get));
 
     // Trim the tail before computing roster and quotes so dropped rows are
     // excluded from the roster and pulled into `[quoted]` if referenced.
-    let tail_people = people(calls, about, tail.iter().map(|row| &row.message)).await?;
-    let render = Render {
-        people: &tail_people,
-        offset,
-    };
-    let counted = |row: &Read| {
-        let (message, mark) = (&row.message, row.own_mark());
-        project::counted_line(&render, message, mark, budgets.single, tokens::count)
-    };
-    let mut tail_lines: Vec<(String, u32)> = tail.iter().map(counted).collect();
     let costs: Vec<u32> = tail_lines.iter().map(|(_, tokens)| *tokens).collect();
     let start = project::tail_start(&costs, &budgets);
     if let Some(last_cut) = start.checked_sub(1).and_then(|last| tail.get(last)) {
@@ -230,8 +284,7 @@ pub(crate) async fn base(
         .zip(tail_lines)
         .map(|(row, (line, _))| (&row.message, line))
         .collect();
-    let after = cursor.map_or(0, MessageId::get);
-    let ends = bus::sent(calls.ends(turn.get(), after).await)?.map_err(bus::refused)?;
+    let ends = bus::sent(calls.ends(turn.get(), began).await)?.map_err(bus::refused)?;
     let end = |end: &max_proto::turn::End| TailEnd {
         from: MessageId::new(end.from),
         woken: end.woken.map(MessageId::new),

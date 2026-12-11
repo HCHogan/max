@@ -60,6 +60,71 @@ async fn an_at_wakes_a_core_that_answers(pool: SqlitePool) {
     assert_eq!(calls, 1);
 }
 
+/// A base's rows are read back from its last, a page at a time, and no
+/// further than the tail's budget: a conversation that has kept no start
+/// for its tail has it cut, not the whole ledger read, and the next base
+/// begins at the cut.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_base_reads_back_no_further_than_its_budget(pool: SqlitePool) {
+    const ROWS: u32 = 1100;
+    let mut h = Harness::unprompted(pool, 300).await;
+    for n in 0..ROWS {
+        h.send(from_xiaoming(n, vec![text(&format!("第{n}条"))]));
+    }
+    h.script.push(Answer::says("好"));
+    h.send(at_max(ROWS, " 在吗"));
+    assert_eq!(h.said().await.1, "好");
+    // The ids of the tail's rows, as the model was shown them.
+    let tail = |h: &Harness, request: usize| -> Vec<u32> {
+        let texts = h.script.user_texts(request);
+        let lines = texts[..texts.len() - 1]
+            .iter()
+            .flat_map(|text| text.lines());
+        lines
+            .filter_map(|line| line.strip_prefix('[')?.split_once(" #"))
+            .map(|(_, rest)| {
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse().unwrap()
+            })
+            .collect()
+    };
+    let first = tail(&h, 0);
+    // The pages were put together in the ledger's order, up to the last row
+    // before the one that woke Max, and the oldest rows were cut.
+    assert!(
+        first.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "{first:?}"
+    );
+    assert_eq!(first.last(), Some(&ROWS));
+    assert!(
+        first[0] > 1 && first.len() > 400,
+        "{} rows from {}",
+        first.len(),
+        first[0]
+    );
+    let kept = std::fs::read(h.work.join(".max/context.json")).unwrap();
+    let kept: serde_json::Value = serde_json::from_slice(&kept).unwrap();
+    assert_eq!(kept, serde_json::json!({ "tail_after": first[0] - 1 }));
+
+    h.send(from_xiaohong(ROWS + 1, vec![me(), text("/kill")]));
+    let deadline = Instant::now() + PATIENCE;
+    while h.turns().await[0].1.is_none() {
+        assert!(Instant::now() < deadline, "the core didn't end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The next base begins where that one was cut, and has what came since.
+    h.script.push(Answer::says("还在"));
+    h.send(at_max(ROWS + 2, " 还在吗"));
+    assert_eq!(h.said().await.1, "还在");
+    let second = tail(&h, 1);
+    assert_eq!(second[0], first[0]);
+    assert!(
+        second.windows(2).all(|pair| pair[1] > pair[0]),
+        "{second:?}"
+    );
+    assert!(second.len() > first.len());
+}
+
 /// What a turn's model reads is the agent's to make of the ledger's rows:
 /// the chat's tail, then the people, and the rows that woke Max. A
 /// `/clear` cuts the tail at its row until an `/unclear`, and a row quoted

@@ -82,13 +82,9 @@ pub trait Ledger {
     /// Where the ledger ends now.
     async fn head(&mut self) -> zlink::Result<Result<Head, Refused>>;
 
-    /// The rows after the row `after` up to the row `upto`, that one too:
-    /// every row, as one who follows is sent them, and [`PAGE`] of them at
-    /// most. One who wants the rest asks again, after the last it got.
-    async fn rows(&mut self, after: i64, upto: i64) -> zlink::Result<Result<Page, Refused>>;
-
-    /// The last `count` rows before the row `id`, without what commands
-    /// ordered.
+    /// The last `count` rows before the row `id`, [`PAGE`] of them at most,
+    /// without what commands ordered. One who wants more asks again, before
+    /// the first it got.
     async fn before(&mut self, id: i64, count: u32) -> zlink::Result<Result<Page, Refused>>;
 
     /// Those of the rows `ids` the conversation has.
