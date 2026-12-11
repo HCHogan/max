@@ -24,6 +24,7 @@ pub mod tool;
 mod web_search;
 
 pub use forward::{Opened, Turns, api, router as agents};
+pub(crate) use http::hung_up;
 pub use http::{Caller, Calling, Waited, Whose, router, serve};
 pub use media::router as media;
 pub use mute_member::MuteMember;

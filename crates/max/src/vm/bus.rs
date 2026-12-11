@@ -40,7 +40,7 @@ use self::turn::Turn;
 use self::web::Web;
 use super::events;
 use crate::conversation::{Follow, Signal};
-use crate::service::Whose;
+use crate::service::{Whose, hung_up};
 
 mod chat;
 mod media;
@@ -103,7 +103,8 @@ impl Drop for Following {
 type Place = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
 
 /// The bus's listener, which gives a process no more connections at once
-/// than `most`: a further one is closed as it comes. A VM's connections are
+/// than `most`: a further one is closed as it comes, and so is one whose
+/// caller left before it was taken. A VM's connections are
 /// all its `cloud-hypervisor` process's, so a process's connections are a
 /// VM's, and a guest that opens them without end takes up its own places
 /// and not max's file descriptors.
@@ -125,6 +126,11 @@ impl Listener for Placed {
             let Some(mut connection) = self.listener.accept().await? else {
                 return Ok(None);
             };
+            // One that waited at the socket while max restarted, and whose
+            // caller has left since: its calls aren't begun for nobody.
+            if hung_up(connection.read().read_half()) {
+                continue;
+            }
             let credentials = connection.peer_credentials().await.ok();
             let pid = credentials.and_then(|credentials| credentials.process_id());
             let pid = pid.map(|pid| i64::from(pid.as_raw()));
@@ -963,6 +969,45 @@ mod tests {
         tokio::time::timeout(PATIENCE, async { tokio::join!(serving, checks) })
             .await
             .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What was asked at the socket while nobody served it, as while max
+    /// restarts, is begun when its caller still waits, and not when it left.
+    #[tokio::test]
+    async fn a_call_whose_caller_left_while_it_waited_isnt_begun() {
+        use std::io::Write;
+
+        let (signals, mut asked) = mpsc::unbounded_channel();
+        let whose: Whose = Arc::new(|_| async { Some(ConversationId::new(7)) }.boxed());
+        let dir = std::env::temp_dir().join(format!("max-bus-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let socket = dir.join(SOCKET);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let call = b"{\"method\":\"io.maxx.Chat.Typing\"}\0";
+        let mut left = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        left.write_all(call).unwrap();
+        drop(left);
+        let mut waits = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        waits.write_all(call).unwrap();
+
+        let stop = CancellationToken::new();
+        let serving = serve(listener.into(), signals, whose, stop.clone(), 4);
+        let checks = async {
+            assert!(matches!(asked.recv().await, Some(Signal::Typing { .. })));
+            // One that comes after both: the first's call would have been
+            // begun by now.
+            let mut connection = zlink::tokio::unix::connect(&socket).await.unwrap();
+            assert!(matches!(connection.typing().await, Ok(Ok(()))));
+            assert!(matches!(asked.recv().await, Some(Signal::Typing { .. })));
+            assert!(asked.try_recv().is_err(), "the call nobody waits for");
+            stop.cancel();
+        };
+        tokio::time::timeout(PATIENCE, async { tokio::join!(serving, checks) })
+            .await
+            .unwrap();
+        drop(waits);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

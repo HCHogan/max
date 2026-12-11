@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, IoSlice};
+use std::os::fd::AsFd;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
@@ -241,7 +242,7 @@ impl AsyncWrite for Held {
 }
 
 /// Non-blocking check for whether the peer of `stream` has already hung up.
-fn hung_up(stream: &UnixStream) -> bool {
+pub(crate) fn hung_up(stream: &impl AsFd) -> bool {
     // Pass `POLLIN` as well because some platforms omit `POLLHUP` when `events` is empty.
     let mut asked = [PollFd::new(stream, PollFlags::IN)];
     let at_once = Timespec {
