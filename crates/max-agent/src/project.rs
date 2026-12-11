@@ -101,7 +101,7 @@ struct Span<'a> {
 
 /// A wake's line and what it costs: its beginning, if the whole is over
 /// `single` tokens.
-fn wake_line<P: max_core::render::People>(
+pub(crate) fn wake_line<P: max_core::render::People>(
     render: &Render<'_, P>,
     woke: &Woke,
     single: u32,

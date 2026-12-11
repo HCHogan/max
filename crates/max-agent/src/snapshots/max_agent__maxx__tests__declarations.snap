@@ -2,9 +2,9 @@
 source: crates/max-agent/src/maxx.rs
 expression: "super::declarations()"
 ---
-/** Searches or reads this chat's records (including image/sticker captions and pre-/clear history).
+/** Searches or reads this chat's records (including image/sticker captions, pre-/clear history, and the max-wake/VM lines that woke you, shown where they came).
   Filters: who (name substring); from/to (YYYY-MM-DD inclusive, YYYY-MM-DD HH:MM, or #id where from is inclusive and to exclusive).
-  Search (with query): up to 8 space-separated case-insensitive substrings (keep Chinese terms 2–3 chars); limit 10..=30; excludes recalled messages. Pass read back to read around a match.
+  Search (with query): up to 8 space-separated case-insensitive substrings (keep Chinese terms 2–3 chars); limit 10..=30; excludes recalled messages; a max-wake/VM line that matches has its source as ref. Pass read back to read around a match.
   Read (without query; needs who, from or to): chronological lines, limit 50..=100 (forward from `from`, else latest up to `to`); paged via page/pages; pass next back to continue. people lists [mention#N] for speakers/mentions.
   around: message #id with before/after context (default 10, max 50; 0/0 reads one message in full); cannot combine with other filters.
   tools: true searches/lists your past tool calls (no who; ref t#N.n; pass read back with optional page to inspect a call in full). */

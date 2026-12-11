@@ -1,13 +1,13 @@
 //! `history` with `query`, and the list of past tool calls: what the host
-//! found of the chat and the agent's own records have of its turns, as
-//! snippets in the order of how much of the query each has, each with the
-//! arguments that read it whole.
+//! found of the chat, with the wakes the agent kept, and what the agent's
+//! own records have of its turns, as snippets in the order of how much of
+//! the query each has, each with the arguments that read it whole.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use max_core::render::{Render, moment};
+use max_core::render::{Render, moment, wake_name};
 use max_proto::ledger::Ledger as _;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -107,6 +107,28 @@ pub(super) async fn found(
             at: message.at,
             key: body,
         });
+    }
+    // A wake is nobody's of the chat: a search of one speaker's rows has
+    // none. It is read where it came, around the row before it.
+    if sender.is_none()
+        && let Some(kept) = Db::read(&chat.work).await.map_err(unread)?
+    {
+        let bounds = (filters.from, filters.until);
+        let woken = kept.woken(&terms, bounds, limit).await.map_err(unread)?;
+        for (woke, has) in woken {
+            let had: Vec<&str> = has.iter().map(|&term| terms[term].as_str()).collect();
+            hits.push(Hit {
+                handle: wake_name(&woke.source),
+                time: moment(woke.at, chat.offset),
+                tool: None,
+                person: None,
+                text: snippet(&woke.text, &had),
+                read: Read::Around { around: woke.after },
+                score: has.len() as f32 / terms.len() as f32,
+                at: woke.at,
+                key: woke.text,
+            });
+        }
     }
     Ok(choose(hits, limit))
 }

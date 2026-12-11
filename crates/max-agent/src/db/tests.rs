@@ -62,7 +62,8 @@ fn record(transcript: Vec<Arc<Item>>) -> Record {
 /// A turn's tool calls read back as the text `history` searches, whatever
 /// the model wrote for arguments and whether a call has a result; a wake's
 /// place is after the row it came after and never before an earlier
-/// wake's; a turn without an end is one that was left; and a tool beside
+/// wake's, and a search finds it by its text; a turn without an end is one
+/// that was left; and a tool beside
 /// the agent reads what the agent wrote.
 #[tokio::test]
 async fn a_turn_and_its_wakes_read_back_as_kept() -> Result<()> {
@@ -84,8 +85,21 @@ async fn a_turn_and_its_wakes_read_back_as_kept() -> Result<()> {
     assert_eq!((first.place(), later.place()), ((7, 1), (7, 2)));
     assert_eq!(db.last_wake().await?, 2);
     // The wakes of a tail that ends before the row 8, after the first.
-    assert_eq!(db.wakes(1, None, 8).await?, [later]);
+    assert_eq!(db.wakes(1, None, 8).await?, std::slice::from_ref(&later));
     assert_eq!(db.wakes(0, None, 7).await?, []);
+    // A search finds a wake by its text, folded, within the rows asked
+    // for, and takes a term's `%` as itself.
+    let terms = |terms: &[&str]| {
+        terms
+            .iter()
+            .map(|term| (*term).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let asked = terms(&["ci", "没有"]);
+    let found = db.woken(&asked, (Some(7), Some(8)), 1).await?;
+    assert_eq!(found, [(later, vec![0])]);
+    assert_eq!(db.woken(&terms(&["挂了"]), (Some(8), None), 9).await?, []);
+    assert_eq!(db.woken(&terms(&["%"]), (None, None), 9).await?, []);
 
     let wakes = [Wake {
         ids: Vec::new(),

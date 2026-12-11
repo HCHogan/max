@@ -97,6 +97,19 @@ pub const PROGRAM: &str = "program";
 /// [`SAID_BY`] value of a row max wrote itself: a command's answer, or the
 /// word of a turn that failed to whoever it left unanswered.
 pub const HOST: &str = "host";
+/// What a wake of `source` is shown as coming from: `max-wake`, with the
+/// source after it where the wake has a name of its own, `VM` for a notice
+/// of the guest's, and `出错` for a failed turn nobody was told of.
+#[must_use]
+pub fn wake_name(source: &str) -> String {
+    match source {
+        VM => "VM".to_owned(),
+        FAILED => "出错".to_owned(),
+        PROGRAM => "max-wake".to_owned(),
+        source => format!("max-wake ({})", source.replace(['\n', '\r'], " ")),
+    }
+}
+
 /// The source of a wake that is a notice about the conversation's VM.
 pub const VM: &str = "vm";
 /// The source of the wake an agent keeps of a turn that failed with nobody
@@ -256,20 +269,12 @@ impl<P: People> Render<'_, P> {
     #[must_use]
     pub fn wake(&self, at: DateTime<Utc>, source: &str, text: &str, whole: bool) -> String {
         let time = at.with_timezone(&self.offset).format("%H:%M");
-        let name = match source {
-            VM => "VM",
-            FAILED => "出错",
-            _ => "max-wake",
-        };
-        let unit = match source {
-            VM | PROGRAM | FAILED => String::new(),
-            source => format!(" ({})", source.replace(['\n', '\r'], " ")),
-        };
+        let name = wake_name(source);
         if whole {
-            return format!("[{time} {name}{unit}]: {text}");
+            return format!("[{time} {name}]: {text}");
         }
         let head: String = text.chars().take(EXCERPT_CHARS).collect();
-        format!("[{time} {name}{unit}]: {head}…（太长，只显示了开头）")
+        format!("[{time} {name}]: {head}…（太长，只显示了开头）")
     }
 
     /// Returns a date header on day change or a gap marker after at least an

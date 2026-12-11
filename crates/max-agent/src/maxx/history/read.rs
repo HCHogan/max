@@ -1,7 +1,9 @@
 //! `history` without `query`: the rows around one message, or one message
 //! whole; a stretch of the chat in order; and one tool call whole. Each in
-//! pages of so many tokens.
+//! pages of so many tokens. The wakes the agent kept show among the rows
+//! they came between, as a turn's context has them.
 
+use chrono::{DateTime, Utc};
 use max_core::render::{Render, moment};
 use max_proto::ledger::{Ledger as _, Row};
 use schemars::JsonSchema;
@@ -10,9 +12,9 @@ use serde_json::{Map, Value};
 
 use super::search::unread;
 use super::{Chat, Filters, own_mark, shown_line};
-use crate::db::Db;
+use crate::db::{Db, Place, Woke};
 use crate::maxx::{Failure, answered};
-use crate::tokens;
+use crate::{project, tokens};
 
 /// Default number of context rows on each side of `around`.
 pub(super) const AROUND: u8 = 10;
@@ -105,7 +107,13 @@ pub(super) async fn stretch(
     } else {
         Next::After(last.id)
     });
-    Ok((lines(chat, &rows).await?, next))
+    // A wake is nobody's of the chat: a read of one speaker's rows has
+    // none.
+    let wakes = match sender {
+        Some(_) => Vec::new(),
+        None => woken(chat, &rows).await?,
+    };
+    Ok((lines(chat, &rows, &wakes).await?, next))
 }
 
 /// Selects 1-based `page` (default 1) from `read`.
@@ -199,25 +207,47 @@ async fn rows(chat: &mut Chat, id: i64, before: u8, after: u8) -> Result<Read, F
         answered(earlier.await)?.rows
     };
     rows.extend(later);
-    lines(chat, &rows).await
+    let wakes = woken(chat, &rows).await?;
+    lines(chat, &rows, &wakes).await
 }
 
-/// The lines of `rows` under their days, each line an excerpt if it is
-/// long, with whole lines packed into pages.
-async fn lines(chat: &mut Chat, rows: &[Row]) -> Result<Read, Failure> {
+/// The wakes the agent kept that came after one of `rows`, which are a
+/// stretch of the chat with no row left out: none where the agent has
+/// kept nothing yet.
+async fn woken(chat: &Chat, rows: &[Row]) -> Result<Vec<Woke>, Failure> {
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return Ok(Vec::new());
+    };
+    let Some(kept) = Db::read(&chat.work).await.map_err(unread)? else {
+        return Ok(Vec::new());
+    };
+    let wakes = kept.wakes(0, Some(first.id), last.id + 1);
+    wakes.await.map_err(unread)
+}
+
+/// The lines of `rows` under their days, and of `wakes` each after the row
+/// it came after, each line an excerpt if it is long, with whole lines
+/// packed into pages.
+async fn lines(chat: &mut Chat, rows: &[Row], wakes: &[Woke]) -> Result<Read, Failure> {
     let people = chat.people(rows).await?;
     let render = Render {
         people: &people,
         offset: chat.offset,
     };
-    let lines: Vec<_> = rows
+    let mut lines: Vec<(Place, DateTime<Utc>, String)> = rows
         .iter()
         .map(|row| {
             let message = &row.message.0;
             let line = shown_line(&render, message, own_mark(row), chat.page_tokens);
-            (message.at, line)
+            ((row.id, 0), message.at, line)
         })
         .collect();
+    lines.extend(wakes.iter().map(|woke| {
+        let line = project::wake_line(&render, woke, chat.page_tokens).0;
+        (woke.place(), woke.at, line)
+    }));
+    lines.sort_by_key(|(place, ..)| *place);
+    let lines = lines.into_iter().map(|(_, at, line)| (at, line));
     Ok(Read {
         pages: packed(&render.joined(lines, None), chat.page_tokens),
         people: chat.roster(&people).await?,

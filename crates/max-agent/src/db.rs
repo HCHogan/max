@@ -296,14 +296,39 @@ impl Db {
         .fetch_all(&self.0)
         .await
         .wrap_err("reading the wakes")?;
-        let woke = |row: sqlx::sqlite::SqliteRow| Woke {
-            id: row.get(0),
-            at: DateTime::from_timestamp_micros(row.get(1)).unwrap_or_default(),
-            source: row.get(2),
-            text: row.get(3),
-            after: row.get(4),
-        };
         Ok(read.into_iter().map(woke).collect())
+    }
+
+    /// The wakes that have any of `terms` in their text, of those that came
+    /// after a row from `from` on and before the row `until` (any, without
+    /// either): the ones with the most terms first and the newest among
+    /// those, `limit` at most, each with the terms it has.
+    pub(crate) async fn woken(
+        &self,
+        terms: &[String],
+        (from, until): (Option<i64>, Option<i64>),
+        limit: usize,
+    ) -> Result<Vec<Found<Woke>>> {
+        let patterns: Vec<String> = terms.iter().map(|term| pattern(term)).collect();
+        let patterns = serde_json::to_string(&patterns).wrap_err("the terms")?;
+        let read = sqlx::query(
+            "select id, at, source, text, after from wakes
+             where after >= coalesce(?2, 0) and (?3 is null or after < ?3)
+               and exists (
+                   select 1 from json_each(?1) p where text like p.value escape '\\')",
+        )
+        .bind(patterns)
+        .bind(from)
+        .bind(until)
+        .fetch_all(&self.0)
+        .await
+        .wrap_err("searching the wakes")?;
+        let found = read.into_iter().filter_map(|row| {
+            let woke = woke(row);
+            let has = contained([woke.text.as_str()], terms);
+            (!has.is_empty()).then_some((woke, has))
+        });
+        Ok(ranked(found, limit, |woke| woke.id))
     }
 
     /// The last row of the ledger the agent has read, if it has kept one.
@@ -522,6 +547,17 @@ impl Db {
             }
         };
         Ok(read.into_iter().map(end).collect())
+    }
+}
+
+/// A wake from its row.
+fn woke(row: sqlx::sqlite::SqliteRow) -> Woke {
+    Woke {
+        id: row.get(0),
+        at: DateTime::from_timestamp_micros(row.get(1)).unwrap_or_default(),
+        source: row.get(2),
+        text: row.get(3),
+        after: row.get(4),
     }
 }
 

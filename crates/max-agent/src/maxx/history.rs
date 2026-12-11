@@ -204,9 +204,9 @@ impl Tool for History {
 
     fn guide() -> String {
         format!(
-            "Searches or reads this chat's records (including image/sticker captions and pre-/clear history).\n  \
+            "Searches or reads this chat's records (including image/sticker captions, pre-/clear history, and the max-wake/VM lines that woke you, shown where they came).\n  \
             Filters: who (name substring); from/to (YYYY-MM-DD inclusive, YYYY-MM-DD HH:MM, or #id where from is inclusive and to exclusive).\n  \
-            Search (with query): up to {MOST_TERMS} space-separated case-insensitive substrings (keep Chinese terms 2–3 chars); limit {}..={}; excludes recalled messages. Pass read back to read around a match.\n  \
+            Search (with query): up to {MOST_TERMS} space-separated case-insensitive substrings (keep Chinese terms 2–3 chars); limit {}..={}; excludes recalled messages; a max-wake/VM line that matches has its source as ref. Pass read back to read around a match.\n  \
             Read (without query; needs who, from or to): chronological lines, limit {}..={} (forward from `from`, else latest up to `to`); paged via page/pages; pass next back to continue. people lists [mention#N] for speakers/mentions.\n  \
             around: message #id with before/after context (default {AROUND}, max {MOST_AROUND}; 0/0 reads one message in full); cannot combine with other filters.\n  \
             tools: true searches/lists your past tool calls (no who; ref t#N.n; pass read back with optional page to inspect a call in full).",
