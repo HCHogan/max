@@ -9,6 +9,8 @@
 //! to the ledger's head, so every row committed before a call is in it.
 //! See `docs/design/runtime.md`.
 
+use std::time::Duration;
+
 use color_eyre::eyre::{Result, bail};
 use max_core::command::Rank;
 use max_core::ids::{IdentityId, MessageId};
@@ -16,9 +18,16 @@ use max_core::message::{self, Content, Message, Order};
 use max_core::render::FOR;
 use max_core::run::{Input, Reason, Wake};
 use max_proto::ledger::Row;
+use tokio::time::timeout;
 use tracing::{debug, warn};
 
 use super::{Agent, RECENT};
+
+/// How long the rows up to the ledger's head, which are committed, may take
+/// to come by the stream that follows it. A stream that takes longer has
+/// stalled: the agent lets go of max and comes again, as when max is gone,
+/// rather than wait at a turn that then never goes on.
+const CAUGHT_UP: Duration = Duration::from_secs(30);
 use crate::project::{self, Reading};
 
 impl Agent {
@@ -31,8 +40,11 @@ impl Agent {
         }
         let head = self.head().await?;
         while self.cursor < head {
-            let Some(row) = self.rows.recv().await else {
-                bail!("the ledger's stream ended");
+            // The rows up to the head are committed: they are on their way.
+            let row = match timeout(CAUGHT_UP, self.rows.recv()).await {
+                Ok(Some(row)) => row,
+                Ok(None) => bail!("the ledger's stream ended"),
+                Err(_) => bail!("the ledger's stream stays behind its head"),
             };
             self.take(row).await?;
         }
@@ -79,11 +91,6 @@ impl Agent {
         if row.command && theirs {
             let rank = row.rank.as_deref().and_then(|rank| rank.parse().ok());
             self.command(message, rank.unwrap_or(Rank::Anyone)).await?;
-        }
-        // A row of Max's account outside a turn may be max's answer to a
-        // command that changed what the agent goes by.
-        if !theirs && message.turn.is_none() {
-            self.settle().await?;
         }
         let wake = self.wake_of(message);
         if let Some(active) = self.core.as_mut() {

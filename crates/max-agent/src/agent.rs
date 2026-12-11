@@ -36,6 +36,7 @@ use crate::bus::{self, Closing, Conn, Hold};
 use crate::catalog::{Catalog, Chosen};
 use crate::model::ModelFailed;
 use crate::pictures::Pictures;
+use crate::settings::Settings;
 use crate::{Config, causes};
 
 mod commands;
@@ -262,6 +263,14 @@ impl Agent {
         Ok(())
     }
 
+    /// Reads the idle window the conversation set for itself, which a call
+    /// of the turn's, or anything else in the VM, may have written to the
+    /// agent's file since it was last read.
+    async fn tune(&mut self) {
+        let settings = Settings::load(&self.config.work).await;
+        self.idle_window = settings.idle_window_secs.map(Duration::from_secs);
+    }
+
     /// Where the ledger ends now.
     async fn head(&mut self) -> Result<i64> {
         let head = bus::sent(self.calls.head().await)?.map_err(bus::refused)?;
@@ -293,7 +302,7 @@ impl Agent {
             return Ok(());
         }
         // The window may have been set longer since the core went idle.
-        self.settle().await?;
+        self.tune().await;
         let now = Instant::now();
         if let Some(active) = &self.core
             && active.run.is_idle()
@@ -373,7 +382,7 @@ impl Agent {
             }
             Did::ToolDone { task, call, out } => {
                 // The call may have set the conversation's idle window.
-                self.settle().await?;
+                self.tune().await;
                 if self.finished(task)
                     && let Some(active) = self.core.as_mut()
                     && let Err(rejected) = active.run.tool_result(call, out)
