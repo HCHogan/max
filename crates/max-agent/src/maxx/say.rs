@@ -9,7 +9,7 @@ use max_core::message::Draft;
 use max_core::project;
 use max_core::segment::{self, Segmenter};
 use max_proto::Opaque;
-use max_proto::chat::{Chat as _, Sending};
+use max_proto::chat::Sending;
 use max_proto::members::Members as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -108,7 +108,7 @@ impl Tool for Say {
                 title: title.take(),
                 ..context.sending(segment.draft, "say", quiet.unwrap_or(false))
             };
-            match answered(bus.send(&sending).await) {
+            match answered(crate::bus::send(&mut bus, sending).await) {
                 Ok(sent) => messages.push(sent.id),
                 Err(failure) if failure.code == "not_sent" => {
                     unsent += 1;

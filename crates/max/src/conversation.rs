@@ -231,6 +231,16 @@ pub enum Act {
     Answer { draft: Draft },
     /// Recall an earlier message from this conversation's timeline.
     Unsend(MessageId),
+    /// React to an earlier message of this conversation with `emoji`: for
+    /// the tool `via`, resolving the receipt after the platform's word, or
+    /// without one as Max's own, resolving it as soon as the row is
+    /// committed.
+    React {
+        target: MessageId,
+        emoji: String,
+        via: Option<Via>,
+        unit: Option<String>,
+    },
     /// Edit an earlier message sent by Max's account with `draft`, or with
     /// `components` for component messages.
     Edit {
@@ -363,6 +373,30 @@ impl Poster {
     /// this conversation, or the platform rejects the recall.
     pub async fn unsend(&self, target: MessageId) -> Result<MessageId, Refused> {
         self.act(Act::Unsend(target))?.sent().await
+    }
+
+    /// Reacts to `target` with `emoji`, for the tool `via` or without one
+    /// as Max's own, and waits as [`Act::React`] says.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refused`] if the actor is gone or stopped, `target` is no
+    /// message of this conversation, a `/kill` came after what the caller
+    /// had read, or the platform rejects the reaction.
+    pub async fn react(
+        &self,
+        target: MessageId,
+        emoji: String,
+        via: Option<Via>,
+    ) -> Result<MessageId, Refused> {
+        self.act(Act::React {
+            target,
+            emoji,
+            via,
+            unit: self.unit.clone(),
+        })?
+        .sent()
+        .await
     }
 
     /// Edits `target` (sent by Max's account) with `draft`, or with `components`

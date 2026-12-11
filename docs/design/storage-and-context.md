@@ -53,7 +53,7 @@ All model text passes through `Segmenter` (whose chunker `chunk.rs` is formally 
   - `[reply#id]`: Sets `reply_to` (validated against non-event rows in this conversation).
   - `[mention#N]`: Validated against the turn's roster; unknown IDs degrade to `@name` or are stripped.
   - `[sticker#id.idx]` / `[image#id.idx]`: Emitted as standalone media messages.
-  - `[react#id: emoji]`: Committed and sent as a reaction row ahead of accompanying text.
+  - `[react#id: emoji]`: Sent by the agent as a reaction of its own (`Chat.React`), a row ahead of the accompanying text's.
   - `[ask: A | B | ...]`: 2–10 single-line options (≤ 80 chars each), stored in `raw.ask` and rendered as Discord buttons/menus or numbered lines on QQ.
   - `[silence]`: Suppresses output when standalone; stripped if mixed with text.
   - `[face#id]` / `[face: name]` and leaked tool-call syntax are stripped outside code.

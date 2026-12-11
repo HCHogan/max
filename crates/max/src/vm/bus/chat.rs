@@ -106,4 +106,26 @@ where
         );
         Ok(acted.await?)
     }
+
+    /// Reacts to the message `target` of the caller's chat with `emoji`.
+    async fn react(
+        &self,
+        target: i64,
+        emoji: String,
+        via: Option<String>,
+        seen: Option<i64>,
+        unit: Option<String>,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Sent, Refused> {
+        let args = json!({ "target": target, "emoji": emoji, "via": via, "seen": seen });
+        let acted = act(
+            &self.signals,
+            &self.caller,
+            &mut peer,
+            acts::REACT,
+            args,
+            unit,
+        );
+        Ok(acted.await?)
+    }
 }

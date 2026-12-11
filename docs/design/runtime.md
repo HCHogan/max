@@ -132,7 +132,7 @@ Max does not use async drop. All resource lifecycles follow three patterns:
 | Location | Bound |
 | --- | --- |
 | VM tool calls | Guest `RuntimeMaxSec` (120s default / 600s max; background 6h / 24h) + 30s host margin (`GUEST_MARGIN`) |
-| The bus's acts in the chat (`Chat.Send`, `Edit`, `Recall`, `Members.Mute`) | Per-chat `call_time_secs` (default 60s, range 10–600s) |
+| The bus's acts in the chat (`Chat.Send`, `Edit`, `Recall`, `React`, `Members.Mute`) | Per-chat `call_time_secs` (default 60s, range 10–600s) |
 | VM boot / attach / sweep | Boot 60s, attach 10s (100ms poll, each question to the guest's systemd capped by the same deadline); sweep every 1m for VMs to boot again, in which a running VM's guest has 50s to answer before it is attached to again |
 | `max vm-check`'s commands | Each command's unit is asked after every 100ms until it has ended; no limit of its own, since what a call runs has the guest's `RuntimeMaxSec` |
 | `/status` VM query | `VM_WAIT = 2s` combined for the guest's systemd + host `/work` disk walk |

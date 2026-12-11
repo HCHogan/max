@@ -15,7 +15,7 @@ use futures_util::StreamExt;
 use max_core::ids::MessageId;
 use max_core::message::{Draft, DraftNode};
 use max_proto::Opaque;
-use max_proto::chat::{Chat as _, Sending};
+use max_proto::chat::{Chat as _, Refused, Sending, Sent};
 use max_proto::ledger::{Ledger as _, Row};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, warn};
@@ -39,6 +39,49 @@ pub(crate) fn sent<T, E>(reply: zlink::Result<Result<T, E>>) -> Result<Result<T,
 /// A refusal the agent can't go on from.
 pub(crate) fn refused(why: impl Debug) -> Report {
     eyre!("max refused a call: {why:?}")
+}
+
+/// Sends `message` as the bus takes one: each reaction of its draft by
+/// `Chat.React`, as the message's sender, and what is left of the draft, if
+/// anything, by `Chat.Send`. The answer is the message's row, or the first
+/// reaction's where the draft had nothing else. A reaction max refuses
+/// doesn't keep the message back: its refusal is the answer only where
+/// nothing was done.
+pub(crate) async fn send(
+    calls: &mut Conn,
+    message: Sending,
+) -> zlink::Result<Result<Sent, Refused>> {
+    let Sending { draft, .. } = message;
+    let (reactions, draft) = draft.0.reactions();
+    let message = Sending {
+        draft: Opaque(draft),
+        ..message
+    };
+    if reactions.is_empty() {
+        return calls.send(&message).await;
+    }
+    let (via, unit) = (message.via.as_deref(), message.unit.as_deref());
+    let (mut first, mut refused) = (None, None);
+    for (target, emoji) in reactions {
+        let reacted = calls.react(target.get(), &emoji, via, message.seen, unit);
+        match reacted.await? {
+            Ok(sent) => {
+                first.get_or_insert(sent);
+            }
+            Err(why) => {
+                debug!(?why, %target, "a reaction was refused");
+                refused.get_or_insert(why);
+            }
+        }
+    }
+    if !message.draft.0.nodes.is_empty() {
+        return calls.send(&message).await;
+    }
+    Ok(match (first, refused) {
+        (Some(sent), _) => Ok(sent),
+        (None, Some(refused)) => Err(refused),
+        (None, None) => unreachable!("a draft with reactions has reacted or was refused"),
+    })
 }
 
 /// Sends `text` to the chat as the system's line and not Max's words, in

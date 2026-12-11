@@ -496,7 +496,7 @@ pub async fn said(
                 nodes.push(mentioned(&mut tx, place, principal, &mut people).await?);
                 continue;
             }
-            // Reactions are extracted and committed separately by the actor before `said`.
+            // A reaction is `react`'s: `Chat.Send` takes no draft with one.
             DraftNode::React { .. } => continue,
             DraftNode::Ask { options } => {
                 ask = Some(options);

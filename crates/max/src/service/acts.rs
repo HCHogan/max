@@ -1,5 +1,5 @@
 //! What the bus's calls do in a chat as Max's account: `io.maxx.Chat`'s
-//! `Send`, `Edit` and `Recall`, and `io.maxx.Members`' `Mute`.
+//! `Send`, `Edit`, `Recall` and `React`, and `io.maxx.Members`' `Mute`.
 //!
 //! A call comes to the conversation's actor as a tool's does and is run
 //! with the same context, under the same refusals and the same limit of
@@ -32,6 +32,8 @@ pub(crate) const SEND: &str = "chat.send";
 pub(crate) const EDIT: &str = "chat.edit";
 /// `io.maxx.Chat.Recall`.
 pub(crate) const RECALL: &str = "chat.recall";
+/// `io.maxx.Chat.React`.
+pub(crate) const REACT: &str = "chat.react";
 
 /// What `Edit` takes, besides the caller's unit.
 #[derive(Deserialize)]
@@ -55,6 +57,15 @@ struct Mute {
 #[derive(Deserialize)]
 struct Recall {
     target: i64,
+}
+
+/// What `React` takes, besides the caller's unit.
+#[derive(Deserialize)]
+struct React {
+    target: i64,
+    emoji: String,
+    via: Option<String>,
+    seen: Option<i64>,
 }
 
 /// Does the act `name` with `args`; `None` if no act is named so.
@@ -89,6 +100,12 @@ pub(super) async fn run(
                 .map(|()| Value::Null),
             Err(wrong) => Err(wrong),
         },
+        REACT => match given(name, args) {
+            Ok(reaction) => react(context, reaction)
+                .await
+                .and_then(|sent| serde_json::to_value(sent).map_err(|_| internal())),
+            Err(wrong) => Err(wrong),
+        },
         MUTE => match given(name, args) {
             Ok(Mute { member, seconds }) if seconds >= 0 => {
                 let until = mute_member::muted(context, member, seconds).await;
@@ -105,6 +122,43 @@ pub(super) async fn run(
     Some(done)
 }
 
+/// The tool `via` names, of those that send; none without a name.
+fn sender(via: Option<&str>) -> Result<Option<Via>, Failure> {
+    let Some(via) = via else {
+        return Ok(None);
+    };
+    let via = Via::named(via).filter(|via| *via != Via::EditMessage);
+    let wrong = || Failure::new("bad_arguments", "via names no tool that sends");
+    Ok(Some(via.ok_or_else(wrong)?))
+}
+
+/// Why the conversation didn't do what a call asked, for a program.
+fn not_sent(error: Refused) -> Failure {
+    let code = match error {
+        Refused::Killed => "killed",
+        Refused::NothingToSay => "nothing_to_say",
+        _ => "not_sent",
+    };
+    Failure::new(code, format!("not sent: {error}"))
+}
+
+/// Reacts to a message of the chat, and answers with the reaction's row.
+async fn react(context: &Context, reaction: React) -> Result<Sent, Failure> {
+    let Some(poster) = &context.poster else {
+        return Err(Failure::new("unavailable", "nothing can be sent from here"));
+    };
+    let emoji = reaction.emoji.trim();
+    if emoji.is_empty() {
+        return Err(Failure::new("bad_arguments", "emoji is empty"));
+    }
+    let poster = poster.clone().fenced(reaction.seen.map(MessageId::new));
+    let via = sender(reaction.via.as_deref())?;
+    let target = MessageId::new(reaction.target);
+    let reacted = poster.react(target, emoji.to_owned(), via).await;
+    let id = reacted.map_err(not_sent)?;
+    Ok(Sent { id: id.get() })
+}
+
 /// Sends `sending` to the chat, and answers with its row.
 async fn send(context: &Context, sending: Sending) -> Result<Sent, Failure> {
     let wrong = |message: &str| Failure::new("bad_arguments", message);
@@ -112,13 +166,7 @@ async fn send(context: &Context, sending: Sending) -> Result<Sent, Failure> {
         return Err(Failure::new("unavailable", "nothing can be sent from here"));
     };
     let poster = poster.clone().fenced(sending.seen.map(MessageId::new));
-    let via = match sending.via.as_deref() {
-        Some(via) => {
-            let via = Via::named(via).filter(|via| *via != Via::EditMessage);
-            Some(via.ok_or_else(|| wrong("via names no tool that sends"))?)
-        }
-        None => None,
-    };
+    let via = sender(sending.via.as_deref())?;
     let level = sending.level.as_deref().map(str::parse).transpose();
     let level = level.map_err(|_| wrong("level is info, ok, warn or error"))?;
     let title = sending
@@ -126,6 +174,12 @@ async fn send(context: &Context, sending: Sending) -> Result<Sent, Failure> {
         .map(|title| title.replace(['\n', '\r'], " ").trim().to_owned())
         .filter(|title| !title.is_empty());
     let Draft { reply_to, nodes } = sending.draft.0;
+    if nodes
+        .iter()
+        .any(|node| matches!(node, DraftNode::React { .. }))
+    {
+        return Err(wrong("a reaction is no part of a message: React sends it"));
+    }
     let nodes = stored(context, nodes).await?;
     let (draft, components) = match sending.components {
         Some(components) => {
@@ -141,14 +195,6 @@ async fn send(context: &Context, sending: Sending) -> Result<Sent, Failure> {
             (send_components::drafted(reply_to, said), Some(components))
         }
         None => (Draft { reply_to, nodes }, None),
-    };
-    let not_sent = |error: Refused| {
-        let code = match error {
-            Refused::Killed => "killed",
-            Refused::NothingToSay => "nothing_to_say",
-            _ => "not_sent",
-        };
-        Failure::new(code, format!("not sent: {error}"))
     };
     let plain = level.is_none() && title.is_none() && components.is_none();
     let plain = plain && !sending.quiet && !sending.queued && sending.unit.is_none();

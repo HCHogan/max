@@ -1,8 +1,9 @@
 //! `io.maxx.Chat`: what a program does in the chat as Max's account.
 //!
 //! Any program of the conversation sends a message (`Send`), changes one
-//! (`Edit`) and recalls one (`Recall`): what it is given goes to the chat as
-//! it is, so the text is the program's to write and to cut into messages.
+//! (`Edit`), recalls one (`Recall`) and reacts to one (`React`): what it is
+//! given goes to the chat as it is, so the text is the program's to write
+//! and to cut into messages.
 //! What the model says in a turn is sent so too, as Max's own words, and
 //! so is the system's line: the answer to a command that is a program's
 //! to answer, and the word that a turn failed for whoever it left without
@@ -23,7 +24,8 @@ pub struct Sending {
     /// The message as `max-core` has one that is sent: what it replies to
     /// and its nodes. A picture, a file or a voice message is a node that
     /// names bytes the host has, by their hash (`POST /media`): what the
-    /// node says of their kind and size the host says over.
+    /// node says of their kind and size the host says over. A reaction is
+    /// no part of a message: a draft that has one is refused (`React`).
     pub draft: Opaque<Draft>,
     /// Whether the chat isn't notified of it, where the platform can do
     /// that.
@@ -106,4 +108,18 @@ pub trait Chat {
     /// Recalls the message `target` while the platform lets it: one of
     /// Max's account's, or in a group where it is an admin anyone's.
     async fn recall(&mut self, target: i64) -> zlink::Result<Result<(), Refused>>;
+
+    /// Reacts to the message `target` with `emoji`, where the platform has
+    /// reactions, and answers with the reaction's row. `via`, `seen` and
+    /// `unit` are as in [`Sending`]: without `via` the reaction is Max's
+    /// own, a model's in a turn, and the call is answered when the row is
+    /// committed; with one, when the platform has taken it.
+    async fn react(
+        &mut self,
+        target: i64,
+        emoji: &str,
+        via: Option<&str>,
+        seen: Option<i64>,
+        unit: Option<&str>,
+    ) -> zlink::Result<Result<Sent, Refused>>;
 }

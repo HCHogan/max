@@ -23,7 +23,7 @@ use max_core::message::Draft;
 use max_core::run::{FailReason, Run};
 use max_core::segment::Segment;
 use max_proto::Opaque;
-use max_proto::chat::{Chat as _, Sending};
+use max_proto::chat::Sending;
 use max_proto::ledger::Info;
 use max_proto::ledger::{Ledger as _, Row};
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
@@ -413,7 +413,7 @@ impl Agent {
             seen: Some(self.cursor),
             unit: None,
         };
-        match bus::sent(self.calls.send(&message).await)? {
+        match bus::sent(bus::send(&mut self.calls, message).await)? {
             Ok(sent) => Ok(Some(sent.id)),
             Err(refused) => {
                 debug!(?refused, "nothing was said");

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::Result;
 use max_core::ids::MessageId;
-use max_core::message::{Draft, DraftNode, Message};
+use max_core::message::{Draft, Message};
 use max_core::render::Via;
 use tracing::warn;
 
@@ -94,6 +94,25 @@ impl Conversation {
             Act::Unsend(target) => {
                 self.unsend(target, receipt).await?;
             }
+            Act::React {
+                target,
+                emoji,
+                via,
+                unit,
+            } => {
+                let by = match via {
+                    Some(via) => By::Program {
+                        via: Some(via),
+                        quiet: false,
+                        unit,
+                        level: None,
+                        title: None,
+                        components: None,
+                    },
+                    None => By::Max,
+                };
+                self.react(target, emoji, by, receipt).await?;
+            }
             Act::Edit {
                 target,
                 draft,
@@ -125,30 +144,6 @@ impl Conversation {
         by: By,
         receipt: Option<Receipt>,
     ) -> Result<Option<(MessageId, DateTime<Utc>)>> {
-        let (reactions, draft) = reactions(draft);
-        let mut receipt = receipt;
-        if !reactions.is_empty() {
-            // Attach the receipt to the main message, or to the first reaction if
-            // the draft contains only reactions.
-            let alone = draft.nodes.is_empty();
-            let mut first = None;
-            for (target, emoji) in reactions {
-                let mut conn = self.shared.services.db.write().await?;
-                let (now, offset) = (Utc::now(), self.shared.services.offset);
-                let by = by.clone();
-                let row = ingest::react(&mut conn, &self.place, target, emoji, by, now, offset);
-                let row = row.await?;
-                drop(conn);
-                let told = if alone { receipt.take() } else { None };
-                let Some(message) = self.hand_over(row, told, Refused::NoSuchMessage) else {
-                    continue;
-                };
-                first.get_or_insert((message.id, message.at));
-            }
-            if alone {
-                return Ok(first);
-            }
-        }
         let mut conn = self.shared.services.db.write().await?;
         let said = ingest::said(
             &mut conn,
@@ -164,6 +159,33 @@ impl Conversation {
             return Ok(None);
         };
         Ok(Some((message.id, message.at)))
+    }
+
+    /// Commits a reaction to `target` and dispatches it to the outbound
+    /// sender. Max's own is answered here, at its commit; a tool's when the
+    /// platform has taken it.
+    async fn react(
+        &mut self,
+        target: MessageId,
+        emoji: String,
+        by: By,
+        receipt: Option<Receipt>,
+    ) -> Result<()> {
+        let own = matches!(by, By::Max);
+        let mut conn = self.shared.services.db.write().await?;
+        let (now, offset) = (Utc::now(), self.shared.services.offset);
+        let row = ingest::react(&mut conn, &self.place, target, emoji, by, now, offset).await?;
+        drop(conn);
+        if !own {
+            self.hand_over(row, receipt, Refused::NoSuchMessage);
+            return Ok(());
+        }
+        let reacted = self.hand_over(row, None, Refused::NoSuchMessage);
+        if let Some(receipt) = receipt {
+            let row = reacted.map(|message| message.id);
+            let _ = receipt.send(row.ok_or(Refused::NoSuchMessage));
+        }
+        Ok(())
     }
 
     /// Commits a recall for `target` and dispatches it to the outbound sender.
@@ -232,29 +254,4 @@ impl Conversation {
         }
         Some(message)
     }
-}
-
-/// Extracts reaction nodes from `draft` (each committed as its own row) and
-/// returns the remaining draft content.
-fn reactions(draft: Draft) -> (Vec<(MessageId, String)>, Draft) {
-    let (reactions, mut nodes): (Vec<_>, Vec<_>) = draft
-        .nodes
-        .into_iter()
-        .partition(|node| matches!(node, DraftNode::React { .. }));
-    // Trim whitespace left behind after stripping reaction nodes.
-    if !reactions.is_empty() {
-        Draft::trim(&mut nodes);
-    }
-    let reactions = reactions
-        .into_iter()
-        .filter_map(|node| match node {
-            DraftNode::React { target, emoji } => Some((target, emoji)),
-            _ => None,
-        })
-        .collect();
-    let draft = Draft {
-        reply_to: draft.reply_to,
-        nodes,
-    };
-    (reactions, draft)
 }

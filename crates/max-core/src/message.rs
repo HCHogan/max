@@ -403,6 +403,33 @@ impl Draft {
         }
         nodes.retain(|node| !matches!(node, DraftNode::Text { text } if text.is_empty()));
     }
+
+    /// The draft's reactions, each the row it is to and its emoji, apart
+    /// from the message that is left of it, trimmed of the whitespace
+    /// around where they were. A reaction is an act of its own and no part
+    /// of a message, so whoever sends a draft sends the two apart.
+    #[must_use]
+    pub fn reactions(self) -> (Vec<(MessageId, String)>, Self) {
+        let (reactions, mut nodes): (Vec<_>, Vec<_>) = self
+            .nodes
+            .into_iter()
+            .partition(|node| matches!(node, DraftNode::React { .. }));
+        if !reactions.is_empty() {
+            Self::trim(&mut nodes);
+        }
+        let reactions = reactions
+            .into_iter()
+            .filter_map(|node| match node {
+                DraftNode::React { target, emoji } => Some((target, emoji)),
+                _ => None,
+            })
+            .collect();
+        let draft = Self {
+            reply_to: self.reply_to,
+            nodes,
+        };
+        (reactions, draft)
+    }
 }
 
 /// A single content element inside an outbound [`Draft`].
@@ -417,7 +444,8 @@ pub enum DraftNode {
     /// when sent, falling back to plain `@<name>` if no account exists.
     Mention { principal: PrincipalId },
     /// Reaction directive (`[react#123: 👍]`), executed as a standalone platform
-    /// action rather than part of the text message body.
+    /// action rather than part of the text message body: see
+    /// [`Draft::reactions`].
     React {
         /// Target message row.
         target: MessageId,

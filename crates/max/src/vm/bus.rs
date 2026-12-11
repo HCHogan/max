@@ -1484,6 +1484,42 @@ mod tests {
         let refused = max_agent::maxx::call("say", &context, unfilled).await;
         assert_eq!(refused.unwrap_err().code, "unfilled");
 
+        // A reaction the program wrote is an act of its own, `React`,
+        // from the same tool and unit; `Send` takes no draft with one.
+        let args = serde_json::json!({ "text": format!("[react#{}: 👍]", ids[0]) });
+        let (said, reacted) = tokio::join!(max_agent::maxx::call("say", &context, args), async {
+            let outgoing = tokio::time::timeout(PATIENCE, served.outbound.recv()).await;
+            let outgoing = outgoing.unwrap().unwrap();
+            let row = outgoing.message;
+            outgoing.receipt.unwrap().send(Ok(row.id)).unwrap();
+            row
+        });
+        let id = reacted.id.get();
+        assert_eq!(said.unwrap(), serde_json::json!({ "messages": [id] }));
+        let Content::React { target, .. } = &reacted.content else {
+            panic!("{reacted:?}");
+        };
+        assert_eq!(target.get(), ids[0]);
+        let marked: i64 = sqlx::query_scalar(
+            "select count(*) from messages where id = ? and raw->>'tool' = 'say'
+               and raw->>'unit' = 'watch.service'",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(marked, 1);
+        let mut reaction = sending("say");
+        reaction.draft.0.nodes.push(DraftNode::React {
+            target: MessageId::new(ids[0]),
+            emoji: "👍".into(),
+        });
+        let refused = client.send(&reaction).await.unwrap();
+        assert!(
+            matches!(&refused, Err(Refused::Failed { code, .. }) if code == "bad_arguments"),
+            "{refused:?}"
+        );
+
         let refused = client.send(&sending("history")).await.unwrap();
         let Err(Refused::Failed { code, .. }) = refused else {
             panic!("{refused:?}");
