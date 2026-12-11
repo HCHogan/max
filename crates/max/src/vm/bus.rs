@@ -20,15 +20,16 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use color_eyre::eyre::{Result, WrapErr};
 use max_core::ids::{ConversationId, MessageId};
+use max_core::limits::CONNECTIONS_AT_ONCE;
 use max_proto::Opaque;
 use max_proto::ledger::{Head, PAGE, Page, Refused, Row};
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::oneshot;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
-use zlink::{MultiServer, Reply, Service, interface};
+use zlink::{Connection, Listener, MultiServer, Reply, Service, interface};
 
 use self::chat::Chat;
 use self::turn::Turn;
@@ -85,6 +86,58 @@ impl Drop for Following {
     }
 }
 
+/// The place of the connection accepted last, from the listener to the
+/// service the server makes for it right after.
+type Place = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
+
+/// The bus's listener, which gives a process no more connections at once
+/// than `most`: a further one is closed as it comes. A VM's connections are
+/// all its `cloud-hypervisor` process's, so a process's connections are a
+/// VM's, and a guest that opens them without end takes up its own places
+/// and not max's file descriptors.
+#[derive(Debug)]
+struct Placed {
+    listener: zlink::tokio::unix::Listener,
+    most: usize,
+    /// The places of each process that holds a connection, and whether it
+    /// was said that it holds them all.
+    held: HashMap<Option<i64>, (Arc<Semaphore>, bool)>,
+    place: Place,
+}
+
+impl Listener for Placed {
+    type Socket = zlink::tokio::unix::Stream;
+
+    async fn accept(&mut self) -> zlink::Result<Option<Connection<Self::Socket>>> {
+        loop {
+            let Some(mut connection) = self.listener.accept().await? else {
+                return Ok(None);
+            };
+            let credentials = connection.peer_credentials().await.ok();
+            let pid = credentials.and_then(|credentials| credentials.process_id());
+            let pid = pid.map(|pid| i64::from(pid.as_raw()));
+            // A process that holds no connection has no entry to keep.
+            let most = self.most;
+            self.held
+                .retain(|_, (free, _)| free.available_permits() < most);
+            let (free, told) = self
+                .held
+                .entry(pid)
+                .or_insert_with(|| (Arc::new(Semaphore::new(most)), false));
+            if let Ok(place) = Arc::clone(free).try_acquire_owned() {
+                *self.place.lock().unwrap_or_else(PoisonError::into_inner) = Some(place);
+                return Ok(Some(connection));
+            }
+            if !std::mem::replace(told, true) {
+                warn!(
+                    pid,
+                    most, "a process holds every connection it may at the bus: more are closed"
+                );
+            }
+        }
+    }
+}
+
 /// `io.maxx.Ledger`, for whichever conversation calls.
 struct Ledger {
     signals: UnboundedSender<Signal>,
@@ -109,17 +162,22 @@ struct Bus {
 /// a connection is the same for as long as it is open, so its conversation
 /// is asked for at the connection's first call and kept for the rest: a
 /// caller that isn't known is asked for again.
+///
+/// It also holds the connection's place among those its process may have at
+/// once ([`Placed`]), which comes free when the connection's service goes.
 #[derive(Clone)]
 pub(super) struct Caller {
     whose: Whose,
     known: Arc<OnceLock<ConversationId>>,
+    _place: Arc<Option<OwnedSemaphorePermit>>,
 }
 
 impl Caller {
-    fn new(whose: &Whose) -> Self {
+    fn new(whose: &Whose, place: Option<OwnedSemaphorePermit>) -> Self {
         Self {
             whose: Arc::clone(whose),
             known: Arc::default(),
+            _place: Arc::new(place),
         }
     }
 
@@ -364,7 +422,10 @@ pub(crate) fn start(
             .enable_all()
             .build();
         match runtime {
-            Ok(runtime) => runtime.block_on(serve(listener.into(), signals, whose, stop)),
+            Ok(runtime) => {
+                let most = CONNECTIONS_AT_ONCE;
+                runtime.block_on(serve(listener.into(), signals, whose, stop, most));
+            }
             Err(error) => warn!(%error, "the bus has no runtime to serve on"),
         }
         let _ = ended.send(());
@@ -376,12 +437,14 @@ pub(crate) fn start(
     Ok(done)
 }
 
-/// Serves the bus at `listener` until `stop` is cancelled.
+/// Serves the bus at `listener` until `stop` is cancelled, a process with
+/// no more than `most` connections at once.
 async fn serve(
     listener: OwnedFd,
     signals: UnboundedSender<Signal>,
     whose: Whose,
     stop: CancellationToken,
+    most: usize,
 ) {
     let listener = match zlink::tokio::unix::Listener::try_from(listener) {
         Ok(listener) => listener,
@@ -394,8 +457,16 @@ async fn serve(
     // for the database or for a conversation's actor, holds up only the
     // calls of its own connection.
     let follows = Follows::default();
+    let place = Place::default();
+    let listener = Placed {
+        listener,
+        most,
+        held: HashMap::new(),
+        place: Arc::clone(&place),
+    };
     let service = move |_: &mut _| {
-        let caller = Caller::new(&whose);
+        let place = place.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let caller = Caller::new(&whose, place);
         let turn = Turn {
             signals: signals.clone(),
             caller: caller.clone(),
@@ -578,6 +649,51 @@ mod tests {
 
         stop.cancel();
         tokio::time::timeout(PATIENCE, done).await.unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A process has so many connections at once and no more: a further
+    /// one is closed as it comes, and one that closes leaves its place.
+    #[tokio::test]
+    async fn a_process_with_all_its_connections_gets_no_more() {
+        let (signals, mut asked) = mpsc::unbounded_channel();
+        let whose: Whose = Arc::new(|_| async { Some(ConversationId::new(7)) }.boxed());
+        let dir = std::env::temp_dir().join(format!("max-bus-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let socket = dir.join(SOCKET);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = CancellationToken::new();
+        let serving = serve(listener.into(), signals, whose, stop.clone(), 2);
+        // A connection that was given a place answers a call; one that
+        // wasn't is closed.
+        let mut served = async || {
+            let mut connection = zlink::tokio::unix::connect(&socket).await.unwrap();
+            let answered = matches!(connection.typing().await, Ok(Ok(())));
+            if answered {
+                assert!(matches!(asked.recv().await, Some(Signal::Typing { .. })));
+            }
+            answered.then_some(connection)
+        };
+        let checks = async {
+            let (first, second) = (served().await, served().await);
+            assert!(first.is_some() && second.is_some());
+            assert!(served().await.is_none(), "a third was served");
+            // The server lets go of a place once it has read that its
+            // connection closed.
+            drop(first);
+            let again = loop {
+                if let Some(connection) = served().await {
+                    break connection;
+                }
+            };
+            assert!(served().await.is_none(), "one place came free, not two");
+            drop((second, again));
+            stop.cancel();
+        };
+        tokio::time::timeout(PATIENCE, async { tokio::join!(serving, checks) })
+            .await
+            .unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

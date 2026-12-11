@@ -53,7 +53,7 @@ Guests reach `max` over plain HTTP via `http://127.0.0.1:7777` (socket-activated
   - `GET /llm`, `POST /llm/<endpoint>` — upstream LLM proxy for background agents and for an agent that runs turns in the VM.
   - `/api/<name>/<path>` — host-keyed external API proxy.
   - `/connect/<id>` — HTTP upgrade (`Upgrade: ssh`) for cross-chat VM links.
-- **Connection caps**: **256** concurrent connections per VM (16 shared for non-VM callers); `maxx.service` sets `LimitNOFILE=65536` and `MemoryMax=4G`.
+- **Connection caps**: **256** concurrent connections per VM (16 shared for non-VM callers), and as many again at the bus, counted there by the process that connects, which for a VM is its `cloud-hypervisor`; `maxx.service` sets `LimitNOFILE=65536` and `MemoryMax=4G`.
 
 ## Cross-Chat VM Links (`/link` and `/unlink`)
 

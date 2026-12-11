@@ -37,8 +37,8 @@ pub const SHOWN_BYTES: usize = 16 * 1024;
 pub const CALL_TIME: Duration = Duration::from_secs(60);
 /// Maximum concurrent Max tool calls allowed per VM; excess calls queue.
 pub const CALLS_AT_ONCE: usize = 64;
-/// Maximum concurrent connections a VM may hold to `max`'s socket; excess
-/// connections are closed immediately.
+/// Maximum concurrent connections a VM may hold to each of `max`'s sockets,
+/// its HTTP's and its bus's; excess connections are closed immediately.
 ///
 /// Active and queued tool calls each hold a connection, alongside event
 /// streams, background agent LLM calls, keyed API calls, and cross-VM SSH
