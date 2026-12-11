@@ -39,7 +39,7 @@ mod turn;
 
 /// The host's socket of the bus, placed alongside the VM directories; a
 /// VM's port 7776 is a link to it (`machine`).
-pub(super) const SOCKET: &str = "bus.sock";
+pub(crate) const SOCKET: &str = "bus.sock";
 /// How many times a conversation's programs follow its ledger at once. One
 /// that follows holds a task and reads the database as rows come.
 const FOLLOWS_AT_ONCE: usize = 64;
@@ -266,7 +266,7 @@ where
 ///
 /// Returns an error if the socket can't be bound or the thread can't be
 /// started.
-pub(super) fn start(
+pub(crate) fn start(
     dir: &Path,
     signals: UnboundedSender<Signal>,
     whose: Whose,

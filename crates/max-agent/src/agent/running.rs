@@ -250,6 +250,24 @@ impl Agent {
         info!(%turn, ?outcome, rounds = run.round(), warned = run.is_warned(), "the core ends");
         let fill = run.fill();
         let unhandled = run.unhandled().to_vec();
+        let why = match how {
+            End::Failed(FailReason::Model { error }) => {
+                Some(failure("model request failed", &error))
+            }
+            End::Failed(FailReason::ContextExhausted) => {
+                let Fill { tokens, limit } = fill;
+                Some(format!(
+                    "error: context limit reached ({tokens}/{limit} tokens)"
+                ))
+            }
+            End::Stopped => Some(failure("interrupted", "server is restarting")),
+            End::Kill(_) | End::Idle => None,
+        };
+        // Whoever the run left without an answer is told before the turn
+        // ends: a max that is stopping is gone once its turns have ended.
+        if let Some(why) = &why {
+            self.report_unanswered(&unhandled, why).await?;
+        }
         // max writes the turn's record: it closes there. A turn max has
         // ended already, having waited too long, is refused, and stays as
         // max ended it.
@@ -264,16 +282,7 @@ impl Agent {
         }
         // The turn is over: its stream is let go of.
         drop(hold);
-        let why = match how {
-            End::Failed(FailReason::Model { error }) => failure("model request failed", &error),
-            End::Failed(FailReason::ContextExhausted) => {
-                let Fill { tokens, limit } = fill;
-                format!("error: context limit reached ({tokens}/{limit} tokens)")
-            }
-            End::Stopped => failure("interrupted", "server is restarting"),
-            End::Kill(_) | End::Idle => return Ok(()),
-        };
-        self.report_unanswered(&unhandled, &why).await
+        Ok(())
     }
 
     /// Reports a failed run with error line `why` to those of `unhandled`

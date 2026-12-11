@@ -1,12 +1,13 @@
 //! Integration tests for the conversation actor against a real SQLite
-//! database, a scripted model, and a recording outbound channel.
+//! database and a recording outbound channel, with the agent and the
+//! classifier of the conversation's VM before it on a scripted provider
+//! (see [`crate::testing`]).
 //!
 //! Uses real time (paused tokio clocks would auto-advance while awaiting
 //! the database); all timeouts are short and bounded.
 
 use std::time::Duration;
 
-use max_core::item::ItemKind;
 use max_core::message::{Content, Draft, DraftNode, Node, Order};
 use max_core::render::Via;
 use max_core::run::{FailReason, Outcome};
@@ -17,176 +18,10 @@ use super::*;
 use crate::command;
 use crate::conversation::ingest::By;
 use crate::conversation::testing::{from_xiaohong, from_xiaoming, group, shared, text};
-use crate::conversation::{Act, Post, Poster, Refused};
+use crate::conversation::{Act, Post, Refused};
 use crate::inbound::{InEvent, InNode};
 use crate::llm::testing::{Answer, Script};
-
-const PATIENCE: Duration = Duration::from_secs(5);
-
-struct Harness {
-    pool: SqlitePool,
-    script: Arc<Script>,
-    mailbox: UnboundedSender<Event>,
-    outbound: UnboundedReceiver<Outgoing>,
-    done: Option<oneshot::Receiver<()>>,
-    _scope: Scope,
-}
-
-impl Harness {
-    async fn new(pool: SqlitePool, idle_window_secs: u64) -> Self {
-        Self::start(pool, idle_window_secs, false, None).await
-    }
-
-    /// Starts the harness with proactive replies disabled so background chatter
-    /// does not spawn classifier calls that race with scripted core responses.
-    async fn unprompted(pool: SqlitePool, idle_window_secs: u64) -> Self {
-        Self::start(pool, idle_window_secs, false, Some(Settings::default())).await
-    }
-
-    /// Starts the harness in a group, optionally making `小明` a bot owner
-    /// when `xiaoming_owns` is `true`. With `settings` the group has them
-    /// saved and `/proactive off`; without, nothing is saved.
-    async fn start(
-        pool: SqlitePool,
-        idle_window_secs: u64,
-        xiaoming_owns: bool,
-        settings: Option<Settings>,
-    ) -> Self {
-        let mut conn = pool.acquire().await.unwrap();
-        let place = Arc::new(group(&mut conn).await);
-        if let Some(settings) = settings {
-            let (conversation, now) = (place.conversation, Utc::now());
-            platform::save_settings(&mut conn, conversation, &settings, now)
-                .await
-                .unwrap();
-            platform::set_proactive(&mut conn, conversation, false, now)
-                .await
-                .unwrap();
-        }
-        let xiaoming = platform::account(&mut conn, place.platform, "XIAOMING", "小明")
-            .await
-            .unwrap();
-        drop(conn);
-        let mut owners = BTreeSet::new();
-        if xiaoming_owns {
-            owners.insert(xiaoming.principal);
-        }
-        let script = Arc::new(Script::default());
-        let (shared, outbound) = shared(&pool, &script, idle_window_secs, owners).await;
-        let mut scope = Scope::new();
-        let (mailbox, rx) = mpsc::unbounded_channel();
-        let actor = Conversation::new(Arc::new(shared), place, mailbox.clone())
-            .await
-            .unwrap();
-        let (done_tx, done) = oneshot::channel();
-        scope.spawn(move |_| async move {
-            actor.run(rx).await.unwrap();
-            let _ = done_tx.send(());
-        });
-        Self {
-            pool,
-            script,
-            mailbox,
-            outbound,
-            done: Some(done),
-            _scope: scope,
-        }
-    }
-
-    fn send(&self, inbound: Inbound) {
-        self.mailbox.send(Event::Inbound(inbound)).unwrap();
-    }
-
-    /// Returns a [`Poster`] simulating a tool call from the conversation's VM.
-    fn poster(&self) -> Poster {
-        Poster::new(self.mailbox.clone(), None)
-    }
-
-    /// Receives the next outbound message and returns it along with its concatenated text.
-    async fn said(&mut self) -> (Message, String) {
-        let outgoing = tokio::time::timeout(PATIENCE, self.outbound.recv())
-            .await
-            .expect("Max said nothing")
-            .unwrap();
-        let Content::Message { nodes, .. } = &outgoing.message.content else {
-            panic!("{:?}", outgoing.message);
-        };
-        let text = nodes
-            .iter()
-            .map(|node| match node {
-                Node::Text { text } => text.clone(),
-                other => format!("{other:?}"),
-            })
-            .collect();
-        (Arc::unwrap_or_clone(outgoing.message), text)
-    }
-
-    async fn stop(&mut self) {
-        self.mailbox.send(Event::Stop).unwrap();
-        let done = self.done.take().unwrap();
-        tokio::time::timeout(PATIENCE, done)
-            .await
-            .expect("the actor didn't stop")
-            .unwrap();
-    }
-
-    /// How the `n`-th turn ended, once it has: the agent finishes a turn
-    /// after what closed it was answered.
-    async fn outcome(&self, n: usize) -> Outcome {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            if let Some((_, Some(outcome))) = self.turns().await.into_iter().nth(n) {
-                return outcome;
-            }
-            assert!(Instant::now() < deadline, "turn {n} didn't end");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-
-    async fn turns(&self) -> Vec<(TurnId, Option<Outcome>)> {
-        let mut conn = self.pool.acquire().await.unwrap();
-        let ids: Vec<i64> = sqlx::query_scalar("select id from turns order by id")
-            .fetch_all(&mut *conn)
-            .await
-            .unwrap();
-        let mut out = Vec::new();
-        for id in ids {
-            let turn = TurnId::new(id);
-            out.push((turn, turns::outcome(&mut conn, turn).await.unwrap()));
-        }
-        out
-    }
-
-    async fn count(&self, query: &'static str) -> i64 {
-        let mut conn = self.pool.acquire().await.unwrap();
-        sqlx::query_scalar(query)
-            .fetch_one(&mut *conn)
-            .await
-            .unwrap()
-    }
-
-    /// Returns the last user item of the `n`-th scripted model request.
-    fn request_tail(&self, n: usize) -> String {
-        let requests = self.script.requests.lock().unwrap();
-        match &requests[n].items.last().unwrap().kind {
-            ItemKind::User { text, .. } => text.clone(),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    /// Returns the text of every user item of the `n`-th scripted model
-    /// request, joined.
-    fn request_text(&self, n: usize) -> String {
-        self.script.requests.lock().unwrap()[n]
-            .items
-            .iter()
-            .filter_map(|item| match &item.kind {
-                ItemKind::User { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-}
+use crate::testing::{Guest as Harness, PATIENCE, Start};
 
 /// Mention node addressing Max (required for group commands).
 fn me() -> InNode {
@@ -231,14 +66,12 @@ async fn an_at_wakes_a_core_that_answers(pool: SqlitePool) {
 async fn a_model_that_is_gone_gives_way_to_the_default(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
     // The agent reads its settings when a turn starts.
-    sqlx::query("update conversation_settings set model = 'test/gone'")
-        .execute(&h.pool)
-        .await
-        .unwrap();
+    let gone = r#"{ "model": "test/gone" }"#;
+    std::fs::write(h.work.join(".max/agent.json"), gone).unwrap();
     h.script.push(Answer::says("在"));
     h.send(at_max(0, " 在吗"));
     assert_eq!(h.said().await.1, "在");
-    assert_eq!(h.script.requests.lock().unwrap()[0].model.model, "big");
+    assert_eq!(h.script.bodies.lock().unwrap()[0]["model"], "big");
     // The host answers `/status` with its part, and the agent with its own.
     h.send(from_xiaoming(1, vec![me(), text("/status")]));
     let host = h.said().await.1;
@@ -257,19 +90,19 @@ async fn a_tool_result_comes_back_to_the_model(pool: SqlitePool) {
         "shell".into(),
         r#"{"command": "uname -a"}"#.into(),
     ));
-    h.script.push(Answer::says("这里没有 VM"));
+    h.script.push(Answer::says("跑完了"));
     h.send(at_max(0, " 跑一下 uname"));
-    assert_eq!(h.said().await.1, "这里没有 VM");
+    assert_eq!(h.said().await.1, "跑完了");
     h.stop().await;
-    let second = h.script.requests.lock().unwrap()[1].items.clone();
+    let second = h.script.bodies.lock().unwrap()[1]["messages"].clone();
     let result = second
+        .as_array()
+        .unwrap()
         .iter()
-        .find_map(|item| match &item.kind {
-            ItemKind::ToolResult { output, .. } => Some(output.clone()),
-            _ => None,
-        })
+        .find(|message| message["role"] == "tool")
         .expect("the tool's result");
-    assert!(result.error, "{result:?}");
+    let output = result["content"].to_string();
+    assert!(output.contains("hi"), "{result}");
     let turns = h.turns().await;
     assert_eq!(turns[0].1, Some(Outcome::Answered));
 }
@@ -449,19 +282,6 @@ async fn what_a_program_says_reaches_the_running_core(pool: SqlitePool) {
     assert_eq!(h.turns().await.len(), 1, "one core took both");
 }
 
-/// Waits until the scripted model has recorded at least `n` calls.
-async fn calls_reach(h: &Harness, n: usize) {
-    let deadline = Instant::now() + PATIENCE;
-    while h.script.calls() < n {
-        assert!(
-            Instant::now() < deadline,
-            "{} model calls",
-            h.script.calls()
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_failed_call_says_so(pool: SqlitePool) {
     let mut h = Harness::new(pool, 300).await;
@@ -573,7 +393,12 @@ async fn proactive_is_the_classifier_s_to_answer(pool: SqlitePool) {
     h.stop().await;
     assert_eq!(h.script.calls(), 0);
 
-    let mut h = Harness::start(h.pool.clone(), 300, true, None).await;
+    let owned = Start {
+        idle_window_secs: 300,
+        xiaoming_owns: true,
+        proactive: true,
+    };
+    let mut h = Harness::start(h.pool.clone(), owned).await;
     h.send(from_xiaoming(2, vec![me(), text("/proactive off")]));
     let (answer, said) = h.said().await;
     assert_eq!(said, command::answer("proactive: off"));
@@ -583,11 +408,13 @@ async fn proactive_is_the_classifier_s_to_answer(pool: SqlitePool) {
     h.script.push(Answer::says("在"));
     h.send(at_max(4, " 在吗"));
     assert_eq!(h.said().await.1, "在");
+    // The setting is the classifier's own, a file of the conversation's
+    // directory.
+    let kept = std::fs::read_to_string(h.work.join(".max/intent.json")).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(kept, serde_json::json!({ "proactive": false }));
     h.stop().await;
     assert_eq!(h.script.calls(), 1);
-    let mut conn = h.pool.acquire().await.unwrap();
-    let conversation = ConversationId::new(1);
-    assert!(!platform::proactive(&mut conn, conversation).await.unwrap());
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
@@ -926,10 +753,15 @@ async fn edits_and_deletions_are_rows_that_start_nothing(pool: SqlitePool) {
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
     // `小明` is a bot owner here; disable proactive mode to avoid classifier races.
-    let mut h = Harness::start(pool, 300, true, Some(Settings::default())).await;
+    let owned = Start {
+        idle_window_secs: 300,
+        xiaoming_owns: true,
+        proactive: false,
+    };
+    let mut h = Harness::start(pool, owned).await;
     h.script.push(Answer::Hangs);
     h.send(at_max(0, " 写篇长文"));
-    calls_reach(&h, 1).await;
+    h.calls_reach(1).await;
     // `小红` is a group admin.
     h.send(from_xiaohong(1, vec![me(), text("/stop")]));
     assert_eq!(
@@ -1048,7 +880,12 @@ async fn one_rule_says_what_is_refused(pool: SqlitePool) {
 /// left that the chat never saw, and what a command ordered.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn one_who_follows_the_ledger_reads_every_row_in_order(pool: SqlitePool) {
-    let mut h = Harness::start(pool, 300, true, Some(Settings::default())).await;
+    let owned = Start {
+        idle_window_secs: 300,
+        xiaoming_owns: true,
+        proactive: false,
+    };
+    let mut h = Harness::start(pool, owned).await;
     let follow = async |h: &Harness| {
         let (reply, followed) = oneshot::channel();
         h.mailbox.send(Event::Follow(reply)).unwrap();

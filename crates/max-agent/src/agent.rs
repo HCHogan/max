@@ -305,7 +305,16 @@ impl Agent {
     async fn closed(&mut self, closing: Option<Closing>) -> Result<()> {
         match closing {
             Some(Closing::Kill(reason)) => self.end(End::Kill(reason)).await,
-            Some(Closing::Stopped) => self.end(End::Stopped).await,
+            // max is stopping: a run with nothing in flight has answered
+            // what it was asked, and ends as an idle one does.
+            Some(Closing::Stopped) => {
+                let idle = self
+                    .core
+                    .as_ref()
+                    .is_some_and(|active| active.run.is_idle());
+                let how = if idle { End::Idle } else { End::Stopped };
+                self.end(how).await
+            }
             None => {
                 self.core = None;
                 bail!("the open turn's stream ended")

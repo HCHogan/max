@@ -539,6 +539,8 @@ pub(crate) mod testing {
     pub(crate) struct Script {
         answers: Mutex<VecDeque<Answer>>,
         pub requests: Mutex<Vec<Request>>,
+        /// The bodies of the requests that came over HTTP, to [`provider`].
+        pub bodies: Mutex<Vec<serde_json::Value>>,
     }
 
     impl Script {
@@ -547,8 +549,66 @@ pub(crate) mod testing {
         }
 
         pub(crate) fn calls(&self) -> usize {
-            self.requests.lock().unwrap().len()
+            self.requests.lock().unwrap().len() + self.bodies.lock().unwrap().len()
         }
+
+        /// The text of each user message of the `n`-th request that came
+        /// over HTTP.
+        pub(crate) fn user_texts(&self, n: usize) -> Vec<String> {
+            let bodies = self.bodies.lock().unwrap();
+            let messages = bodies[n]["messages"].as_array().unwrap();
+            let users = messages.iter().filter(|message| message["role"] == "user");
+            users
+                .map(|message| match &message["content"] {
+                    serde_json::Value::String(text) => text.clone(),
+                    parts => parts
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|part| part["text"].as_str())
+                        .collect(),
+                })
+                .collect()
+        }
+    }
+
+    /// The script as a Chat Completions provider: each request is recorded
+    /// and answered with the next [`Answer`], as an upstream would.
+    pub(crate) fn provider(script: Arc<Script>) -> axum::Router {
+        use axum::http::StatusCode;
+        use axum::http::header::CONTENT_TYPE;
+        use axum::response::IntoResponse;
+
+        let answers = move |body: String| {
+            let body = serde_json::from_str(&body).unwrap();
+            script.bodies.lock().unwrap().push(body);
+            let answer = script.answers.lock().unwrap().pop_front();
+            async move {
+                let stream = |bytes: Vec<u8>| ([(CONTENT_TYPE, "text/event-stream")], bytes);
+                match answer {
+                    Some(Answer::Says(pieces)) => {
+                        stream(chat_stream(&pieces, true)).into_response()
+                    }
+                    Some(Answer::Breaks(pieces)) => {
+                        stream(chat_stream(&pieces, false)).into_response()
+                    }
+                    Some(Answer::Calls(name, arguments)) => {
+                        stream(tool_call_stream(&name, &arguments)).into_response()
+                    }
+                    Some(Answer::Fails(max_llm::Error::Status { status, body })) => {
+                        (StatusCode::from_u16(status).unwrap(), body).into_response()
+                    }
+                    Some(Answer::Fails(error)) => {
+                        (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
+                    }
+                    Some(Answer::Hangs) => std::future::pending().await,
+                    None => {
+                        (StatusCode::INTERNAL_SERVER_ERROR, "the script ran out").into_response()
+                    }
+                }
+            }
+        };
+        axum::Router::new().route("/v1/chat/completions", axum::routing::post(answers))
     }
 
     impl Caller for Script {
@@ -630,11 +690,16 @@ pub(crate) mod testing {
     /// Returns a test `[llm]` configuration with one Chat provider (`test`)
     /// and three models.
     pub(crate) fn config() -> config::Llm {
+        config_at("http://127.0.0.1:9/v1")
+    }
+
+    /// [`config`], with the provider at `base_url`.
+    pub(crate) fn config_at(base_url: &str) -> config::Llm {
         let text = r#"
             default = { model = "test/big", effort = "high" }
             intent = { model = "test/small" }
             [providers.test]
-            base_url = "http://127.0.0.1:9/v1"
+            base_url = "BASE_URL"
             protocol = "chat"
             idle_window_secs = 300
             [providers.test.models.big]
@@ -647,7 +712,7 @@ pub(crate) mod testing {
             [providers.test.models.wide]
             context_window = 200000
         "#;
-        toml::from_str(text).unwrap()
+        toml::from_str(&text.replace("BASE_URL", base_url)).unwrap()
     }
 
     pub(crate) fn models(script: &Arc<Script>) -> Models {

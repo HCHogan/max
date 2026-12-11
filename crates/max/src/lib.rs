@@ -24,6 +24,8 @@ pub mod scope;
 pub mod search;
 pub mod service;
 pub mod table;
+#[cfg(test)]
+pub(crate) mod testing;
 pub mod tokens;
 pub mod tools;
 pub mod vm;

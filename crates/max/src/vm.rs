@@ -4,7 +4,7 @@
 //! an SSH connection to a running VM. See `docs/design/vm-and-jobs.md`.
 
 mod about;
-mod bus;
+pub(crate) mod bus;
 mod enter;
 mod events;
 mod machine;
