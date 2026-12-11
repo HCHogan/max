@@ -234,23 +234,47 @@ pub struct Render<'a, P> {
 }
 
 impl<P: People> Render<'_, P> {
-    /// Joins pre-rendered message lines with date and silence-gap separators.
+    /// Joins pre-rendered lines, each with the time it is of, with date and
+    /// silence-gap separators.
     ///
-    /// `after` is the timestamp of the last previously rendered row (if any),
+    /// `after` is the timestamp of the last previously rendered line (if any),
     /// suppressing redundant date headers when the day has not changed.
     #[must_use]
-    pub fn joined(&self, lines: &[(&Message, String)], mut after: Option<DateTime<Utc>>) -> String {
+    pub fn joined<L: AsRef<str>>(
+        &self,
+        lines: impl IntoIterator<Item = (DateTime<Utc>, L)>,
+        mut after: Option<DateTime<Utc>>,
+    ) -> String {
         let mut out = String::new();
-        for (message, line) in lines {
-            if let Some(separator) = self.separator(after, message.at) {
+        for (at, line) in lines {
+            if let Some(separator) = self.separator(after, at) {
                 out.push_str(&separator);
                 out.push('\n');
             }
-            out.push_str(line);
+            out.push_str(line.as_ref());
             out.push('\n');
-            after = Some(message.at);
+            after = Some(at);
         }
         out
+    }
+
+    /// Renders the line of a wake that is no row of the ledger: one a
+    /// program of the conversation woke Max with, kept by the agent. It has
+    /// no id, and nothing replies to it or quotes it. A wake over
+    /// [`EXCERPT_CHARS`] is shown `whole` or as its beginning.
+    #[must_use]
+    pub fn wake(&self, at: DateTime<Utc>, source: &str, text: &str, whole: bool) -> String {
+        let time = at.with_timezone(&self.offset).format("%H:%M");
+        let name = if source == VM { "VM" } else { "max-wake" };
+        let unit = match source {
+            VM | PROGRAM => String::new(),
+            source => format!(" ({})", source.replace(['\n', '\r'], " ")),
+        };
+        if whole {
+            return format!("[{time} {name}{unit}]: {text}");
+        }
+        let head: String = text.chars().take(EXCERPT_CHARS).collect();
+        format!("[{time} {name}{unit}]: {head}…（太长，只显示了开头）")
     }
 
     /// Returns a date header on day change or a gap marker after at least an
@@ -723,8 +747,8 @@ mod tests {
         let lines: Vec<_> = rows
             .iter()
             .zip(marks)
-            .map(|(row, mark)| (row, render.line(row, mark)))
+            .map(|(row, mark)| (row.at, render.line(row, mark)))
             .collect();
-        insta::assert_snapshot!(render.joined(&lines, None));
+        insta::assert_snapshot!(render.joined(lines, None));
     }
 }

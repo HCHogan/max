@@ -359,14 +359,15 @@ pub fn counted_line<P: People>(
 }
 
 /// Where an earlier turn's tail ended, by which a later turn's tail is cut
-/// into the same blocks.
+/// into the same blocks. `K` is the place of a line among those a model
+/// reads: a row's id where the lines are all rows of the ledger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TailEnd {
-    /// The last row the turn's base had.
-    pub from: MessageId,
-    /// The first of the rows that woke the turn, if any: they were in its
+pub struct TailEnd<K = MessageId> {
+    /// The last line the turn's base had.
+    pub from: K,
+    /// The first of the lines that woke the turn, if any: they were in its
     /// volatile block, not its tail.
-    pub woken: Option<MessageId>,
+    pub woken: Option<K>,
 }
 
 /// Splits the tail into separate message blocks at previous turn boundaries so
@@ -377,10 +378,10 @@ pub struct TailEnd {
 /// message block across turns separated by an idle window. See
 /// `docs/design/storage-and-context.md`.
 #[must_use]
-pub fn pieces<P: People>(
+pub fn pieces<P: People, K: Ord + Copy>(
     render: &Render<'_, P>,
-    lines: &[(&Message, String)],
-    ends: &[TailEnd],
+    lines: &[(K, DateTime<Utc>, String)],
+    ends: &[TailEnd<K>],
 ) -> Vec<String> {
     // Each prior turn's tail stopped at its snapshot (`from`) excluding its
     // trigger rows (`woken`), which were rendered in the volatile block.
@@ -389,8 +390,8 @@ pub fn pieces<P: People>(
         .map(|end| {
             lines
                 .iter()
-                .take_while(|(message, _)| {
-                    message.id <= end.from && end.woken.is_none_or(|woken| message.id < woken)
+                .take_while(|(place, ..)| {
+                    *place <= end.from && end.woken.is_none_or(|woken| *place < woken)
                 })
                 .count()
         })
@@ -399,8 +400,9 @@ pub fn pieces<P: People>(
     let mut pieces = Vec::new();
     let mut start: usize = 0;
     for end in cuts.into_iter().chain([lines.len()]) {
-        let after = start.checked_sub(1).map(|last| lines[last].0.at);
-        pieces.push(render.joined(&lines[start..end], after));
+        let after = start.checked_sub(1).map(|last| lines[last].1);
+        let piece = lines[start..end].iter().map(|(_, at, line)| (*at, line));
+        pieces.push(render.joined(piece, after));
         start = end;
     }
     pieces

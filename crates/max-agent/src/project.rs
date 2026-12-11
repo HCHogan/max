@@ -290,7 +290,11 @@ pub(crate) async fn base(
         woken: end.woken.map(MessageId::new),
     };
     let ends: Vec<TailEnd> = ends.ends.iter().map(end).collect();
-    let pieces = project::pieces(&render, &lines, &ends);
+    let placed: Vec<(MessageId, DateTime<Utc>, String)> = lines
+        .iter()
+        .map(|(message, line)| (message.id, message.at, line.clone()))
+        .collect();
+    let pieces = project::pieces(&render, &placed, &ends);
 
     // Whoever a row replies to is among the rows read: in the tail, among
     // those that woke, or quoted.
@@ -314,7 +318,13 @@ pub(crate) async fn base(
         first_lines.push((&row.message, line));
     }
     let last_shown = lines.last().map(|(message, _)| message.at);
-    let first_text = render.joined(&first_lines, last_shown);
+    let timed = |lines: &[(&Message, String)]| -> Vec<(DateTime<Utc>, String)> {
+        let timed = lines
+            .iter()
+            .map(|(message, line)| (message.at, line.clone()));
+        timed.collect()
+    };
+    let first_text = render.joined(timed(&first_lines), last_shown);
 
     let quoted_lines: Vec<(&Message, String)> = quoted
         .iter()
@@ -323,7 +333,7 @@ pub(crate) async fn base(
             (&row.message, line)
         })
         .collect();
-    let quoted_text = render.joined(&quoted_lines, None);
+    let quoted_text = render.joined(timed(&quoted_lines), None);
 
     let my_principal = PrincipalId::new(about.principal);
     let mut everyone: BTreeSet<PrincipalId> = people.values().copied().collect();
@@ -415,8 +425,8 @@ pub(crate) async fn shown(calls: &mut Conn, reading: Reading<'_>, row: &Row) -> 
         text.push_str(&line);
         text.push('\n');
     }
-    let lines = [(message, line(&render, message, mark, single))];
-    text.push_str(&render.joined(&lines, reading.after));
+    let lines = [(message.at, line(&render, message, mark, single))];
+    text.push_str(&render.joined(lines, reading.after));
     let text = text.trim_end().to_owned();
     let tokens = tokens::count(&text);
     let mut item = Item::new(ItemKind::user(text), tokens);

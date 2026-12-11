@@ -210,11 +210,11 @@ async fn lines(chat: &mut Chat, rows: &[Row]) -> Result<Read, Failure> {
         .map(|row| {
             let message = &row.message.0;
             let line = shown_line(&render, message, own_mark(row), chat.page_tokens);
-            (message, line)
+            (message.at, line)
         })
         .collect();
     Ok(Read {
-        pages: packed(&render.joined(&lines, None), chat.page_tokens),
+        pages: packed(&render.joined(lines, None), chat.page_tokens),
         people: chat.roster(&people).await?,
     })
 }
