@@ -22,7 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tiktoken-rs.workspace = true
-tokio = { workspace = true, features = ["rt", "signal", "macros", "time", "sync", "process", "fs", "io-util"] }
+tokio = { workspace = true, features = ["rt", "signal", "macros", "time", "sync", "process", "fs", "io-util", "io-std"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

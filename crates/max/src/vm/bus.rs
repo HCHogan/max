@@ -1154,6 +1154,67 @@ mod tests {
         assert_eq!(calls["results"], serde_json::json!([]));
         let nothing = max_agent::maxx::call("history", &context, serde_json::json!({})).await;
         assert_eq!(nothing.unwrap_err().code, "bad_arguments");
+
+        // The command line makes a tool's arguments of its words: by
+        // position, by flags and as JSON, and says what is wrong with
+        // them without a call.
+        let maxx = async |words: &[&str]| {
+            let argv: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+            let ran = max_agent::maxx::cli::run(&context, &argv).await;
+            (ran.code, ran.text)
+        };
+        let (code, text) = maxx(&["history", "面", "--limit=1"]).await;
+        let found: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            (code, &found["results"][0]["ref"]),
+            (0, &format!("#{second}").into())
+        );
+        let after = format!("{first}");
+        let (code, text) = maxx(&["rows", "--after", &after, "--limit", "1"]).await;
+        let read: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((code, &read["rows"][0]["id"]), (0, &second.into()));
+        let (code, text) = maxx(&["--outcome", "history", r#"{"who": "小明"}"#]).await;
+        let outcome: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((code, &outcome["ok"]), (0, &true.into()), "{text}");
+        assert!(
+            outcome["value"]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("午饭吃面")
+        );
+        let (code, text) = maxx(&["--outcome", "history", "{}"]).await;
+        let outcome: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            (code, &outcome["error"]["code"]),
+            (0, &"bad_arguments".into())
+        );
+        let (code, text) = maxx(&["history"]).await;
+        assert!(code == 1 && text.starts_with("history: ") && text.ends_with("(bad_arguments)"));
+        let (code, text) = maxx(&["history", "--whom", "小明"]).await;
+        assert_eq!(code, 2);
+        assert!(text.starts_with("maxx: there is no argument --whom; there are: --query, --who"));
+        let (code, text) = maxx(&["rows", "--limit", "many"]).await;
+        assert_eq!(
+            (code, text.as_str()),
+            (2, r#"maxx: --limit takes a number, not "many""#)
+        );
+        let (code, text) = maxx(&["unitsapply"]).await;
+        assert_eq!(code, 2);
+        assert!(text.ends_with("it is written maxx units apply"), "{text}");
+        let (code, text) = maxx(&["say", "--help"]).await;
+        assert_eq!(code, 0);
+        assert!(
+            text.contains("\nArguments:\n  --text (string, required): "),
+            "{text}"
+        );
+        assert!(text.contains("\n  --quiet (true/false): "), "{text}");
+        assert!(text.ends_with("Returns: { messages: number[] }"), "{text}");
+        let (code, text) = maxx(&[]).await;
+        assert_eq!(code, 0);
+        assert!(
+            text.contains("\n  history ") && text.contains("\n  units apply "),
+            "{text}"
+        );
         served.stopped().await;
     }
 

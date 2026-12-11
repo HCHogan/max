@@ -7,11 +7,14 @@
 //! how it words its output and what it refuses are the guest's own. See
 //! `docs/design/tools.md`.
 
+pub mod cli;
 mod edit_message;
+mod events;
 mod file;
 mod find_stickers;
 mod help;
 mod history;
+mod local;
 mod media;
 mod mute_member;
 mod recall_message;

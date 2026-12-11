@@ -109,19 +109,27 @@ fn run<T: Tool>(context: &Context, args: Value) -> BoxFuture<'_, Result<Value, F
     })
 }
 
-/// Guest-local tool specification loaded from `nix/local.json` solely for
-/// generating turn system-prompt declarations alongside host tools.
+/// A tool of the guest's own, which asks the host nothing: what
+/// `nix/local.json` says of it. The command line and the system prompt read
+/// them from there, as `nix/tools.js` does for a program.
 #[derive(Debug, Deserialize)]
 pub struct Local {
-    /// Wire and JS method name.
+    /// The name in a program.
     pub name: String,
-    /// Whether this tool is declared in the turn system prompt (analogous to [`Tool::TURN`]).
+    /// The name on the command line, a word or two.
+    pub words: Vec<String>,
+    /// One line, for the list of tools.
+    pub description: String,
+    /// Whether a turn's system prompt declares it (as [`Tool::TURN`]).
     pub turn: bool,
-    guide: String,
+    /// Whether it gives rows as they come, and isn't a call.
+    #[serde(default)]
+    pub stream: bool,
+    pub guide: String,
     #[serde(rename = "inputSchema")]
-    input: Map<String, Value>,
+    pub input: Map<String, Value>,
     #[serde(rename = "outputSchema")]
-    output: Map<String, Value>,
+    pub output: Map<String, Value>,
 }
 
 impl Local {

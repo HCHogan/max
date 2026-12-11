@@ -139,7 +139,7 @@ struct Sender {
 /// A row as a program gets it: the message's own fields, with `command`
 /// and `delivery`. Only ever added to: the programs Max leaves running
 /// read the fields by their names.
-fn data(row: &Row) -> Value {
+pub(super) fn data(row: &Row) -> Value {
     let mut data = serde_json::to_value(&row.message.0).expect("a message is JSON");
     data["command"] = json!(row.command);
     data["delivery"] = json!(row.delivery);
@@ -169,7 +169,10 @@ fn named(message: &Message) -> Vec<IdentityId> {
 
 /// Whose each account `message` names is, by the identity's number as text:
 /// what `[mention#N]` takes.
-fn known(message: &Message, people: &BTreeMap<IdentityId, PrincipalId>) -> BTreeMap<String, i64> {
+pub(super) fn known(
+    message: &Message,
+    people: &BTreeMap<IdentityId, PrincipalId>,
+) -> BTreeMap<String, i64> {
     named(message)
         .into_iter()
         .filter_map(|identity| Some((identity.to_string(), people.get(&identity)?.get())))
