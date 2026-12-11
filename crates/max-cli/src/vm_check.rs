@@ -315,9 +315,11 @@ impl Check {
     /// begins with `[max-job-`, a background command's end as the guest
     /// tells Max of it, and returns its text.
     async fn told_of(&self, nth: usize, secs: u64) -> Option<String> {
+        // No file yet is no wake yet.
         let waits = format!(
-            "timeout {secs} sh -c 'until [ \"$(grep -c \"^.\\[max-job-\" {WAKES} 2> /dev/null)\" -ge {nth} ]; \
-             do sleep 0.5; done' && grep '^.\\[max-job-' {WAKES} | sed -n {nth}p | jq -r ."
+            "timeout {secs} sh -c 'until n=$(grep -c \"^.\\[max-job-\" {WAKES} 2> /dev/null); \
+             [ \"${{n:-0}}\" -ge {nth} ]; do sleep 0.5; done' \
+             && grep '^.\\[max-job-' {WAKES} | sed -n {nth}p | jq -r ."
         );
         let call = serde_json::json!({ "command": waits, "timeout_ms": (secs + 10) * 1000 });
         said(&self.run(call).await)
