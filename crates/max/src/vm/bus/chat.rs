@@ -12,16 +12,16 @@ use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
 use zlink::interface;
 
-use super::calling;
+use super::Caller;
 use crate::conversation::Follow;
 use crate::conversation::{Act, Notice, Post, Request, Signal};
-use crate::service::{self, Whose};
+use crate::service;
 use crate::vm::events;
 
 /// `io.maxx.Chat`, for whichever conversation calls.
 pub(super) struct Chat {
     pub(super) signals: UnboundedSender<Signal>,
-    pub(super) whose: Whose,
+    pub(super) caller: Caller,
 }
 
 impl Chat {
@@ -31,9 +31,7 @@ impl Chat {
         Sock: zlink::connection::Socket,
         Sock::ReadHalf: FetchPeerCredentials,
     {
-        let conversation = calling(&self.whose, peer)
-            .await
-            .ok_or(Refused::NoConversation)?;
+        let conversation = self.caller.of(peer).await.ok_or(Refused::NoConversation)?;
         let follow = events::follow(&self.signals, conversation).await;
         follow.ok_or(Refused::Unavailable)
     }
@@ -45,9 +43,7 @@ impl Chat {
         Sock: zlink::connection::Socket,
         Sock::ReadHalf: FetchPeerCredentials,
     {
-        let conversation = calling(&self.whose, peer)
-            .await
-            .ok_or(Refused::NoConversation)?;
+        let conversation = self.caller.of(peer).await.ok_or(Refused::NoConversation)?;
         let post = Post { act, receipt: None };
         let (taken, told) = oneshot::channel();
         let signal = Signal::Post {
@@ -80,7 +76,9 @@ where
         &self,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<About, Refused> {
-        let conversation = calling(&self.whose, &mut peer)
+        let conversation = self
+            .caller
+            .of(&mut peer)
             .await
             .ok_or(Refused::NoConversation)?;
         let (reply, answer) = oneshot::channel();
@@ -118,7 +116,9 @@ where
         &self,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<(), Refused> {
-        let conversation = calling(&self.whose, &mut peer)
+        let conversation = self
+            .caller
+            .of(&mut peer)
             .await
             .ok_or(Refused::NoConversation)?;
         let signal = Signal::Typing { conversation };
@@ -159,7 +159,9 @@ where
         rows: Vec<i64>,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<(), Refused> {
-        let conversation = calling(&self.whose, &mut peer)
+        let conversation = self
+            .caller
+            .of(&mut peer)
             .await
             .ok_or(Refused::NoConversation)?;
         // The host's own sources say what only the host knows.

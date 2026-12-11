@@ -25,10 +25,9 @@ use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
 use zlink::{Reply, interface};
 
-use super::calling;
+use super::Caller;
 use crate::conversation::turn::{Closing, NotOpened};
 use crate::conversation::{Refusal, Signal, Turning};
-use crate::service::Whose;
 use crate::vm::events;
 
 /// How often an open turn's stream says that max is there, which is when a
@@ -38,7 +37,7 @@ pub(super) const BEAT: Duration = Duration::from_millis(if cfg!(test) { 200 } el
 /// `io.maxx.Turn`, for whichever conversation calls.
 pub(super) struct Turn {
     pub(super) signals: UnboundedSender<Signal>,
-    pub(super) whose: Whose,
+    pub(super) caller: Caller,
 }
 
 /// An agent's hold on the turn it opened. When it is dropped the actor is
@@ -121,9 +120,7 @@ impl Turn {
         Sock: zlink::connection::Socket,
         Sock::ReadHalf: FetchPeerCredentials,
     {
-        calling(&self.whose, peer)
-            .await
-            .ok_or(Refused::NoConversation)
+        self.caller.of(peer).await.ok_or(Refused::NoConversation)
     }
 
     /// Asks `conversation`'s actor `turning`, which answers by `reply`'s

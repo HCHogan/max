@@ -2,10 +2,12 @@
 //! max, at their VM's vsock port 7776.
 //!
 //! It serves `io.maxx.Ledger` (`max-proto`): the conversation's rows to
-//! those who follow them, and to those who ask for some. Whose VM a call is from is told as on the HTTP
-//! socket, by the unit of the process at the other end. Every caller of a
-//! conversation is sent the same rows; nobody is known as anything more
-//! than a program of that conversation.
+//! those who follow them, and to those who ask for some. Whose VM a call is
+//! from is told as on the HTTP socket, by the unit of the process at the
+//! other end, once for a connection. Every caller of a conversation is sent
+//! the same rows; nobody is known as anything more than a program of that
+//! conversation. The connections are served side by side: a call that
+//! waits holds up only its own connection's.
 //!
 //! It also serves `io.maxx.Turn` (`bus/turn.rs`) and `io.maxx.Chat`
 //! (`bus/chat.rs`): Max's turns, and what is said outside them, to the
@@ -14,7 +16,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::OwnedFd;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use color_eyre::eyre::{Result, WrapErr};
 use max_core::ids::{ConversationId, MessageId};
@@ -26,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
-use zlink::{Reply, Server, Service, interface};
+use zlink::{MultiServer, Reply, Service, interface};
 
 use self::chat::Chat;
 use self::turn::Turn;
@@ -86,7 +88,7 @@ impl Drop for Following {
 /// `io.maxx.Ledger`, for whichever conversation calls.
 struct Ledger {
     signals: UnboundedSender<Signal>,
-    whose: Whose,
+    caller: Caller,
     follows: Follows,
 }
 
@@ -103,27 +105,50 @@ struct Bus {
     chat: Chat,
 }
 
-/// The conversation whose VM the caller at `peer` is in, if `whose` knows
-/// one.
-async fn calling<Sock>(whose: &Whose, peer: &mut PeerInfo<'_, Sock>) -> Option<ConversationId>
-where
-    Sock: zlink::connection::Socket,
-    Sock::ReadHalf: FetchPeerCredentials,
-{
-    let credentials = match peer.credentials().await {
-        Ok(credentials) => credentials,
-        Err(error) => {
-            warn!(%error, "couldn't tell who calls the bus");
-            return None;
+/// Whose VM a connection's calls are from. The process at the other end of
+/// a connection is the same for as long as it is open, so its conversation
+/// is asked for at the connection's first call and kept for the rest: a
+/// caller that isn't known is asked for again.
+#[derive(Clone)]
+pub(super) struct Caller {
+    whose: Whose,
+    known: Arc<OnceLock<ConversationId>>,
+}
+
+impl Caller {
+    fn new(whose: &Whose) -> Self {
+        Self {
+            whose: Arc::clone(whose),
+            known: Arc::default(),
         }
-    };
-    let pid = credentials
-        .process_id()
-        .map(|pid| i32::try_from(pid.as_raw()));
-    let Some(Ok(pid)) = pid else {
-        return None;
-    };
-    whose(pid).await
+    }
+
+    /// The conversation whose VM the caller at `peer` is in, if one is
+    /// known.
+    pub(super) async fn of<Sock>(&self, peer: &mut PeerInfo<'_, Sock>) -> Option<ConversationId>
+    where
+        Sock: zlink::connection::Socket,
+        Sock::ReadHalf: FetchPeerCredentials,
+    {
+        if let Some(known) = self.known.get() {
+            return Some(*known);
+        }
+        let credentials = match peer.credentials().await {
+            Ok(credentials) => credentials,
+            Err(error) => {
+                warn!(%error, "couldn't tell who calls the bus");
+                return None;
+            }
+        };
+        let pid = credentials
+            .process_id()
+            .map(|pid| i32::try_from(pid.as_raw()));
+        let Some(Ok(pid)) = pid else {
+            return None;
+        };
+        let conversation = (self.whose)(pid).await?;
+        Some(*self.known.get_or_init(|| conversation))
+    }
 }
 
 impl Ledger {
@@ -133,9 +158,7 @@ impl Ledger {
         Sock: zlink::connection::Socket,
         Sock::ReadHalf: FetchPeerCredentials,
     {
-        let conversation = calling(&self.whose, peer)
-            .await
-            .ok_or(Refused::NoConversation)?;
+        let conversation = self.caller.of(peer).await.ok_or(Refused::NoConversation)?;
         events::follow(&self.signals, conversation)
             .await
             .ok_or(Refused::Unavailable)
@@ -367,20 +390,28 @@ async fn serve(
             return;
         }
     };
-    let turn = Turn {
-        signals: signals.clone(),
-        whose: Arc::clone(&whose),
+    // Each connection has a service of its own, so that a call that waits,
+    // for the database or for a conversation's actor, holds up only the
+    // calls of its own connection.
+    let follows = Follows::default();
+    let service = move |_: &mut _| {
+        let caller = Caller::new(&whose);
+        let turn = Turn {
+            signals: signals.clone(),
+            caller: caller.clone(),
+        };
+        let chat = Chat {
+            signals: signals.clone(),
+            caller: caller.clone(),
+        };
+        let ledger = Ledger {
+            signals: signals.clone(),
+            caller,
+            follows: Arc::clone(&follows),
+        };
+        Bus { ledger, turn, chat }
     };
-    let chat = Chat {
-        signals: signals.clone(),
-        whose: Arc::clone(&whose),
-    };
-    let ledger = Ledger {
-        signals,
-        whose,
-        follows: Follows::default(),
-    };
-    let server = Server::new(listener, Bus { ledger, turn, chat });
+    let server = MultiServer::new(listener, service);
     tokio::select! {
         served = server.run() => {
             if let Err(error) = served {
@@ -507,6 +538,47 @@ mod tests {
                 .unwrap();
             std::fs::remove_dir_all(&self.dir).unwrap();
         }
+    }
+
+    /// The connections are served side by side: a call that waits for its
+    /// conversation's actor holds up its own connection and no other. Whose
+    /// VM a connection is from is asked for once.
+    #[tokio::test]
+    async fn a_call_that_waits_holds_up_only_its_connection() {
+        let (signals, mut asked) = mpsc::unbounded_channel();
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&lookups);
+        let whose: Whose = Arc::new(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async { Some(ConversationId::new(7)) }.boxed()
+        });
+        let dir = std::env::temp_dir().join(format!("max-bus-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let stop = CancellationToken::new();
+        let done = start(&dir, signals, whose, stop.clone()).unwrap();
+        let mut slow = zlink::tokio::unix::connect(dir.join(SOCKET)).await.unwrap();
+        let mut quick = zlink::tokio::unix::connect(dir.join(SOCKET)).await.unwrap();
+
+        let waits = slow.about();
+        let meanwhile = async {
+            // The first connection's call waits for an answer nobody gives.
+            let Some(Signal::About { reply, .. }) = asked.recv().await else {
+                panic!("the call didn't come");
+            };
+            for _ in 0..2 {
+                quick.typing().await.unwrap().unwrap();
+                assert!(matches!(asked.recv().await, Some(Signal::Typing { .. })));
+            }
+            drop(reply);
+        };
+        let both = async { tokio::join!(waits, meanwhile).0 };
+        let waited = tokio::time::timeout(PATIENCE, both).await.unwrap();
+        assert_eq!(waited.unwrap(), Err(max_proto::chat::Refused::Unavailable));
+        assert_eq!(lookups.load(Ordering::SeqCst), 2);
+
+        stop.cancel();
+        tokio::time::timeout(PATIENCE, done).await.unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A program of a conversation follows its rows over Varlink: those
