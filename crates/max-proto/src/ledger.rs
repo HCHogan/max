@@ -24,10 +24,6 @@ pub struct Row {
     pub message: Opaque<Message>,
     /// Whether the row is a command to the host.
     pub command: bool,
-    /// For a command, the rank of whoever sent it (`anyone`, `admin`,
-    /// `group_owner`, `chat_owner`, `owner`): what its reader checks the
-    /// command against.
-    pub rank: Option<String>,
     /// What became of a row of Max's account that was sent to the chat, once
     /// that is known: `sent`, `failed` or `unknown`.
     pub delivery: Option<String>,
@@ -90,6 +86,10 @@ pub struct Info {
     /// Whether the conversation is stopped (`/stop`): nothing is said in
     /// it then.
     pub stopped: bool,
+    /// The last row of the ledger when max began with the conversation, 0
+    /// if it had none: where one who kept no place of its own reads on
+    /// from, so that what came before its VM was up is read.
+    pub began: i64,
     /// The conversations whose VMs this one's programs may enter.
     pub enterable: Vec<String>,
     /// The conversations whose programs may enter this one's VM.

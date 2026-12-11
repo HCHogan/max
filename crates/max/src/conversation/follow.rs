@@ -11,10 +11,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use max_core::command::{self, Rank};
-use max_core::message::Sender;
 use max_db::ledger::{self, Row};
-use max_db::platform;
 use tokio::sync::watch;
 
 use super::{Place, Shared};
@@ -100,23 +97,5 @@ impl Follow {
                 return Ok(None);
             }
         }
-    }
-
-    /// The [`Rank`] of `sender` in this conversation: a bot owner anywhere,
-    /// the peer of a direct chat, or what the platform says the sender is
-    /// in a group. One who reads a command in the ledger answers it by
-    /// this.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the sender's principal can't be read.
-    pub async fn rank(&self, sender: &Sender) -> sqlx::Result<Rank> {
-        let mut conn = self.shared.services.db.read().await?;
-        let principals = platform::principals(&mut conn, &[sender.identity]).await?;
-        drop(conn);
-        let owner = principals
-            .get(&sender.identity)
-            .is_some_and(|principal| self.shared.owners.contains(principal));
-        Ok(command::rank(owner, self.place.kind, sender.role))
     }
 }

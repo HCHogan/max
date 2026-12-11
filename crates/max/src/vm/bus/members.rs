@@ -64,6 +64,7 @@ where
         let person = |(identity, principal): (IdentityId, PrincipalId)| Person {
             identity: identity.get(),
             principal: principal.get(),
+            owner: follow.shared.owners.contains(&principal),
         };
         let known = |known: platform::Known| Known {
             principal: known.principal.get(),

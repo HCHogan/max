@@ -4,10 +4,9 @@
 //! (`Edit`) and recalls one (`Recall`): what it is given goes to the chat as
 //! it is, so the text is the program's to write and to cut into messages.
 //! What the model says in a turn is sent so too, as Max's own words. The
-//! rest are the agent's own lines: the answer to a command that is the agent's, and the
-//! word that a turn failed for whoever it left without an answer. The
-//! classifier beside the agent wakes Max here, and both ask who the chat's
-//! people are, to render its rows.
+//! rest are the agent's own lines: the answer to a command that is the
+//! agent's, and the word that a turn failed for whoever it left without an
+//! answer.
 
 use max_core::message::Draft;
 use serde::{Deserialize, Serialize};
@@ -17,72 +16,6 @@ use crate::Opaque;
 
 /// The interface's name.
 pub const INTERFACE: &str = "io.maxx.Chat";
-
-/// What an agent goes by besides the ledger: the conversation it is in,
-/// and what of the conversation's state and the system prompt is the
-/// host's to say.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
-pub struct About {
-    pub conversation: i64,
-    /// Whether the chat is a group's, where a command is one only with an
-    /// @ of Max.
-    pub group: bool,
-    /// The identity of Max's account in the chat: the sender of his rows.
-    pub me: i64,
-    /// Who Max's account is, among the chat's people.
-    pub principal: i64,
-    /// What Max is called in the chat.
-    pub name: String,
-    /// The chat's clock: seconds east of UTC.
-    pub offset_secs: i32,
-    /// The conversations whose VMs this one's Max may enter, as a turn is
-    /// told of them.
-    pub enterable: Vec<String>,
-    /// The conversations whose Max may enter this one's VM.
-    pub enterers: Vec<String>,
-    /// Whether the conversation is stopped (`/stop`).
-    pub stopped: bool,
-    /// The last row the conversation's turns have read, 0 if none: what an
-    /// agent that comes anew reads the ledger after, so that what woke Max
-    /// while no agent was there still does.
-    pub read: i64,
-    /// What the system prompt says of the platform.
-    pub platform: String,
-    /// The APIs the host calls with its keys, as the system prompt lists
-    /// them; empty if there are none.
-    pub apis: String,
-}
-
-/// Whose an identity is: an account of a platform is one, and a person
-/// may have several.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
-pub struct Person {
-    pub identity: i64,
-    pub principal: i64,
-}
-
-/// Whose some identities are.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
-pub struct People {
-    pub people: Vec<Person>,
-}
-
-/// A person of the chat, as a roster names them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
-pub struct Known {
-    pub principal: i64,
-    /// What they were last called in the chat.
-    pub name: String,
-    /// Their latest role in a group (`owner`, `admin`, `member`), if they
-    /// have spoken there.
-    pub role: Option<String>,
-}
-
-/// Some people of the chat.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
-pub struct Roster {
-    pub known: Vec<Known>,
-}
 
 /// A message to send as Max's account.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, introspect::Type)]
@@ -144,10 +77,6 @@ pub enum Refused {
 /// The calls of `io.maxx.Chat`.
 #[proxy("io.maxx.Chat")]
 pub trait Chat {
-    /// What the agent goes by: asked when it starts, and again when the
-    /// conversation's state may have changed.
-    async fn about(&mut self) -> zlink::Result<Result<About, Refused>>;
-
     /// Shows the chat that Max is typing, where the platform has that. The
     /// sign lasts a few seconds: an agent at work repeats the call.
     async fn typing(&mut self) -> zlink::Result<Result<(), Refused>>;
@@ -181,11 +110,4 @@ pub trait Chat {
     /// Recalls the message `target` while the platform lets it: one of
     /// Max's account's, or in a group where it is an admin anyone's.
     async fn recall(&mut self, target: i64) -> zlink::Result<Result<(), Refused>>;
-
-    /// Whose the identities `identities` are; one max doesn't know is
-    /// left out.
-    async fn principals(&mut self, identities: &[i64]) -> zlink::Result<Result<People, Refused>>;
-
-    /// The people `principals` as the chat knows them, by principal.
-    async fn roster(&mut self, principals: &[i64]) -> zlink::Result<Result<Roster, Refused>>;
 }

@@ -23,7 +23,8 @@ use max_core::message::Draft;
 use max_core::run::{FailReason, Run};
 use max_core::segment::Segment;
 use max_proto::Opaque;
-use max_proto::chat::{About, Chat as _, Sending};
+use max_proto::chat::{Chat as _, Sending};
+use max_proto::ledger::Info;
 use max_proto::ledger::{Ledger as _, Row};
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::task::{AbortHandle, JoinSet};
@@ -95,7 +96,7 @@ const RECENT: usize = 256;
 pub(crate) struct Agent {
     config: Arc<Config>,
     /// What max last said of the conversation.
-    about: About,
+    about: Info,
     catalog: Catalog,
     /// The connection the agent's calls share.
     calls: Conn,
@@ -276,7 +277,7 @@ impl Agent {
     /// whether the conversation is stopped. max saves a setting before it
     /// answers the command that set it.
     async fn settle(&mut self) -> Result<()> {
-        let about = bus::sent(self.calls.about().await)?.map_err(bus::refused)?;
+        let about = bus::sent(self.calls.info().await)?.map_err(bus::refused)?;
         self.stopped = about.stopped;
         self.about = about;
         Ok(())

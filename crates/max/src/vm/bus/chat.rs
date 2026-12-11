@@ -2,21 +2,18 @@
 //! the chat as Max's account, what an agent in its VM says outside a turn,
 //! and what it asks about the chat and its people.
 
-use max_core::ids::{IdentityId, MessageId, PrincipalId};
-use max_core::message::{ConversationKind, Draft};
-use max_db::platform;
+use max_core::ids::MessageId;
+use max_core::message::Draft;
 use max_proto::Opaque;
-use max_proto::chat::{About, Known, People, Person, Refused, Roster, Sending, Sent};
+use max_proto::chat::{Refused, Sending, Sent};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
-use tracing::warn;
 use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
 use zlink::interface;
 
 use super::{Caller, Undone, act};
-use crate::conversation::Follow;
 use crate::conversation::{Act, Notice, Post, Signal};
 use crate::service::acts;
 
@@ -27,17 +24,6 @@ pub(super) struct Chat {
 }
 
 impl Chat {
-    /// The caller's conversation: its place, and the database.
-    async fn follow<Sock>(&self, peer: &mut PeerInfo<'_, Sock>) -> Result<Follow, Refused>
-    where
-        Sock: zlink::connection::Socket,
-        Sock::ReadHalf: FetchPeerCredentials,
-    {
-        let conversation = self.caller.of(peer).await.ok_or(Refused::NoConversation)?;
-        let follow = super::follow(&self.signals, conversation).await;
-        follow.ok_or(Refused::Unavailable)
-    }
-
     /// Hands `act` to the caller's conversation's actor, which posts it:
     /// like the agent inside `max`, the caller doesn't wait for the row.
     async fn post<Sock>(&self, peer: &mut PeerInfo<'_, Sock>, act: Act) -> Result<(), Refused>
@@ -74,54 +60,11 @@ impl From<Undone> for Refused {
     }
 }
 
-/// Says that what a program asked about the chat's people couldn't be
-/// read.
-fn unread(follow: &Follow, error: &sqlx::Error) -> Refused {
-    let conversation = follow.place.conversation;
-    warn!(%conversation, %error, "couldn't read the chat's people");
-    Refused::Unavailable
-}
-
 #[interface("io.maxx.Chat")]
 impl<Sock> Chat
 where
     Sock::ReadHalf: FetchPeerCredentials,
 {
-    /// What an agent in the caller's VM goes by.
-    async fn about(
-        &self,
-        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
-    ) -> Result<About, Refused> {
-        let conversation = self
-            .caller
-            .of(&mut peer)
-            .await
-            .ok_or(Refused::NoConversation)?;
-        let (reply, answer) = oneshot::channel();
-        let signal = Signal::About {
-            conversation,
-            reply,
-        };
-        self.signals
-            .send(signal)
-            .map_err(|_| Refused::Unavailable)?;
-        let about = answer.await.map_err(|_| Refused::Unavailable)?;
-        Ok(About {
-            conversation: conversation.get(),
-            group: about.place.kind == ConversationKind::Group,
-            me: about.place.me.identity.get(),
-            principal: about.place.me.principal.get(),
-            name: about.place.my_name.clone(),
-            offset_secs: about.offset.local_minus_utc(),
-            enterable: about.enterable,
-            enterers: about.enterers,
-            stopped: about.stopped,
-            read: about.read.map_or(0, MessageId::get),
-            platform: about.notes,
-            apis: about.apis,
-        })
-    }
-
     /// Shows the chat that Max is typing.
     async fn typing(
         &self,
@@ -218,50 +161,5 @@ where
             None,
         );
         Ok(acted.await?)
-    }
-
-    /// Whose the identities `identities` are.
-    async fn principals(
-        &self,
-        identities: Vec<i64>,
-        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
-    ) -> Result<People, Refused> {
-        let follow = self.follow(&mut peer).await?;
-        let read = async {
-            let mut conn = follow.shared.services.db.read().await?;
-            let identities: Vec<IdentityId> = identities.into_iter().map(IdentityId::new).collect();
-            platform::principals(&mut conn, &identities).await
-        };
-        let people = read.await.map_err(|error| unread(&follow, &error))?;
-        let person = |(identity, principal): (IdentityId, PrincipalId)| Person {
-            identity: identity.get(),
-            principal: principal.get(),
-        };
-        Ok(People {
-            people: people.into_iter().map(person).collect(),
-        })
-    }
-
-    /// The people `principals` as the caller's chat knows them.
-    async fn roster(
-        &self,
-        principals: Vec<i64>,
-        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
-    ) -> Result<Roster, Refused> {
-        let follow = self.follow(&mut peer).await?;
-        let read = async {
-            let mut conn = follow.shared.services.db.read().await?;
-            let people: Vec<PrincipalId> = principals.into_iter().map(PrincipalId::new).collect();
-            platform::roster(&mut conn, follow.place.endpoint, &people).await
-        };
-        let read_known = read.await.map_err(|error| unread(&follow, &error))?;
-        let known = |known: platform::Known| Known {
-            principal: known.principal.get(),
-            name: known.name,
-            role: known.role.map(|role| role.as_str().to_owned()),
-        };
-        Ok(Roster {
-            known: read_known.into_iter().map(known).collect(),
-        })
     }
 }

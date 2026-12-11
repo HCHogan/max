@@ -16,7 +16,6 @@ use std::time::Duration;
 
 use chrono::Utc;
 use color_eyre::eyre::{Result, bail};
-use max_core::command::Rank;
 use max_core::ids::{IdentityId, MessageId};
 use max_core::message::{self, Content, Message, Order};
 use max_core::run::{Input, Reason, Wake};
@@ -106,8 +105,7 @@ impl Agent {
         }
         let theirs = message.sender.identity.get() != self.about.me;
         if row.command && theirs {
-            let rank = row.rank.as_deref().and_then(|rank| rank.parse().ok());
-            self.command(message, rank.unwrap_or(Rank::Anyone)).await?;
+            self.command(message).await?;
         }
         let wake = self.wake_of(message);
         if let Some(active) = self.core.as_mut() {

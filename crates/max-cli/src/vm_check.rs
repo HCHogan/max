@@ -195,7 +195,7 @@ fn hearing(
                     let _ = reply.send(About {
                         place: Arc::clone(&called.place),
                         stopped: false,
-                        read: None,
+                        began: None,
                         offset: called.services.offset,
                         enterable: Vec::new(),
                         enterers: Vec::new(),

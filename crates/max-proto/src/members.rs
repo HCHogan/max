@@ -8,10 +8,30 @@
 use serde::{Deserialize, Serialize};
 use zlink::{ReplyError, introspect, proxy};
 
-pub use crate::chat::{Known, Person};
-
 /// The interface's name.
 pub const INTERFACE: &str = "io.maxx.Members";
+
+/// Whose an identity is: an account of a platform is one, and a person
+/// may have several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Person {
+    pub identity: i64,
+    pub principal: i64,
+    /// Whether they are one of the bot's owners, who may order anything of
+    /// Max in any chat.
+    pub owner: bool,
+}
+
+/// A person of the chat, as it knows them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Known {
+    pub principal: i64,
+    /// What they were last called in the chat.
+    pub name: String,
+    /// Their latest role in a group (`owner`, `admin`, `member`), if they
+    /// have spoken there.
+    pub role: Option<String>,
+}
 
 /// What the host knows of some accounts and some people.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]

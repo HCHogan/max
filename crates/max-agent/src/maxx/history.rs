@@ -142,7 +142,7 @@ impl Chat {
         let identities = project::identities(messages, IdentityId::new(self.info.me));
         let identities: Vec<i64> = identities.into_iter().map(IdentityId::get).collect();
         let got = answered(self.bus.get(&identities, &[]).await)?;
-        let person = |person: &max_proto::chat::Person| {
+        let person = |person: &max_proto::members::Person| {
             let identity = IdentityId::new(person.identity);
             (identity, PrincipalId::new(person.principal))
         };
@@ -161,7 +161,7 @@ impl Chat {
         }
         let others: Vec<i64> = others.into_iter().map(PrincipalId::get).collect();
         let got = answered(self.bus.get(&[], &others).await)?;
-        let known = |known: max_proto::chat::Known| Known {
+        let known = |known: max_proto::members::Known| Known {
             principal: PrincipalId::new(known.principal),
             name: known.name,
             role: known.role.and_then(|role| role.parse().ok()),

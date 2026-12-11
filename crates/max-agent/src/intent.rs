@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
-use max_core::command::{self, Command, Rank};
+use max_core::command::{self, Command};
 use max_core::ids::{IdentityId, MessageId};
 use max_core::intent::classify;
 use max_core::intent::{BatchId, Decision, Intent, SOURCE, Verdict};
@@ -23,7 +23,8 @@ use max_core::item::{Item, ItemKind};
 use max_core::message::{Content, Message, Order};
 use max_core::run::Request;
 use max_llm::Endpoint;
-use max_proto::chat::{About, Chat as _};
+use max_proto::chat::Chat as _;
+use max_proto::ledger::Info;
 use max_proto::ledger::Row;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinSet;
@@ -54,7 +55,7 @@ const MARGIN: Duration = Duration::from_secs(30);
 /// The classifier of one conversation, for one time with max.
 pub(crate) struct Judge {
     config: Arc<Config>,
-    about: About,
+    about: Info,
     catalog: Catalog,
     /// The connection the classifier's calls share.
     calls: Conn,
@@ -87,7 +88,7 @@ impl Judge {
     /// `rows`.
     pub(crate) async fn new(
         config: Arc<Config>,
-        about: About,
+        about: Info,
         catalog: Catalog,
         calls: Conn,
         rows: UnboundedReceiver<Row>,
@@ -158,8 +159,7 @@ impl Judge {
                 Order::Kill => {}
             },
             Content::Message { .. } if row.command => {
-                let rank = row.rank.as_deref().and_then(|rank| rank.parse().ok());
-                self.command(message, rank).await?;
+                self.command(message).await?;
             }
             Content::Message { .. } if self.chatter(message) && !self.stopped => {
                 let decision = self.machine.observe(message.id);
@@ -232,14 +232,13 @@ impl Judge {
     }
 
     /// Answers `/proactive`, the one command that is the classifier's.
-    async fn command(&mut self, message: &Message, rank: Option<Rank>) -> Result<()> {
+    async fn command(&mut self, message: &Message) -> Result<()> {
         let me = IdentityId::new(self.about.me);
         let Some(Command::Proactive(on)) = command::of_row(message, me) else {
             return Ok(());
         };
         let asked = Command::Proactive(on);
-        // A sender whose rank max didn't say is taken for anyone.
-        let rank = rank.unwrap_or(Rank::Anyone);
+        let rank = project::rank(&mut self.calls, &self.about, message).await?;
         let answer = match on {
             _ if rank < asked.rank() => command::denied(asked.rank()),
             None => state(self.machine.is_proactive()),
@@ -272,7 +271,7 @@ fn state(on: bool) -> String {
 struct Job {
     config: Arc<Config>,
     /// The chat, as max told of it.
-    about: About,
+    about: Info,
     /// The classifier's model.
     chosen: Chosen,
     /// Batch identifier echoed back with the answer.

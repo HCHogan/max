@@ -171,8 +171,8 @@ pub struct About {
     /// Whether the conversation is stopped (`/stop`).
     pub stopped: bool,
     /// The last row of the ledger when max began with the conversation:
-    /// an agent that kept no place of its own reads on from it.
-    pub read: Option<MessageId>,
+    /// one who kept no place of its own reads on from it.
+    pub began: Option<MessageId>,
     /// The chat's clock.
     pub offset: FixedOffset,
     /// The conversations whose VMs this one's Max may enter, and those

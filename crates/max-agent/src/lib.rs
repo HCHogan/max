@@ -21,7 +21,7 @@ use std::time::Duration;
 use color_eyre::eyre::{Report, Result};
 use max_core::ids::CallId;
 use max_core::item::{ToolCall, ToolOutput};
-use max_proto::chat::About;
+use max_proto::ledger::Info;
 use max_proto::ledger::Row;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver, unbounded_channel};
@@ -52,7 +52,6 @@ use asked::Asked;
 use catalog::Catalog;
 use db::Db;
 use intent::Judge;
-use max_proto::chat::Chat as _;
 use max_proto::ledger::Ledger as _;
 use pictures::Pictures;
 pub use watchdog::Watchdog;
@@ -183,7 +182,7 @@ impl Waits {
 /// What a program has of max for one time with it.
 struct With {
     /// What max says of the conversation.
-    about: About,
+    about: Info,
     /// The connection for the program's calls.
     calls: bus::Conn,
     /// The ledger's rows after `after`, as they come.
@@ -205,10 +204,10 @@ async fn come(
     kept: Option<i64>,
 ) -> Result<With> {
     let mut calls = bus::connect(&config.bus).await?;
-    let about = bus::sent(calls.about().await)?.map_err(bus::refused)?;
+    let about = bus::sent(calls.info().await)?.map_err(bus::refused)?;
     let head = bus::sent(calls.head().await)?.map_err(bus::refused)?.id;
     let first = if unread {
-        kept.unwrap_or(about.read).min(head)
+        kept.unwrap_or(about.began).min(head)
     } else {
         head
     };

@@ -17,15 +17,17 @@ use std::sync::Arc;
 
 use chrono::{DateTime, FixedOffset, Offset as _, Utc};
 use color_eyre::eyre::Result;
+use max_core::command::{self, Rank};
 use max_core::ids::{IdentityId, MessageId, PrincipalId, TurnId};
 use max_core::intent::classify;
 use max_core::item::{Item, ItemKind};
-use max_core::message::{Content, Delivery, Message};
+use max_core::message::{Content, ConversationKind, Delivery, Message};
 use max_core::project::{self, Budgets, Known, Principals, Volatile};
 use max_core::render::{Mark, Render};
 use max_core::run::{Context, Input, Wake};
-use max_proto::chat::{About, Chat as _};
+use max_proto::ledger::Info;
 use max_proto::ledger::{Ledger as _, PAGE, Row};
+use max_proto::members::Members as _;
 
 use crate::bus::{self, Conn};
 use crate::db::{Db, Place, Woke};
@@ -126,7 +128,7 @@ fn wake_line<P: max_core::render::People>(
 async fn back(
     calls: &mut Conn,
     db: &Db,
-    about: &About,
+    about: &Info,
     budgets: &Budgets,
     span: Span<'_>,
 ) -> Result<Back> {
@@ -226,13 +228,13 @@ async fn picked(calls: &mut Conn, ids: impl Iterator<Item = MessageId>) -> Resul
 /// Whose the identities `messages` show are, Max's account among them.
 async fn people<'m>(
     calls: &mut Conn,
-    about: &About,
+    about: &Info,
     messages: impl Iterator<Item = &'m Message>,
 ) -> Result<Principals> {
     let identities = project::identities(messages, IdentityId::new(about.me));
     let identities: Vec<i64> = identities.into_iter().map(IdentityId::get).collect();
-    let known = bus::sent(calls.principals(&identities).await)?.map_err(bus::refused)?;
-    let person = |person: &max_proto::chat::Person| {
+    let known = bus::sent(calls.get(&identities, &[]).await)?.map_err(bus::refused)?;
+    let person = |person: &max_proto::members::Person| {
         let identity = IdentityId::new(person.identity);
         (identity, PrincipalId::new(person.principal))
     };
@@ -245,8 +247,8 @@ async fn roster(calls: &mut Conn, principals: &BTreeSet<PrincipalId>) -> Result<
         return Ok(Vec::new());
     }
     let principals: Vec<i64> = principals.iter().map(|principal| principal.get()).collect();
-    let roster = bus::sent(calls.roster(&principals).await)?.map_err(bus::refused)?;
-    let known = |known: max_proto::chat::Known| Known {
+    let roster = bus::sent(calls.get(&[], &principals).await)?.map_err(bus::refused)?;
+    let known = |known: max_proto::members::Known| Known {
         principal: PrincipalId::new(known.principal),
         name: known.name,
         role: known.role.and_then(|role| role.parse().ok()),
@@ -254,8 +256,22 @@ async fn roster(calls: &mut Conn, principals: &BTreeSet<PrincipalId>) -> Result<
     Ok(roster.known.into_iter().map(known).collect())
 }
 
+/// The rank of whoever sent `message` in the chat: a bot owner anywhere,
+/// the peer of a direct chat, or what the platform says the sender is in a
+/// group. One max doesn't know is anyone. A command is checked against it.
+pub(crate) async fn rank(calls: &mut Conn, about: &Info, message: &Message) -> Result<Rank> {
+    let identity = message.sender.identity.get();
+    let known = bus::sent(calls.get(&[identity], &[]).await)?.map_err(bus::refused)?;
+    let owner = known.people.iter().any(|person| person.owner);
+    let kind = match about.group {
+        true => ConversationKind::Group,
+        false => ConversationKind::Direct,
+    };
+    Ok(command::rank(owner, kind, message.sender.role))
+}
+
 /// The chat's clock, as max told it.
-fn offset(about: &About) -> FixedOffset {
+fn offset(about: &Info) -> FixedOffset {
     FixedOffset::east_opt(about.offset_secs).unwrap_or_else(|| Utc.fix())
 }
 
@@ -270,7 +286,7 @@ fn line<P: max_core::render::People>(
 
 /// What a turn's base is projected with.
 pub(crate) struct Look<'a> {
-    pub(crate) about: &'a About,
+    pub(crate) about: &'a Info,
     /// The conversation's directory, where the tail's beginning is kept.
     pub(crate) work: &'a Path,
     pub(crate) system: String,
@@ -445,7 +461,7 @@ pub(crate) async fn base(
 /// Renders the wake `woke`, kept since the turn began, as the turn's model
 /// reads it and as a later turn's base will have it. `after` is when the
 /// last row the turn read or said was.
-pub(crate) fn woke(about: &About, window: u32, after: Option<DateTime<Utc>>, woke: &Woke) -> Input {
+pub(crate) fn woke(about: &Info, window: u32, after: Option<DateTime<Utc>>, woke: &Woke) -> Input {
     let people = Principals::new();
     let render = Render {
         people: &people,
@@ -465,7 +481,7 @@ pub(crate) fn woke(about: &About, window: u32, after: Option<DateTime<Utc>>, wok
 
 /// What an open turn has read, by which a row that comes is rendered.
 pub(crate) struct Reading<'a> {
-    pub(crate) about: &'a About,
+    pub(crate) about: &'a Info,
     /// The last row the turn's base has.
     pub(crate) from: MessageId,
     /// The model's context window in tokens.
@@ -543,7 +559,7 @@ pub(crate) async fn shown(calls: &mut Conn, reading: Reading<'_>, row: &Row) -> 
 /// Returns an error if max can't be asked.
 pub(crate) async fn question(
     calls: &mut Conn,
-    about: &About,
+    about: &Info,
     window: u32,
     batch: &[MessageId],
 ) -> Result<Option<String>> {

@@ -10,7 +10,7 @@ use std::fmt::Write;
 use std::time::Duration;
 
 use color_eyre::eyre::Result;
-use max_core::command::{self, Choice, Command, Handler, Persona, Rank};
+use max_core::command::{self, Choice, Command, Handler, Persona};
 use max_core::ids::{IdentityId, MessageId};
 use max_core::limits::IDLE_WINDOW_SECS;
 use max_core::message::{ConversationKind, Message};
@@ -20,12 +20,13 @@ use tracing::debug;
 use super::Agent;
 use crate::bus;
 use crate::catalog::Chosen;
+use crate::project;
 use crate::settings::{Settings, Tail};
 
 impl Agent {
     /// Acts on the command in `message`, if it is one of the agent's, and
-    /// answers it. `rank` is its sender's, as max says.
-    pub(super) async fn command(&mut self, message: &Message, rank: Rank) -> Result<()> {
+    /// answers it.
+    pub(super) async fn command(&mut self, message: &Message) -> Result<()> {
         let me = IdentityId::new(self.about.me);
         let Some(command) = command::of_row(message, me) else {
             return Ok(());
@@ -34,6 +35,7 @@ impl Agent {
             return Ok(());
         }
         let needs = command.rank();
+        let rank = project::rank(&mut self.calls, &self.about, message).await?;
         let answer = if rank < needs {
             command::answer(&command::denied(needs))
         } else {

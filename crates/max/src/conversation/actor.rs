@@ -196,7 +196,7 @@ impl Conversation {
         Ok(About {
             place: Arc::clone(&self.place),
             stopped: self.settings.stopped,
-            read: self.began,
+            began: self.began,
             offset: services.offset,
             enterable: enterable.iter().map(ToString::to_string).collect(),
             enterers: enterers.iter().map(ToString::to_string).collect(),

@@ -339,13 +339,11 @@ fn unread(follow: &Follow, error: &sqlx::Error) -> Refused {
     Refused::Failed
 }
 
-/// A row as the bus sends it, with the `rank` of whoever sent it if that
-/// is told.
-fn sent(row: max_db::ledger::Row, rank: Option<max_core::command::Rank>) -> Row {
+/// A row as the bus sends it.
+fn sent(row: max_db::ledger::Row) -> Row {
     Row {
         id: row.message.id.get(),
         command: row.command,
-        rank: rank.map(|rank| rank.as_str().to_owned()),
         delivery: row.delivery.map(|delivery| delivery.as_str().to_owned()),
         message: Opaque(row.message),
     }
@@ -356,7 +354,7 @@ fn sent(row: max_db::ledger::Row, rank: Option<max_core::command::Rank>) -> Row 
 fn page(follow: &Follow, read: sqlx::Result<Vec<max_db::ledger::Row>>) -> Result<Page, Refused> {
     match read {
         Ok(rows) => Ok(Page {
-            rows: rows.into_iter().map(|row| sent(row, None)).collect(),
+            rows: rows.into_iter().map(sent).collect(),
         }),
         Err(error) => {
             let conversation = follow.place.conversation;
@@ -406,13 +404,7 @@ impl Rows {
             }
         };
         self.ended = !self.more;
-        // A sender whose rank can't be read is sent without one, and is
-        // anyone to the reader.
-        let rank = match row.command {
-            true => self.follow.rank(&row.message.sender).await.ok(),
-            false => None,
-        };
-        let reply = Reply::new(Some(sent(row, rank))).set_continues(Some(self.more));
+        let reply = Reply::new(Some(sent(row))).set_continues(Some(self.more));
         Some((Ok(reply), self))
     }
 }
@@ -630,6 +622,7 @@ where
             name: about.place.my_name.clone(),
             offset_secs: about.offset.local_minus_utc(),
             stopped: about.stopped,
+            began: about.began.map_or(0, MessageId::get),
             enterable: about.enterable,
             enterers: about.enterers,
             platform: about.notes,
@@ -910,7 +903,7 @@ mod tests {
         let mut slow = zlink::tokio::unix::connect(dir.join(SOCKET)).await.unwrap();
         let mut quick = zlink::tokio::unix::connect(dir.join(SOCKET)).await.unwrap();
 
-        let waits = slow.about();
+        let waits = slow.info();
         let meanwhile = async {
             // The first connection's call waits for an answer nobody gives.
             let Some(Signal::About { reply, .. }) = asked.recv().await else {
@@ -924,7 +917,10 @@ mod tests {
         };
         let both = async { tokio::join!(waits, meanwhile).0 };
         let waited = tokio::time::timeout(PATIENCE, both).await.unwrap();
-        assert_eq!(waited.unwrap(), Err(max_proto::chat::Refused::Unavailable));
+        assert_eq!(
+            waited.unwrap(),
+            Err(max_proto::ledger::Refused::Unavailable)
+        );
         assert_eq!(lookups.load(Ordering::SeqCst), 2);
 
         stop.cancel();
@@ -1186,8 +1182,6 @@ mod tests {
         mailbox.send(Event::Inbound(kill)).unwrap();
         let command = next().await.unwrap();
         assert!(command.command, "{command:?}");
-        // With the rank of whoever sent it, for its reader to check.
-        assert_eq!(command.rank.as_deref(), Some("admin"));
         let ordered = next().await.unwrap();
         assert_eq!(
             ordered.message.0.content,
