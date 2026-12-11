@@ -106,6 +106,36 @@ fn a_request() {
     );
 }
 
+/// A model called by another name, as through `/llm`, is sent back what it
+/// alone reads of its own items: a Gemini tool call's signature, without
+/// which the provider refuses the call's result.
+#[test]
+fn a_named_model_gets_its_own_items_back() {
+    let gemini = ModelTag {
+        protocol: Protocol::Chat,
+        model: "gemini-flash".into(),
+    };
+    let signed = json!({ "extra_content": { "google": { "thought_signature": "sig" } } });
+    let mut called = from(&gemini, ItemKind::ToolCall(call("c1", "{}")));
+    called.opaque = Some(signed);
+    let mut request = request(vec![
+        Item::new(ItemKind::user("[1] 小明：@你 算一下"), 5),
+        called,
+        result("c1"),
+    ]);
+    request.model = gemini;
+    let sent = |options: &Options| {
+        let body = sent(&request, options, &Pictures::default());
+        body["messages"][1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"].clone()
+    };
+    assert_eq!(sent(&Options::default()), "sig");
+    let named = Options {
+        named: Some("agy/gemini-flash".into()),
+        ..Options::default()
+    };
+    assert_eq!(sent(&named), "sig");
+}
+
 /// Verifies that the first call of a turn places the short-TTL breakpoint on
 /// the volatile block at the end of the request.
 #[test]

@@ -63,7 +63,7 @@ async fn recorded_responses() {
         let lowered: Vec<_> = output
             .items
             .iter()
-            .map(|item| lower(item, &Pictures::default()))
+            .map(|item| lower(item, &Pictures::default(), None))
             .collect();
         assert_eq!(lowered, read, "{name}");
         assert!(read.iter().any(|item| item.opaque.is_some()), "{name}");

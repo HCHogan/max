@@ -2,7 +2,7 @@
 //! attachments, cache breakpoints, and provider-specific options.
 
 use avouch::{Breakpoint, Codec, Placeholders, Ttl};
-use max_core::item::{Image, Item, ItemKind, Part, Protocol, ToolOutput};
+use max_core::item::{Image, Item, ItemKind, ModelTag, Part, Protocol, ToolOutput};
 use max_core::message::MediaRef;
 use max_core::run::Request;
 
@@ -23,11 +23,17 @@ pub(crate) struct Lowered {
 
 impl Lowered {
     pub(crate) fn new(request: &Request, options: &Options, pictures: &Pictures) -> Self {
+        // Under another name the model is still the one that made its
+        // items: they go back with what only it reads.
+        let named = options
+            .named
+            .as_deref()
+            .map(|named| (&request.model, named));
         Self {
             items: request
                 .items
                 .iter()
-                .map(|item| lower(item, pictures))
+                .map(|item| lower(item, pictures, named))
                 .collect(),
             tools: request
                 .tools
@@ -88,7 +94,13 @@ fn placeholders() -> Placeholders {
     }
 }
 
-pub(crate) fn lower(item: &Item, pictures: &Pictures) -> avouch::Item {
+/// Lowers `item`. With `named`, a model and the name the request calls it
+/// by, an item of that model's is one of the request's own model.
+pub(crate) fn lower(
+    item: &Item,
+    pictures: &Pictures,
+    named: Option<(&ModelTag, &str)>,
+) -> avouch::Item {
     let kind = match &item.kind {
         ItemKind::System { text } => avouch::ItemKind::System { text: text.clone() },
         ItemKind::User { text, images } => avouch::ItemKind::User {
@@ -115,7 +127,10 @@ pub(crate) fn lower(item: &Item, pictures: &Pictures) -> avouch::Item {
                 Protocol::Chat => avouch::Protocol::Chat,
                 Protocol::Messages => avouch::Protocol::Messages,
             },
-            model: tag.model.clone(),
+            model: match named {
+                Some((model, named)) if model == tag => named.to_owned(),
+                _ => tag.model.clone(),
+            },
         }),
         opaque: item.opaque.clone(),
     }
