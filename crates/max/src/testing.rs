@@ -171,11 +171,17 @@ impl Guest {
             let off = r#"{ "proactive": false }"#;
             std::fs::write(work.join(".max/intent.json"), off).unwrap();
         }
+        // What the image has turns and the classifier on.
+        let defaults = dir.join("agent.json");
+        let image =
+            r#"{ "model": "test/big", "effort": "high", "intent": { "model": "test/small" } }"#;
+        std::fs::write(&defaults, image).unwrap();
         let config = || max_agent::Config {
             bus: dir.join(bus::SOCKET),
             host: host.clone(),
             work: work.clone(),
             maxx: maxx.clone(),
+            defaults: defaults.clone(),
         };
         let (agent, judge) = (config(), config());
         scope.spawn(move |stop| max_agent::run(agent, stop));

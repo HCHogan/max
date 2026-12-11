@@ -70,8 +70,6 @@ let
               };
               # Never called but by the agents in a VM.
               llm = {
-                default.model = "local/small";
-                intent.model = "local/small";
                 job.model = "model/model";
                 providers.local = {
                   base_url = "http://127.0.0.1:9/v1";

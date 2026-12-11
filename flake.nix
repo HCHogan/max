@@ -189,7 +189,8 @@
           # one is a JSON file: the kernel, the initrd and the command line,
           # which max appends the VM's own parameters to.
           guest = guestWith [ ];
-          # With `more` modules: a test's second image.
+          # With `more` modules: a test's second image, and what a
+          # deployment sets of the guest (nix/module.nix).
           guestWith =
             more:
             let
@@ -254,7 +255,7 @@
             );
         in
         {
-          inherit pkgs toolchain;
+          inherit pkgs toolchain guestWith;
 
           packages = {
             inherit max update-pins;
@@ -401,6 +402,8 @@
           import ./nix/module.nix {
             inherit name host;
             inherit (self) packages;
+            # The guest with more modules: what a deployment says of it.
+            guests = forEachSystem (system: all.${system}.guestWith);
           }
         );
     in

@@ -103,7 +103,6 @@ where
             enterers: about.enterers,
             stopped: about.stopped,
             read: about.read.map_or(0, MessageId::get),
-            idle_window_secs: about.idle_window_secs,
             tools: service::tool::DECLARATIONS.clone(),
             served: service::tool::TOOLS
                 .iter()

@@ -4,10 +4,11 @@ This document covers how Max is configured, deployed, operated in chat, tested, 
 
 ## Configuration
 
-Settings are strictly split into two non-overlapping layers:
+Settings are split into layers that don't overlap, by who they belong to:
 
 1. **Static TOML (`--config <path>`)**: Infrastructure, credentials, providers, models, and defaults (`crates/max/src/config.rs`). No `MAX_*` environment variables, no CLI overrides, and no hot reload.
-2. **Per-conversation DB state (`conversation_settings`)**: Runtime overrides set by chat commands or Max's `config` tool (`/model`, `/effort`, `/persona`, `/proactive`, `/config`).
+2. **Per-conversation DB state (`conversation_settings`)**: What the host keeps of a chat: whether it is stopped (`/stop`, `/start`) and its limits (`/config`, Max's `config` tool).
+3. **The agent's and the classifier's settings**, which `max` knows nothing of: what they run on where a conversation set nothing is a file of the guest's image, `/etc/max/agent.json` (the module's `vm.agent`: `model` and `effort` for turns, `intent.model` and `intent.effort` for the classifier), and a conversation's own settings are files of its directory, `/work/.max/agent.json` (`/model`, `/effort`, `/persona`, `/idle`), `/work/.max/context.json` (`/clear`, `/unclear`) and `/work/.max/intent.json` (`/proactive`). `max` lists the models it passes calls on to (`GET /llm`); which of them a turn or the classifier is on is said in the VM.
 
 Every TOML struct uses `#[serde(deny_unknown_fields)]`. Optional subsystems (`vm`, `media`, `search`, `github`, `api`, `platforms.*`) are enabled only when their section is present. All secrets and private IDs (API keys, bot tokens, `owners_file`) are file paths read at startup; missing or empty files fail startup immediately.
 
@@ -17,18 +18,18 @@ Every TOML struct uses `#[serde(deny_unknown_fields)]`. Optional subsystems (`vm
 | --- | --- |
 | `utc_offset`, `owners_file`, `direct_file`, `log` | Clock offset for model timestamps (default `+08:00`), `platform:id` owner list, the list in the same form of other accounts that may open a direct chat, and tracing log level. |
 | `database` | `path` of the SQLite database file, created on first start; the module sets `/var/lib/<name>/max.db`. |
-| `llm` | Three-layer model configuration: `providers`, per-provider `models`, and role selections (`default`, `intent`, optional `caption`, optional `job`). |
+| `llm` | Model configuration: `providers`, per-provider `models`, and the selections for what `max` itself asks a model (optional `caption`) and for the background agents (optional `job`). |
 | `platforms.qq`, `platforms.discord` | Adapter-specific sections parsed by `max-qq` / `max-discord` in `max-cli`. |
 | `limits` | Default per-conversation tool call timeout (`call_time_secs`). |
 | `vm`, `media`, `search`, `github`, `api` | Optional microVM slots/resources, media store path, Exa web search, GitHub commit identity, and host-keyed API proxy definitions. |
 
-### Three-Layer LLM Configuration
+### LLM Configuration
 
-1. **Providers (`[llm.providers.<name>]`)**: Provider names cannot contain `/`. Configures `base_url`, `protocol` (`responses`, `chat`, `messages`), `api_key_file`, custom `headers`, `retries`, `stream_idle_timeout_secs` (per-chunk idle timeout, not total duration), `idle_window_secs` (default `300`), `cache_breakpoints` (Chat/NInfer), and `cache_ttl` (`5m` or `1h`, Anthropic Messages).
+1. **Providers (`[llm.providers.<name>]`)**: Provider names cannot contain `/`. Configures `base_url`, `protocol` (`responses`, `chat`, `messages`), `api_key_file`, custom `headers`, `retries`, `stream_idle_timeout_secs` (per-chunk idle timeout, not total duration), `idle_window_secs` (how long the provider's prompt cache lasts, which is how long an idle turn on its models stays open; default `300`), `cache_breakpoints` (Chat/NInfer), and `cache_ttl` (`5m` or `1h`, Anthropic Messages).
 2. **Models (`[llm.providers.<p>.models."<id>"]`)**: Declares `context_window`, optional `max_output`, `temperature`, `top_p`, `video` (enables `tools.video`), and optional `price` (`{ input, cached?, written?, output }` in USD per million tokens, `written` being the cache write price; unpriced calls show a `≥` floor in `/status`).
-3. **Selections (`[llm]`)**: `default`, `intent`, optional `caption` (must support vision), and optional `job` (background `fx` agents; must use `chat` or `responses`). Referenced as `provider/model`.
+3. **Selections (`[llm]`)**: optional `caption` (must support vision), and optional `job` (background `fx` agents; must use `chat` or `responses`). Referenced as `provider/model`. The model of turns and the classifier's are not here: they are the guest image's (`vm.agent`), named as `provider/model` of these providers.
 
-If a conversation's saved `/model` is later removed from config, turns automatically fall back to `llm.default` (and its `idle_window_secs`), logging a warning and showing `default (fallback from ...)` in `/status`.
+If a conversation's saved `/model` is later removed from config, its turns fall back to the image's default model (and its provider's `idle_window_secs`), logging a warning and showing `default (fallback from ...)` in `/status`.
 
 ### Per-Conversation Limits
 
@@ -36,13 +37,15 @@ Managed via `/config` or Max's `config` tool (`conversation_settings.overrides` 
 
 | Setting | Valid Range | Default Source | When It Applies |
 | --- | --- | --- | --- |
-| `idle_window_secs` | `60..=7200` | The turn's model's provider `idle_window_secs` (default `300`); `/config` shows the default model's | Immediately (including active turn) |
 | `call_time_secs` | `10..=600` | `[limits].call_time_secs` (default `60`) | Next tool call |
+
+How long an idle turn stays open is the agent's setting, not a limit of the host's: `/idle <seconds>` (`60..=7200`, or `default` for the turn's model's provider's `idle_window_secs`), kept in `/work/.max/agent.json` and applied at once, to the turn that runs too.
 
 ## Deployment (`nix/module.nix`)
 
 `nix/module.nix` exports both `nixosModules.<name>` and `systemManagerModules.<name>` (for Debian/Ubuntu hosts).
 
+- **The guest's image and `vm.agent`**: `vm.guest` is what a VM boots, by default the flake's guest with `vm.agent` in it as `/etc/max/agent.json`. Changing `vm.agent` changes the image, so a deploy of it boots every VM anew (see [A guest and its image](vm-and-jobs.md#boot-attach-resets-and-deploy-restarts)). Nothing checks at build time that a model named there is one of `settings.llm.providers`: an agent that finds none logs it and opens no turn.
 - **Config generation and build-time check**: Freeform `settings` are rendered to TOML in the Nix store and validated at build time with `max check-config` (which checks structure and cross-field constraints without reading secret files). Config changes trigger a systemd restart; secret rotations restart via sops-nix `restartUnits`.
 - **Database**: One SQLite file in max's state directory (`/var/lib/<name>/max.db`, with its `-wal` and `-shm`), which max creates and migrates when it starts; no database service. `<name>-sqlite` opens it read-only as max's user, for root. A copy for backup is taken with `VACUUM INTO` while max runs, never by copying the files.
 - **Host portability (NixOS vs `system-manager`)**:
@@ -68,8 +71,8 @@ Ranks are cumulative (higher ranks include all lower ones):
 
 | Minimum Rank | Commands |
 | --- | --- |
-| Anyone | `/status`; read-only `/model`, `/model list`, `/effort`, `/proactive`, `/persona`, `/config` |
-| Group owner & admins | `/kill`, `/stop`, `/start`, set `/persona`, `/clear`, `/unclear`, set `/config` |
+| Anyone | `/status`; read-only `/model`, `/model list`, `/effort`, `/proactive`, `/persona`, `/idle`, `/config` |
+| Group owner & admins | `/kill`, `/stop`, `/start`, set `/persona`, set `/idle`, `/clear`, `/unclear`, set `/config` |
 | Group owner (or DM peer) | `/link`, `/unlink` |
 | Bot owners (or DM peer) | set `/model`, `/effort`, `/proactive` |
 | Bot owners | `/bind` |
@@ -80,7 +83,7 @@ Key command behaviors:
 - `/kill`: Quietly cancels the running turn and asynchronously has the guest's systemd stop the transient `max-job-*.service` units in the VM (resident units continue running). Sends no reply.
 - `/stop` / `/start`: Pause and resume replies while still recording all messages in the ledger.
 - `/clear` / `/unclear`: Set or remove the context watermark (`cleared_upto`), which is the agent's: a turn's base begins after the `/clear`'s own row.
-- `/model`, `/effort`, `/proactive`, `/persona`, `/config`: Inspect or update per-conversation settings. `/model`, `/effort`, `/persona`, `/clear` and `/unclear` are the agent's and `/proactive` is the classifier's: each keeps its setting and answers. `/status` doesn't show `/proactive`.
+- `/model`, `/effort`, `/proactive`, `/persona`, `/idle`, `/config`: Inspect or update per-conversation settings. `/model`, `/effort`, `/persona`, `/idle`, `/clear` and `/unclear` are the agent's and `/proactive` is the classifier's: each keeps its setting and answers. `/config` is the host's, for its own limits. `/status` doesn't show `/proactive`.
 - `/bind`: Issued in DM and redeemed in an unbound group within 10 minutes; the group becomes a new conversation.
 - `/link` / `/unlink`: Manage one-way cross-chat VM access (see [VM and Jobs](vm-and-jobs.md#cross-chat-vm-links-link-and-unlink)).
 

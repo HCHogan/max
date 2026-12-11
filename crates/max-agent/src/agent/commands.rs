@@ -7,10 +7,12 @@
 //! See `docs/design/operations.md`.
 
 use std::fmt::Write;
+use std::time::Duration;
 
 use color_eyre::eyre::Result;
 use max_core::command::{self, Choice, Command, Handler, Persona, Rank};
 use max_core::ids::{IdentityId, MessageId};
+use max_core::limits::IDLE_WINDOW_SECS;
 use max_core::message::{ConversationKind, Message};
 use max_proto::chat::Chat as _;
 use tracing::debug;
@@ -41,6 +43,7 @@ impl Agent {
                 Command::Model(argument) => command::answer(&self.model(argument).await?),
                 Command::Effort(argument) => command::answer(&self.effort(argument).await?),
                 Command::Persona(persona) => command::answer(&self.persona(persona).await?),
+                Command::Idle(argument) => command::answer(&self.idle(argument).await?),
                 Command::Clear => command::answer(&self.clear(message.id).await?),
                 Command::Unclear => command::answer(&self.unclear().await?),
                 _ => return Ok(()),
@@ -91,7 +94,8 @@ impl Agent {
             }
             None => {
                 let default = models.idle_window(settings.model.as_deref());
-                self.idle_window.unwrap_or(default)
+                let own = settings.idle_window_secs.map(Duration::from_secs);
+                own.unwrap_or(default)
             }
         };
         if settings.persona.is_some() {
@@ -173,6 +177,39 @@ impl Agent {
         };
         settings.save(&self.config.work).await?;
         Ok(format!("{answer}; {}", self.takes_effect()))
+    }
+
+    /// Handles `/idle`: how long a turn that waits for the chat stays open,
+    /// which the turn that runs goes by at once.
+    async fn idle(&mut self, argument: Option<Choice>) -> Result<String> {
+        let mut settings = self.settings().await;
+        let default = self.catalog.idle_window(settings.model.as_deref());
+        let Some(choice) = argument else {
+            return Ok(match settings.idle_window_secs {
+                Some(secs) => format!("idle: {secs}s (default {}s)", default.as_secs()),
+                None => format!("idle: {}s (default)", default.as_secs()),
+            });
+        };
+        let range = IDLE_WINDOW_SECS;
+        settings.idle_window_secs = match choice {
+            Choice::Default => None,
+            Choice::To(secs) => match secs.parse::<u64>() {
+                Ok(secs) if range.contains(&secs) => Some(secs),
+                _ => {
+                    let (from, to) = (range.start(), range.end());
+                    return Ok(format!("error: idle must be {from}..={to} or \"default\""));
+                }
+            },
+        };
+        settings.save(&self.config.work).await?;
+        self.idle_window = settings.idle_window_secs.map(Duration::from_secs);
+        Ok(match settings.idle_window_secs {
+            Some(secs) => format!("idle: {secs}s (applies immediately)"),
+            None => format!(
+                "idle: {}s (default; applies immediately)",
+                default.as_secs()
+            ),
+        })
     }
 
     /// Handles `/clear`, the row `command`: the turns after it start from

@@ -222,8 +222,6 @@ pub struct About {
     pub stopped: bool,
     /// The last row the conversation's turns have read.
     pub read: Option<MessageId>,
-    /// The conversation's own idle window, if it has one.
-    pub idle_window_secs: Option<u64>,
     /// The chat's clock.
     pub offset: FixedOffset,
     /// The conversations whose VMs this one's Max may enter, and those

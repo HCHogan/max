@@ -832,7 +832,7 @@ mod tests {
     /// The models `/llm` passes calls to: one, at `base_url`, which is the
     /// turns' and the classifier's.
     fn deep(base_url: String) -> crate::llm::Upstreams {
-        use crate::llm::{Selected, TurnCalls, Upstream, Upstreams};
+        use crate::llm::{TurnCalls, Upstream, Upstreams};
 
         let model = Arc::new(Upstream {
             provider: "deep".into(),
@@ -855,16 +855,20 @@ mod tests {
                 cache_ttl: max_llm::Ttl::Short,
             },
         });
-        let selected = Selected {
-            model: Arc::clone(&model),
-            effort: None,
-        };
         Upstreams {
             job: None,
-            intent: Some(selected.clone()),
-            turn: selected,
             all: [(model.reference(), model)].into(),
         }
+    }
+
+    /// The image's file that has turns and the classifier on [`deep`]'s
+    /// model, written under `dir`.
+    fn defaults(dir: &std::path::Path) -> std::path::PathBuf {
+        let file = dir.join("agent.json");
+        let on =
+            r#"{ "model": "deep/deepseek-v4-pro", "intent": { "model": "deep/deepseek-v4-pro" } }"#;
+        std::fs::write(&file, on).unwrap();
+        file
     }
 
     /// The agent of a conversation's VM (`max-agent`), with max before it
@@ -952,6 +956,7 @@ mod tests {
             host,
             work,
             maxx,
+            defaults: defaults(&served.dir),
         };
 
         let me = InNode::MentionMe {
@@ -1134,6 +1139,7 @@ mod tests {
             host,
             maxx: work.join("maxx"),
             work,
+            defaults: defaults(&served.dir),
         };
         scope.spawn(move |stop| max_agent::judge(config, stop));
         // The classifier starts where the ledger ends.

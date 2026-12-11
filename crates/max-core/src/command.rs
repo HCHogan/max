@@ -123,6 +123,15 @@ pub const SPECS: &[Spec] = &[
         }],
     },
     Spec {
+        name: "idle",
+        about: "Show or set how long an idle turn stays open",
+        args: &[Arg {
+            name: "seconds",
+            about: "Seconds, or \"default\"",
+            kind: ArgKind::Text,
+        }],
+    },
+    Spec {
         name: "clear",
         about: "Clear earlier messages from context",
         args: &[],
@@ -222,6 +231,9 @@ pub enum Command {
     Proactive(Option<bool>),
     /// `/persona`, `/persona <clear|reset|default>`, or `/persona <text>`.
     Persona(Persona),
+    /// `/idle`, `/idle default`, or `/idle <seconds>`: how long a turn
+    /// that waits for the chat stays open.
+    Idle(Option<Choice>),
     /// `/clear`: exclude earlier messages from model context.
     Clear,
     /// `/unclear`: undo `/clear`.
@@ -254,9 +266,12 @@ impl Command {
     #[must_use]
     pub fn handler(&self) -> Handler {
         match self {
-            Self::Model(_) | Self::Effort(_) | Self::Persona(_) | Self::Clear | Self::Unclear => {
-                Handler::Agent
-            }
+            Self::Model(_)
+            | Self::Effort(_)
+            | Self::Persona(_)
+            | Self::Idle(_)
+            | Self::Clear
+            | Self::Unclear => Handler::Agent,
             Self::Proactive(_) => Handler::Classifier,
             Self::Status
             | Self::Kill
@@ -274,13 +289,16 @@ impl Command {
     pub fn rank(&self) -> Rank {
         match self {
             Self::Status => Rank::Anyone,
-            Self::Model(None) | Self::Effort(None) | Self::Proactive(None) => Rank::Anyone,
+            Self::Model(None) | Self::Effort(None) | Self::Proactive(None) | Self::Idle(None) => {
+                Rank::Anyone
+            }
             Self::Persona(Persona::Show) => Rank::Anyone,
             Self::Config(Config::All | Config::One(_)) => Rank::Anyone,
             Self::Kill
             | Self::Stop
             | Self::Start
             | Self::Persona(_)
+            | Self::Idle(_)
             | Self::Clear
             | Self::Unclear
             | Self::Config(_) => Rank::Admin,
@@ -482,6 +500,7 @@ impl FromStr for Command {
                 }
                 Some(text) => Persona::Set(text),
             }),
+            "idle" => Self::Idle(argument.as_deref().map(Choice::from)),
             "clear" => Self::Clear,
             "unclear" => Self::Unclear,
             "config" => Self::Config(match argument.as_deref() {
@@ -598,8 +617,8 @@ mod tests {
             config(Config::One("call_time_secs".into()))
         );
         assert_eq!(
-            parse("/config  idle_window_secs   1800 "),
-            set("idle_window_secs", Choice::To("1800".into()))
+            parse("/config  call_time_secs   180 "),
+            set("call_time_secs", Choice::To("180".into()))
         );
         assert_eq!(
             parse("/config call_time_secs 90 or so"),

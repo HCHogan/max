@@ -120,17 +120,12 @@ impl Upstream {
     }
 }
 
-/// The configured models as `/llm` passes calls to them, with the two a
+/// The configured models as `/llm` passes calls to them, with the one a
 /// caller in a VM gets without naming one.
 #[derive(Clone, Debug)]
 pub struct Upstreams {
     /// The background agents' own (`llm.job`), if one is configured.
     pub job: Option<Selected>,
-    /// The one a turn is on when its conversation chose none
-    /// (`llm.default`).
-    pub turn: Selected,
-    /// The classifier's (`llm.intent`), if it is a configured model.
-    pub intent: Option<Selected>,
     /// Every configured model keyed by `provider/model`.
     pub all: BTreeMap<String, Arc<Upstream>>,
 }
@@ -251,27 +246,6 @@ impl Models {
         })
     }
 
-    /// Resolves the default model (`llm.default`), which a turn runs on
-    /// where its agent is set to no other.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `llm.default` references an unknown model.
-    pub fn turn(&self) -> Result<Chosen> {
-        let default = &self.llm.default;
-        self.chosen(&default.model, default.effort.as_deref())
-    }
-
-    /// Resolves the intent classifier model (`llm.intent`).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `llm.intent` references an unknown model.
-    pub fn intent(&self) -> Result<Chosen> {
-        let intent = &self.llm.intent;
-        self.chosen(&intent.model, intent.effort.as_deref())
-    }
-
     /// Resolves the media captioning model (`llm.caption`), if configured.
     #[must_use]
     pub fn caption(&self) -> Option<Result<Chosen>> {
@@ -285,7 +259,7 @@ impl Models {
     /// # Errors
     ///
     /// Returns an error if a provider's API key can't be read, or
-    /// `llm.default` or `llm.job` names a model that isn't configured.
+    /// `llm.job` names a model that isn't configured.
     pub fn upstreams(&self) -> Result<Upstreams> {
         let mut all = BTreeMap::new();
         for (name, provider) in &self.llm.providers {
@@ -330,8 +304,6 @@ impl Models {
         let job = self.llm.job.as_ref();
         Ok(Upstreams {
             job: job.map(|job| selected("llm.job", job)).transpose()?,
-            turn: selected("llm.default", &self.llm.default)?,
-            intent: selected("llm.intent", &self.llm.intent).ok(),
             all,
         })
     }
@@ -341,23 +313,6 @@ impl Models {
     #[must_use]
     pub fn price(&self, provider: &str, model: &str) -> Option<config::Price> {
         self.llm.providers.get(provider)?.models.get(model)?.price
-    }
-
-    /// Returns the idle window of the default model's provider, or
-    /// [`config::IDLE_WINDOW_SECS`].
-    #[must_use]
-    pub fn idle_window(&self) -> Duration {
-        let provider = self.llm.model(&self.llm.default.model).ok();
-        let secs = provider.map_or(config::IDLE_WINDOW_SECS, |(provider, _)| {
-            provider.idle_window_secs
-        });
-        Duration::from_secs(secs)
-    }
-
-    /// Returns the default turn model (`llm.default`).
-    #[must_use]
-    pub fn default_model(&self) -> &ModelRef {
-        &self.llm.default.model
     }
 
     /// Returns all configured `provider/model` identifiers for `/model list`.
@@ -568,8 +523,6 @@ pub(crate) mod testing {
     /// [`config`], with the provider at `base_url`.
     pub(crate) fn config_at(base_url: &str) -> config::Llm {
         let text = r#"
-            default = { model = "test/big", effort = "high" }
-            intent = { model = "test/small" }
             [providers.test]
             base_url = "BASE_URL"
             protocol = "chat"

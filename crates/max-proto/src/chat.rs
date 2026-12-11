@@ -40,8 +40,6 @@ pub struct About {
     /// agent that comes anew reads the ledger after, so that what woke Max
     /// while no agent was there still does.
     pub read: i64,
-    /// The conversation's own idle window, if it has one.
-    pub idle_window_secs: Option<u64>,
     /// The declarations of the tools a turn's program calls, for the
     /// system prompt.
     pub tools: String,

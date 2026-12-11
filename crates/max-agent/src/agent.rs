@@ -111,7 +111,8 @@ pub(crate) struct Agent {
     /// Since when the agent is stopping, if it is: no turn starts, an idle
     /// one ends, and one at work has [`STOP_GRACE`].
     stopping: Option<Instant>,
-    /// The conversation's own idle window, if it has one.
+    /// The conversation's own idle window, if it has one: its setting as
+    /// the last turn began or `/idle` left it.
     idle_window: Option<Duration>,
     /// Highest message ID already included in a model request.
     seen: Option<MessageId>,
@@ -190,7 +191,7 @@ impl Agent {
         Self {
             config,
             stopped: about.stopped,
-            idle_window: about.idle_window_secs.map(Duration::from_secs),
+            idle_window: None,
             about,
             catalog,
             calls,
@@ -251,13 +252,12 @@ impl Agent {
         }
     }
 
-    /// Asks max what the agent goes by that the ledger doesn't say:
-    /// whether the conversation is stopped, and its own idle window. max
-    /// saves a setting before it answers the command that set it.
+    /// Asks max what the agent goes by that the ledger doesn't say, as
+    /// whether the conversation is stopped. max saves a setting before it
+    /// answers the command that set it.
     async fn settle(&mut self) -> Result<()> {
         let about = bus::sent(self.calls.about().await)?.map_err(bus::refused)?;
         self.stopped = about.stopped;
-        self.idle_window = about.idle_window_secs.map(Duration::from_secs);
         self.about = about;
         Ok(())
     }

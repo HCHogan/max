@@ -38,7 +38,7 @@ impl Conversation {
         let context = service::Context {
             services: Arc::clone(&self.shared.services),
             place: Arc::clone(&self.place),
-            page_tokens: self.single()?,
+            page_tokens: Self::single(),
             call_time: self.call_time(),
             poster: Some(Poster::new(self.mailbox.clone(), unit)),
         };

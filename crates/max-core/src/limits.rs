@@ -79,6 +79,11 @@ pub const MEMORY_TOKENS: u32 = 3_000;
 /// Hard byte cap for reading the memory file; files above this size are skipped.
 pub const MEMORY_FILE_BYTES: u64 = 256 << 10;
 
+/// The seconds a conversation may set its idle window to (`/idle`): how
+/// long a turn that waits for the chat stays open. Unset, it is as long as
+/// the prompt cache of the model's provider lasts.
+pub const IDLE_WINDOW_SECS: RangeInclusive<u64> = 60..=7200;
+
 /// Maximum historical rows returned by `maxx events --after` during catch-up.
 pub const EVENTS_CAUGHT_UP: i64 = 1000;
 
@@ -90,19 +95,15 @@ pub const JUDGED_WAKES_PER_HOUR: usize = 20;
 /// Per-conversation configurable limit, shared across the config file,
 /// `/config`, and the `config` tool.
 ///
-/// Precedence is: conversation override, then config file (`[limits]` or
-/// provider `idle_window_secs`), then built-in default. See
-/// `docs/design/operations.md`.
+/// Precedence is: conversation override, then config file (`[limits]`), then
+/// built-in default. See `docs/design/operations.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
-    /// Idle duration before a core shuts down.
-    IdleWindowSecs,
     /// Default tool call timeout; see [`CALL_TIME`].
     CallTimeSecs,
 }
 
 crate::names!(Setting, "setting", {
-    IdleWindowSecs => "idle_window_secs",
     CallTimeSecs => "call_time_secs",
 });
 
@@ -111,7 +112,6 @@ impl Setting {
     #[must_use]
     pub const fn range(self) -> RangeInclusive<u64> {
         match self {
-            Self::IdleWindowSecs => 60..=7200,
             Self::CallTimeSecs => 10..=600,
         }
     }
@@ -122,9 +122,6 @@ impl Setting {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Overrides {
-    /// Override for [`Setting::IdleWindowSecs`].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub idle_window_secs: Option<u64>,
     /// Override for [`Setting::CallTimeSecs`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call_time_secs: Option<u64>,
@@ -135,7 +132,6 @@ impl Overrides {
     #[must_use]
     pub fn get(&self, setting: Setting) -> Option<u64> {
         match setting {
-            Setting::IdleWindowSecs => self.idle_window_secs,
             Setting::CallTimeSecs => self.call_time_secs,
         }
     }
@@ -143,7 +139,6 @@ impl Overrides {
     /// Sets the override for `setting`, or clears it with `None`.
     pub fn set(&mut self, setting: Setting, value: Option<u64>) {
         let slot = match setting {
-            Setting::IdleWindowSecs => &mut self.idle_window_secs,
             Setting::CallTimeSecs => &mut self.call_time_secs,
         };
         *slot = value;
@@ -179,7 +174,12 @@ mod tests {
         overrides.set(Setting::CallTimeSecs, None);
         assert_eq!(
             serde_json::to_value(overrides).unwrap(),
-            serde_json::json!({ "idle_window_secs": 60 })
+            serde_json::json!({})
         );
+        // What a conversation set before a setting left the list is read
+        // past.
+        let old = serde_json::json!({ "idle_window_secs": 60, "call_time_secs": 90 });
+        let read: Overrides = serde_json::from_value(old).unwrap();
+        assert_eq!(read.get(Setting::CallTimeSecs), Some(90));
     }
 }

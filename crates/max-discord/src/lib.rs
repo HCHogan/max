@@ -81,7 +81,6 @@ impl Discord {
         db: Db,
         store: Option<Arc<Store>>,
         models: Vec<String>,
-        default_model: String,
         offset: FixedOffset,
     ) -> Result<Self> {
         let token = max::config::secret(&config.token_file)?;
@@ -121,7 +120,6 @@ impl Discord {
                 .build(),
             application,
             models,
-            default_model,
             db: db.clone(),
             me: me_identity,
             answering: std::sync::Mutex::default(),

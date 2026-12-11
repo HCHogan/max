@@ -28,12 +28,10 @@ impl Conversation {
         }
     }
 
-    /// Returns the un-overridden default value for `setting`: the config
-    /// file's, or for the idle window the default model's.
+    /// Returns the un-overridden default value for `setting`, the config
+    /// file's.
     fn default_of(&self, setting: Setting) -> u64 {
-        let limits = &self.shared.limits;
-        let idle = || self.shared.models.idle_window().as_secs();
-        limits.default_of(setting).unwrap_or_else(idle)
+        self.shared.limits.default_of(setting)
     }
 
     /// Returns all settings with their effective values and defaults.
@@ -107,7 +105,6 @@ impl Conversation {
         self.configure(&[(setting, value)], by).await?;
         let now = self.value(setting).await?;
         let effect = match setting {
-            Setting::IdleWindowSecs => "applies immediately",
             Setting::CallTimeSecs => "applies to next tool call",
         };
         match value {

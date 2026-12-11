@@ -16,11 +16,6 @@ pub(super) struct Config;
 #[serde(deny_unknown_fields)]
 pub(super) struct Args {
     #[schemars(
-        range(min = 0, max = *Setting::IdleWindowSecs.range().end()),
-        description = "seconds a turn idles after it last spoke before it ends; 0 is back to the default"
-    )]
-    idle_window_secs: Option<u64>,
-    #[schemars(
         range(min = 0, max = *Setting::CallTimeSecs.range().end()),
         description = "seconds a program or a command waits at most for each call of a Max tool; 0 is back to the default"
     )]
@@ -29,7 +24,6 @@ pub(super) struct Args {
 
 #[derive(Serialize, JsonSchema)]
 pub(super) struct Limits {
-    idle_window_secs: Shown,
     call_time_secs: Shown,
 }
 
@@ -42,7 +36,8 @@ pub(super) struct Shown {
 
 impl Tool for Config {
     const NAME: &'static str = "config";
-    const DESCRIPTION: &'static str = "Shows or sets a few of this chat's settings: how long an idle turn lasts, and how long a tool call may take.";
+    const DESCRIPTION: &'static str =
+        "Shows or sets this chat's limit on how long a tool call may take.";
 
     type Args = Args;
     type Output = Limits;
@@ -53,8 +48,7 @@ impl Tool for Config {
             format!("{}–{}", range.start(), range.end())
         };
         format!(
-            "Shows or sets chat settings (omit args to show; 0 resets to default; admins can also use /config). idle_window_secs ({}): idle turn timeout, effective immediately. call_time_secs ({}): per-tool-call timeout, effective next call.",
-            range(Setting::IdleWindowSecs),
+            "Shows or sets chat settings (omit args to show; 0 resets to default; admins can also use /config). call_time_secs ({}): per-tool-call timeout, effective next call.",
             range(Setting::CallTimeSecs),
         )
     }
@@ -66,10 +60,7 @@ impl Tool for Config {
                 "settings can't be changed from here",
             ));
         };
-        let given = [
-            (Setting::IdleWindowSecs, args.idle_window_secs),
-            (Setting::CallTimeSecs, args.call_time_secs),
-        ];
+        let given = [(Setting::CallTimeSecs, args.call_time_secs)];
         let mut changes = Vec::new();
         for (setting, value) in given {
             let Some(value) = value else {
@@ -99,7 +90,6 @@ impl Tool for Config {
                 .ok_or_else(internal)
         };
         Ok(Limits {
-            idle_window_secs: shown(Setting::IdleWindowSecs)?,
             call_time_secs: shown(Setting::CallTimeSecs)?,
         })
     }

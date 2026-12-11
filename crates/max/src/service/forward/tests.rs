@@ -63,9 +63,7 @@ async fn proxied(
     });
     let all = [upstream, other].map(|upstream| (upstream.reference(), upstream));
     let models = Upstreams {
-        job: Some(selected.clone()),
-        intent: Some(selected.clone()),
-        turn: selected,
+        job: Some(selected),
         all: BTreeMap::from(all),
     };
     let db = Db::from_pool(pool).await;
@@ -173,7 +171,6 @@ async fn the_catalog_is_fx_s_and_an_agent_s(pool: SqlitePool) {
     };
     assert_eq!(named(&about["models"]), ["deep/deepseek-v4-pro"]);
     let about: max_proto::llm::About = serde_json::from_value(about).unwrap();
-    assert_eq!(about.turn.model, "deep/deepseek-v4-pro");
     let [claude, deep] = about.turn.models.as_slice() else {
         panic!("{about:?}");
     };

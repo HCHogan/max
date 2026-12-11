@@ -38,8 +38,12 @@ let
   userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${lib.versions.major pkgs.chromium.version}.0.0.0 Safari/537.36";
 in
 {
-  # Max's calls and background commands, as units.
-  imports = [ ./jobs.nix ];
+  # Max's calls and background commands, as units, and what the agent
+  # and the classifier run on.
+  imports = [
+    ./jobs.nix
+    ./agent.nix
+  ];
 
   system.stateVersion = "26.05";
   # None of the image's: max names each VM on its command line,

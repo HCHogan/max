@@ -71,8 +71,6 @@ pub(crate) struct Commands {
     pub application: Id<ApplicationMarker>,
     /// Configured model references (`provider/model`) offered by `/model`.
     pub models: Vec<String>,
-    /// Default model reference displayed on the `/model` card.
-    pub default_model: String,
     pub db: Db,
     /// Bot's Discord identity ID, used to look up bound channel endpoints.
     pub me: IdentityId,
@@ -282,7 +280,7 @@ impl Commands {
             match data.name.as_str() {
                 // Fall through to the text command when the model list exceeds Discord's select-menu limits.
                 "model" => {
-                    let card = interactive::model_card(&self.models, &self.default_model);
+                    let card = interactive::model_card(&self.models);
                     if let Some(response) = card {
                         return self.respond(interaction, &response).await;
                     }

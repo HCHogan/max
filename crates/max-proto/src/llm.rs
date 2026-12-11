@@ -1,5 +1,5 @@
-//! What `GET /llm` says to an agent that runs Max's turns: the models a
-//! turn may be on and how each is called.
+//! What `GET /llm` says to an agent that runs Max's turns: the models max
+//! passes calls on to and how each is called.
 //!
 //! This is HTTP, not Varlink: `/llm` is where a model's own protocol is
 //! spoken, and its catalog is beside it. The answer's other fields are for
@@ -12,29 +12,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct About {
     pub turn: Turn,
-    /// The classifier's model, one of `turn.models`, if it is configured
-    /// there.
-    #[serde(default)]
-    pub intent: Option<Intent>,
 }
 
-/// The model the classifier asks.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Intent {
-    /// As `provider/model`.
-    pub model: String,
-    pub effort: Option<String>,
-}
-
-/// The models of turns.
+/// The models a program of a VM may call for a turn or to classify. Which
+/// of them a conversation is on is the agent's to say.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Turn {
-    /// The model a turn is on when its conversation chose none, as
-    /// `provider/model`.
-    pub model: String,
-    /// The reasoning effort that goes with it, if one is set.
-    pub effort: Option<String>,
-    /// Every model a conversation may choose.
     pub models: Vec<Model>,
 }
 
@@ -52,8 +35,8 @@ pub struct Model {
     pub video: bool,
     /// Retries after a failed attempt that said nothing yet.
     pub retries: u32,
-    /// Seconds an idle turn on it stays open: its provider's prompt cache
-    /// lasts that long.
+    /// Seconds its provider's prompt cache lasts, which is how long an
+    /// idle turn on it is worth keeping open.
     pub idle_window_secs: u64,
     /// Seconds `/llm` waits for the model's next chunk before it gives up.
     pub stream_idle_timeout_secs: u64,

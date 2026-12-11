@@ -71,6 +71,7 @@ impl Conversation {
             Command::Model(_)
             | Command::Effort(_)
             | Command::Persona(_)
+            | Command::Idle(_)
             | Command::Clear
             | Command::Unclear => {
                 unreachable!("the agent's, left to it above")

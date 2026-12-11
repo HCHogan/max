@@ -82,6 +82,11 @@ pkgs.testers.runNixOSTest {
         enable = true;
         slots = 2;
       };
+      # What the VMs' agent and classifier run on: a file of the image.
+      vm.agent = {
+        model = "local/small";
+        intent.model = "local/small";
+      };
       settings = {
         vm = {
           cpus = 2;
@@ -91,8 +96,6 @@ pkgs.testers.runNixOSTest {
         # Never called: nothing here triggers a turn. The agents' model
         # is, by a program in a VM: the slow one above.
         llm = {
-          default.model = "local/small";
-          intent.model = "local/small";
           job.model = "slow/slow";
           providers.local = {
             base_url = "http://127.0.0.1:9/v1";
@@ -249,6 +252,8 @@ pkgs.testers.runNixOSTest {
     # What it runs a call with is its unit's environment and nothing of a
     # login's: a call starts from there.
     machine.succeed("maxx-ssh 7 'systemctl is-active max-agent.service max-intent.service' < /dev/null")
+    # Which model they are on is the image's to say, as the module was told.
+    assert machine.succeed("maxx-ssh 7 'jq -r .model,.intent.model /etc/max/agent.json' < /dev/null").split() == ["local/small"] * 2
     ran = machine.succeed("maxx-ssh 7 'env -i $(systemctl show -P Environment max-agent.service) /bin/sh /work/call.sh' < /dev/null")
     assert '"status":"0"' in ran and '"head":"ran\\n"' in ran, ran
     # max restarts, as at a deploy. The socket the guests reach it at is

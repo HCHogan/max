@@ -91,10 +91,9 @@ impl Conversation {
     }
 
     /// The token budget of one page of what a program of the VM reads
-    /// (`history`), which is the default model's: what the conversation's
-    /// agent is set to is its own to know.
-    pub(super) fn single(&self) -> Result<u32> {
-        let window = self.shared.models.turn()?.window;
-        Ok(Budgets::for_window(window).single)
+    /// (`history`): the most a row's line takes in any model's context.
+    /// Which model the conversation's agent is on is its own to know.
+    pub(super) fn single() -> u32 {
+        Budgets::for_window(u32::MAX).single
     }
 }

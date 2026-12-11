@@ -9,8 +9,6 @@ pkgs.testers.runNixOSTest {
       enable = true;
       # Never called: nothing here triggers a turn.
       settings.llm = {
-        default.model = "local/small";
-        intent.model = "local/small";
         providers.local = {
           base_url = "http://127.0.0.1:9/v1";
           protocol = "chat";

@@ -294,16 +294,15 @@ fn turn(upstreams: &Upstreams) -> max_proto::llm::Turn {
         cache_hour: upstream.turns.cache_ttl == max_llm::Ttl::Hour,
     };
     max_proto::llm::Turn {
-        model: upstreams.turn.model.reference(),
-        effort: upstreams.turn.effort.clone(),
         models: upstreams.all.iter().map(model).collect(),
     }
 }
 
 /// `GET /llm`: for `fx`, the background agents' own model with its effort
 /// and under `models` those it can call, which are the ones of the two
-/// protocols it speaks; for an agent, `turn`; for the classifier beside
-/// it, `intent`.
+/// protocols it speaks; for an agent and the classifier beside it, under
+/// `turn`, every model with how it is called. Which of them a
+/// conversation is on is theirs to say.
 async fn about(State(forward): State<Forward>) -> Response {
     let upstreams = &forward.models;
     let mut about = match &upstreams.job {
@@ -321,9 +320,6 @@ async fn about(State(forward): State<Forward>) -> Response {
         None => json!({}),
     };
     about["turn"] = serde_json::to_value(turn(upstreams)).expect("the models are JSON");
-    if let Some(intent) = &upstreams.intent {
-        about["intent"] = json!({ "model": intent.model.reference(), "effort": intent.effort });
-    }
     let json = [(header::CONTENT_TYPE, "application/json")];
     (json, about.to_string()).into_response()
 }

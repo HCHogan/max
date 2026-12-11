@@ -56,6 +56,9 @@ pub struct Config {
     pub work: PathBuf,
     /// The guest's `maxx`, whose `jobs` run a tool call as a unit.
     pub maxx: PathBuf,
+    /// The image's file of what turns and the classifier run on where a
+    /// conversation set nothing (`/etc/max/agent.json` in a VM).
+    pub defaults: PathBuf,
 }
 
 /// The first wait before coming again to a max that went away, doubled
@@ -157,7 +160,7 @@ async fn turns(
     stop: &CancellationToken,
 ) -> Result<()> {
     let with = come(config, cursor, true).await?;
-    let catalog = Catalog::fetch(&config.host).await?;
+    let catalog = Catalog::fetch(config).await?;
     let (conversation, after) = (with.about.conversation, with.after);
     info!(
         conversation,
@@ -180,7 +183,7 @@ async fn judging(
     stop: &CancellationToken,
 ) -> Result<()> {
     let with = come(config, cursor, false).await?;
-    let catalog = Catalog::fetch(&config.host).await?;
+    let catalog = Catalog::fetch(config).await?;
     let (conversation, after) = (with.about.conversation, with.after);
     info!(
         conversation,
@@ -223,6 +226,7 @@ pub async fn main(program: Program) -> std::io::Result<()> {
         host: setting("MAX_HOST", "http://127.0.0.1:7777"),
         work: PathBuf::from(setting("MAX_WORK", "/work")),
         maxx: PathBuf::from(setting("MAX_MAXX", "maxx")),
+        defaults: PathBuf::from(setting("MAX_AGENT_DEFAULTS", "/etc/max/agent.json")),
     };
     let stop = CancellationToken::new();
     let mut term = signal(SignalKind::terminate())?;

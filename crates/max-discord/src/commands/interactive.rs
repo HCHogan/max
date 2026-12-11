@@ -207,7 +207,7 @@ pub(super) fn unclear_row() -> Component {
 ///
 /// What the conversation is set to is its agent's to know, in its VM: a
 /// card lists the choices without marking one.
-pub(super) fn model_card(models: &[String], default_model: &str) -> Option<InteractionResponse> {
+pub(super) fn model_card(models: &[String]) -> Option<InteractionResponse> {
     if models.len() >= MAX_OPTIONS
         || models
             .iter()
@@ -216,10 +216,7 @@ pub(super) fn model_card(models: &[String], default_model: &str) -> Option<Inter
         return None;
     }
     let mut options = Vec::with_capacity(models.len() + 1);
-    options.push(SelectMenuOption {
-        description: Some(truncate(default_model, MAX_OPTION_TEXT)),
-        ..option("default".to_owned(), "default".to_owned(), false)
-    });
+    options.push(option("default".to_owned(), "default".to_owned(), false));
     for reference in models {
         options.push(option(reference.clone(), reference.clone(), false));
     }
@@ -397,7 +394,6 @@ pub(super) fn config_card(overrides: &Overrides) -> InteractionResponse {
 /// Returns preset values (in seconds) offered in the `/config` card for `setting`.
 fn presets(setting: Setting) -> &'static [u64] {
     match setting {
-        Setting::IdleWindowSecs => &[300, 900, 1800, 3600, 7200],
         Setting::CallTimeSecs => &[30, 60, 120, 300, 600],
     }
 }

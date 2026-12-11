@@ -63,7 +63,6 @@ pub struct Config {
 }
 
 /// Default values for per-conversation configurable limits (see [`Setting`]).
-/// The idle window default comes from each provider's `idle_window_secs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Limits {
@@ -80,22 +79,17 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// Returns the global default for `setting`, or `None` for
-    /// [`Setting::IdleWindowSecs`] (which is determined by the active model's
-    /// provider).
+    /// Returns the global default for `setting`.
     #[must_use]
-    pub fn default_of(&self, setting: Setting) -> Option<u64> {
+    pub fn default_of(&self, setting: Setting) -> u64 {
         match setting {
-            Setting::IdleWindowSecs => None,
-            Setting::CallTimeSecs => Some(self.call_time_secs),
+            Setting::CallTimeSecs => self.call_time_secs,
         }
     }
 
     fn check(&self) -> Result<()> {
         for setting in Setting::ALL {
-            let (Some(value), range) = (self.default_of(setting), setting.range()) else {
-                continue;
-            };
+            let (value, range) = (self.default_of(setting), setting.range());
             ensure!(
                 range.contains(&value),
                 "{} must be in {}..={}, got {value}",
@@ -453,15 +447,13 @@ pub struct Database {
     pub path: PathBuf,
 }
 
-/// LLM configuration: providers, their models, and per-role selections.
-/// See `docs/design/operations.md`.
+/// LLM configuration: providers, their models, and the selections for what
+/// max itself asks a model. Which model a conversation's turns or its
+/// classifier are on is the VM's programs' to say, of those configured
+/// here. See `docs/design/operations.md`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Llm {
-    /// Default model for conversation turns unless overridden via `/model`.
-    pub default: Selection,
-    /// Lightweight model used for intent classification.
-    pub intent: Selection,
     /// Vision-capable model used to caption images and stickers; `None`
     /// disables captioning.
     pub caption: Option<Selection>,
@@ -872,8 +864,6 @@ impl Llm {
             );
         }
         let selections = [
-            ("default", Some(&self.default)),
-            ("intent", Some(&self.intent)),
             ("caption", self.caption.as_ref()),
             ("job", self.job.as_ref()),
         ];

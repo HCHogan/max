@@ -1,6 +1,6 @@
-//! The conversation's own settings of the agent, its model, effort and
-//! persona, where the context it projects begins, and the classifier's
-//! setting, in files of the conversation's directory.
+//! The conversation's own settings of the agent, its model, effort,
+//! persona and idle window, where the context it projects begins, and the
+//! classifier's setting, in files of the conversation's directory.
 //!
 //! The agent has no database. The file is in `/work`, so anything in the
 //! VM can write it, Max included: who may change a setting by a command is
@@ -30,6 +30,10 @@ pub(crate) struct Settings {
     pub(crate) effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) persona: Option<String>,
+    /// Seconds a turn that waits for the chat stays open (`/idle`); as
+    /// long as the prompt cache of the model's provider lasts if unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) idle_window_secs: Option<u64>,
 }
 
 /// Where the beginning of the context is kept, under the conversation's

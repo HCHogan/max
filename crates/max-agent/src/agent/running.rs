@@ -74,6 +74,7 @@ impl Agent {
         }
         let conversation = self.about.conversation;
         let settings = Settings::load(&self.config.work).await;
+        self.idle_window = settings.idle_window_secs.map(Duration::from_secs);
         self.settle().await?;
         let (chosen, gone) = self
             .catalog

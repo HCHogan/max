@@ -3,18 +3,67 @@
 //!
 //! The agent has no provider's address or key: it calls every model at
 //! `/llm`, by the name max gives it, and max passes the call on. What the
-//! catalog says of a model is how a turn calls it.
+//! catalog says of a model is how a turn calls it. Which of them a turn is
+//! on when its conversation chose none, and which the classifier asks, is
+//! the image's to say ([`Defaults`]): max doesn't know.
 
+use std::path::Path;
 use std::time::Duration;
 
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use max_core::item::ModelTag;
 use max_llm::{Options, Ttl};
-use max_proto::llm::{About, Intent, Model, Turn};
+use max_proto::llm::{About, Model};
+use serde::Deserialize;
 
-/// The models of turns, and the classifier's, as max told them.
+use crate::Config;
+
+/// What the agent and the classifier run on where a conversation set
+/// nothing: a file of the image, the same in every VM.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Defaults {
+    /// The model of turns, as `provider/model`.
+    model: Option<String>,
+    /// The reasoning effort that goes with it, if one is set.
+    effort: Option<String>,
+    /// The classifier's model.
+    intent: Option<Selection>,
+}
+
+/// A model with the reasoning effort it is called with.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Selection {
+    /// As `provider/model`.
+    model: String,
+    effort: Option<String>,
+}
+
+impl Defaults {
+    /// Reads the defaults at `file`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file can't be read or isn't what is
+    /// expected.
+    async fn load(file: &Path) -> Result<Self> {
+        let read = async {
+            let text = tokio::fs::read(file).await?;
+            Ok::<_, color_eyre::eyre::Report>(serde_json::from_slice(&text)?)
+        };
+        let read = read.await;
+        read.wrap_err_with(|| format!("reading the agent's defaults at {}", file.display()))
+    }
+}
+
+/// The models max passes calls on to, as it told them, and which of them
+/// the image has turns and the classifier on.
 #[derive(Clone, Debug)]
-pub(crate) struct Catalog(Turn, Option<Intent>);
+pub(crate) struct Catalog {
+    models: Vec<Model>,
+    defaults: Defaults,
+}
 
 /// The model a turn is on, and how its calls are made.
 #[derive(Clone, Debug)]
@@ -37,23 +86,27 @@ pub(crate) struct Chosen {
 }
 
 impl Catalog {
-    /// Asks max at `host` for the models.
+    /// Asks max for the models, and reads the image's defaults.
     ///
     /// # Errors
     ///
-    /// Returns an error if max doesn't answer, or not with a catalog.
-    pub(crate) async fn fetch(host: &str) -> Result<Self> {
-        let url = format!("{host}/llm");
+    /// Returns an error if max doesn't answer, or not with a catalog, or
+    /// the defaults can't be read.
+    pub(crate) async fn fetch(config: &Config) -> Result<Self> {
+        let url = format!("{}/llm", config.host);
         let asked = async {
             let answer = reqwest::get(&url).await?.error_for_status()?;
             answer.json::<About>().await
         };
         let about = asked.await.wrap_err("asking max for the models")?;
-        Ok(Self(about.turn, about.intent))
+        Ok(Self {
+            models: about.turn.models,
+            defaults: Defaults::load(&config.defaults).await?,
+        })
     }
 
     fn model(&self, reference: &str) -> Option<&Model> {
-        self.0.models.iter().find(|model| model.model == reference)
+        self.models.iter().find(|model| model.model == reference)
     }
 
     /// The model `reference` names, called with `effort`.
@@ -97,14 +150,17 @@ impl Catalog {
     }
 
     /// The model of a turn: the conversation's own `model` and `effort`
-    /// over max's defaults.
+    /// over the image's defaults.
     ///
     /// # Errors
     ///
-    /// Returns an error if max has no such model.
+    /// Returns an error if max has no such model, or neither names one.
     pub(crate) fn turn(&self, model: Option<&str>, effort: Option<&str>) -> Result<Chosen> {
-        let effort = effort.or(self.0.effort.as_deref());
-        self.choose(model.unwrap_or(&self.0.model), effort)
+        let effort = effort.or(self.defaults.effort.as_deref());
+        let Some(model) = model.or(self.defaults.model.as_deref()) else {
+            bail!("the image names no default model");
+        };
+        self.choose(model, effort)
     }
 
     /// Like [`Catalog::turn`], on the default model if the conversation's
@@ -112,7 +168,7 @@ impl Catalog {
     ///
     /// # Errors
     ///
-    /// Returns an error if max doesn't have its own default.
+    /// Returns an error if max doesn't have the default.
     pub(crate) fn turn_or_default<'a>(
         &self,
         model: Option<&'a str>,
@@ -135,20 +191,20 @@ impl Catalog {
     ///
     /// Returns an error if max has none for it.
     pub(crate) fn intent(&self) -> Result<Chosen> {
-        let Some(intent) = &self.1 else {
-            bail!("max has no model for the classifier");
+        let Some(intent) = &self.defaults.intent else {
+            bail!("the image names no model for the classifier");
         };
         self.choose(&intent.model, intent.effort.as_deref())
     }
 
     /// The default model's name.
     pub(crate) fn default_model(&self) -> &str {
-        &self.0.model
+        self.defaults.model.as_deref().unwrap_or("none")
     }
 
     /// Every model's name, for `/model`.
     pub(crate) fn references(&self) -> Vec<&str> {
-        let models = self.0.models.iter();
+        let models = self.models.iter();
         models.map(|model| model.model.as_str()).collect()
     }
 
@@ -156,7 +212,8 @@ impl Catalog {
     /// time for one that is unknown or not given.
     pub(crate) fn idle_window(&self, model: Option<&str>) -> Duration {
         let known = model.and_then(|reference| self.model(reference));
-        let model = known.or_else(|| self.model(&self.0.model));
+        let default = || self.model(self.defaults.model.as_deref()?);
+        let model = known.or_else(default);
         Duration::from_secs(model.map_or(300, |model| model.idle_window_secs))
     }
 }

@@ -260,7 +260,6 @@ impl Conversation {
             place: Arc::clone(&self.place),
             stopped: self.settings.stopped,
             read: self.read,
-            idle_window_secs: self.settings.overrides.idle_window_secs,
             offset: services.offset,
             enterable: enterable.iter().map(ToString::to_string).collect(),
             enterers: enterers.iter().map(ToString::to_string).collect(),

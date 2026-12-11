@@ -8,6 +8,7 @@
 {
   name,
   packages,
+  guests,
   host,
 }:
 assert builtins.elem host [
@@ -32,6 +33,7 @@ let
   # asks which unit a caller is in and whether a VM's unit runs.
   systemdAtLeast = "258";
   toml = pkgs.formats.toml { };
+  json = pkgs.formats.json { };
   max = lib.getExe' cfg.package "max";
 
   # max's database, one SQLite file in its state directory. See
@@ -480,9 +482,28 @@ in
 
       guest = lib.mkOption {
         type = lib.types.package;
-        default = packages.${pkgs.stdenv.hostPlatform.system}.guest;
-        defaultText = lib.literalMD "this flake's `guest`";
+        default = guests.${pkgs.stdenv.hostPlatform.system} [ { max.agent = cfg.vm.agent; } ];
+        defaultText = lib.literalMD "this flake's `guest`, with `vm.agent`";
         description = "What a VM boots: the flake's `guest`.";
+      };
+
+      agent = lib.mkOption {
+        type = json.type;
+        default = { };
+        example = {
+          model = "provider/model";
+          effort = "medium";
+          intent.model = "provider/small";
+        };
+        description = ''
+          What the agent and the classifier in a VM run on where a
+          conversation set nothing (`max.agent` in nix/agent.nix): `model`
+          and `effort` for turns, `intent.model` and `intent.effort` for
+          the classifier, each model as `provider/model` of
+          `settings.llm.providers`. It is part of the guest's image, which
+          max knows nothing of: changing it changes the image, so a deploy
+          of it restarts the VMs.
+        '';
       };
 
       slots = lib.mkOption {
