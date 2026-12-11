@@ -14,30 +14,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use color_eyre::eyre::{Report, Result, eyre};
+use color_eyre::eyre::{Report, Result};
 use max_core::ids::{ConversationId, MessageId, PrincipalId, TurnId};
 use max_core::message::{Message, Platform};
 use max_core::run::{Outcome, Wake};
 use max_db::platform::{self, Settings};
 use max_db::{ledger, turns};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, sleep_until};
-use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use super::agent::{Agent, Closing};
 use super::ingest;
-use super::{
-    About, Event, Follow, Place, Poster, Receipt, Refusal, classify, failure, intent, unanswered,
-};
+use super::turn::Closing;
+use super::{About, Event, Follow, Place, Receipt, Refusal, classify, failure, unanswered};
 use crate::bind::Binds;
 use crate::causes;
 use crate::code::Codes;
 use crate::config::Limits;
 use crate::inbound::{InEvent, Inbound};
 use crate::llm::Models;
-use crate::media::pictures::Pictures;
 use crate::scope::Scope;
 use crate::service::{self, Opened};
 use crate::vm::Vms;
@@ -90,17 +86,11 @@ pub struct Shared {
     pub links: Arc<Codes<ConversationId>>,
     /// Broadcast handle notifying derived-data workers of every committed row.
     pub rows: Rows,
-    /// Conversations whose turns an agent in their VM runs, over the bus
-    /// (`io.maxx.Turn`): their actors start no agent of their own.
-    pub guests: HashSet<ConversationId>,
     /// VM manager, or `None` when VMs are disabled in configuration.
     pub vms: Option<Vms>,
     /// Base VM directory containing per-conversation `/work` directories (and
     /// memory files), or `None` when VMs are disabled.
     pub vm_dir: Option<PathBuf>,
-    /// Image store used when preparing model requests, or `None` when media
-    /// storage is disabled.
-    pub pictures: Option<Arc<Pictures>>,
     /// Process start timestamp reported by `/status`.
     pub started: Instant,
     /// Configured default values for per-conversation limit overrides.
@@ -135,13 +125,10 @@ pub struct Conversation {
     /// no agent was there, as while its VM booted, still wakes Max, and one
     /// a turn was given doesn't again.
     read: Option<MessageId>,
-    /// Background task scope for the agent, the classifier that follows the
-    /// ledger, and VM program tool calls.
+    /// Background task scope for what the actor doesn't wait for: a VM
+    /// program's tool call, a lookup at the platform.
     side: Scope,
     stopping: Option<Instant>,
-    /// Cancelled when the actor is told to stop: the agent starts no turn
-    /// after it and ends when none is open.
-    halt: CancellationToken,
     mailbox: UnboundedSender<Event>,
     /// Recent wake rate-limiting state and held wakes from VM programs.
     woken: woken::Woken,
@@ -219,7 +206,6 @@ impl Conversation {
             read: head,
             side: Scope::new(),
             stopping: None,
-            halt: CancellationToken::new(),
             mailbox,
             woken: woken::Woken::default(),
             heads,
@@ -234,15 +220,7 @@ impl Conversation {
     /// turns are marked as lost before returning.
     pub async fn run(mut self, mut mailbox: UnboundedReceiver<Event>) -> Result<()> {
         self.learn_title();
-        // An agent in the VM, and the classifier beside it, come and go by
-        // the bus: nothing here ends when they do.
-        let (_outside, never) = oneshot::channel();
-        let outside = self.shared.guests.contains(&self.place.conversation);
-        if !outside {
-            self.classify();
-        }
-        let agent = if outside { never } else { self.agent() };
-        let served = self.serve(&mut mailbox, agent, outside).await;
+        let served = self.serve(&mut mailbox).await;
         if let Err(error) = &served {
             self.give_up(error).await;
         }
@@ -276,32 +254,6 @@ impl Conversation {
         });
     }
 
-    /// Starts the classifier, which follows the ledger from here on as any
-    /// program of the conversation does and wakes Max with a row.
-    fn classify(&mut self) {
-        let shared = Arc::clone(&self.shared);
-        let follow = self.follow();
-        let poster = Poster::new(self.mailbox.clone(), None);
-        self.side
-            .spawn(move |_| intent::run(shared, follow, poster));
-    }
-
-    /// Starts the agent, which runs Max's turns: it follows the ledger from
-    /// here on and writes through this actor. The returned receiver closes
-    /// when the agent has ended.
-    fn agent(&mut self) -> oneshot::Receiver<()> {
-        let (tasks, events) = mpsc::unbounded_channel();
-        let shared = Arc::clone(&self.shared);
-        let agent = Agent::new(shared, self.mailbox.clone(), tasks, self.follow());
-        let halt = self.halt.clone();
-        let (running, ended) = oneshot::channel();
-        self.side.spawn(move |_| async move {
-            agent.run(events, halt).await;
-            drop(running);
-        });
-        ended
-    }
-
     /// What an agent in the conversation's VM goes by.
     fn about(&self) -> About {
         let services = &self.shared.services;
@@ -309,7 +261,6 @@ impl Conversation {
         let vms = self.shared.vms.as_ref();
         About {
             place: Arc::clone(&self.place),
-            agent: self.shared.guests.contains(&self.place.conversation),
             stopped: self.settings.stopped,
             read: self.read,
             idle_window_secs: self.settings.overrides.idle_window_secs,
@@ -357,16 +308,12 @@ impl Conversation {
         Follow::new(place, shared, self.heads.subscribe())
     }
 
-    async fn serve(
-        &mut self,
-        mailbox: &mut UnboundedReceiver<Event>,
-        mut agent: oneshot::Receiver<()>,
-        outside: bool,
-    ) -> Result<()> {
+    async fn serve(&mut self, mailbox: &mut UnboundedReceiver<Event>) -> Result<()> {
         loop {
-            // With its agent in the VM, the actor ends by itself when it is
-            // stopping and no turn is open.
-            if outside && self.stopping.is_some() && self.open.is_none() {
+            // The agent is a program of the VM, which comes and goes by the
+            // bus: the actor ends by itself when it is stopping and no turn
+            // is open.
+            if self.stopping.is_some() && self.open.is_none() {
                 return Ok(());
             }
             let deadline = self.deadline();
@@ -375,17 +322,6 @@ impl Conversation {
                     Some(event) => self.handle(event).await?,
                     None => self.stop(),
                 },
-                _ = &mut agent => {
-                    // The agent ends by itself only once it was told to stop
-                    // and no turn is open. What it asked last is done first.
-                    if self.stopping.is_none() {
-                        return Err(eyre!("the conversation's agent ended"));
-                    }
-                    while let Ok(event) = mailbox.try_recv() {
-                        self.handle(event).await?;
-                    }
-                    return Ok(());
-                }
                 // The grace of a shutdown ran out with the turn still open,
                 // or a closed turn's with the turn still unfinished.
                 () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
@@ -483,7 +419,6 @@ impl Conversation {
     fn stop(&mut self) {
         if self.stopping.is_none() {
             self.stopping = Some(Instant::now() + self.shared.stop_grace);
-            self.halt.cancel();
         }
     }
 

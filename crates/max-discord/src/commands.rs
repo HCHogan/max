@@ -20,7 +20,7 @@ use max_core::message::{Node, Platform, Role};
 use max_db::Db;
 use max_db::ledger::{self, AskCard};
 use max_db::links::{self, Peer};
-use max_db::platform::{self, AgentSettings, Endpoint, Settings};
+use max_db::platform::{self, Endpoint, Settings};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{info, warn};
@@ -282,29 +282,17 @@ impl Commands {
             match data.name.as_str() {
                 // Fall through to the text command when the model list exceeds Discord's select-menu limits.
                 "model" => {
-                    let settings = self.agent_settings(place.endpoint).await?;
-                    if let Some(response) = interactive::model_card(
-                        &self.models,
-                        &self.default_model,
-                        settings.model.as_deref(),
-                    ) {
+                    let card = interactive::model_card(&self.models, &self.default_model);
+                    if let Some(response) = card {
                         return self.respond(interaction, &response).await;
                     }
                 }
                 "effort" => {
-                    let settings = self.agent_settings(place.endpoint).await?;
-                    let response = interactive::effort_card(settings.effort.as_deref());
+                    let response = interactive::effort_card();
                     return self.respond(interaction, &response).await;
                 }
                 "proactive" => {
-                    let on = match place.endpoint {
-                        Some(endpoint) => {
-                            let mut conn = self.db.read().await?;
-                            platform::proactive(&mut conn, endpoint.conversation).await?
-                        }
-                        None => true,
-                    };
-                    let response = interactive::proactive_card(on);
+                    let response = interactive::proactive_card();
                     return self.respond(interaction, &response).await;
                 }
                 "unlink" => {
@@ -315,16 +303,9 @@ impl Commands {
                     let response = interactive::unlink_card(&peers);
                     return self.respond(interaction, &response).await;
                 }
-                // Fall through to the text command if the current persona exceeds Discord's modal input limit.
                 "persona" if can_edit(interaction, place.owner) => {
-                    let settings = self.agent_settings(place.endpoint).await?;
-                    let persona = settings.persona.as_deref();
-                    if persona.is_none_or(|persona| {
-                        persona.chars().count() <= interactive::MAX_MODAL_TEXT
-                    }) {
-                        let response = interactive::persona_modal(persona);
-                        return self.respond(interaction, &response).await;
-                    }
+                    let response = interactive::persona_modal();
+                    return self.respond(interaction, &response).await;
                 }
                 "config" => {
                     let settings = self.settings(place.endpoint).await?;
@@ -555,11 +536,6 @@ impl Commands {
         match data.custom_id.as_str() {
             interactive::PERSONA_MODAL => {
                 let command = interactive::persona_submit(data);
-                let current = self.agent_settings(place.endpoint).await?.persona;
-                let current = format!("/persona {}", current.as_deref().unwrap_or("default"));
-                if command == current {
-                    return self.tell(interaction, "No change.").await;
-                }
                 self.submit(interaction, place.chat, place.owner, &command, None, table)
                     .await
             }
@@ -614,16 +590,6 @@ impl Commands {
         };
         let mut conn = self.db.read().await?;
         Ok(platform::settings(&mut conn, endpoint.conversation).await?)
-    }
-
-    /// What the conversation's agent is set to, which a card shows as the
-    /// current choice.
-    async fn agent_settings(&self, endpoint: Option<Endpoint>) -> Result<AgentSettings> {
-        let Some(endpoint) = endpoint else {
-            return Ok(AgentSettings::default());
-        };
-        let mut conn = self.db.read().await?;
-        Ok(platform::agent_settings(&mut conn, endpoint.conversation).await?)
     }
 
     async fn linked_peers(&self, endpoint: Option<Endpoint>) -> Result<Vec<Peer>> {

@@ -505,8 +505,8 @@ pub async fn save_gateway_session(
 }
 
 /// Persisted per-conversation settings of the host's, configured via slash
-/// commands or tools. What the agent and the classifier go by is theirs:
-/// [`AgentSettings`] and [`proactive`].
+/// commands or tools. What the agent and the classifier go by is theirs,
+/// files of the conversation's VM.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     /// Last ledger row excluded from context by `/clear`.
@@ -585,96 +585,6 @@ pub async fn save_settings(
         settings.cleared_upto.map(MessageId::get),
         settings.stopped,
         Json(&settings.overrides) as _,
-        micros(at)
-    )
-    .execute(conn)
-    .await?;
-    Ok(())
-}
-
-/// What the agent goes by in a conversation, set with `/model`, `/effort`
-/// and `/persona`. It is the agent's own: nothing else writes it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AgentSettings {
-    /// Model override from `/model`.
-    pub model: Option<String>,
-    /// Reasoning effort override from `/effort`.
-    pub effort: Option<String>,
-    /// Custom persona text from `/persona`.
-    pub persona: Option<String>,
-}
-
-/// Loads the agent's settings for `conversation`, the defaults if none are
-/// saved.
-pub async fn agent_settings(
-    conn: &mut Conn,
-    conversation: ConversationId,
-) -> sqlx::Result<AgentSettings> {
-    let row = sqlx::query_as!(
-        AgentSettings,
-        "select model, effort, persona from conversation_settings where conversation_id = $1",
-        conversation.get()
-    )
-    .fetch_optional(conn)
-    .await?;
-    Ok(row.unwrap_or_default())
-}
-
-/// Saves the agent's settings for `conversation`, and nothing else of its
-/// row.
-pub async fn save_agent_settings(
-    conn: &mut Conn,
-    conversation: ConversationId,
-    settings: &AgentSettings,
-    at: DateTime<Utc>,
-) -> sqlx::Result<()> {
-    sqlx::query!(
-        "insert into conversation_settings (conversation_id, model, effort, persona, updated_at)
-         values ($1, $2, $3, $4, $5)
-         on conflict (conversation_id) do update set
-            model = excluded.model, effort = excluded.effort, persona = excluded.persona,
-            updated_at = excluded.updated_at",
-        conversation.get(),
-        settings.model,
-        settings.effort,
-        settings.persona,
-        micros(at)
-    )
-    .execute(conn)
-    .await?;
-    Ok(())
-}
-
-/// Whether the classifier may wake Max in `conversation` (`/proactive`),
-/// which it may where nothing is saved.
-///
-/// The setting is the classifier's own: it alone reads and writes it, and
-/// [`save_settings`] leaves it as it is.
-pub async fn proactive(conn: &mut Conn, conversation: ConversationId) -> sqlx::Result<bool> {
-    let saved = sqlx::query_scalar!(
-        r#"select proactive as "proactive: bool" from conversation_settings
-           where conversation_id = $1"#,
-        conversation.get()
-    )
-    .fetch_optional(conn)
-    .await?;
-    Ok(saved.unwrap_or(true))
-}
-
-/// Saves whether the classifier may wake Max in `conversation`.
-pub async fn set_proactive(
-    conn: &mut Conn,
-    conversation: ConversationId,
-    on: bool,
-    at: DateTime<Utc>,
-) -> sqlx::Result<()> {
-    sqlx::query!(
-        "insert into conversation_settings (conversation_id, proactive, updated_at)
-         values ($1, $2, $3)
-         on conflict (conversation_id) do update set
-            proactive = excluded.proactive, updated_at = excluded.updated_at",
-        conversation.get(),
-        on,
         micros(at)
     )
     .execute(conn)

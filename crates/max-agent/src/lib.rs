@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use color_eyre::eyre::{Result, bail};
+use color_eyre::eyre::Result;
 use max_proto::chat::About;
 use max_proto::ledger::Row;
 use tokio::signal::unix::{SignalKind, signal};
@@ -130,49 +130,23 @@ struct With {
 /// Comes to max's bus and follows the ledger from `cursor`. The first time
 /// that is the ledger's end, or with `unread` the last row the
 /// conversation's turns have read, so that what came while the program
-/// wasn't there, as while its VM booted, is read. Where the
-/// turns are run inside max there is nothing for a program of the VM to
-/// do: this only keeps `cursor` up, until max goes away, which is the
-/// error, or the program is stopped, which is `None`.
-async fn come(
-    config: &Config,
-    cursor: &mut Option<i64>,
-    stop: &CancellationToken,
-    unread: bool,
-) -> Result<Option<With>> {
+/// wasn't there, as while its VM booted, is read.
+async fn come(config: &Config, cursor: &mut Option<i64>, unread: bool) -> Result<With> {
     let mut calls = bus::connect(&config.bus).await?;
     let about = bus::sent(calls.about().await)?.map_err(bus::refused)?;
     let head = bus::sent(calls.head().await)?.map_err(bus::refused)?.id;
     let first = if unread { about.read.min(head) } else { head };
     let after = *cursor.get_or_insert(first);
-    let (passed, mut rows) = unbounded_channel();
+    let (passed, rows) = unbounded_channel();
     let mut follows = JoinSet::new();
     follows.spawn(bus::follow(config.bus.clone(), after, passed));
-    if !about.agent {
-        // Whose the turns are changes only with max's configuration, and so
-        // with a max that starts again: the stream's end is when to ask anew.
-        info!(
-            conversation = about.conversation,
-            "the conversation's turns are run inside max: nothing to do here"
-        );
-        loop {
-            // Both branches are cancel safe: a channel's `recv` and a token.
-            tokio::select! {
-                row = rows.recv() => match row {
-                    Some(row) => *cursor = Some(row.id),
-                    None => bail!("the ledger's stream ended"),
-                },
-                () = stop.cancelled() => return Ok(None),
-            }
-        }
-    }
-    Ok(Some(With {
+    Ok(With {
         about,
         calls,
         rows,
         after,
         _follows: follows,
-    }))
+    })
 }
 
 /// One time with max for the agent.
@@ -181,9 +155,7 @@ async fn turns(
     cursor: &mut Option<i64>,
     stop: &CancellationToken,
 ) -> Result<()> {
-    let Some(with) = come(config, cursor, stop, true).await? else {
-        return Ok(());
-    };
+    let with = come(config, cursor, true).await?;
     let catalog = Catalog::fetch(&config.host).await?;
     let (conversation, after) = (with.about.conversation, with.after);
     info!(
@@ -206,9 +178,7 @@ async fn judging(
     cursor: &mut Option<i64>,
     stop: &CancellationToken,
 ) -> Result<()> {
-    let Some(with) = come(config, cursor, stop, false).await? else {
-        return Ok(());
-    };
+    let with = come(config, cursor, false).await?;
     let catalog = Catalog::fetch(&config.host).await?;
     let (conversation, after) = (with.about.conversation, with.after);
     info!(

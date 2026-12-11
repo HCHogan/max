@@ -204,11 +204,10 @@ pub(super) fn unclear_row() -> Component {
 
 /// Builds the select-menu card for bare `/model`, returning `None` if the
 /// model list exceeds Discord's 25-option or 100-character limits.
-pub(super) fn model_card(
-    models: &[String],
-    default_model: &str,
-    current: Option<&str>,
-) -> Option<InteractionResponse> {
+///
+/// What the conversation is set to is its agent's to know, in its VM: a
+/// card lists the choices without marking one.
+pub(super) fn model_card(models: &[String], default_model: &str) -> Option<InteractionResponse> {
     if models.len() >= MAX_OPTIONS
         || models
             .iter()
@@ -219,20 +218,11 @@ pub(super) fn model_card(
     let mut options = Vec::with_capacity(models.len() + 1);
     options.push(SelectMenuOption {
         description: Some(truncate(default_model, MAX_OPTION_TEXT)),
-        ..option(
-            "default".to_owned(),
-            "default".to_owned(),
-            current.is_none(),
-        )
+        ..option("default".to_owned(), "default".to_owned(), false)
     });
     for reference in models {
-        let chosen = current == Some(reference.as_str());
-        options.push(option(reference.clone(), reference.clone(), chosen));
+        options.push(option(reference.clone(), reference.clone(), false));
     }
-    let shown = match current {
-        Some(model) => model.to_owned(),
-        None => format!("default ({default_model})"),
-    };
     let menu = menu(
         MODEL.to_owned(),
         options,
@@ -240,59 +230,42 @@ pub(super) fn model_card(
         false,
     );
     Some(card(
-        format!("Current model: `{shown}`\nSelect a model to switch:"),
+        "Select a model to switch:".to_owned(),
         vec![action_row(vec![menu])],
     ))
 }
 
 /// Button rows for bare `/effort`.
-pub(super) fn effort_card(current: Option<&str>) -> InteractionResponse {
-    let active = current.unwrap_or("default");
+pub(super) fn effort_card() -> InteractionResponse {
     let rows = EFFORTS
         .chunks(3)
         .map(|chunk| {
             let buttons = chunk
                 .iter()
                 .map(|&level| {
-                    let style = if level == active {
-                        ButtonStyle::Primary
-                    } else {
-                        ButtonStyle::Secondary
-                    };
+                    let style = ButtonStyle::Secondary;
                     button(format!("{EFFORT_PREFIX}{level}"), level.to_owned(), style)
                 })
                 .collect();
             action_row(buttons)
         })
         .collect();
-    card(
-        format!("Current effort: `{active}`\nPick a reasoning effort:"),
-        rows,
-    )
+    card("Pick a reasoning effort:".to_owned(), rows)
 }
 
 /// Toggle buttons for bare `/proactive`.
-pub(super) fn proactive_card(proactive: bool) -> InteractionResponse {
-    let state = if proactive { "on" } else { "off" };
-    let buttons = [("on", "On", true), ("off", "Off", false)]
+pub(super) fn proactive_card() -> InteractionResponse {
+    let buttons = [("on", "On"), ("off", "Off")]
         .into_iter()
-        .map(|(value, label, on)| {
-            let style = if on == proactive {
-                ButtonStyle::Primary
-            } else {
-                ButtonStyle::Secondary
-            };
+        .map(|(value, label)| {
             button(
                 format!("{PROACTIVE_PREFIX}{value}"),
                 label.to_owned(),
-                style,
+                ButtonStyle::Secondary,
             )
         })
         .collect();
-    card(
-        format!("Proactive replies: `{state}`"),
-        vec![action_row(buttons)],
-    )
+    card("Proactive replies:".to_owned(), vec![action_row(buttons)])
 }
 
 /// Select menu for bare `/unlink`.
@@ -317,13 +290,11 @@ pub(super) fn unlink_card(peers: &[Peer]) -> InteractionResponse {
     )
 }
 
-/// Builds the modal for bare `/persona`, pre-filled with the current persona
-/// (caller ensures it fits within [`MAX_MODAL_TEXT`]).
-pub(super) fn persona_modal(current: Option<&str>) -> InteractionResponse {
+/// Builds the modal for bare `/persona`.
+pub(super) fn persona_modal() -> InteractionResponse {
     let max = u16::try_from(MAX_MODAL_TEXT).unwrap_or(u16::MAX);
     let input = TextInput {
         placeholder: Some("Leave empty or write \"default\" for the default persona".to_owned()),
-        value: current.map(str::to_owned),
         ..paragraph(PERSONA_FIELD, max, false)
     };
     modal(

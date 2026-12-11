@@ -2,19 +2,14 @@
 //! of its core run loop. See `docs/design/runtime.md`.
 
 mod actor;
-pub mod agent;
-pub mod classify;
+mod classify;
 pub mod follow;
 pub mod ingest;
-mod intent;
-pub mod model;
 pub mod project;
-mod report;
 #[cfg(test)]
 pub(crate) mod testing;
-mod tool;
+pub mod turn;
 
-use std::fmt;
 use std::sync::Arc;
 
 use max_core::ids::{ConversationId, EndpointId, MessageId};
@@ -28,8 +23,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
 pub use actor::{Conversation, Outgoing, Shared};
-pub use agent::{Agent, Did, Turning};
 pub use follow::Follow;
+pub use turn::Turning;
 
 use crate::inbound::Inbound;
 use crate::service;
@@ -76,33 +71,6 @@ pub enum Event {
     },
     /// Graceful shutdown signal: finish or abort the active core within the grace period, then exit.
     Stop,
-}
-
-/// Failure reason for a model call that produced no output.
-#[derive(Debug, thiserror::Error)]
-pub enum ModelFailed {
-    /// Underlying `max-llm` error from the final attempt.
-    #[error(transparent)]
-    Call(#[from] max_llm::Error),
-    /// The model replied with neither text nor a tool call. A deliberate
-    /// silence is the text `[silence]`, so an empty reply is a failure.
-    #[error("the model's reply was empty")]
-    Empty,
-    /// Task was aborted or panicked before reporting a result.
-    #[error("model request aborted unexpectedly")]
-    Lost,
-}
-
-impl ModelFailed {
-    /// Whether the same request might succeed if sent again.
-    #[must_use]
-    pub fn is_retryable(&self) -> bool {
-        match self {
-            Self::Call(error) => error.is_retryable(),
-            Self::Empty => true,
-            Self::Lost => false,
-        }
-    }
 }
 
 /// Signals routed to a conversation actor by [`ConversationId`] through the
@@ -264,8 +232,6 @@ impl Request {
 pub struct About {
     /// The chat, and Max's account in it.
     pub place: Arc<Place>,
-    /// Whether the conversation's turns are run by the agent in its VM.
-    pub agent: bool,
     /// Whether the conversation is stopped (`/stop`).
     pub stopped: bool,
     /// The last row the conversation's turns have read.
@@ -545,26 +511,6 @@ impl Poster {
             .send(Event::Post(post))
             .map_err(|_| Refused::Gone)?;
         Ok(Sending(sent))
-    }
-}
-
-/// Monotonically increasing I/O task identifier scoped to a conversation.
-///
-/// Events from tasks no longer tracked by the active core are discarded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TaskId(u64);
-
-impl TaskId {
-    /// Creates the `n`-th task identifier for a conversation.
-    #[must_use]
-    pub const fn new(n: u64) -> Self {
-        Self(n)
-    }
-}
-
-impl fmt::Display for TaskId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "task#{}", self.0)
     }
 }
 

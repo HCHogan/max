@@ -23,10 +23,6 @@ pub struct About {
     pub group: bool,
     /// The identity of Max's account in the chat: the sender of his rows.
     pub me: i64,
-    /// Whether the conversation's turns are run by the agent in its VM. If
-    /// not, the calls of `io.maxx.Turn` and the rest of this interface are
-    /// answered `Unavailable`.
-    pub agent: bool,
     /// Whether the conversation is stopped (`/stop`).
     pub stopped: bool,
     /// The last row the conversation's turns have read, 0 if none: what an

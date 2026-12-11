@@ -21,9 +21,9 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 use super::{Conversation, Does, Open};
-use crate::conversation::agent::{Closed, Closing, Look, NotOpened, Started, Turning};
 use crate::conversation::ingest::By;
 use crate::conversation::project::{self, Projection};
+use crate::conversation::turn::{Closed, Closing, Look, NotOpened, Started, Turning};
 use crate::conversation::{failure, unanswered};
 
 impl Conversation {

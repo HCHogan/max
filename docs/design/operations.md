@@ -36,7 +36,7 @@ Managed via `/config` or Max's `config` tool (`conversation_settings.overrides` 
 
 | Setting | Valid Range | Default Source | When It Applies |
 | --- | --- | --- | --- |
-| `idle_window_secs` | `60..=7200` | Active model's provider `idle_window_secs` (default `300`) | Immediately (including active turn) |
+| `idle_window_secs` | `60..=7200` | The turn's model's provider `idle_window_secs` (default `300`); `/config` shows the default model's | Immediately (including active turn) |
 | `call_time_secs` | `10..=600` | `[limits].call_time_secs` (default `60`) | Next tool call |
 
 ## Deployment (`nix/module.nix`)
@@ -90,7 +90,7 @@ Key command behaviors:
 
 Tests run under `cargo-nextest` (with temporary `#[sqlx::test]` databases) and intentionally focus on high-cost, silent-failure paths rather than exhaustive coverage of trivial glue:
 
-- **Unit & integration tested**: `max-core` and `Intent` state machines; reply parser and segmenter; base/follow-up projection (insta snapshots); LLM lowering and recorded provider streams; ledger CRUD and migrations; actor turn lifecycles and cancellation; group binding and crash recovery; QQ/Discord inbound and outbound; codemode runner; VM caller attribution; `/work` symlink and API base-URL confinement; command parser and `Scope`.
+- **Unit & integration tested**: `max-core` and `Intent` state machines; reply parser and segmenter; base/follow-up projection (insta snapshots); LLM lowering and recorded provider streams; ledger CRUD and migrations; actor turn lifecycles and cancellation, run by the VM's agent and classifier over the bus and `/llm`; group binding and crash recovery; QQ/Discord inbound and outbound; codemode runner; VM caller attribution; `/work` symlink and API base-URL confinement; command parser and `Scope`.
 - **Verified elsewhere**: Chunker properties are formally proved in Lean 4 (`verify/`); guest jobs, `fx` wrapper, and full VM plumbing are covered by `scripts/check-fx`, NixOS `jobs` check, `max vm-check`, and the nested KVM test.
 
 ### Nightly Pin Updates

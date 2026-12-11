@@ -17,10 +17,9 @@ flowchart LR
         AD[Platform Adapters\nmax-qq / max-discord]
         TB[Conversation Table]
         AC[Conversation Actor\none per active chat]
-        CORE[max-core\nsans-I/O state machine]
         LLM[max-llm / avouch]
         WK[Derived-Data Workers\ndownload / caption]
-        SVC[VM Service & Host Proxy\nHTTP over Unix socket]
+        SVC[VM Service & Host Proxy\nHTTP and Varlink bus\nover Unix sockets]
     end
 
     DB[(SQLite\nledger & turns)]
@@ -28,7 +27,7 @@ flowchart LR
     EXT[External APIs\nGitHub, Exa, ...]
 
     subgraph Guest["Per-Chat NixOS microVM (systemd unit)"]
-        SSH[sshd over vsock]
+        AGENT[max-agent / max-intent\nmax-core state machines]
         RUN[shell / run_code / maxx CLI]
         CHR[Headless Chromium]
         JOBS[fx agents & resident units]
@@ -39,10 +38,11 @@ flowchart LR
     AD -->|Inbound| TB --> AC
     AC <--> DB
     AC -->|notify| WK <--> DB
-    AC --> CORE
+    WK --> LLM <--> PROV
     AC -->|Outgoing| AD
-    AC --> LLM <--> PROV
-    AC -->|SSH over vsock| SSH --> RUN
+    AGENT <-->|bus over vsock:\nrows, turns| SVC
+    AGENT -->|/llm over vsock| SVC
+    AGENT --> RUN
     RUN --> CHR
     RUN --> JOBS
     RUN & JOBS -->|HTTP over vsock| SVC
@@ -54,10 +54,10 @@ flowchart LR
 ### End-to-End Request Lifecycle
 
 1. **Ingest**: A platform adapter normalizes an inbound gateway event (message, reaction, edit, recall, or component click) into an `Inbound` event and sends it to the conversation table. Unbound groups are ignored except for `@maxx /bind <code>`.
-2. **Commit**: The conversation actor is the single writer for its conversation. It writes the event to the append-only `messages` ledger, tells the derived-data workers of it, and moves the head that those who follow the ledger wait on. The conversation's agent, which runs Max's turns, is one of those followers.
-3. **Wake decision**: Slash commands are executed directly by the actor and never enter the agent loop. For ordinary messages, direct triggers (DMs, `@` mentions, replies to Max) are rows marked as wakes, which the agent starts a turn on as it reads them. Group chatter is batched and judged by a small classifier model (capped per hour) when `/proactive` is on: the classifier follows the ledger like a program of the conversation and wakes Max with a row only he reads. Programs inside the VM wake Max the same way via `maxx wake`.
+2. **Commit**: The conversation actor is the single writer for its conversation. It writes the event to the append-only `messages` ledger, tells the derived-data workers of it, and moves the head that those who follow the ledger wait on. The conversation's agent, a program of its VM that runs Max's turns, is one of those followers, over the bus.
+3. **Wake decision**: Slash commands are executed directly by the actor and never enter the agent loop. For ordinary messages, direct triggers (DMs, `@` mentions, replies to Max) are rows marked as wakes, which the agent starts a turn on as it reads them. Group chatter is batched and judged by a small classifier model (capped per hour) when `/proactive` is on: the classifier is a program of the VM too, follows the ledger and wakes Max with a row only he reads. Programs inside the VM wake Max the same way via `maxx wake`.
 4. **Context projection**: The agent asks the actor to open a turn, at most one per conversation. The actor projects a fixed base context from the database: system prompt (persona, rules, tool TypeScript declarations, configured API docs), fixed two-tool schema, turn-aligned raw chat tail, and a volatile block (clock, participant roster, `/work/.max/memory.md`, quotes, recent images, and the wake trigger).
-5. **Agent loop (`max-core`)**: The agent drives `Run`, a synchronous state machine. Each `Step::CallModel` streams tokens through `max-llm` / `avouch` and the Lean-verified streaming chunker; completed reply segments are said through the actor, which commits them to the ledger and queues them to the platform's outbound sender while the model is still streaming. Each `Step::RunTools` executes `shell` or `run_code` over vsock SSH inside the chat's microVM.
+5. **Agent loop (`max-core`)**: The agent drives `Run`, a synchronous state machine. Each `Step::CallModel` goes to the host's `/llm`, which adds the provider's key, and streams tokens through `max-llm` / `avouch` and the Lean-verified streaming chunker; completed reply segments are said through the actor, which commits them to the ledger and queues them to the platform's outbound sender while the model is still streaming. Each `Step::RunTools` runs `shell` or `run_code` as a unit of the VM the agent is in.
 6. **Host callbacks**: Programs, background `fx` agents, and resident systemd units inside the VM call host tools (`POST /tools/<name>`), host-keyed APIs (`/api/<name>/...`), and LLM upstreams (`/llm/...`) over plain HTTP via a vsock-forwarded Unix socket (`max.sock`). The host identifies the calling VM from the peer PID's systemd unit (`systemctl whoami`), injects credentials, and routes chat actions back through the conversation actor.
 7. **Turn completion**: After the model becomes idle and stays quiet for the idle window (default 5 minutes, configurable per provider or via `/config`), the agent finishes the turn: the actor persists the final snapshot and outcome to `turns`, and the in-memory tool transcript is dropped.
 
@@ -93,7 +93,7 @@ flowchart TD
 | `max-llm` | Translates `max-core` requests/outputs to and from [`avouch`](https://github.com/HCHogan/avouch) (OpenAI Responses, Chat Completions, and Anthropic Messages). |
 | `max-proto` | The Varlink interfaces `max` serves on its bus to the programs of a conversation (`io.maxx.Ledger`, `io.maxx.Turn`, `io.maxx.Chat`): the calls' types, their errors, and the proxy a Rust client calls them by. |
 | `max-agent` | The agent and the classifier as programs of a conversation's VM (`max-agent`, `max-intent`): they follow the ledger on `max`'s bus and call models through `/llm`; the agent runs turns through the bus and tool calls in the VM it is in, the classifier wakes Max. It depends on none of `max`, `max-db` or a platform. |
-| `max` | Platform-agnostic runtime: config, conversation table, actors and agents, intent classification, media workers, VM manager, host HTTP service and Varlink bus, tools, and slash commands. |
+| `max` | Platform-agnostic runtime: config, conversation table, actors, media workers, VM manager, host HTTP service and Varlink bus, tools, and slash commands. |
 | `max-qq` | Official QQ Bot API adapter on [`qqbot`](https://github.com/HCHogan/qqbot): gateway session resume, proactive rate limiting, media upload, and QQ markup. |
 | `max-discord` | Discord adapter on `twilight`: guild/DM routing, Markdown splitting, slash commands, interactive Components V2, and nonce-based delivery retries. |
 | `max-cli` | The `max` binary: CLI flags, config validation (`check-config`), server lifecycle (`run`), and end-to-end VM diagnostics (`vm-check`). |
@@ -109,12 +109,11 @@ All tasks are owned by a `Scope` (`crates/max/src/scope.rs`), which pairs a `Joi
 ```text
 root
 ├── intake            platform gateway listeners (QQ, Discord)
-├── conversations     conversation table + one actor and agent per active chat
-│     ├── io          active turn's model stream and tool calls (dropped when turn ends)
-│     └── side        the classifier that follows the ledger, VM tool calls, title lookup
+├── conversations     conversation table + one actor per active chat
+│     └── side        VM programs' tool calls, title lookup
 ├── senders           per-platform outbound delivery queues
 ├── workers           derived-data workers (media download, image captioning)
-└── services          VM supervisor and host HTTP service on max.sock
+└── services          VM supervisor, host HTTP service on max.sock, the bus
 ```
 
 ### Derived-Data Workers
@@ -131,7 +130,7 @@ Under systemd (`KillMode=mixed`), `SIGTERM` goes only to the `max` process. `max
 
 1. **Stop accepting VM requests**: Close the accept loop on `max.sock`. Because systemd owns the listening socket (`StandardInput=socket`), new guest requests queue in the kernel until the next `max` instance starts. The bus serves on until the conversations have stopped, since a turn is finished over it.
 2. **Stop intake (5s)**: Platform gateways disconnect and persist resume cursors.
-3. **Stop conversations (25s)**: Idle turns exit immediately. Busy turns get a 20s grace period; turns still running are interrupted, their partial output is saved, and unanswered direct triggers receive `error: interrupted: server is restarting`.
+3. **Stop conversations (25s)**: Idle turns are ended by their agents at once. Busy turns get a 20s grace period; a turn still running is closed under its agent, which finishes it as interrupted with its partial output and answers unanswered direct triggers with `error: interrupted: server is restarting`.
 4. **Drain senders (15s)**: Flush already-committed outbound messages and record delivery receipts.
 5. **Close workers and services (0s)**: Drop in-flight worker tasks (transactions roll back) and host service handles. Running microVMs are separate host systemd units (`maxx-vm@*`) and remain alive across `max` restarts.
 6. **Shut down Tokio runtime (10s)**: Bounded `shutdown_timeout` avoids hanging on `spawn_blocking` threads.

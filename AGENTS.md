@@ -152,9 +152,11 @@ the design might want has a stable alternative.
   a test when it is of the first kind, not as a matter of course; see
   [Critical-path testing](docs/design/operations.md#critical-path-testing).
 - The core and intent are tested without tokio or a fake provider. The
-  actor is tested with a real database, a scripted model and a sender that
-  only records, in real time; timeouts and graces elsewhere with tokio's
-  `start_paused`.
+  actor is tested with the VM's agent and classifier before it, as a VM
+  has them: the bus at a socket, `/llm` at a port and a scripted provider
+  behind it (`crates/max/src/testing.rs`), with a real database and a
+  sender that only records, in real time; timeouts and graces elsewhere
+  with tokio's `start_paused`.
 - Database tests use `#[sqlx::test]`, a temporary SQLite file each, under
   the crate's `target/sqlx`.
 - Prompt rendering uses insta snapshots.

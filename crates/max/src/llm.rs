@@ -4,8 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,38 +13,15 @@ use max_core::ids::{ConversationId, TurnId};
 use max_core::item::{ItemKind, ModelTag, Protocol, Timing, Usage};
 use max_core::run::Request;
 use max_db::{Db, usage};
-use max_llm::{Call, Options, Pictures};
+use max_llm::{Options, Pictures};
 use tracing::warn;
 
 use crate::config::{self, ModelRef};
 
-/// Transport interface for executing a model call (`max_llm::Client` in
-/// production, scripted fake in tests).
-pub trait Caller: Send + Sync {
-    /// Sends `request` and awaits the start of the response stream.
-    fn call<'a>(
-        &'a self,
-        request: &'a Request,
-        options: &'a Options,
-        pictures: &'a Pictures,
-    ) -> Pin<Box<dyn Future<Output = Result<Call, max_llm::Error>> + Send + 'a>>;
-}
-
-impl Caller for max_llm::Client {
-    fn call<'a>(
-        &'a self,
-        request: &'a Request,
-        options: &'a Options,
-        pictures: &'a Pictures,
-    ) -> Pin<Box<dyn Future<Output = Result<Call, max_llm::Error>> + Send + 'a>> {
-        Box::pin(Self::call(self, request, options, pictures))
-    }
-}
-
 /// Registry of configured models and per-provider clients.
 pub struct Models {
     llm: config::Llm,
-    callers: BTreeMap<String, Arc<dyn Caller>>,
+    callers: BTreeMap<String, Arc<max_llm::Client>>,
 }
 
 /// Formats only the configured provider names.
@@ -58,7 +33,8 @@ impl fmt::Debug for Models {
     }
 }
 
-/// Resolved model configuration and client for a single turn or classification call.
+/// Resolved model configuration and client for a call max makes itself (a
+/// caption), and what max knows of a model it makes no call to.
 #[derive(Clone)]
 pub struct Chosen {
     /// Provider name from configuration.
@@ -68,16 +44,10 @@ pub struct Chosen {
     /// Context window size in tokens.
     pub window: u32,
     pub max_output: Option<u32>,
-    /// Whether the model supports video inputs.
-    pub video: bool,
     /// Request options (including reasoning effort and caching settings).
     pub options: Options,
-    /// Retry count after initial attempt for retryable errors before any output is emitted.
-    pub retries: u32,
-    /// Core idle timeout for this model.
-    pub idle_window: Duration,
     /// Provider client.
-    pub caller: Arc<dyn Caller>,
+    pub caller: Arc<max_llm::Client>,
 }
 
 /// Omits `caller` from debug output.
@@ -189,15 +159,6 @@ impl Chosen {
     pub fn reference(&self) -> String {
         format!("{}/{}", self.provider, self.tag.model)
     }
-
-    /// Binds calls to a `max-<id>` session identifier so gateways (such as
-    /// `agy-proxy`) reuse the same prompt cache across turns.
-    #[must_use]
-    pub fn in_conversation(mut self, conversation: ConversationId) -> Self {
-        self.options.session = Some(format!("max-{conversation}"));
-        self
-    }
-
     /// Runs a single non-streaming completion outside a turn, recording token
     /// usage under `purpose`. Fails after `limit` without retrying.
     ///
@@ -265,7 +226,7 @@ impl Models {
     /// Returns an error if a provider API key cannot be read or client
     /// initialization fails.
     pub fn new(llm: &config::Llm) -> Result<Self> {
-        Self::with_callers(llm, |name, provider| {
+        let client = |name: &str, provider: &config::Provider| -> Result<_> {
             let client = max_llm::Client::new(max_llm::Endpoint {
                 base_url: provider.base_url.as_str().to_owned(),
                 api_key: provider.api_key()?,
@@ -278,23 +239,11 @@ impl Models {
             })
             .wrap_err_with(|| format!("failed to initialize client for provider {name}"))?;
             Ok(Arc::new(client))
-        })
-    }
-
-    /// Like [`Models::new`], using `caller` to construct each provider's
-    /// client (used for test scripts).
-    ///
-    /// # Errors
-    ///
-    /// Returns any error produced by `caller`.
-    pub fn with_callers(
-        llm: &config::Llm,
-        caller: impl Fn(&str, &config::Provider) -> Result<Arc<dyn Caller>>,
-    ) -> Result<Self> {
+        };
         let callers = llm
             .providers
             .iter()
-            .map(|(name, provider)| Ok((name.clone(), caller(name, provider)?)))
+            .map(|(name, provider)| Ok((name.clone(), client(name, provider)?)))
             .collect::<Result<_>>()?;
         Ok(Self {
             llm: llm.clone(),
@@ -302,39 +251,15 @@ impl Models {
         })
     }
 
-    /// Resolves the model for a turn, applying conversation overrides over
-    /// configured defaults.
+    /// Resolves the default model (`llm.default`), which a turn runs on
+    /// where its agent is set to no other.
     ///
     /// # Errors
     ///
-    /// Returns an error if `model` is not a valid `provider/model` reference
-    /// or is not configured.
-    pub fn turn(&self, model: Option<&str>, effort: Option<&str>) -> Result<Chosen> {
+    /// Returns an error if `llm.default` references an unknown model.
+    pub fn turn(&self) -> Result<Chosen> {
         let default = &self.llm.default;
-        let effort = effort.or(default.effort.as_deref());
-        match model {
-            Some(reference) => self.choose(reference, effort),
-            None => self.chosen(&default.model, effort),
-        }
-    }
-
-    /// Like [`Models::turn`], falling back to the default model if a
-    /// conversation's override was removed from configuration (returning the
-    /// stale reference so the caller can warn without blocking replies).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the default model is not configured.
-    pub fn turn_or_default<'a>(
-        &self,
-        model: Option<&'a str>,
-        effort: Option<&str>,
-    ) -> Result<(Chosen, Option<&'a str>)> {
-        match self.turn(model, effort) {
-            Ok(chosen) => Ok((chosen, None)),
-            Err(error) if model.is_none() => Err(error),
-            Err(_) => Ok((self.turn(None, effort)?, model)),
-        }
+        self.chosen(&default.model, default.effort.as_deref())
     }
 
     /// Resolves the intent classifier model (`llm.intent`).
@@ -418,18 +343,14 @@ impl Models {
         self.llm.providers.get(provider)?.models.get(model)?.price
     }
 
-    /// Returns the core idle window for `model`, falling back to `llm.default`
-    /// and then [`config::IDLE_WINDOW_SECS`].
+    /// Returns the idle window of the default model's provider, or
+    /// [`config::IDLE_WINDOW_SECS`].
     #[must_use]
-    pub fn idle_window(&self, model: Option<&str>) -> Duration {
-        let window = |reference: &ModelRef| {
-            let (provider, _) = self.llm.model(reference).ok()?;
-            Some(provider.idle_window_secs)
-        };
-        let secs = model
-            .and_then(|reference| window(&reference.parse().ok()?))
-            .or_else(|| window(&self.llm.default.model))
-            .unwrap_or(config::IDLE_WINDOW_SECS);
+    pub fn idle_window(&self) -> Duration {
+        let provider = self.llm.model(&self.llm.default.model).ok();
+        let secs = provider.map_or(config::IDLE_WINDOW_SECS, |(provider, _)| {
+            provider.idle_window_secs
+        });
         Duration::from_secs(secs)
     }
 
@@ -454,15 +375,6 @@ impl Models {
             .collect()
     }
 
-    /// Resolves a `provider/model` string and optional reasoning effort.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `reference` is malformed or not configured.
-    pub fn choose(&self, reference: &str, effort: Option<&str>) -> Result<Chosen> {
-        self.chosen(&reference.parse()?, effort)
-    }
-
     fn chosen(&self, reference: &ModelRef, effort: Option<&str>) -> Result<Chosen> {
         let (provider, settings) = self.llm.model(reference)?;
         Ok(Chosen {
@@ -473,7 +385,6 @@ impl Models {
             },
             window: settings.context_window,
             max_output: settings.max_output,
-            video: settings.video,
             options: Options {
                 effort: effort.map(str::to_owned),
                 temperature: settings.temperature,
@@ -483,8 +394,6 @@ impl Models {
                 session: None,
                 named: None,
             },
-            retries: provider.retries,
-            idle_window: Duration::from_secs(provider.idle_window_secs),
             caller: Arc::clone(&self.callers[&reference.provider]),
         })
     }
@@ -533,13 +442,11 @@ pub(crate) mod testing {
         }
     }
 
-    /// Mock [`Caller`] that replays queued [`Answer`]s in order and records
-    /// all incoming requests.
+    /// What a scripted provider ([`provider`]) answers, in order, and the
+    /// bodies of the requests that came to it.
     #[derive(Default)]
     pub(crate) struct Script {
         answers: Mutex<VecDeque<Answer>>,
-        pub requests: Mutex<Vec<Request>>,
-        /// The bodies of the requests that came over HTTP, to [`provider`].
         pub bodies: Mutex<Vec<serde_json::Value>>,
     }
 
@@ -549,7 +456,7 @@ pub(crate) mod testing {
         }
 
         pub(crate) fn calls(&self) -> usize {
-            self.requests.lock().unwrap().len() + self.bodies.lock().unwrap().len()
+            self.bodies.lock().unwrap().len()
         }
 
         /// The text of each user message of the `n`-th request that came
@@ -609,41 +516,6 @@ pub(crate) mod testing {
             }
         };
         axum::Router::new().route("/v1/chat/completions", axum::routing::post(answers))
-    }
-
-    impl Caller for Script {
-        fn call<'a>(
-            &'a self,
-            request: &'a Request,
-            _: &'a Options,
-            _: &'a Pictures,
-        ) -> Pin<Box<dyn Future<Output = Result<Call, max_llm::Error>> + Send + 'a>> {
-            self.requests.lock().unwrap().push(Request {
-                model: request.model.clone(),
-                items: request.items.clone(),
-                tools: request.tools,
-                max_output: request.max_output,
-                roster: request.roster.clone(),
-            });
-            let answer = self.answers.lock().unwrap().pop_front();
-            let model = request.model.clone();
-            Box::pin(async move {
-                match answer {
-                    Some(Answer::Says(pieces)) => {
-                        Ok(Call::replay(model, chat_stream(&pieces, true)))
-                    }
-                    Some(Answer::Breaks(pieces)) => {
-                        Ok(Call::replay(model, chat_stream(&pieces, false)))
-                    }
-                    Some(Answer::Calls(name, arguments)) => {
-                        Ok(Call::replay(model, tool_call_stream(&name, &arguments)))
-                    }
-                    Some(Answer::Fails(error)) => Err(error),
-                    Some(Answer::Hangs) => std::future::pending().await,
-                    None => Err(max_llm::Error::Malformed("the script ran out".into())),
-                }
-            })
-        }
     }
 
     /// Builds a Chat Completions SSE payload streaming `pieces`, appending a
@@ -713,10 +585,5 @@ pub(crate) mod testing {
             context_window = 200000
         "#;
         toml::from_str(&text.replace("BASE_URL", base_url)).unwrap()
-    }
-
-    pub(crate) fn models(script: &Arc<Script>) -> Models {
-        let script = Arc::clone(script);
-        Models::with_callers(&config(), move |_, _| Ok(script.clone() as Arc<dyn Caller>)).unwrap()
     }
 }

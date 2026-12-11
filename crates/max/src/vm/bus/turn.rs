@@ -24,7 +24,7 @@ use zlink::connection::socket::FetchPeerCredentials;
 use zlink::{Reply, interface};
 
 use super::calling;
-use crate::conversation::agent::{self, Closing, NotOpened};
+use crate::conversation::turn::{self, Closing, NotOpened};
 use crate::conversation::{Refusal, Signal, Turning};
 use crate::service::Whose;
 
@@ -158,7 +158,7 @@ where
     ) -> impl futures_util::Stream<Item = Result<Reply<Frame>, Refused>> + Unpin + use<Sock> {
         let started = async {
             let conversation = self.calling(&mut peer).await?;
-            let look = agent::Look {
+            let look = turn::Look {
                 system: look.system,
                 window: look.window,
                 memory: look.memory,

@@ -20,7 +20,7 @@ use crate::conversation::ingest::By;
 use crate::conversation::testing::{from_xiaohong, from_xiaoming, group, shared, text};
 use crate::conversation::{Act, Post, Refused};
 use crate::inbound::{InEvent, InNode};
-use crate::llm::testing::{Answer, Script};
+use crate::llm::testing::Answer;
 use crate::testing::{Guest as Harness, PATIENCE, Start};
 
 /// Mention node addressing Max (required for group commands).
@@ -309,6 +309,49 @@ async fn a_failed_call_says_so(pool: SqlitePool) {
             reason: FailReason::Model { .. }
         })
     ));
+}
+
+/// A call that fails before anything was said is made again, and the chat
+/// sees only the answer.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_call_that_fails_with_nothing_said_is_made_again(pool: SqlitePool) {
+    let mut h = Harness::new(pool, 300).await;
+    h.script.push(Answer::Fails(max_llm::Error::Status {
+        status: 503,
+        body: "busy".into(),
+    }));
+    h.script.push(Answer::says("好了"));
+    h.send(at_max(0, " 在吗"));
+    assert_eq!(h.said().await.1, "好了");
+    h.stop().await;
+    assert_eq!(h.script.calls(), 2);
+    assert_eq!(h.outcome(0).await, Outcome::Answered);
+}
+
+/// A reply that breaks off after part of it was said isn't asked for again:
+/// the turn fails, and whoever asked is told.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_reply_that_breaks_off_is_not_asked_for_again(pool: SqlitePool) {
+    let mut h = Harness::new(pool, 300).await;
+    h.script
+        .push(Answer::Breaks(vec!["第一段\n\n".into(), "第二".into()]));
+    h.script.push(Answer::says("不该有这次"));
+    h.send(at_max(0, " 在吗"));
+    assert_eq!(h.said().await.1, "第一段");
+    let (_, told) = h.said().await;
+    assert!(told.contains("error: model request failed"), "{told}");
+    h.stop().await;
+    assert_eq!(h.script.calls(), 1);
+    let outcome = h.outcome(0).await;
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Failed {
+                reason: FailReason::Model { .. }
+            }
+        ),
+        "{outcome:?}"
+    );
 }
 
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
@@ -852,8 +895,7 @@ async fn one_rule_says_what_is_refused(pool: SqlitePool) {
     let mut conn = pool.acquire().await.unwrap();
     let place = Arc::new(group(&mut conn).await);
     drop(conn);
-    let script = Arc::new(Script::default());
-    let (shared, _outbound) = shared(&pool, &script, 300, BTreeSet::new()).await;
+    let (shared, _outbound) = shared(&pool, BTreeSet::new()).await;
     let (mailbox, _events) = mpsc::unbounded_channel();
     let mut actor = Conversation::new(Arc::new(shared), place, mailbox)
         .await

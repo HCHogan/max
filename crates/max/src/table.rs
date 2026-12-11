@@ -252,19 +252,6 @@ impl Table {
                 conversation,
                 reply,
             } => (conversation, Event::Follow(reply)),
-            // What an agent asks over the bus is for a conversation whose
-            // agent is in its VM: where the agent is the actor's own, a
-            // program of the VM opens no turn and answers no command.
-            // Dropped, the call is answered `Unavailable`.
-            Signal::Turn { conversation, .. }
-            | Signal::Post { conversation, .. }
-            | Signal::Request { conversation, .. }
-            | Signal::Judging { conversation, .. }
-            | Signal::Typing { conversation }
-                if !self.shared.guests.contains(&conversation) =>
-            {
-                return Ok(());
-            }
             Signal::Typing { conversation } => (conversation, Event::Typing),
             Signal::Request {
                 conversation,
@@ -275,8 +262,6 @@ impl Table {
                 rows,
                 reply,
             } => (conversation, Event::Judging { rows, reply }),
-            // Any conversation's VM may ask: the answer says whose the
-            // turns are.
             Signal::About {
                 conversation,
                 reply,

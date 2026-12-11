@@ -347,7 +347,7 @@ mod tests {
     use max_core::item::{ItemKind, ModelTag, Protocol};
     use max_core::message::{Content, Draft, DraftNode, MediaRef, Message, Node, Order};
     use max_core::run::{Input, Outcome, Reason, Record, RunSpec, Wake};
-    use max_db::{platform, turns};
+    use max_db::turns;
     use max_proto::chat::Chat as _;
     use max_proto::ledger::Ledger as _;
     use max_proto::turn::{Look, Refused, Started, Turn as _};
@@ -359,7 +359,6 @@ mod tests {
     use crate::conversation::testing::{from_xiaohong, group, shared, text, text as text_node};
     use crate::conversation::{Conversation, Event, Outgoing, Place, Shared};
     use crate::inbound::InNode;
-    use crate::llm::testing::Script;
     use crate::scope::Scope;
 
     const PATIENCE: Duration = Duration::from_secs(5);
@@ -380,20 +379,11 @@ mod tests {
     }
 
     impl Served {
-        /// `guest` says whether the conversation's agent is in its VM, so
-        /// that the actor starts none.
-        async fn new(pool: &SqlitePool, guest: bool) -> Self {
+        async fn new(pool: &SqlitePool) -> Self {
             let mut conn = pool.acquire().await.unwrap();
             let place = Arc::new(group(&mut conn).await);
-            platform::set_proactive(&mut conn, place.conversation, false, Utc::now())
-                .await
-                .unwrap();
             drop(conn);
-            let script = Arc::new(Script::default());
-            let (mut shared, outbound) = shared(pool, &script, 300, BTreeSet::new()).await;
-            if guest {
-                shared.guests.insert(place.conversation);
-            }
+            let (shared, outbound) = shared(pool, BTreeSet::new()).await;
             let (mailbox, events) = mpsc::unbounded_channel();
             let shared = Arc::new(shared);
             let actor = Conversation::new(Arc::clone(&shared), Arc::clone(&place), mailbox.clone())
@@ -468,7 +458,7 @@ mod tests {
     /// them, until max stops listening.
     #[sqlx::test(migrator = "max_db::MIGRATOR")]
     async fn a_program_follows_its_conversation_s_rows(pool: SqlitePool) {
-        let served = Served::new(&pool, false).await;
+        let served = Served::new(&pool).await;
         let mailbox = served.mailbox.clone();
 
         let said = |n, what: &str| Event::Inbound(from_xiaohong(n, vec![text(what)]));
@@ -540,7 +530,7 @@ mod tests {
     /// unfinished is lost.
     #[sqlx::test(migrator = "max_db::MIGRATOR")]
     async fn an_agent_in_the_vm_runs_turns(pool: SqlitePool) {
-        let served = Served::new(&pool, true).await;
+        let served = Served::new(&pool).await;
         let mention = |n, what: &str| {
             let me = InNode::MentionMe {
                 display: "maxx".into(),
@@ -627,7 +617,7 @@ mod tests {
         assert!(read.contains("还有一件事"), "{read}");
         // What the agent goes by besides the ledger.
         let about = calls.about().await.unwrap().unwrap();
-        assert!(about.agent && about.group && !about.stopped);
+        assert!(about.group && !about.stopped);
         assert_eq!(about.me, served.place.me.identity.get());
         calls.typing().await.unwrap().unwrap();
         let spec = RunSpec {
@@ -812,7 +802,7 @@ mod tests {
 
         use crate::service::{self, testing::serve};
 
-        let served = Served::new(&pool, true).await;
+        let served = Served::new(&pool).await;
         let conversation = served.place.conversation;
         let mut scope = Scope::new();
         // A provider that calls `shell` first and answers after.
@@ -1030,7 +1020,7 @@ mod tests {
         use crate::conversation::testing::from_xiaoming;
         use crate::service::{self, testing::serve};
 
-        let served = Served::new(&pool, true).await;
+        let served = Served::new(&pool).await;
         let conversation = served.place.conversation;
         let mut scope = Scope::new();
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();

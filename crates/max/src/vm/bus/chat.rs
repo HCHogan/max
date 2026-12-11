@@ -72,7 +72,6 @@ where
             conversation: conversation.get(),
             group: about.place.kind == ConversationKind::Group,
             me: about.place.me.identity.get(),
-            agent: about.agent,
             stopped: about.stopped,
             read: about.read.map_or(0, MessageId::get),
             idle_window_secs: about.idle_window_secs,

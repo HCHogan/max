@@ -95,8 +95,7 @@ impl Guest {
             owners.insert(xiaoming.principal);
         }
         let script = Arc::new(Script::default());
-        let (mut shared, outbound) = shared(&pool, &script, start.idle_window_secs, owners).await;
-        shared.guests.insert(place.conversation);
+        let (shared, outbound) = shared(&pool, owners).await;
         let shared = Arc::new(shared);
         let mut scope = Scope::new();
         let (mailbox, events) = mpsc::unbounded_channel();

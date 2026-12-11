@@ -17,8 +17,8 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 use super::{Outgoing, Place, Shared};
 use crate::config::Limits;
 use crate::inbound::{Chat, InNode, Inbound, Person};
-use crate::llm::testing::{Script, config};
-use crate::llm::{Caller, Models};
+use crate::llm::Models;
+use crate::llm::testing::config;
 use crate::service::Services;
 use crate::worker::Rows;
 
@@ -30,21 +30,13 @@ pub(crate) fn at(minute: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 10, 29, 4, 0, 0).unwrap() + TimeDelta::minutes(minute.into())
 }
 
-/// Builds [`Shared`] state wired to a scripted model and a recording outbound
-/// channel (no VM or conversation table).
+/// Builds [`Shared`] state with a recording outbound channel (no VM or
+/// conversation table).
 pub(crate) async fn shared(
     pool: &SqlitePool,
-    script: &Arc<Script>,
-    idle_window_secs: u64,
     owners: BTreeSet<PrincipalId>,
 ) -> (Shared, UnboundedReceiver<Outgoing>) {
-    let mut llm = config();
-    for provider in llm.providers.values_mut() {
-        provider.idle_window_secs = idle_window_secs;
-    }
-    let caller = Arc::clone(script);
-    let models =
-        Models::with_callers(&llm, move |_, _| Ok(caller.clone() as Arc<dyn Caller>)).unwrap();
+    let models = Models::new(&config()).unwrap();
     let (outbound, rx) = mpsc::unbounded_channel();
     let shared = Shared {
         services: Arc::new(Services::bare(Db::from_pool(pool).await)),
@@ -56,8 +48,6 @@ pub(crate) async fn shared(
         binds: Arc::default(),
         links: Arc::default(),
         rows: Rows::default(),
-        pictures: None,
-        guests: HashSet::new(),
         vms: None,
         vm_dir: None,
         started: tokio::time::Instant::now(),

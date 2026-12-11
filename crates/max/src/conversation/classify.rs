@@ -1,74 +1,23 @@
-//! A call of the intent classifier (at most one at a time for a conversation,
-//! started by the one in `intent` that follows its ledger).
-//!
-//! Reads recent ledger context, invokes the configured classifier model, records
-//! token usage, and sends back a single answer (`None` on failure).
-//! Prompt construction and response parsing live in `max-core`.
+//! The classifier's question about a batch of rows, rendered for the
+//! classifier in the conversation's VM (`max-intent`), which asks its model
+//! and wakes Max. Prompt construction lives in `max-core`.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::FixedOffset;
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::Result;
 use max_core::ids::{MessageId, PrincipalId};
 use max_core::intent::classify;
-use max_core::intent::{BatchId, Verdict};
-use max_core::item::{Item, ItemKind};
 use max_core::message::Message;
 use max_core::project::{self, Budgets};
 use max_core::render::{Mark, Render};
-use max_core::run::Request;
-use max_db::{Db, ledger, platform, usage};
-use tokio::sync::mpsc::UnboundedSender;
-use tracing::warn;
+use max_db::{Db, ledger, platform};
 
 use super::Place;
-use super::intent::Answered;
 use super::project::{direct_mark, people, shown_line};
-use super::report::Report;
-use crate::causes;
-use crate::llm::Chosen;
-
-/// Output token budget for the one-line JSON verdict plus brief reasoning
-/// tokens (`deepseek-v4.1-flash` at low effort uses up to ~280 reasoning tokens
-/// and frequently truncated at 300).
-const MAX_OUTPUT: u32 = 1000;
-/// Timeout for a single classifier model request.
-const CALL: Duration = Duration::from_secs(60);
 
 /// Number of preceding ledger rows included as context before the judged batch.
-pub const CONTEXT_LINES: i64 = 15;
-
-/// Input parameters for a single intent-classification task.
-#[derive(Debug)]
-pub struct Job {
-    pub db: Db,
-    pub place: Arc<Place>,
-    /// Classifier model configuration.
-    pub chosen: Chosen,
-    /// Batch identifier echoed back with the answer.
-    pub id: BatchId,
-    /// Message IDs to evaluate.
-    pub batch: Vec<MessageId>,
-    /// Local timezone offset used for rendering message timestamps.
-    pub offset: FixedOffset,
-}
-
-/// Evaluates `job.batch` and sends the answer to `mailbox` (`None` on error).
-pub(super) async fn classify(job: Job, mailbox: UnboundedSender<Answered>) {
-    let batch = job.id;
-    let answer = move |verdict| (batch, verdict);
-    // Send `None` on drop if the task panics or is cancelled before replying.
-    let report = Report::new(mailbox, move || answer(None));
-    match run(&job).await {
-        Ok(verdict) => report.send(answer(verdict)),
-        Err(error) => {
-            let error = causes::chain(&*error);
-            warn!(conversation = %job.place.conversation, error, "classifying failed");
-        }
-    }
-}
+const CONTEXT_LINES: i64 = 15;
 
 /// The classifier's question about `batch`: the chat's lines before it and
 /// its own, as the classifier's prompt has them, rendered within the budget
@@ -129,43 +78,4 @@ pub(super) async fn question(
         &classify::named(&context, &names),
         &classify::named(&new, &names),
     )))
-}
-
-async fn run(job: &Job) -> Result<Option<Verdict>> {
-    let place = &job.place;
-    let window = job.chosen.window;
-    let asked = question(&job.db, place, window, &job.batch, job.offset).await?;
-    let Some(user) = asked else {
-        return Ok(None);
-    };
-    let system = classify::SYSTEM.to_owned();
-    let request = Request {
-        model: job.chosen.tag.clone(),
-        items: [
-            Item::new(ItemKind::System { text: system }, 0),
-            Item::new(ItemKind::user(user), 0),
-        ]
-        .map(Arc::new)
-        .into(),
-        tools: &[],
-        max_output: Some(MAX_OUTPUT),
-        roster: Default::default(),
-    };
-    let (purpose, pictures) = (usage::Purpose::Intent, max_llm::Pictures::default());
-    let text = job
-        .chosen
-        .complete(
-            &job.db,
-            purpose,
-            Some(place.conversation),
-            &request,
-            &pictures,
-            CALL,
-        )
-        .await?;
-    let verdict = classify::parse(&text);
-    if verdict.is_none() {
-        return Err(eyre!("the classifier answered {text:.200}"));
-    }
-    Ok(verdict)
 }

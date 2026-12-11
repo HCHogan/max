@@ -13,7 +13,6 @@ use crate::command;
 use crate::conversation::testing::{self, from_xiaoming, offset, shared, text};
 use crate::conversation::{Outgoing, ingest};
 use crate::inbound::{Chat, InNode, Person};
-use crate::llm::testing::Script;
 
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -37,9 +36,7 @@ impl Setup {
             .await
             .unwrap();
         drop(conn);
-        let script = Arc::new(Script::default());
-        let (mut shared, outbound) =
-            shared(&pool, &script, 300, BTreeSet::from([owner.principal])).await;
+        let (mut shared, outbound) = shared(&pool, BTreeSet::from([owner.principal])).await;
         shared.direct.insert((Platform::Qq, "OWNER".into()));
         // No VM signals are sent in these tests.
         let (_, signals_rx) = mpsc::unbounded_channel();

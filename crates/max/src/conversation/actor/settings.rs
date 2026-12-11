@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use color_eyre::eyre::Result;
 use max_core::limits::Setting;
-use max_db::platform;
 use tracing::info;
 
 use super::Conversation;
@@ -25,21 +24,16 @@ impl Conversation {
     pub(super) async fn value(&self, setting: Setting) -> Result<u64> {
         match self.settings.overrides.get(setting) {
             Some(value) => Ok(value),
-            None => self.default_of(setting).await,
+            None => Ok(self.default_of(setting)),
         }
     }
 
     /// Returns the un-overridden default value for `setting`: the config
-    /// file's, or for the idle window that of the model the agent is set to,
-    /// which is read from the agent's settings.
-    async fn default_of(&self, setting: Setting) -> Result<u64> {
-        if let Some(default) = self.shared.limits.default_of(setting) {
-            return Ok(default);
-        }
-        let mut conn = self.shared.services.db.read().await?;
-        let agent = platform::agent_settings(&mut conn, self.place.conversation).await?;
-        let model = agent.model.as_deref();
-        Ok(self.shared.models.idle_window(model).as_secs())
+    /// file's, or for the idle window the default model's.
+    fn default_of(&self, setting: Setting) -> u64 {
+        let limits = &self.shared.limits;
+        let idle = || self.shared.models.idle_window().as_secs();
+        limits.default_of(setting).unwrap_or_else(idle)
     }
 
     /// Returns all settings with their effective values and defaults.
@@ -49,7 +43,7 @@ impl Conversation {
             all.push(Configured {
                 setting,
                 value: self.value(setting).await?,
-                default: self.default_of(setting).await?,
+                default: self.default_of(setting),
             });
         }
         Ok(all)

@@ -20,8 +20,8 @@ use tracing::warn;
 
 use super::Conversation;
 use crate::command::{self, Command, Handler};
-use crate::conversation::agent::Closing;
 use crate::conversation::ingest::{self, By, Committed};
+use crate::conversation::turn::Closing;
 use crate::vm;
 
 mod spent;
