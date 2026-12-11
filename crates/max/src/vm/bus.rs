@@ -635,11 +635,21 @@ pub(crate) fn start(
     stop: CancellationToken,
 ) -> Result<oneshot::Receiver<()>> {
     let socket = dir.join(SOCKET);
-    let _ = std::fs::remove_file(&socket);
-    let listener = std::os::unix::net::UnixListener::bind(&socket)
-        .wrap_err_with(|| format!("listening at {}", socket.display()))?;
+    // systemd's, where max is its unit: a call made while max restarts
+    // waits there, as a request at `max.sock` does.
+    let listener = match super::given(&socket) {
+        Some(given) => {
+            info!(socket = %socket.display(), "the bus listens at the socket systemd gave max");
+            given
+        }
+        None => {
+            let _ = std::fs::remove_file(&socket);
+            info!(socket = %socket.display(), "the bus listens at a socket of max's own");
+            std::os::unix::net::UnixListener::bind(&socket)
+                .wrap_err_with(|| format!("listening at {}", socket.display()))?
+        }
+    };
     listener.set_nonblocking(true)?;
-    info!(socket = %socket.display(), "the bus listens");
     let (ended, done) = oneshot::channel();
     let serving = move || {
         let runtime = tokio::runtime::Builder::new_current_thread()

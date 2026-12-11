@@ -15,9 +15,9 @@ mod systemd;
 mod vsock;
 
 use std::fmt;
-use std::os::fd::AsFd;
+use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
 use color_eyre::eyre::{Result, WrapErr};
@@ -67,26 +67,37 @@ fn listen(dir: &Path) -> Result<UnixListener> {
     let socket = dir.join(SOCKET);
     if let Some(given) = given(&socket) {
         info!(socket = %socket.display(), "listening at the socket systemd gave max");
-        return given.wrap_err("taking the socket systemd listens at");
+        // systemd hands over the socket in blocking mode.
+        given.set_nonblocking(true)?;
+        return UnixListener::from_std(given).wrap_err("taking the socket systemd listens at");
     }
     let _ = std::fs::remove_file(&socket);
     info!(socket = %socket.display(), "listening at a socket of max's own");
     UnixListener::bind(&socket).wrap_err_with(|| format!("listening at {}", socket.display()))
 }
 
-/// Returns the systemd-activated Unix listener bound to `socket`, if stdin is
-/// a socket passed via `StandardInput=socket` (`maxx.socket` in
-/// `nix/module.nix`). Using stdin avoids `unsafe` fd lookup and does not rely
-/// on `LISTEN_FDS`; non-socket stdin (terminals, `vm-check`) returns `None`.
-fn given(socket: &Path) -> Option<std::io::Result<UnixListener>> {
-    let input = std::io::stdin().as_fd().try_clone_to_owned().ok()?;
-    let listener = std::os::unix::net::UnixListener::from(input);
-    let bound = listener.local_addr().ok()?;
-    (bound.as_pathname() == Some(socket)).then(move || {
-        // systemd hands over the socket in blocking mode.
-        listener.set_nonblocking(true)?;
-        UnixListener::from_std(listener)
-    })
+/// The sockets systemd listens at for max and handed it when it started
+/// (`LISTEN_FDS`, from `maxx.socket` in `nix/module.nix`), until each is
+/// taken by [`given`]; none in a terminal or under `vm-check`.
+static GIVEN: LazyLock<Mutex<Vec<StdUnixListener>>> = LazyLock::new(|| {
+    let mut fds = listenfd::ListenFd::from_env();
+    let taken = (0..fds.len()).filter_map(|n| fds.take_unix_listener(n).ok().flatten());
+    Mutex::new(taken.collect())
+});
+
+/// The listener systemd bound at `socket` and gave max, if it gave one:
+/// what a guest asks at it while max restarts waits, and this max answers.
+/// It is told by where it is bound, not by its place among those given.
+fn given(socket: &Path) -> Option<StdUnixListener> {
+    let mut given = GIVEN.lock().ok()?;
+    let bound_at = |listener: &StdUnixListener| {
+        let bound = listener.local_addr().ok()?;
+        Some(bound.as_pathname()? == socket)
+    };
+    let at = given
+        .iter()
+        .position(|listener| bound_at(listener) == Some(true))?;
+    Some(given.swap_remove(at))
 }
 
 /// Handle to the VM service. The service stops when all handles are dropped.

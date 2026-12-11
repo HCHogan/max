@@ -128,7 +128,7 @@ Background workers (media download and image captioning) follow shared conventio
 
 Under systemd (`KillMode=mixed`), `SIGTERM` goes only to the `max` process. `max-cli` tears down scopes in strict order within systemd's 75s `TimeoutStopSec`:
 
-1. **Stop accepting VM requests**: Close the accept loop on `max.sock`. Because systemd owns the listening socket (`StandardInput=socket`), new guest requests queue in the kernel until the next `max` instance starts. The bus serves on until the conversations have stopped, since a turn is finished over it.
+1. **Stop accepting VM requests**: Close the accept loop on `max.sock`. Because systemd owns the listening sockets, new guest requests queue in the kernel until the next `max` instance starts. The bus serves on until the conversations have stopped, since a turn is finished over it; what is asked at its socket after that waits there too.
 2. **Stop intake (5s)**: Platform gateways disconnect and persist resume cursors.
 3. **Stop conversations (25s)**: Idle turns are ended by their agents at once. Busy turns get a 20s grace period; a turn still running is closed under its agent, which finishes it as interrupted with its partial output and answers unanswered direct triggers with `error: interrupted: server is restarting`.
 4. **Drain senders (15s)**: Flush already-committed outbound messages and record delivery receipts.

@@ -600,11 +600,6 @@ in
           MemoryMax = "4G";
         }
         // lib.optionalAttrs vm {
-          # The socket, below, is max's standard input: max takes it from
-          # there (`given` in crates/max/src/vm.rs).
-          StandardInput = "socket";
-          StandardOutput = "journal";
-          StandardError = "journal";
           # A VM holds up to 256 connections at the socket
           # (`CONNECTIONS_AT_ONCE` in crates/max-core/src/limits.rs), and
           # one may have another behind it: a model's, an API's, another
@@ -615,9 +610,9 @@ in
         };
     };
 
-    # Where the VMs' guests reach max, each VM's port for the host being a
-    # link to it: systemd listens there, whether max runs or not, and max
-    # is given the socket when it starts. What a
+    # Where the VMs' guests reach max, its HTTP and its bus, each VM's
+    # port for the host being a link to one: systemd listens there, whether
+    # max runs or not, and max is given the sockets when it starts. What a
     # guest asks while max restarts, as at every deploy, waits at it, and
     # the max that comes answers; nothing in a guest asks twice. It is the
     # target's as max is: `systemctl stop ${name}.target` stops both. With
@@ -628,7 +623,12 @@ in
       description = "Where the VMs' guests reach max (${name})";
       wantedBy = [ "${name}.target" ];
       partOf = [ "${name}.target" ];
-      listenStreams = [ "${vmDir}/max.sock" ];
+      # max tells the two apart by where each is bound (`given` in
+      # crates/max/src/vm.rs).
+      listenStreams = [
+        "${vmDir}/max.sock"
+        "${vmDir}/bus.sock"
+      ];
       socketConfig = {
         SocketUser = name;
         SocketGroup = name;

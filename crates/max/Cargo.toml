@@ -16,6 +16,7 @@ color-eyre.workspace = true
 futures-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+listenfd.workspace = true
 max-core.workspace = true
 max-db.workspace = true
 max-llm.workspace = true
