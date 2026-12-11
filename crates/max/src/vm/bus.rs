@@ -1090,6 +1090,7 @@ mod tests {
         // with whose each account in them is.
         let context = max_agent::maxx::Context {
             bus: served.dir.join(SOCKET),
+            host: String::new(),
             work: served.dir.clone(),
             unit: None,
         };
@@ -1115,6 +1116,44 @@ mod tests {
         let wrong = serde_json::json!({ "limit": 0 });
         let refused = max_agent::maxx::call("rows", &context, wrong).await;
         assert_eq!(refused.unwrap_err().code, "bad_arguments");
+
+        // `history` renders them as a turn's context has them: a stretch
+        // in order with where to read on, the rows around one, and what a
+        // search found, with the arguments that read each.
+        let history = async |args: serde_json::Value| {
+            let read = max_agent::maxx::call("history", &context, args).await;
+            read.unwrap()
+        };
+        let read = history(serde_json::json!({ "from": format!("#{first}"), "limit": 2 })).await;
+        let lines: Vec<&str> = read["text"].as_str().unwrap().lines().collect();
+        assert_eq!(lines.len(), 3, "a day's line, and the rows': {read}");
+        assert!(lines[1].contains(&format!("#{first}")) && lines[1].ends_with("早上吃了包子"));
+        assert!(lines[2].contains("小明") && lines[2].ends_with("午饭吃面"));
+        assert_eq!(read["next"]["from"], format!("#{last}"));
+        assert_eq!(read["people"].as_array().unwrap().len(), 2, "{read}");
+        let read = history(serde_json::json!({ "who": "小红" })).await;
+        let text = read["text"].as_str().unwrap();
+        assert!(text.contains("早上吃了包子") && text.contains("晚上还吃包子"));
+        assert!(!text.contains("午饭吃面"), "{text}");
+        let read = history(serde_json::json!({ "around": second, "before": 1, "after": 0 })).await;
+        let text = read["text"].as_str().unwrap();
+        assert!(
+            text.contains("早上吃了包子") && text.ends_with("午饭吃面"),
+            "{text}"
+        );
+        let found = history(serde_json::json!({ "query": "面 包子", "limit": 2 })).await;
+        let results = found["results"].as_array().unwrap();
+        let refs: Vec<&str> = results
+            .iter()
+            .map(|hit| hit["ref"].as_str().unwrap())
+            .collect();
+        assert_eq!(refs, [format!("#{last}"), format!("#{second}")]);
+        assert_eq!(results[1]["text"], "小明：午饭吃面");
+        assert_eq!(results[1]["read"]["around"], second);
+        let calls = history(serde_json::json!({ "tools": true })).await;
+        assert_eq!(calls["results"], serde_json::json!([]));
+        let nothing = max_agent::maxx::call("history", &context, serde_json::json!({})).await;
+        assert_eq!(nothing.unwrap_err().code, "bad_arguments");
         served.stopped().await;
     }
 
@@ -1170,12 +1209,53 @@ mod tests {
         .unwrap();
         assert_eq!(marked, 1);
 
+        // The guest's `say` tool sends what a program wrote as Max writes
+        // a reply: a message for each paragraph, in order, from the unit
+        // that called.
+        let context = max_agent::maxx::Context {
+            bus: served.dir.join(SOCKET),
+            host: String::new(),
+            work: served.dir.clone(),
+            unit: Some("watch.service".into()),
+        };
+        let args = serde_json::json!({ "text": "部署完了\n\n没有报错" });
+        let (said, taken) = tokio::join!(max_agent::maxx::call("say", &context, args), async {
+            let mut taken = Vec::new();
+            for _ in 0..2 {
+                let outgoing = tokio::time::timeout(PATIENCE, served.outbound.recv()).await;
+                let outgoing = outgoing.unwrap().unwrap();
+                let row = outgoing.message;
+                outgoing.receipt.unwrap().send(Ok(row.id)).unwrap();
+                taken.push(row);
+            }
+            taken
+        });
+        let ids: Vec<i64> = taken.iter().map(|row| row.id.get()).collect();
+        assert_eq!(said.unwrap(), serde_json::json!({ "messages": ids }));
+        let texts: Vec<_> = taken.iter().map(|row| row.content.clone()).collect();
+        let message = |text: &str| Content::Message {
+            reply_to: None,
+            nodes: vec![Node::Text { text: text.into() }],
+        };
+        assert_eq!(texts, [message("部署完了"), message("没有报错")]);
+        let marked: i64 = sqlx::query_scalar(
+            "select count(*) from messages where raw->>'said_by' = 'program'
+               and raw->>'tool' = 'say' and raw->>'unit' = 'watch.service'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(marked, 2);
+        let unfilled = serde_json::json!({ "text": "[mention#] 看这里" });
+        let refused = max_agent::maxx::call("say", &context, unfilled).await;
+        assert_eq!(refused.unwrap_err().code, "unfilled");
+
         let refused = client.send(&sending("history")).await.unwrap();
         let Err(Refused::Failed { code, .. }) = refused else {
             panic!("{refused:?}");
         };
         assert_eq!(code, "bad_arguments");
-        let refused = client.recall(taken.id.get() + 1).await.unwrap();
+        let refused = client.recall(ids[1] + 1).await.unwrap();
         assert!(
             matches!(refused, Err(Refused::Failed { .. })),
             "{refused:?}"

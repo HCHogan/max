@@ -7,11 +7,22 @@
 //! how it words its output and what it refuses are the guest's own. See
 //! `docs/design/tools.md`.
 
+mod edit_message;
+mod file;
 mod find_stickers;
+mod help;
+mod history;
+mod media;
 mod mute_member;
 mod recall_message;
 mod rows;
+mod say;
+mod send_components;
+mod send_file;
+mod send_image;
+mod send_voice;
 pub mod tool;
+mod wake;
 mod web_search;
 
 use std::fmt::Debug;
@@ -28,6 +39,8 @@ use crate::bus::{self, Conn};
 pub struct Context {
     /// The bus's socket.
     pub bus: PathBuf,
+    /// max's HTTP, which a file's bytes go and come by.
+    pub host: String,
     /// The conversation's directory.
     pub work: PathBuf,
     /// The guest's unit the caller is in, as a row it sends is recorded
@@ -105,6 +118,12 @@ impl Refusal for max_proto::ledger::Refused {
     }
 }
 
+impl Refusal for max_proto::turn::Refused {
+    fn said(self) -> Result<(String, String), Self> {
+        Err(self)
+    }
+}
+
 impl Refusal for max_proto::chat::Refused {
     fn said(self) -> Result<(String, String), Self> {
         match self {
@@ -149,10 +168,20 @@ impl Refusal for max_proto::web::Refused {
 /// them: kept, since a change of it changes every turn's prompt.
 pub static TOOLS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     vec![
+        spec::<history::History>(),
         spec::<web_search::WebSearch>(),
+        spec::<file::File>(),
+        spec::<send_image::SendImage>(),
+        spec::<send_file::SendFile>(),
+        spec::<send_voice::SendVoice>(),
         spec::<recall_message::RecallMessage>(),
         spec::<mute_member::MuteMember>(),
         spec::<find_stickers::FindStickers>(),
+        spec::<help::Help>(),
+        spec::<say::Say>(),
+        spec::<send_components::SendComponents>(),
+        spec::<edit_message::EditMessage>(),
+        spec::<wake::Wake>(),
         spec::<rows::Rows>(),
     ]
 });
@@ -191,22 +220,36 @@ pub async fn call(name: &str, context: &Context, args: Value) -> Result<Value, F
     tool.call(context, args).await
 }
 
-/// The keywords of `query`: split at spaces, without regard to case, each
-/// once. Their number and length are the host's to refuse.
+/// Lowercases `text` a character at a time, so that a character's place
+/// is the same in both: how the host's searches fold what they compare.
+pub(crate) fn fold(text: &str) -> Vec<char> {
+    text.chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect()
+}
+
+/// The keywords of `query` for `tool`: split at spaces, folded, each once,
+/// and no more or longer than the host's searches take.
 pub(crate) fn keywords(tool: &str, query: &str) -> Result<Vec<String>, Failure> {
+    use max_proto::ledger::{TERM_CHARS, TERMS};
+    let wrong = |message: String| Failure::new("bad_arguments", message);
     let mut terms: Vec<String> = Vec::new();
     for word in query.split_whitespace() {
-        let word: String = word
-            .chars()
-            .map(|c| c.to_lowercase().next().unwrap_or(c))
-            .collect();
+        let word: String = fold(word).into_iter().collect();
+        if word.chars().count() > TERM_CHARS {
+            return Err(wrong(format!(
+                "a keyword is at most {TERM_CHARS} characters"
+            )));
+        }
         if !terms.contains(&word) {
             terms.push(word);
         }
     }
     if terms.is_empty() {
-        let message = format!("{tool}: query is empty");
-        return Err(Failure::new("bad_arguments", message));
+        return Err(wrong(format!("{tool}: query is empty")));
+    }
+    if terms.len() > TERMS {
+        return Err(wrong(format!("at most {TERMS} keywords")));
     }
     Ok(terms)
 }
