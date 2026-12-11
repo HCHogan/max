@@ -108,7 +108,14 @@ pub struct Sending {
     pub queued: bool,
     /// The tool of the caller's the message is from, as the row records it
     /// (`say`, `send_image`, `send_file`, `send_voice`, `send_components`).
-    pub via: String,
+    /// Without one the message is Max's own words, a model's in a turn:
+    /// the row records no tool, and the call is answered when the row is
+    /// committed.
+    pub via: Option<String>,
+    /// The last row of the ledger the sender had read: the message isn't
+    /// sent if a `/kill` or a `/stop` came after that row, since what it
+    /// answers was ended there (`killed`). Without it nothing is checked.
+    pub seen: Option<i64>,
     /// The guest's unit the caller is in, as the row records it; none for
     /// what a turn's own call sends.
     pub unit: Option<String>,

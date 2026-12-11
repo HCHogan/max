@@ -24,7 +24,7 @@ use super::send_components::{self, MAX_FILES};
 use super::{
     Context, Failure, arguments, edit_message, internal, mute_member, recall_message, send_file,
 };
-use crate::conversation::SayOptions;
+use crate::conversation::{Refused, SayOptions};
 
 /// `io.maxx.Chat.Send`.
 pub(crate) const SEND: &str = "chat.send";
@@ -111,8 +111,14 @@ async fn send(context: &Context, sending: Sending) -> Result<Sent, Failure> {
     let Some(poster) = &context.poster else {
         return Err(Failure::new("unavailable", "nothing can be sent from here"));
     };
-    let via = Via::named(&sending.via).filter(|via| *via != Via::EditMessage);
-    let via = via.ok_or_else(|| wrong("via names no tool that sends"))?;
+    let poster = poster.clone().fenced(sending.seen.map(MessageId::new));
+    let via = match sending.via.as_deref() {
+        Some(via) => {
+            let via = Via::named(via).filter(|via| *via != Via::EditMessage);
+            Some(via.ok_or_else(|| wrong("via names no tool that sends"))?)
+        }
+        None => None,
+    };
     let level = sending.level.as_deref().map(str::parse).transpose();
     let level = level.map_err(|_| wrong("level is info, ok, warn or error"))?;
     let title = sending
@@ -136,7 +142,23 @@ async fn send(context: &Context, sending: Sending) -> Result<Sent, Failure> {
         }
         None => (Draft { reply_to, nodes }, None),
     };
-    let not_sent = |error| Failure::new("not_sent", format!("not sent: {error}"));
+    let not_sent = |error: Refused| {
+        let code = match error {
+            Refused::Killed => "killed",
+            Refused::NothingToSay => "nothing_to_say",
+            _ => "not_sent",
+        };
+        Failure::new(code, format!("not sent: {error}"))
+    };
+    let Some(via) = via else {
+        // Max's own words are words: a row of his as a model said it.
+        let plain = level.is_none() && title.is_none() && components.is_none();
+        if !plain || sending.quiet || sending.queued || sending.unit.is_some() {
+            return Err(wrong("Max's own words come with nothing but what was read"));
+        }
+        let id = poster.speak(draft).await.map_err(not_sent)?;
+        return Ok(Sent { id: id.get() });
+    };
     let id = if sending.queued {
         if level.is_some() || title.is_some() || components.is_some() {
             return Err(wrong("a queued message has no level, title or components"));

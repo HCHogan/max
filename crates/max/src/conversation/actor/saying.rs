@@ -18,7 +18,7 @@ impl Conversation {
     /// Executes an out-of-band [`Post`] requested by a VM tool (from either a
     /// turn's program or a background unit), enforcing stop/shutdown rules.
     pub(super) async fn post(&mut self, post: Post) -> Result<()> {
-        let Post { act, receipt } = post;
+        let Post { act, receipt, seen } = post;
         // A command is answered under `/stop` too, whoever answers it, and
         // a turn that failed is told of.
         let act = match act {
@@ -40,7 +40,22 @@ impl Conversation {
             }
             return Ok(());
         }
+        // What was ended by a `/kill` says nothing after it, though whoever
+        // says it may not have read the order yet.
+        if seen.is_some() && self.killed > seen {
+            if let Some(receipt) = receipt {
+                let _ = receipt.send(Err(Refused::Killed));
+            }
+            return Ok(());
+        }
         match act {
+            Act::Speak { draft } => {
+                let said = self.say(draft, None, By::Max, None).await?;
+                if let Some(receipt) = receipt {
+                    let row = said.map(|(id, _)| id);
+                    let _ = receipt.send(row.ok_or(Refused::NothingToSay));
+                }
+            }
             Act::Say {
                 draft,
                 via,

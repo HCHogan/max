@@ -152,6 +152,9 @@ pub enum Refused {
     /// The draft contained no sendable content.
     #[error("there was nothing in it to send")]
     NothingToSay,
+    /// A `/kill` or a `/stop` came after the last row the sender had read.
+    #[error("what this answers was ended by a /kill or a /stop")]
+    Killed,
     /// The target message does not belong to this conversation.
     #[error("no such message here")]
     NoSuchMessage,
@@ -214,8 +217,12 @@ pub struct About {
 pub struct Post {
     /// Action to commit and perform.
     pub act: Act,
-    /// Optional receipt notified when delivery (or commit, for [`Act::Queue`]) completes.
+    /// Optional receipt notified when delivery (or commit, for [`Act::Queue`]
+    /// and [`Act::Speak`]) completes.
     pub receipt: Option<Receipt>,
+    /// The last row whoever posts had read, if they say: the act isn't
+    /// done if a `/kill` or a `/stop` came after it.
+    pub seen: Option<MessageId>,
 }
 
 /// Presentation options for [`Poster::say`].
@@ -251,6 +258,9 @@ pub enum Act {
         quiet: bool,
         unit: Option<String>,
     },
+    /// Commit and send Max's own words, a model's in a turn, resolving the
+    /// receipt as soon as the row is committed.
+    Speak { draft: Draft },
     /// Commit and send the answer to a command, from the one whose command
     /// it is.
     Answer { text: String },
@@ -304,13 +314,38 @@ pub struct Poster {
     mailbox: UnboundedSender<Event>,
     /// Guest unit name attributed to emitted rows, or `None` for a turn's own call.
     unit: Option<String>,
+    /// The last row the caller had read, if it says.
+    seen: Option<MessageId>,
 }
 
 impl Poster {
     /// Creates a poster targeting the conversation's `mailbox` for calls from `unit`.
     #[must_use]
     pub fn new(mailbox: UnboundedSender<Event>, unit: Option<String>) -> Self {
-        Self { mailbox, unit }
+        Self {
+            mailbox,
+            unit,
+            seen: None,
+        }
+    }
+
+    /// The poster for a caller that had read the ledger up to `seen`: what
+    /// it posts isn't done if a `/kill` or a `/stop` came after that row.
+    #[must_use]
+    pub fn fenced(mut self, seen: Option<MessageId>) -> Self {
+        self.seen = seen;
+        self
+    }
+
+    /// Submits `draft` as Max's own words and waits only until the row is
+    /// committed to the ledger.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refused`] if the actor is gone or stopped, if the draft is
+    /// empty, or if a `/kill` came after what the caller had read.
+    pub async fn speak(&self, draft: Draft) -> Result<MessageId, Refused> {
+        self.act(Act::Speak { draft })?.sent().await
     }
 
     /// Submits `text` as the answer to a command, said as the host's answers
@@ -426,6 +461,7 @@ impl Poster {
         let post = Post {
             act,
             receipt: Some(receipt),
+            seen: self.seen,
         };
         self.mailbox
             .send(Event::Post(post))

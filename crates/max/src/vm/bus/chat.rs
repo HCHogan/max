@@ -46,7 +46,11 @@ impl Chat {
         Sock::ReadHalf: FetchPeerCredentials,
     {
         let conversation = self.caller.of(peer).await.ok_or(Refused::NoConversation)?;
-        let post = Post { act, receipt: None };
+        let post = Post {
+            act,
+            receipt: None,
+            seen: None,
+        };
         let (taken, told) = oneshot::channel();
         let signal = Signal::Post {
             conversation,

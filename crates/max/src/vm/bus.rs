@@ -1434,7 +1434,8 @@ mod tests {
             title: None,
             components: None,
             queued: false,
-            via: via.into(),
+            via: Some(via.into()),
+            seen: None,
             unit: Some("nightly.service".into()),
         };
         let message = sending("say");

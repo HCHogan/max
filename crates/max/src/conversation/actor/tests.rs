@@ -714,6 +714,7 @@ fn post(act: Act) -> (Post, oneshot::Receiver<Result<MessageId, Refused>>) {
     let post = Post {
         act,
         receipt: Some(receipt),
+        seen: None,
     };
     (post, sent)
 }
@@ -734,7 +735,8 @@ async fn a_program_says_things_marked_as_its_own(pool: SqlitePool) {
         title: None,
         components: None,
         queued: false,
-        via: "say".into(),
+        via: Some("say".into()),
+        seen: None,
         unit: Some("nightly.service".into()),
     };
     let (reply, result) = oneshot::channel();
