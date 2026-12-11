@@ -504,7 +504,7 @@ async fn parse(
     let mut args = Map::new();
     let mut positional: Vec<&str> = Vec::new();
     let mut options = true;
-    let mut words = words.iter().map(String::as_str);
+    let mut words = words.iter().map(String::as_str).peekable();
     while let Some(word) = words.next() {
         if !options {
             positional.push(word);
@@ -533,7 +533,11 @@ async fn parse(
             let text = match inline {
                 Some(text) => text,
                 None if kinds == ["boolean"] => {
-                    args.insert(name, Value::Bool(true));
+                    // `--flag true` and `--flag false` say it too, as the
+                    // help writes a boolean: the word is no argument of
+                    // its own.
+                    let said = words.next_if(|word| matches!(*word, "true" | "false"));
+                    args.insert(name, Value::Bool(said != Some("false")));
                     continue;
                 }
                 None => words
