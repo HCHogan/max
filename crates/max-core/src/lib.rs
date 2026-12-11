@@ -16,6 +16,7 @@ pub mod names;
 pub mod notice;
 pub mod project;
 pub mod prompt;
+pub mod recall;
 pub mod render;
 pub mod run;
 pub mod segment;

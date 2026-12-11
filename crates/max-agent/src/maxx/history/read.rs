@@ -4,12 +4,13 @@
 
 use max_core::render::{Render, moment};
 use max_proto::ledger::{Ledger as _, Row};
-use max_proto::turn::Turn as _;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use super::search::unread;
 use super::{Chat, Filters, own_mark, shown_line};
+use crate::db::Db;
 use crate::maxx::{Failure, answered};
 use crate::tokens;
 
@@ -131,17 +132,21 @@ pub(super) fn paged(read: Read, page: Option<usize>) -> Result<Page, Failure> {
 /// began, its arguments and its output.
 pub(super) async fn call(
     chat: &mut Chat,
-    (turn, n): (i32, i32),
+    (turn, n): (i64, i64),
     page: Option<usize>,
 ) -> Result<Page, Failure> {
-    let found = answered(chat.bus.call(turn, n).await)?;
-    let Some(call) = found.calls.into_iter().next() else {
+    let turns = Db::read(&chat.work).await.map_err(unread)?;
+    let call = match turns {
+        Some(turns) => turns.call(turn, n).await.map_err(unread)?,
+        None => None,
+    };
+    let Some(call) = call else {
         return Err(Failure::new(
             "not_found",
             format!("there is no call t#{turn}.{n} here"),
         ));
     };
-    let started = chrono::DateTime::from_timestamp(call.started_secs, 0).unwrap_or_default();
+    let started = call.started;
     let text = format!(
         "t#{turn}.{n} {} {}\n{}\n→\n{}",
         call.name,

@@ -6,9 +6,7 @@
 
 use chrono::{DateTime, Utc};
 use max_core::ids::{ConversationId, MessageId, TurnId};
-use max_core::item::{Item, ItemKind, Part};
 use max_core::run::{FailReason, Input, Outcome, RunRecord};
-use serde_json::Value;
 
 use crate::{Conn, json, micros, text, unknown};
 
@@ -90,7 +88,8 @@ async fn insert(
         Outcome::Lost => ("lost", None, None),
     };
     let error = error.map(text);
-    let calls = run.map(|run| calls(run.transcript)).unwrap_or_default();
+    let calls = run.map(|run| max_core::recall::calls(run.transcript));
+    let calls = calls.unwrap_or_default();
     let run = run.map(|run| json(serde_json::to_value(run))).transpose()?;
     let mut tx = crate::begin(conn).await?;
     sqlx::query!(
@@ -121,60 +120,6 @@ async fn insert(
         .await?;
     }
     tx.commit().await
-}
-
-/// A tool call as `tool_calls` keeps it, in text that `history` searches.
-struct Called {
-    name: String,
-    arguments: String,
-    output: String,
-}
-
-/// A transcript's tool calls in order. The arguments are a line `key: value`
-/// for each field of an object (a string as it is, anything else as JSON),
-/// or the text as the model wrote it where that isn't a non-empty object:
-/// the model's arguments may not be JSON at all. The output is the text parts
-/// of the call's first result, one a line, or empty for a call with none.
-fn calls(transcript: &[std::sync::Arc<Item>]) -> Vec<Called> {
-    transcript
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ItemKind::ToolCall(call) => Some(call),
-            _ => None,
-        })
-        .map(|call| {
-            let arguments = match serde_json::from_str::<Value>(&call.arguments) {
-                Ok(Value::Object(fields)) if !fields.is_empty() => fields
-                    .iter()
-                    .map(|(key, value)| match value {
-                        Value::String(string) => format!("{key}: {string}"),
-                        value => format!("{key}: {value}"),
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                _ => call.arguments.clone(),
-            };
-            let output = transcript
-                .iter()
-                .find_map(|item| match &item.kind {
-                    ItemKind::ToolResult { call: id, output } if *id == call.id => Some(output),
-                    _ => None,
-                })
-                .map(|output| {
-                    let texts = output.parts.iter().filter_map(|part| match part {
-                        Part::Text { text } => Some(text.as_str()),
-                        _ => None,
-                    });
-                    texts.collect::<Vec<_>>().join("\n")
-                })
-                .unwrap_or_default();
-            Called {
-                name: call.name.clone(),
-                arguments,
-                output,
-            }
-        })
-        .collect()
 }
 
 /// Fetches the recorded [`Outcome`] for `turn`, or `None` if still unfinished.

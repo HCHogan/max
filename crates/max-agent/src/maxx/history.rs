@@ -12,6 +12,7 @@ mod read;
 mod search;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use chrono::{
     DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Offset as _, TimeZone, Utc,
@@ -112,6 +113,8 @@ enum Bound {
 /// of the chat, and the most tokens a row's line takes.
 struct Chat {
     bus: Conn,
+    /// The conversation's directory, where the agent keeps its turns.
+    work: PathBuf,
     info: Info,
     offset: FixedOffset,
     /// The token budget of a page, and the most a row's line takes of it.
@@ -128,6 +131,7 @@ impl Chat {
             // any model's context.
             page_tokens: Budgets::for_window(u32::MAX).single,
             bus,
+            work: context.work.clone(),
             info,
         })
     }
@@ -327,7 +331,7 @@ async fn first(chat: &mut Chat, bound: Bound, end: bool) -> Result<Option<i64>, 
 }
 
 /// Parses a tool-call reference (`t#12.3` or `12.3`) into `(turn, index)`.
-fn call_ref(text: &str) -> Result<(i32, i32), Failure> {
+fn call_ref(text: &str) -> Result<(i64, i64), Failure> {
     let wrong = || {
         Failure::new(
             "bad_arguments",

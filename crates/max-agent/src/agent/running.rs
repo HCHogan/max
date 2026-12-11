@@ -26,7 +26,7 @@ use tracing::{debug, info, warn};
 
 use super::follow_up::Voice;
 use super::{Active, Agent, End, TaskId};
-use crate::db::{Waking, Woke};
+use crate::db::{Began, Waking, Woke};
 use crate::pictures::Pictures;
 use crate::project::{self, Look};
 use crate::settings::Settings;
@@ -122,8 +122,14 @@ impl Agent {
         let rows = wakes.iter().flat_map(|wake| &wake.ids);
         let first = rows.map(|row| (row.get(), 0));
         let first = first.chain(woke.iter().map(Woke::place)).min();
-        let base_end = (started.from, before);
-        self.db.began(started.turn, base_end, first).await?;
+        let began = Began {
+            turn: started.turn,
+            at: Utc::now(),
+            trigger: &wakes,
+            from: (started.from, before),
+            woken: first,
+        };
+        self.db.began(began).await?;
         let woke: Vec<i64> = woke.iter().map(|woke| woke.id).collect();
         // The turn's base ends at the ledger's head as max opened the turn;
         // the rows after it are shown as they are read.
@@ -309,7 +315,15 @@ impl Agent {
         // max writes the turn's record: it closes there. A turn max has
         // ended already, having waited too long, is refused, and stays as
         // max ended it.
-        let record = Opaque(run.into_record());
+        let record = run.into_record();
+        // The turn's record is the agent's own to keep, too.
+        let kept = self
+            .db
+            .finished(turn.get(), &outcome, Some(&record), Utc::now());
+        if let Err(error) = kept.await {
+            warn!(%turn, error = format!("{error:#}"), "the turn's record wasn't kept");
+        }
+        let record = Opaque(record);
         let outcome = Opaque(outcome);
         let finished = self
             .calls

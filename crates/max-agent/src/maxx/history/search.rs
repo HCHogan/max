@@ -1,6 +1,7 @@
 //! `history` with `query`, and the list of past tool calls: what the host
-//! found, as snippets in the order of how much of the query each has, each
-//! with the arguments that read it whole.
+//! found of the chat and the agent's own records have of its turns, as
+//! snippets in the order of how much of the query each has, each with the
+//! arguments that read it whole.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -8,11 +9,11 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use max_core::render::{Render, moment};
 use max_proto::ledger::Ledger as _;
-use max_proto::turn::{Called, Turn as _};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::{Chat, Filters};
+use crate::db::{Call, Calls, Db};
 use crate::maxx::{Failure, answered, fold, keywords};
 
 pub(super) const DEFAULT: usize = 10;
@@ -123,24 +124,35 @@ pub(super) async fn calls(
         None => Vec::new(),
     };
     let limit = limit.unwrap_or(DEFAULT).min(MOST);
-    let asked: Vec<&str> = terms.iter().map(String::as_str).collect();
-    let count = u32::try_from(limit).unwrap_or(u32::MAX);
-    let found = chat.bus.calls(&asked, filters.from, filters.until, count);
-    let found = answered(found.await)?.calls;
+    // The turns are the agent's own to keep, in the conversation's
+    // directory: a conversation that has had none has no calls.
+    let Some(turns) = Db::read(&chat.work).await.map_err(unread)? else {
+        return Ok(Vec::new());
+    };
+    let asked = Calls {
+        terms: &terms,
+        from: filters.from,
+        until: filters.until,
+        limit,
+    };
+    let found = turns.calls(asked).await.map_err(unread)?;
     let hits: Vec<Hit> = found
         .into_iter()
-        .map(|call| {
+        .map(|(call, has)| {
             let score = if terms.is_empty() {
                 1.0
             } else {
-                call.has.len() as f32 / terms.len() as f32
+                has.len() as f32 / terms.len() as f32
             };
-            let words = chosen(&terms, &call.has);
+            let words: Vec<&str> = has
+                .iter()
+                .filter_map(|&index| terms.get(index).map(String::as_str))
+                .collect();
             call_hit(chat, call, &words, score)
         })
         .collect();
     if terms.is_empty() {
-        // The latest, as the host gave them.
+        // The latest, as they were read.
         return Ok(hits);
     }
     Ok(choose(hits, limit))
@@ -148,10 +160,10 @@ pub(super) async fn calls(
 
 /// A tool call as a result, with a snippet about `words`, or from its
 /// start without any.
-fn call_hit(chat: &Chat, call: Called, words: &[&str], score: f32) -> Hit {
+fn call_hit(chat: &Chat, call: Call, words: &[&str], score: f32) -> Hit {
     let handle = format!("t#{}.{}", call.turn, call.n);
     let body = format!("{}\n→ {}", call.arguments, call.output);
-    let started = DateTime::from_timestamp(call.started_secs, 0).unwrap_or_default();
+    let started = call.started;
     Hit {
         time: moment(started, chat.offset),
         tool: Some(call.name),
@@ -172,6 +184,14 @@ fn chosen<'t>(terms: &'t [String], indexes: &[u32]) -> Vec<&'t str> {
         .iter()
         .filter_map(|&index| terms.get(index as usize).map(String::as_str))
         .collect()
+}
+
+/// Says that the agent's records of its turns couldn't be read.
+pub(super) fn unread(error: color_eyre::Report) -> Failure {
+    Failure::new(
+        "unavailable",
+        format!("the records of your turns couldn't be read ({error:#})"),
+    )
 }
 
 /// Finds the character offset of case-folded `word` within case-folded `text`.

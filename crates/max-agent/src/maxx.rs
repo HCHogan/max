@@ -28,6 +28,7 @@ pub mod tool;
 mod wake;
 mod web_search;
 
+pub(crate) use max_core::recall::fold;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -233,14 +234,6 @@ pub async fn call(name: &str, context: &Context, args: Value) -> Result<Value, F
         return Err(Failure::new("unknown_tool", message));
     };
     tool.call(context, args).await
-}
-
-/// Lowercases `text` a character at a time, so that a character's place
-/// is the same in both: how the host's searches fold what they compare.
-pub(crate) fn fold(text: &str) -> Vec<char> {
-    text.chars()
-        .map(|c| c.to_lowercase().next().unwrap_or(c))
-        .collect()
 }
 
 /// The keywords of `query` for `tool`: split at spaces, folded, each once,

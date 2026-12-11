@@ -4,9 +4,9 @@
 //! matches; Rust then counts the terms each one contains, case-folded by
 //! [`fold`], and ranks them. See `docs/design/storage-and-context.md`.
 
-use std::cmp::Reverse;
-
 use max_core::ids::{ConversationId, MessageId};
+pub use max_core::recall::{Found, fold, pattern};
+pub(crate) use max_core::recall::{contained, ranked};
 use sqlx::types::Json;
 
 use crate::Conn;
@@ -28,48 +28,6 @@ pub struct Query<'a> {
     pub sender: Option<&'a str>,
     /// Maximum number of results.
     pub limit: usize,
-}
-
-/// Item paired with zero-based indexes of the [`Query::terms`] it contains.
-pub type Found<T> = (T, Vec<usize>);
-
-/// Lowercases `text` one character at a time, so character indices stay
-/// aligned with the original string.
-#[must_use]
-pub fn fold(text: &str) -> Vec<char> {
-    text.chars()
-        .map(|c| c.to_lowercase().next().unwrap_or(c))
-        .collect()
-}
-
-/// Escapes `term` into a substring SQL `LIKE` pattern (`%...%`) with `\` as
-/// the escape character.
-#[must_use]
-pub fn pattern(term: &str) -> String {
-    let mut out = String::from("%");
-    for c in term.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push('%');
-    out
-}
-
-/// Indexes of the `terms` that some text of `texts` contains, case-folded.
-/// A term has no whitespace, so it can't span two texts.
-pub(crate) fn contained<'t>(
-    texts: impl IntoIterator<Item = &'t str>,
-    terms: &[String],
-) -> Vec<usize> {
-    let folded: Vec<String> = texts
-        .into_iter()
-        .map(|text| fold(text).into_iter().collect())
-        .collect();
-    (0..terms.len())
-        .filter(|&n| folded.iter().any(|text| text.contains(terms[n].as_str())))
-        .collect()
 }
 
 /// Returns chat messages containing any of `query.terms` (in message text or
@@ -137,17 +95,4 @@ pub async fn messages(conn: &mut Conn, query: &Query<'_>) -> sqlx::Result<Vec<Fo
         (query.terms.is_empty() || !has.is_empty()).then(|| (MessageId::new(row.id), has))
     });
     Ok(ranked(found, query.limit, |id| id.get()))
-}
-
-/// Sorts `found` by contained term count descending, then by `newest`
-/// descending, and keeps the first `limit`.
-pub(crate) fn ranked<T, K: Ord>(
-    found: impl IntoIterator<Item = Found<T>>,
-    limit: usize,
-    newest: impl Fn(&T) -> K,
-) -> Vec<Found<T>> {
-    let mut found: Vec<Found<T>> = found.into_iter().collect();
-    found.sort_by_key(|(item, has)| (Reverse(has.len()), Reverse(newest(item))));
-    found.truncate(limit);
-    found
 }
