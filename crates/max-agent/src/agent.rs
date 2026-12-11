@@ -13,6 +13,7 @@ use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use color_eyre::eyre::{Result, bail};
 use max_core::ids::{CallId, IdentityId, MessageId, TurnId};
 use max_core::item::{ModelOutput, Timing, ToolOutput};
@@ -139,6 +140,9 @@ struct Active {
     /// Snapshot boundary: rows up to `from` form the base context; later
     /// rows are shown as they are read.
     from: MessageId,
+    /// When the last row the turn read or said was, for the date between
+    /// rows of different days.
+    last_at: Option<DateTime<Utc>>,
     idle_since: Instant,
     /// Whether Max has emitted at least one message since the core last went idle.
     spoke: bool,
@@ -336,10 +340,11 @@ impl Agent {
                 let turn = active.turn;
                 active.voice.says(segment.source);
                 let said = self.say(turn, segment.draft).await?;
-                if said.is_some()
+                if let Some(said) = said
                     && let Some(active) = self.core.as_mut()
                 {
                     active.spoke = true;
+                    active.last_at = DateTime::from_timestamp_micros(said.at).or(active.last_at);
                 }
                 Ok(())
             }

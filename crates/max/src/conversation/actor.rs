@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use color_eyre::eyre::{Report, Result};
 use max_core::ids::{ConversationId, MessageId, PrincipalId, TurnId};
 use max_core::message::{Message, Platform};
@@ -27,7 +27,7 @@ use tracing::{debug, warn};
 
 use super::ingest;
 use super::turn::Closing;
-use super::{About, Event, Follow, Place, Receipt, Refusal, classify, failure, unanswered};
+use super::{About, Event, Follow, Place, Receipt, Refusal, failure, unanswered};
 use crate::bind::Binds;
 use crate::causes;
 use crate::code::Codes;
@@ -157,17 +157,9 @@ pub(super) struct Open {
     wakes: Vec<Wake>,
     /// Whether anything was said in the turn.
     said: bool,
-    /// The last row the turn's base has: a row after it is shown to the
-    /// turn as it comes.
+    /// The last row of the ledger when the turn was opened, which its
+    /// base ends at.
     from: MessageId,
-    /// The window of the turn's model, which a shown row is cut for.
-    window: u32,
-    /// Whom the turn has roster lines of: the base's, and those the rows
-    /// shown since brought.
-    roster: BTreeSet<PrincipalId>,
-    /// When the last row the turn read or said was, for the date between
-    /// rows of different days.
-    last_at: Option<DateTime<Utc>>,
     /// How to tell the agent the turn is closed under it; `None` once it has
     /// been told: nothing more is said in the turn then.
     close: Option<oneshot::Sender<Closing>>,
@@ -255,40 +247,26 @@ impl Conversation {
     }
 
     /// What an agent in the conversation's VM goes by.
-    fn about(&self) -> About {
+    async fn about(&self) -> Result<About> {
         let services = &self.shared.services;
         let platform = services.platforms.get(&self.place.platform);
         let vms = self.shared.vms.as_ref();
-        About {
+        let conversation = self.place.conversation;
+        let mut conn = services.db.read().await?;
+        let enterable = max_db::links::enterable(&mut conn, conversation).await?;
+        let enterers = max_db::links::enterers(&mut conn, conversation).await?;
+        drop(conn);
+        Ok(About {
             place: Arc::clone(&self.place),
             stopped: self.settings.stopped,
             read: self.read,
             idle_window_secs: self.settings.overrides.idle_window_secs,
+            offset: services.offset,
+            enterable: enterable.iter().map(ToString::to_string).collect(),
+            enterers: enterers.iter().map(ToString::to_string).collect(),
             notes: platform.map_or("", |adapter| adapter.notes()).to_owned(),
             apis: vms.map_or("", |vms| vms.apis()).to_owned(),
-        }
-    }
-
-    /// Makes the classifier's question about `rows` for the classifier in
-    /// the conversation's VM, as the one inside `max` is asked.
-    fn judging(&mut self, rows: Vec<MessageId>, reply: oneshot::Sender<Option<String>>) {
-        let (shared, place) = (Arc::clone(&self.shared), Arc::clone(&self.place));
-        self.side.spawn(move |_| async move {
-            let asked = async {
-                let window = shared.models.intent()?.window;
-                let (db, offset) = (&shared.services.db, shared.services.offset);
-                classify::question(db, &place, window, &rows, offset).await
-            };
-            match asked.await {
-                Ok(question) => {
-                    let _ = reply.send(question);
-                }
-                Err(error) => {
-                    let error = causes::chain(&*error);
-                    warn!(conversation = %place.conversation, error, "the classifier's question couldn't be made");
-                }
-            }
-        });
+        })
     }
 
     /// Shows the chat that Max is typing, where the platform has that.
@@ -390,15 +368,11 @@ impl Conversation {
                 Ok(())
             }
             Event::About(reply) => {
-                let _ = reply.send(self.about());
+                let _ = reply.send(self.about().await?);
                 Ok(())
             }
             Event::Typing => {
                 self.typing();
-                Ok(())
-            }
-            Event::Judging { rows, reply } => {
-                self.judging(rows, reply);
                 Ok(())
             }
             Event::Stop => {

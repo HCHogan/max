@@ -2,7 +2,8 @@
 //!
 //! A conversation has at most one turn open. The agent opens it, says what
 //! the model says in it and finishes it, each by asking the actor, which
-//! writes. The actor closes a turn under the agent by itself (`/kill`,
+//! writes. What the turn's model reads is the agent's own to make of the
+//! ledger's rows. The actor closes a turn under the agent by itself (`/kill`,
 //! `/stop`, a shutdown's grace running out): from then on nothing is said in
 //! it, whatever the agent does, its model calls through `/llm` are cut, and
 //! the agent is told so that it stops and finishes the turn with what its
@@ -11,26 +12,23 @@
 
 use chrono::Utc;
 use color_eyre::eyre::Result;
-use max_core::ids::{MessageId, TurnId};
-use max_core::message::ConversationKind;
-use max_core::render::Mark;
+use max_core::ids::TurnId;
 use max_core::run::{Input, Outcome, Wake};
-use max_db::{ledger, turns};
+use max_db::turns;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
 use super::{Conversation, Does, Open};
 use crate::conversation::ingest::By;
-use crate::conversation::project::{self, Projection};
-use crate::conversation::turn::{Closed, Closing, Look, NotOpened, Started, Turning};
+use crate::conversation::turn::{Closed, Closing, NotOpened, Started, Turning};
 use crate::conversation::{failure, unanswered};
 
 impl Conversation {
     pub(super) async fn turning(&mut self, turning: Turning) -> Result<()> {
         match turning {
-            Turning::Start { wakes, look, reply } => {
-                let started = self.open_turn(wakes, look).await?;
+            Turning::Start { wakes, reply } => {
+                let started = self.open_turn(wakes).await?;
                 // An agent that is gone by now leaves the turn open: the
                 // actor ends with it and marks the turn as lost.
                 let _ = reply.send(started);
@@ -42,21 +40,12 @@ impl Conversation {
                     return Ok(());
                 }
                 let said = self.say(draft, Some(turn), By::Max, None).await?;
-                if let Some((_, at)) = said
+                if said.is_some()
                     && let Some(open) = self.open.as_mut()
                 {
                     open.said = true;
-                    open.last_at = Some(at);
                 }
                 let _ = reply.send(Ok(said));
-            }
-            Turning::Show { turn, id, reply } => {
-                let reads = |open: &&Open| open.turn == turn && open.close.is_some();
-                let shown = match self.open.as_ref().filter(reads) {
-                    Some(_) => Ok(self.show(id).await?),
-                    None => Err(Closed),
-                };
-                let _ = reply.send(shown);
             }
             Turning::Finish {
                 turn,
@@ -80,50 +69,6 @@ impl Conversation {
             Turning::Left { turn } => self.lose(turn).await?,
         }
         Ok(())
-    }
-
-    /// Renders the row `id` for the open turn, as the turn's base would
-    /// have it: marked by who wrote it or how it addresses Max, with a
-    /// roster line for whoever the turn hasn't met, and with the pictures of
-    /// a row it quotes from before the turn began, which the base has as
-    /// captions only.
-    async fn show(&mut self, id: MessageId) -> Result<Option<Input>> {
-        let Some(open) = self.open.as_mut() else {
-            return Ok(None);
-        };
-        let conversation = self.place.conversation;
-        let mut conn = self.shared.services.db.read().await?;
-        let Some(row) = ledger::row(&mut conn, conversation, id).await? else {
-            return Ok(None);
-        };
-        let message = &row.message;
-        let mut mark = project::own_mark(&row);
-        if mark == Mark::None && self.place.kind == ConversationKind::Group {
-            mark = project::direct_mark(&mut conn, &self.place, message).await?;
-        }
-        let offset = self.shared.services.offset;
-        let rows = [(message, mark)];
-        let mut input = project::follow_up(
-            &mut conn,
-            &self.place,
-            &rows,
-            &open.roster,
-            open.last_at,
-            open.window,
-            offset,
-        )
-        .await?;
-        let quoted = match project::quotes(message).filter(|quoted| *quoted <= open.from) {
-            Some(quoted) => ledger::row(&mut conn, conversation, quoted).await?,
-            None => None,
-        };
-        if let Input::Messages { item, people, .. } = &mut input {
-            let quoted = quoted.as_ref().map(|row| &row.message);
-            max_core::project::attach(item, std::iter::once(message).chain(quoted));
-            open.roster.extend(people.iter().copied());
-        }
-        open.last_at = Some(message.at);
-        Ok(Some(input))
     }
 
     /// Acts on the open turn's deadline: a turn the agent hasn't been told
@@ -171,13 +116,11 @@ impl Conversation {
         Ok(())
     }
 
-    /// Opens a turn on `wakes`, with its base projected up to the ledger's
-    /// head, unless nothing may start now or a turn is open.
-    async fn open_turn(
-        &mut self,
-        wakes: Vec<Wake>,
-        look: Look,
-    ) -> Result<Result<Started, NotOpened>> {
+    /// Opens a turn on `wakes`, whose base ends at the ledger's head,
+    /// unless nothing may start now or a turn is open. The base is the
+    /// agent's to project: the actor writes that the turn began, and on
+    /// what.
+    async fn open_turn(&mut self, wakes: Vec<Wake>) -> Result<Result<Started, NotOpened>> {
         if let Some(refused) = self.refuses(Does::STARTS) {
             return Ok(Err(refused.into()));
         }
@@ -192,28 +135,12 @@ impl Conversation {
         let Some(from) = self.head else {
             return Ok(Err(NotOpened::Empty));
         };
-        let now = Utc::now();
-        let window = look.window;
-        let projection = Projection {
-            place: &self.place,
-            system: look.system,
-            window,
-            cleared_upto: self.settings.cleared_upto,
-            memory: look.memory,
-            now,
-            offset: self.shared.services.offset,
-        };
+        let inputs: Vec<Input> = wakes.iter().cloned().map(Input::Wake).collect();
         let mut conn = self.shared.services.db.write().await?;
-        let (context, inputs) = projection.base(&mut conn, from, wakes.clone()).await?;
-        let started = turns::start(&mut conn, self.place.conversation, &inputs, from, now).await?;
+        let conversation = self.place.conversation;
+        let started = turns::start(&mut conn, conversation, &inputs, from, Utc::now()).await?;
         drop(conn);
         let (close, closed) = oneshot::channel();
-        let mut roster = context.roster.clone();
-        for input in &inputs {
-            if let Input::Messages { people, .. } = input {
-                roster.extend(people.iter().copied());
-            }
-        }
         let calls = &self.shared.services.turns;
         self.open = Some(Open {
             _calls: calls.open(self.place.conversation, started.turn),
@@ -223,9 +150,6 @@ impl Conversation {
             wakes,
             said: false,
             from,
-            window,
-            roster,
-            last_at: Some(now),
             close: Some(close),
             closed: None,
         });
@@ -233,8 +157,6 @@ impl Conversation {
             turn: started.turn,
             ordinal: started.ordinal,
             from,
-            context,
-            inputs,
             closed,
         }))
     }

@@ -76,11 +76,11 @@ Ranks are cumulative (higher ranks include all lower ones):
 
 Key command behaviors:
 
-- `/status`: Answered twice, each by the one who knows. The agent's reply has the model and effort the next turn uses (or fallback), the running turn's round (with its model, if that differs), whether the persona is the conversation's own, and the idle window. The host's reply shows 4 Markdown blocks — (1) `maxx` version, the open turn and how long it has run / `/stop` / `/clear` watermark / hourly wakes, VM links (`→c#N` / `←c#N`), and `/config` overrides; (2) 24h and 7d conversation LLM spend/tokens/cache rate (excluding background agents); (3) VM OS/arch, memory, host-counted `/work` disk usage, and systemd units (failed first with `✗`, then running, then other; max 12 lines; off VMs are not started; actor waits at most **2s** total); (4) `maxx`, `vm`, and `host` uptimes.
+- `/status`: Answered twice, each by the one who knows. The agent's reply has the model and effort the next turn uses (or fallback), the running turn's round (with its model, if that differs), whether the persona is the conversation's own, the `/clear` watermark, and the idle window. The host's reply shows 4 Markdown blocks — (1) `maxx` version, the open turn and how long it has run / `/stop` / hourly wakes, VM links (`→c#N` / `←c#N`), and `/config` overrides; (2) 24h and 7d conversation LLM spend/tokens/cache rate (excluding background agents); (3) VM OS/arch, memory, host-counted `/work` disk usage, and systemd units (failed first with `✗`, then running, then other; max 12 lines; off VMs are not started; actor waits at most **2s** total); (4) `maxx`, `vm`, and `host` uptimes.
 - `/kill`: Quietly cancels the running turn and asynchronously has the guest's systemd stop the transient `max-job-*.service` units in the VM (resident units continue running). Sends no reply.
 - `/stop` / `/start`: Pause and resume replies while still recording all messages in the ledger.
-- `/clear` / `/unclear`: Set or remove the context watermark (`cleared_upto`).
-- `/model`, `/effort`, `/proactive`, `/persona`, `/config`: Inspect or update per-conversation settings. `/model`, `/effort` and `/persona` are the agent's and `/proactive` is the classifier's: each keeps its setting and answers. `/status` doesn't show `/proactive`.
+- `/clear` / `/unclear`: Set or remove the context watermark (`cleared_upto`), which is the agent's: a turn's base begins after the `/clear`'s own row.
+- `/model`, `/effort`, `/proactive`, `/persona`, `/config`: Inspect or update per-conversation settings. `/model`, `/effort`, `/persona`, `/clear` and `/unclear` are the agent's and `/proactive` is the classifier's: each keeps its setting and answers. `/status` doesn't show `/proactive`.
 - `/bind`: Issued in DM and redeemed in an unbound group within 10 minutes; the group becomes a new conversation.
 - `/link` / `/unlink`: Manage one-way cross-chat VM access (see [VM and Jobs](vm-and-jobs.md#cross-chat-vm-links-link-and-unlink)).
 
@@ -90,7 +90,7 @@ Key command behaviors:
 
 Tests run under `cargo-nextest` (with temporary `#[sqlx::test]` databases) and intentionally focus on high-cost, silent-failure paths rather than exhaustive coverage of trivial glue:
 
-- **Unit & integration tested**: `max-core` and `Intent` state machines; reply parser and segmenter; base/follow-up projection (insta snapshots); LLM lowering and recorded provider streams; ledger CRUD and migrations; actor turn lifecycles and cancellation, run by the VM's agent and classifier over the bus and `/llm`; group binding and crash recovery; QQ/Discord inbound and outbound; codemode runner; VM caller attribution; `/work` symlink and API base-URL confinement; command parser and `Scope`.
+- **Unit & integration tested**: `max-core` and `Intent` state machines; reply parser and segmenter; what a request shows the model, the base and the rows that follow, read from the requests the scripted provider gets; LLM lowering and recorded provider streams; ledger CRUD and migrations; actor turn lifecycles and cancellation, run by the VM's agent and classifier over the bus and `/llm`; group binding and crash recovery; QQ/Discord inbound and outbound; codemode runner; VM caller attribution; `/work` symlink and API base-URL confinement; command parser and `Scope`.
 - **Verified elsewhere**: Chunker properties are formally proved in Lean 4 (`verify/`); guest jobs, `fx` wrapper, and full VM plumbing are covered by `scripts/check-fx`, NixOS `jobs` check, `max vm-check`, and the nested KVM test.
 
 ### Nightly Pin Updates

@@ -385,7 +385,7 @@ impl Commands {
     }
 
     /// Handles the Undo button attached to a `/clear` message: removes the
-    /// button and submits `/unclear` if that `/clear` is still the active cutoff.
+    /// button and submits `/unclear`.
     async fn unclear(
         &self,
         interaction: &Interaction,
@@ -400,34 +400,17 @@ impl Commands {
                 .tell(interaction, "Only server admins can undo /clear.")
                 .await;
         }
-        // Only allow undoing if this message is still the conversation's active `cleared_upto` row.
-        let last = match place.endpoint {
-            Some(endpoint) => {
-                let mut conn = self.db.read().await?;
-                let clear =
-                    ledger::by_native_id(&mut conn, endpoint.id, &shown.id.to_string()).await?;
-                let settings = platform::settings(&mut conn, endpoint.conversation).await?;
-                clear.is_some() && clear == settings.cleared_upto
-            }
-            None => false,
-        };
-        let answer = if !last {
-            self.tell(
-                interaction,
-                "This /clear has already been undone or superseded.",
-            )
-            .await
-        } else {
-            self.submit(
-                interaction,
-                place.chat,
-                place.owner,
-                "/unclear",
-                None,
-                table,
-            )
-            .await
-        };
+        // Which `/clear` is in force is the agent's to say: it answers an
+        // `/unclear` that has nothing to undo.
+        let unclear = self.submit(
+            interaction,
+            place.chat,
+            place.owner,
+            "/unclear",
+            None,
+            table,
+        );
+        let answer = unclear.await;
         if let Err(error) = self.controls(shown.channel_id, shown.id, Vec::new()).await {
             warn!(%error, "couldn't take a /clear's Undo button off");
         }

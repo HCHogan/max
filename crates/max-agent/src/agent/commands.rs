@@ -10,15 +10,15 @@ use std::fmt::Write;
 
 use color_eyre::eyre::Result;
 use max_core::command::{self, Choice, Command, Handler, Persona, Rank};
-use max_core::ids::IdentityId;
-use max_core::message::Message;
+use max_core::ids::{IdentityId, MessageId};
+use max_core::message::{ConversationKind, Message};
 use max_proto::chat::Chat as _;
 use tracing::debug;
 
 use super::Agent;
 use crate::bus;
 use crate::catalog::Chosen;
-use crate::settings::Settings;
+use crate::settings::{Settings, Tail};
 
 impl Agent {
     /// Acts on the command in `message`, if it is one of the agent's, and
@@ -41,6 +41,8 @@ impl Agent {
                 Command::Model(argument) => command::answer(&self.model(argument).await?),
                 Command::Effort(argument) => command::answer(&self.effort(argument).await?),
                 Command::Persona(persona) => command::answer(&self.persona(persona).await?),
+                Command::Clear => command::answer(&self.clear(message.id).await?),
+                Command::Unclear => command::answer(&self.unclear().await?),
                 _ => return Ok(()),
             }
         };
@@ -94,6 +96,9 @@ impl Agent {
         };
         if settings.persona.is_some() {
             rest.push("**persona**: custom".to_owned());
+        }
+        if let Some(mark) = Tail::load(&self.config.work).await.cleared_upto {
+            rest.push(format!("**context**: `>#{mark}`"));
         }
         rest.push(format!("**idle**: {}", command::minutes(idle.as_secs())));
         format!("{line}\n{}", rest.join(" · "))
@@ -170,8 +175,34 @@ impl Agent {
         Ok(format!("{answer}; {}", self.takes_effect()))
     }
 
-    /// Describes when a change of model, effort or persona takes effect: at
-    /// the next turn, which is after the one that runs has ended.
+    /// Handles `/clear`, the row `command`: the turns after it start from
+    /// the rows after it.
+    async fn clear(&self, command: MessageId) -> Result<String> {
+        let mut tail = Tail::load(&self.config.work).await;
+        tail.cleared_upto = Some(command);
+        tail.save(&self.config.work).await?;
+        let kind = match self.about.group {
+            true => ConversationKind::Group,
+            false => ConversationKind::Direct,
+        };
+        let how = command::how(kind, &self.about.name, "/unclear");
+        let when = self.takes_effect();
+        Ok(format!("context cleared ({when})\nrun {how} to undo"))
+    }
+
+    /// Handles `/unclear`: the rows before the `/clear` in force are a
+    /// turn's to read again, as far as its tail goes.
+    async fn unclear(&self) -> Result<String> {
+        let mut tail = Tail::load(&self.config.work).await;
+        if tail.cleared_upto.take().is_none() {
+            return Ok("nothing to restore".to_owned());
+        }
+        tail.save(&self.config.work).await?;
+        Ok(format!("context restored ({})", self.takes_effect()))
+    }
+
+    /// Describes when a change of model, effort, persona or context takes
+    /// effect: at the next turn, which is after the one that runs has ended.
     fn takes_effect(&self) -> String {
         let Some(active) = &self.core else {
             return "applies to next turn".to_owned();

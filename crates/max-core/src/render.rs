@@ -100,6 +100,17 @@ pub enum Mark {
 pub const SAID_BY: &str = "said_by";
 /// [`SAID_BY`] value indicating a message originated from a VM program or tool.
 pub const PROGRAM: &str = "program";
+/// [`SAID_BY`] value of a row max wrote itself: a command's answer, or the
+/// word of a turn that failed to whoever it left unanswered.
+pub const HOST: &str = "host";
+/// [`SAID_BY`] value of a wake's row, which only Max reads.
+pub const WAKE: &str = "wake";
+/// [`SAID_BY`] value of a notice about the conversation's VM, which only
+/// Max reads.
+pub const VM: &str = "vm";
+/// [`SAID_BY`] value of the row that records a turn that failed with nobody
+/// to tell, which only Max reads.
+pub const FAILED: &str = "failed";
 /// `raw` JSON key recording which VM tool produced a program-sent row.
 pub const TOOL: &str = "tool";
 /// `raw` JSON key suppressing platform notifications when supported (`true`).

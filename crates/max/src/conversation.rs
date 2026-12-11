@@ -2,7 +2,6 @@
 //! of its core run loop. See `docs/design/runtime.md`.
 
 mod actor;
-mod classify;
 pub mod follow;
 pub mod ingest;
 pub mod project;
@@ -11,6 +10,8 @@ pub(crate) mod testing;
 pub mod turn;
 
 use std::sync::Arc;
+
+use chrono::FixedOffset;
 
 use max_core::ids::{ConversationId, EndpointId, MessageId};
 use max_core::limits::Setting;
@@ -63,12 +64,6 @@ pub enum Event {
     /// An agent in the conversation's VM is working on an answer: the chat
     /// is shown that Max is typing.
     Typing,
-    /// The classifier in the conversation's VM asks for its question about
-    /// some rows.
-    Judging {
-        rows: Vec<MessageId>,
-        reply: oneshot::Sender<Option<String>>,
-    },
     /// Graceful shutdown signal: finish or abort the active core within the grace period, then exit.
     Stop,
 }
@@ -121,15 +116,6 @@ pub enum Signal {
         /// Conversation of the VM the program runs in.
         conversation: ConversationId,
         request: Request,
-    },
-    /// The classifier in a conversation's VM asks for its question about
-    /// `rows`; `None` if none of them is there. Dropped unanswered if the
-    /// question can't be made.
-    Judging {
-        /// Conversation of the VM the classifier runs in.
-        conversation: ConversationId,
-        rows: Vec<MessageId>,
-        reply: oneshot::Sender<Option<String>>,
     },
     /// What an agent in a conversation's VM says outside a turn.
     Post {
@@ -238,6 +224,12 @@ pub struct About {
     pub read: Option<MessageId>,
     /// The conversation's own idle window, if it has one.
     pub idle_window_secs: Option<u64>,
+    /// The chat's clock.
+    pub offset: FixedOffset,
+    /// The conversations whose VMs this one's Max may enter, and those
+    /// whose Max may enter this one's, as a turn is told of them.
+    pub enterable: Vec<String>,
+    pub enterers: Vec<String>,
     /// What the platform's adapter has the system prompt say of it.
     pub notes: String,
     /// The APIs the host calls with its keys, as the system prompt lists

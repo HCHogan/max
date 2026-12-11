@@ -82,6 +82,23 @@ pub struct Sender {
     pub role: Option<Role>,
 }
 
+/// What became of a row of Max's account that was sent to the chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// Accepted by the platform.
+    Sent,
+    /// Rejected by the platform or failed in transport.
+    Failed,
+    /// Process crashed before receiving confirmation from the platform.
+    Unknown,
+}
+
+crate::names!(Delivery, "delivery status", {
+    Sent => "sent",
+    Failed => "failed",
+    Unknown => "unknown",
+});
+
 /// A sender's role within a group chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

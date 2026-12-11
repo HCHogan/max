@@ -8,17 +8,17 @@
 //! (current time, roster, memory, quoted rows, and initial inputs). Older
 //! history beyond the tail is accessed on demand via tools.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::sync::Arc;
 
 use chrono::{DateTime, FixedOffset, Utc};
 
-use crate::ids::PrincipalId;
+use crate::ids::{IdentityId, MessageId, PrincipalId};
 use crate::item::{Image, Item, ItemKind};
 use crate::limits::MEMORY_TOKENS;
-use crate::message::{Content, MediaKind, Message, Node, Role};
-use crate::render::{mentions, moment};
+use crate::message::{Content, Delivery, MediaKind, MentionTarget, Message, Node, Role};
+use crate::render::{self, Mark, People, Render, Via, mentions, moment};
 use crate::run::Context;
 
 /// Token budgets derived from the model's context window.
@@ -257,3 +257,177 @@ pub fn context(
 
 #[cfg(test)]
 mod tests;
+
+/// The mark a row of Max's account is shown with: that it didn't reach the
+/// chat, or may not have, or else who wrote it, which its `raw` says.
+/// [`Mark::None`] for a row of anyone else's.
+#[must_use]
+pub fn own_mark(message: &Message, delivery: Option<Delivery>) -> Mark {
+    match delivery {
+        Some(Delivery::Failed) => return Mark::NotSent,
+        Some(Delivery::Unknown) => return Mark::MaybeNotSent,
+        Some(Delivery::Sent) | None => {}
+    }
+    let text = |key| message.raw.get(key).and_then(serde_json::Value::as_str);
+    match text(render::SAID_BY) {
+        Some(render::PROGRAM) => Mark::Program(text(render::TOOL).and_then(Via::named)),
+        Some(render::HOST) => Mark::Host,
+        Some(render::WAKE) => Mark::Wake,
+        Some(render::VM) => Mark::Vm,
+        Some(render::FAILED) => Mark::Failed,
+        _ => Mark::None,
+    }
+}
+
+/// Returns the message ID quoted by `message`, if any.
+#[must_use]
+pub fn quotes(message: &Message) -> Option<MessageId> {
+    match message.content {
+        Content::Message { reply_to, .. } => reply_to,
+        _ => None,
+    }
+}
+
+/// How `message` addresses the account `me`: by an `@`, or as a reply to a
+/// row `me` sent, which `sender_of` says of the row it quotes.
+#[must_use]
+pub fn direct_mark(
+    message: &Message,
+    me: IdentityId,
+    sender_of: impl FnOnce(MessageId) -> Option<IdentityId>,
+) -> Mark {
+    let Content::Message { reply_to, nodes } = &message.content else {
+        return Mark::None;
+    };
+    let mentions = |node: &Node| matches!(node, Node::Mention { target: MentionTarget::Identity(id), .. } if *id == me);
+    if nodes.iter().any(mentions) {
+        return Mark::MentionsYou;
+    }
+    match reply_to.and_then(sender_of) {
+        Some(sender) if sender == me => Mark::RepliesToYou,
+        _ => Mark::None,
+    }
+}
+
+/// Every identity `messages` show: who sent each and whom each mentions,
+/// and `me`.
+pub fn identities<'m>(
+    messages: impl Iterator<Item = &'m Message>,
+    me: IdentityId,
+) -> BTreeSet<IdentityId> {
+    let mut identities = BTreeSet::from([me]);
+    for message in messages {
+        identities.insert(message.sender.identity);
+        let nodes = match &message.content {
+            Content::Message { nodes, .. } | Content::Edit { nodes, .. } => &nodes[..],
+            Content::Unsend { .. }
+            | Content::React { .. }
+            | Content::Use { .. }
+            | Content::Order { .. } => &[],
+        };
+        for node in nodes {
+            if let Node::Mention {
+                target: MentionTarget::Identity(identity),
+                ..
+            } = node
+            {
+                identities.insert(*identity);
+            }
+        }
+    }
+    identities
+}
+
+/// Renders a message's line with its token count, as an excerpt if the line
+/// is over `single` tokens.
+pub fn counted_line<P: People>(
+    render: &Render<'_, P>,
+    message: &Message,
+    mark: Mark,
+    single: u32,
+    count: impl Fn(&str) -> u32,
+) -> (String, u32) {
+    let line = render.line(message, mark);
+    let tokens = count(&line);
+    if tokens > single {
+        let excerpt = render.excerpt(message, mark);
+        let tokens = count(&excerpt);
+        (excerpt, tokens)
+    } else {
+        (line, tokens)
+    }
+}
+
+/// Where an earlier turn's tail ended, by which a later turn's tail is cut
+/// into the same blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TailEnd {
+    /// The last row the turn's base had.
+    pub from: MessageId,
+    /// The first of the rows that woke the turn, if any: they were in its
+    /// volatile block, not its tail.
+    pub woken: Option<MessageId>,
+}
+
+/// Splits the tail into separate message blocks at previous turn boundaries so
+/// new turns share a stable prompt-cache prefix with earlier turns (excluding
+/// the volatile block).
+///
+/// Whole-message prefix caching (such as Gemini's) cannot reuse a single growing
+/// message block across turns separated by an idle window. See
+/// `docs/design/storage-and-context.md`.
+#[must_use]
+pub fn pieces<P: People>(
+    render: &Render<'_, P>,
+    lines: &[(&Message, String)],
+    ends: &[TailEnd],
+) -> Vec<String> {
+    // Each prior turn's tail stopped at its snapshot (`from`) excluding its
+    // trigger rows (`woken`), which were rendered in the volatile block.
+    let cuts: BTreeSet<usize> = ends
+        .iter()
+        .map(|end| {
+            lines
+                .iter()
+                .take_while(|(message, _)| {
+                    message.id <= end.from && end.woken.is_none_or(|woken| message.id < woken)
+                })
+                .count()
+        })
+        .filter(|&cut| 0 < cut && cut < lines.len())
+        .collect();
+    let mut pieces = Vec::new();
+    let mut start: usize = 0;
+    for end in cuts.into_iter().chain([lines.len()]) {
+        let after = start.checked_sub(1).map(|last| lines[last].0.at);
+        pieces.push(render.joined(&lines[start..end], after));
+        start = end;
+    }
+    pieces
+}
+
+/// A person of a chat, as a roster line names them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Known {
+    pub principal: PrincipalId,
+    pub name: String,
+    /// Latest group role, or `None` in direct chats or before speaking.
+    pub role: Option<Role>,
+}
+
+/// The roster lines of `known`, each made by `line(principal, name, role,
+/// is_max)`.
+pub fn roster_lines(
+    known: &[Known],
+    me: PrincipalId,
+    line: fn(PrincipalId, &str, Option<Role>, bool) -> String,
+) -> Vec<String> {
+    let lines = known.iter().map(|known| {
+        let is_max = known.principal == me;
+        line(known.principal, &known.name, known.role, is_max)
+    });
+    lines.collect()
+}
+
+/// Who a set of identities are, for [`Render`].
+pub type Principals = BTreeMap<IdentityId, PrincipalId>;

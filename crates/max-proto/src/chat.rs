@@ -3,8 +3,8 @@
 //! What the model says in a turn goes by `io.maxx.Turn`. These are the
 //! agent's own lines: the answer to a command that is the agent's, and the
 //! word that a turn failed for whoever it left without an answer. The
-//! classifier beside the agent asks here what it puts before its model,
-//! and wakes Max.
+//! classifier beside the agent wakes Max here, and both ask who the chat's
+//! people are, to render its rows.
 
 use serde::{Deserialize, Serialize};
 use zlink::{ReplyError, introspect, proxy};
@@ -23,6 +23,17 @@ pub struct About {
     pub group: bool,
     /// The identity of Max's account in the chat: the sender of his rows.
     pub me: i64,
+    /// Who Max's account is, among the chat's people.
+    pub principal: i64,
+    /// What Max is called in the chat.
+    pub name: String,
+    /// The chat's clock: seconds east of UTC.
+    pub offset_secs: i32,
+    /// The conversations whose VMs this one's Max may enter, as a turn is
+    /// told of them.
+    pub enterable: Vec<String>,
+    /// The conversations whose Max may enter this one's VM.
+    pub enterers: Vec<String>,
     /// Whether the conversation is stopped (`/stop`).
     pub stopped: bool,
     /// The last row the conversation's turns have read, 0 if none: what an
@@ -44,13 +55,35 @@ pub struct About {
     pub apis: String,
 }
 
-/// What the classifier puts before its model about some rows.
+/// Whose an identity is: an account of a platform is one, and a person
+/// may have several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Person {
+    pub identity: i64,
+    pub principal: i64,
+}
+
+/// Whose some identities are.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
-pub struct Judging {
-    /// The classifier's question: the chat's lines before the rows, and
-    /// the rows, as the classifier's prompt has them. `None` if none of
-    /// the rows is there.
-    pub user: Option<String>,
+pub struct People {
+    pub people: Vec<Person>,
+}
+
+/// A person of the chat, as a roster names them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Known {
+    pub principal: i64,
+    /// What they were last called in the chat.
+    pub name: String,
+    /// Their latest role in a group (`owner`, `admin`, `member`), if they
+    /// have spoken there.
+    pub role: Option<String>,
+}
+
+/// Some people of the chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Roster {
+    pub known: Vec<Known>,
 }
 
 /// Why a call wasn't answered.
@@ -97,7 +130,10 @@ pub trait Chat {
         rows: &[i64],
     ) -> zlink::Result<Result<(), Refused>>;
 
-    /// The classifier's question about `rows`, rendered by max as its own
-    /// classifier's is.
-    async fn judging(&mut self, rows: &[i64]) -> zlink::Result<Result<Judging, Refused>>;
+    /// Whose the identities `identities` are; one max doesn't know is
+    /// left out.
+    async fn principals(&mut self, identities: &[i64]) -> zlink::Result<Result<People, Refused>>;
+
+    /// The people `principals` as the chat knows them, by principal.
+    async fn roster(&mut self, principals: &[i64]) -> zlink::Result<Result<Roster, Refused>>;
 }

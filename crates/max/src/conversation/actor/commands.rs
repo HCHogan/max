@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
 use color_eyre::eyre::Result;
-use max_core::limits::Setting;
 use max_core::message::{Draft, DraftNode, Order};
 use max_db::platform::{self, ConversationKind};
 use max_db::usage;
@@ -69,18 +68,14 @@ impl Conversation {
             }
             Command::Stop => self.stop_replying(committed).await?,
             Command::Start => self.start_replying(committed).await?,
-            Command::Model(_) | Command::Effort(_) | Command::Persona(_) => {
+            Command::Model(_)
+            | Command::Effort(_)
+            | Command::Persona(_)
+            | Command::Clear
+            | Command::Unclear => {
                 unreachable!("the agent's, left to it above")
             }
             Command::Proactive(_) => unreachable!("the classifier's, left to it above"),
-            Command::Clear => {
-                self.settings.cleared_upto = Some(committed.message.id);
-                self.save_settings().await?;
-                let how = command::how(self.place.kind, &self.place.my_name, "/unclear");
-                let when = self.takes_effect().await?;
-                format!("context cleared ({when})\nrun {how} to undo")
-            }
-            Command::Unclear => self.unclear().await?,
             Command::Config(config) => {
                 let by = &committed.message.sender.name;
                 self.config(config, by).await?
@@ -160,17 +155,6 @@ impl Conversation {
         Ok("resumed".to_owned())
     }
 
-    /// Handles `/unclear`: removes the `/clear` watermark so earlier messages
-    /// within the context window are visible again.
-    async fn unclear(&mut self) -> Result<String> {
-        if self.settings.cleared_upto.take().is_none() {
-            return Ok("nothing to restore".to_owned());
-        }
-        self.save_settings().await?;
-        let when = self.takes_effect().await?;
-        Ok(format!("context restored ({when})"))
-    }
-
     async fn answer(&mut self, body: &str) -> Result<()> {
         self.answer_raw(&command::answer(body)).await
     }
@@ -219,9 +203,6 @@ impl Conversation {
         state_line.push(format!("**core**: {core}"));
         if settings.stopped {
             state_line.push("**state**: stopped".to_owned());
-        }
-        if let Some(mark) = settings.cleared_upto {
-            state_line.push(format!("**context**: `>#{mark}`"));
         }
         if let Some(woken) = self.woken.summary(Instant::now()) {
             state_line.push(format!("**wakes**: {woken}"));
@@ -355,18 +336,6 @@ impl Conversation {
             spent.push((key, Spent::sum(&used, price)));
         }
         Ok(spent)
-    }
-
-    /// Describes when `/clear` or `/unclear` takes effect: immediately for
-    /// the next turn, or after the open turn ends.
-    async fn takes_effect(&self) -> Result<String> {
-        if self.open.is_none() {
-            return Ok("applies to next turn".to_owned());
-        }
-        let idle = command::minutes(self.value(Setting::IdleWindowSecs).await?);
-        Ok(format!(
-            "applies after current turn ends (idle timeout: {idle})"
-        ))
     }
 
     /// Confirms a `/bind <code>` action that was already executed by the

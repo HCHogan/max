@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::Utc;
 use color_eyre::eyre::{Result, WrapErr};
 use max_core::ids::{MessageId, TurnId};
 use max_core::item::ModelOutput;
@@ -13,11 +14,11 @@ use max_core::limits::MEMORY_FILE_BYTES;
 use max_core::notice::{Notice, failure, unanswered};
 use max_core::project::MEMORY_FILE;
 use max_core::prompt;
-use max_core::run::{FailReason, Fill, Run, RunSpec, Step, Wake};
+use max_core::run::{FailReason, Fill, Input, Run, RunSpec, Step, Wake};
 use max_llm::Endpoint;
 use max_proto::Opaque;
 use max_proto::chat::Chat as _;
-use max_proto::turn::{Look, Turn as _};
+use max_proto::turn::Turn as _;
 use tokio::io::AsyncReadExt;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -26,6 +27,7 @@ use tracing::{debug, info, warn};
 use super::follow_up::Voice;
 use super::{Active, Agent, End, TaskId};
 use crate::pictures::Pictures;
+use crate::project::{self, Look};
 use crate::settings::Settings;
 use crate::{bus, model, tokens, tools};
 
@@ -85,13 +87,8 @@ impl Agent {
         }
         let chosen = chosen.in_conversation(conversation);
         let persona = settings.persona.as_deref().unwrap_or(prompt::PERSONA);
-        let about = &self.about;
-        let look = Look {
-            system: prompt::system(persona, &about.tools, &about.platform, &about.apis),
-            window: chosen.window,
-            memory: self.memory().await,
-        };
-        let held = match bus::open(&self.config.bus, vec![wake], look).await? {
+        let wakes = vec![wake];
+        let held = match bus::open(&self.config.bus, wakes.clone()).await? {
             Ok(held) => held,
             Err(why) => {
                 debug!(conversation, ?why, "no turn was opened");
@@ -100,6 +97,20 @@ impl Agent {
         };
         let started = held.started;
         let turn = TurnId::new(started.turn);
+        let from = MessageId::new(started.from);
+        // The turn's base ends at the ledger's head as max opened the turn;
+        // the rows after it are shown as they are read.
+        let now = Utc::now();
+        let about = &self.about;
+        let look = Look {
+            about,
+            work: &self.config.work,
+            system: prompt::system(persona, &about.tools, &about.platform, &about.apis),
+            window: chosen.window,
+            memory: self.memory().await,
+            now,
+        };
+        let context = project::base(&mut self.calls, look, turn, from, &wakes).await?;
         let spec = RunSpec {
             model: chosen.tag.clone(),
             window: chosen.window,
@@ -112,19 +123,19 @@ impl Agent {
             idle_timeout: chosen.stream_idle + MARGIN,
         });
         let client = client.wrap_err("making the turn's model client")?;
-        let context = started.context.0;
         let base: u32 = context.items.iter().map(|item| item.tokens).sum();
         info!(conversation, %turn, ordinal = started.ordinal, model = chosen.reference, base, "a core starts");
         self.core = Some(Active {
             turn,
-            run: Run::new(spec, context, started.inputs.0),
+            run: Run::new(spec, context, wakes.into_iter().map(Input::Wake).collect()),
             chosen,
             client: Arc::new(client),
             pictures: Arc::new(Pictures::new(&self.config.host)),
             io: JoinSet::new(),
             live: HashSet::new(),
             voice: Voice::default(),
-            from: MessageId::new(started.from),
+            from,
+            last_at: Some(now),
             idle_since: Instant::now(),
             spoke: false,
             typing: None,

@@ -33,6 +33,7 @@ mod causes;
 mod intent;
 mod model;
 mod pictures;
+mod project;
 mod report;
 mod settings;
 mod tokens;

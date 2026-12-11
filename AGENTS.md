@@ -159,7 +159,8 @@ the design might want has a stable alternative.
   with tokio's `start_paused`.
 - Database tests use `#[sqlx::test]`, a temporary SQLite file each, under
   the crate's `target/sqlx`.
-- Prompt rendering uses insta snapshots.
+- Prompt rendering uses insta snapshots; what a turn's request shows the
+  model is read from the requests the scripted provider gets.
 - The codemode runner runs with Node locally against max's service, no VM
   needed.
 - The platform layer uses recorded QQ gateway events as fixtures, with fake

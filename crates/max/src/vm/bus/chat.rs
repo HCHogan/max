@@ -1,19 +1,22 @@
 //! `io.maxx.Chat` on the bus: what an agent in the conversation's VM says
-//! outside a turn. Each call is a post the agent inside `max` makes through
-//! its `Poster`, put on the wire.
+//! outside a turn, and what it asks about the chat and its people.
 
-use max_core::ids::MessageId;
+use max_core::ids::{IdentityId, MessageId, PrincipalId};
 use max_core::message::{self, ConversationKind};
-use max_proto::chat::{About, Judging, Refused};
+use max_db::platform;
+use max_proto::chat::{About, Known, People, Person, Refused, Roster};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
+use tracing::warn;
 use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
 use zlink::interface;
 
 use super::calling;
+use crate::conversation::Follow;
 use crate::conversation::{Act, Notice, Post, Request, Signal};
 use crate::service::{self, Whose};
+use crate::vm::events;
 
 /// `io.maxx.Chat`, for whichever conversation calls.
 pub(super) struct Chat {
@@ -22,6 +25,19 @@ pub(super) struct Chat {
 }
 
 impl Chat {
+    /// The caller's conversation: its place, and the database.
+    async fn follow<Sock>(&self, peer: &mut PeerInfo<'_, Sock>) -> Result<Follow, Refused>
+    where
+        Sock: zlink::connection::Socket,
+        Sock::ReadHalf: FetchPeerCredentials,
+    {
+        let conversation = calling(&self.whose, peer)
+            .await
+            .ok_or(Refused::NoConversation)?;
+        let follow = events::follow(&self.signals, conversation).await;
+        follow.ok_or(Refused::Unavailable)
+    }
+
     /// Hands `act` to the caller's conversation's actor, which posts it:
     /// like the agent inside `max`, the caller doesn't wait for the row.
     async fn post<Sock>(&self, peer: &mut PeerInfo<'_, Sock>, act: Act) -> Result<(), Refused>
@@ -44,6 +60,14 @@ impl Chat {
             .map_err(|_| Refused::Unavailable)?;
         told.await.map_err(|_| Refused::Unavailable)
     }
+}
+
+/// Says that what a program asked about the chat's people couldn't be
+/// read.
+fn unread(follow: &Follow, error: &sqlx::Error) -> Refused {
+    let conversation = follow.place.conversation;
+    warn!(%conversation, %error, "couldn't read the chat's people");
+    Refused::Unavailable
 }
 
 #[interface("io.maxx.Chat")]
@@ -72,6 +96,11 @@ where
             conversation: conversation.get(),
             group: about.place.kind == ConversationKind::Group,
             me: about.place.me.identity.get(),
+            principal: about.place.me.principal.get(),
+            name: about.place.my_name.clone(),
+            offset_secs: about.offset.local_minus_utc(),
+            enterable: about.enterable,
+            enterers: about.enterers,
             stopped: about.stopped,
             read: about.read.map_or(0, MessageId::get),
             idle_window_secs: about.idle_window_secs,
@@ -159,25 +188,48 @@ where
         }
     }
 
-    /// The classifier's question about `rows`.
-    async fn judging(
+    /// Whose the identities `identities` are.
+    async fn principals(
         &self,
-        rows: Vec<i64>,
+        identities: Vec<i64>,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
-    ) -> Result<Judging, Refused> {
-        let conversation = calling(&self.whose, &mut peer)
-            .await
-            .ok_or(Refused::NoConversation)?;
-        let (reply, answer) = oneshot::channel();
-        let signal = Signal::Judging {
-            conversation,
-            rows: rows.into_iter().map(MessageId::new).collect(),
-            reply,
+    ) -> Result<People, Refused> {
+        let follow = self.follow(&mut peer).await?;
+        let read = async {
+            let mut conn = follow.shared.services.db.read().await?;
+            let identities: Vec<IdentityId> = identities.into_iter().map(IdentityId::new).collect();
+            platform::principals(&mut conn, &identities).await
         };
-        self.signals
-            .send(signal)
-            .map_err(|_| Refused::Unavailable)?;
-        let user = answer.await.map_err(|_| Refused::Unavailable)?;
-        Ok(Judging { user })
+        let people = read.await.map_err(|error| unread(&follow, &error))?;
+        let person = |(identity, principal): (IdentityId, PrincipalId)| Person {
+            identity: identity.get(),
+            principal: principal.get(),
+        };
+        Ok(People {
+            people: people.into_iter().map(person).collect(),
+        })
+    }
+
+    /// The people `principals` as the caller's chat knows them.
+    async fn roster(
+        &self,
+        principals: Vec<i64>,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Roster, Refused> {
+        let follow = self.follow(&mut peer).await?;
+        let read = async {
+            let mut conn = follow.shared.services.db.read().await?;
+            let people: Vec<PrincipalId> = principals.into_iter().map(PrincipalId::new).collect();
+            platform::roster(&mut conn, follow.place.endpoint, &people).await
+        };
+        let read_known = read.await.map_err(|error| unread(&follow, &error))?;
+        let known = |known: platform::Known| Known {
+            principal: known.principal.get(),
+            name: known.name,
+            role: known.role.map(|role| role.as_str().to_owned()),
+        };
+        Ok(Roster {
+            known: read_known.into_iter().map(known).collect(),
+        })
     }
 }

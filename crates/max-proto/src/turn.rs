@@ -3,14 +3,15 @@
 //! A conversation has one turn open at most. The agent opens it with
 //! [`Turn::start`], whose stream stays open for as long as the turn does:
 //! its first reply is the turn, and its last says that max closed the turn
-//! under the agent. On another connection the agent says what the model
+//! under the agent. What the turn's model reads is the agent's to make of
+//! the ledger's rows: max opens the turn and says where its base ends. On another connection the agent says what the model
 //! says ([`Turn::say`]) and ends the turn with its record
 //! ([`Turn::finish`]). A turn whose stream ends before it is finished is
 //! lost: the agent is taken to be gone.
 
 use futures_util::Stream;
 use max_core::message::Draft;
-use max_core::run::{Context, Input, Outcome, Record, Wake};
+use max_core::run::{Outcome, Record, Wake};
 use serde::{Deserialize, Serialize};
 use zlink::{ReplyError, introspect, proxy};
 
@@ -18,17 +19,6 @@ use crate::Opaque;
 
 /// The interface's name.
 pub const INTERFACE: &str = "io.maxx.Turn";
-
-/// What a turn's base is projected with, which is the agent's to say.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
-pub struct Look {
-    /// The system prompt.
-    pub system: String,
-    /// The model's context window in tokens, which the tail is cut for.
-    pub window: u32,
-    /// The conversation's memory file, as it is shown.
-    pub memory: String,
-}
 
 /// A reply of a turn's stream. The first has `started`; the last has
 /// `closed`, if max closed the turn; those between have neither, and only
@@ -45,12 +35,10 @@ pub struct Started {
     pub turn: i64,
     /// The turn's number in its conversation.
     pub ordinal: i32,
-    /// The last row the base has: later rows reach the run as they are read.
+    /// The last row of the ledger when the turn was opened: the turn's
+    /// base, which the agent projects, has the rows up to it, and later
+    /// rows reach the run as they are read.
     pub from: i64,
-    /// The base the run starts from.
-    pub context: Opaque<Context>,
-    /// What the run is first given: the wakes, as inputs.
-    pub inputs: Opaque<Vec<Input>>,
 }
 
 /// That max closed a turn under the agent: nothing more is said in it, and
@@ -62,12 +50,19 @@ pub struct Closed {
     pub killed_by: Option<String>,
 }
 
-/// A row as an open turn's model reads it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, introspect::Type)]
-pub struct Shown {
-    /// What the turn's run takes in; nothing if the conversation has no
-    /// such row.
-    pub input: Option<Opaque<Input>>,
+/// Where an earlier turn's base ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct End {
+    /// The last row its base had.
+    pub from: i64,
+    /// The first of the rows that woke it, if any.
+    pub woken: Option<i64>,
+}
+
+/// Where earlier turns' bases ended, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Ends {
+    pub ends: Vec<End>,
 }
 
 /// What became of something said.
@@ -111,14 +106,12 @@ pub enum Refused {
 /// The calls of `io.maxx.Turn`.
 #[proxy("io.maxx.Turn")]
 pub trait Turn {
-    /// Opens a turn on `wakes`, with its base projected as `look` says. The
-    /// stream ends with the turn: after a reply with `closed`, or when the
-    /// turn is finished.
+    /// Opens a turn on `wakes`. The stream ends with the turn: after a
+    /// reply with `closed`, or when the turn is finished.
     #[zlink(more)]
     async fn start(
         &mut self,
         wakes: &Opaque<Vec<Wake>>,
-        look: &Look,
     ) -> zlink::Result<impl Stream<Item = zlink::Result<Result<Frame, Refused>>>>;
 
     /// Says `draft` in the open turn `turn`.
@@ -128,11 +121,10 @@ pub trait Turn {
         draft: &Opaque<Draft>,
     ) -> zlink::Result<Result<Said, Refused>>;
 
-    /// Renders the row `id`, committed since `turn` began, as the turn's
-    /// model reads it: marked, with a roster line for whoever the turn
-    /// hasn't met and the pictures of what it quotes. The caller shows the
-    /// rows in the order it reads them in the ledger, each once.
-    async fn show(&mut self, turn: i64, id: i64) -> zlink::Result<Result<Shown, Refused>>;
+    /// Where the bases of the turns before the open turn `turn` ended,
+    /// for those that ended after the row `after`: a turn's tail is cut
+    /// into blocks there, so that it begins as the earlier turns' did.
+    async fn ends(&mut self, turn: i64, after: i64) -> zlink::Result<Result<Ends, Refused>>;
 
     /// Finishes `turn` with its run's record and what it came to. `read`
     /// is the last row of the ledger the turn was given.

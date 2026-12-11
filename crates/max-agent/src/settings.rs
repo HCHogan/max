@@ -1,6 +1,6 @@
 //! The conversation's own settings of the agent, its model, effort and
-//! persona, and of the classifier, in files of the conversation's
-//! directory.
+//! persona, where the context it projects begins, and the classifier's
+//! setting, in files of the conversation's directory.
 //!
 //! The agent has no database. The file is in `/work`, so anything in the
 //! VM can write it, Max included: who may change a setting by a command is
@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use color_eyre::eyre::{Result, WrapErr};
+use max_core::ids::MessageId;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -29,6 +30,41 @@ pub(crate) struct Settings {
     pub(crate) effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) persona: Option<String>,
+}
+
+/// Where the beginning of the context is kept, under the conversation's
+/// directory.
+const CONTEXT: &str = ".max/context.json";
+
+/// Where the chat's tail begins in a turn's base: after the later of the
+/// two rows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Tail {
+    /// The last row a tail over its budget was cut at: what is cut stays
+    /// cut, so that the next turn's base begins as this one's did and the
+    /// provider's cache of it holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tail_after: Option<MessageId>,
+    /// The row of the `/clear` that is in force, which a base begins after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cleared_upto: Option<MessageId>,
+}
+
+impl Tail {
+    /// Reads where the context begins under `work`: at the ledger's
+    /// beginning if there is no file, or one that can't be read.
+    pub(crate) async fn load(work: &Path) -> Self {
+        load(work, CONTEXT).await
+    }
+
+    /// Writes where the context begins under `work`, whole or not at all.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file can't be written.
+    pub(crate) async fn save(&self, work: &Path) -> Result<()> {
+        save(work, CONTEXT, self).await
+    }
 }
 
 /// Where the classifier's own setting is, under the conversation's

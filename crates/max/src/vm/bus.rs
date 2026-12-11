@@ -2,7 +2,7 @@
 //! max, at their VM's vsock port 7776.
 //!
 //! It serves `io.maxx.Ledger` (`max-proto`): the conversation's rows to
-//! those who follow them. Whose VM a call is from is told as on the HTTP
+//! those who follow them, and to those who ask for some. Whose VM a call is from is told as on the HTTP
 //! socket, by the unit of the process at the other end. Every caller of a
 //! conversation is sent the same rows; nobody is known as anything more
 //! than a program of that conversation.
@@ -17,9 +17,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use color_eyre::eyre::{Result, WrapErr};
-use max_core::ids::ConversationId;
+use max_core::ids::{ConversationId, MessageId};
 use max_proto::Opaque;
-use max_proto::ledger::{Head, Refused, Row};
+use max_proto::ledger::{Head, PAGE, Page, Refused, Row};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -142,6 +142,33 @@ impl Ledger {
     }
 }
 
+/// A row as the bus sends it, with the `rank` of whoever sent it if that
+/// is told.
+fn sent(row: max_db::ledger::Row, rank: Option<max_core::command::Rank>) -> Row {
+    Row {
+        id: row.message.id.get(),
+        command: row.command,
+        rank: rank.map(|rank| rank.as_str().to_owned()),
+        delivery: row.delivery.map(|delivery| delivery.as_str().to_owned()),
+        message: Opaque(row.message),
+    }
+}
+
+/// Some rows as one call answers with them, or `Failed` if they couldn't
+/// be read.
+fn page(follow: &Follow, read: sqlx::Result<Vec<max_db::ledger::Row>>) -> Result<Page, Refused> {
+    match read {
+        Ok(rows) => Ok(Page {
+            rows: rows.into_iter().map(|row| sent(row, None)).collect(),
+        }),
+        Err(error) => {
+            let conversation = follow.place.conversation;
+            warn!(%conversation, %error, "couldn't read the rows a program asked for");
+            Err(Refused::Failed)
+        }
+    }
+}
+
 /// A stream of rows as it stands between two replies.
 struct Rows {
     follow: Follow,
@@ -188,14 +215,7 @@ impl Rows {
             true => self.follow.rank(&row.message.sender).await.ok(),
             false => None,
         };
-        let row = Row {
-            id: row.message.id.get(),
-            command: row.command,
-            rank: rank.map(|rank| rank.as_str().to_owned()),
-            delivery: row.delivery.map(|delivery| delivery.as_str().to_owned()),
-            message: Opaque(row.message),
-        };
-        let reply = Reply::new(Some(row)).set_continues(Some(self.more));
+        let reply = Reply::new(Some(sent(row, rank))).set_continues(Some(self.more));
         Some((Ok(reply), self))
     }
 }
@@ -251,6 +271,60 @@ where
     ) -> Result<Head, Refused> {
         let follow = self.follow(&mut peer).await?;
         Ok(Head { id: follow.head() })
+    }
+
+    /// The caller's conversation's rows after `after` up to `upto`, a page
+    /// of them at most.
+    async fn rows(
+        &self,
+        after: i64,
+        upto: i64,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Page, Refused> {
+        let follow = self.follow(&mut peer).await?;
+        let read = async {
+            let mut conn = follow.shared.services.db.read().await?;
+            let conversation = follow.place.conversation;
+            max_db::ledger::span(&mut conn, conversation, after, upto, i64::from(PAGE)).await
+        };
+        page(&follow, read.await)
+    }
+
+    /// The last `count` rows of the caller's conversation before `id`.
+    async fn before(
+        &self,
+        id: i64,
+        count: u32,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Page, Refused> {
+        let follow = self.follow(&mut peer).await?;
+        let read = async {
+            let mut conn = follow.shared.services.db.read().await?;
+            let conversation = follow.place.conversation;
+            let (before, count) = (MessageId::new(id), i64::from(count.min(PAGE)));
+            max_db::ledger::recent(&mut conn, conversation, before, count).await
+        };
+        page(&follow, read.await)
+    }
+
+    /// Those of the rows `ids` the caller's conversation has.
+    async fn picked(
+        &self,
+        ids: Vec<i64>,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Page, Refused> {
+        let follow = self.follow(&mut peer).await?;
+        let read = async {
+            let mut conn = follow.shared.services.db.read().await?;
+            let conversation = follow.place.conversation;
+            let ids: Vec<MessageId> = ids
+                .into_iter()
+                .take(PAGE as usize)
+                .map(MessageId::new)
+                .collect();
+            max_db::ledger::picked(&mut conn, conversation, &ids).await
+        };
+        page(&follow, read.await)
     }
 }
 
@@ -343,14 +417,14 @@ mod tests {
 
     use chrono::Utc;
     use futures_util::{FutureExt, StreamExt};
-    use max_core::ids::{MessageId, TurnId};
-    use max_core::item::{ItemKind, ModelTag, Protocol};
+    use max_core::ids::TurnId;
+    use max_core::item::{ModelTag, Protocol};
     use max_core::message::{Content, Draft, DraftNode, MediaRef, Message, Node, Order};
-    use max_core::run::{Input, Outcome, Reason, Record, RunSpec, Wake};
+    use max_core::run::{Context, Outcome, Reason, Record, RunSpec, Wake};
     use max_db::turns;
     use max_proto::chat::Chat as _;
     use max_proto::ledger::Ledger as _;
-    use max_proto::turn::{Look, Refused, Started, Turn as _};
+    use max_proto::turn::{Refused, Turn as _};
     use sqlx::SqlitePool;
     use tokio::sync::mpsc;
 
@@ -407,7 +481,6 @@ mod tests {
                         Signal::About { reply, .. } => Event::About(reply),
                         Signal::Typing { .. } => Event::Typing,
                         Signal::Request { request, .. } => Event::Request(request),
-                        Signal::Judging { rows, reply, .. } => Event::Judging { rows, reply },
                         Signal::Post { post, taken, .. } => {
                             let _ = taken.send(());
                             Event::Post(post)
@@ -537,11 +610,6 @@ mod tests {
             };
             Event::Inbound(from_xiaohong(n, vec![me, text(what)]))
         };
-        let look = Look {
-            system: "你是 Max。".into(),
-            window: 100_000,
-            memory: String::new(),
-        };
         // The agent follows the ledger for what wakes it.
         let mut rows = served.connect().await;
         let rows = rows.subscribe(Some(0)).await.unwrap();
@@ -568,7 +636,7 @@ mod tests {
         served.mailbox.send(mention(0, "在吗")).unwrap();
         let wakes = woken().await;
         let mut held = served.connect().await;
-        let stream = held.start(&wakes, &look).await.unwrap();
+        let stream = held.start(&wakes).await.unwrap();
         let mut stream = Box::pin(stream);
         let mut frame = async || {
             let frame = tokio::time::timeout(PATIENCE, stream.next()).await;
@@ -578,7 +646,7 @@ mod tests {
         assert_eq!(started.from, wakes.0[0].ids[0].get());
         // One turn at a time.
         let mut other = served.connect().await;
-        let refused = pin!(other.start(&wakes, &look).await.unwrap()).next().await;
+        let refused = pin!(other.start(&wakes).await.unwrap()).next().await;
         assert_eq!(refused.unwrap().unwrap(), Err(Refused::Open));
         let draft = Draft {
             reply_to: None,
@@ -591,8 +659,8 @@ mod tests {
             .await
             .unwrap();
         assert!(said.unwrap().sent.is_some());
-        // A row that comes while the turn is open is rendered for it, on
-        // asking.
+        // What the agent projects from: the rows, whose their people are
+        // and where the turns before began.
         let before = calls.head().await.unwrap().unwrap().id;
         let more = Event::Inbound(from_xiaohong(50, vec![text("还有一件事")]));
         served.mailbox.send(more).unwrap();
@@ -606,15 +674,28 @@ mod tests {
             }
         };
         let came = tokio::time::timeout(PATIENCE, came).await.unwrap();
-        let shown = calls.show(started.turn, came).await.unwrap().unwrap();
-        let Some(Opaque(Input::Messages { ids, item, .. })) = shown.input else {
-            panic!("{shown:?}");
+        let page = calls.rows(before, came).await.unwrap().unwrap();
+        let [row] = &page.rows[..] else {
+            panic!("{page:?}");
         };
-        assert_eq!(ids, [MessageId::new(came)]);
-        let ItemKind::User { text: read, .. } = &item.kind else {
-            panic!("{item:?}");
+        assert_eq!(row.id, came);
+        let said = serde_json::to_string(&row.message.0.content).unwrap();
+        assert!(said.contains("还有一件事"), "{said}");
+        let picked = calls.picked(&[came, came + 100]).await.unwrap().unwrap();
+        assert_eq!(picked.rows.len(), 1);
+        let earlier = calls.before(came, 1).await.unwrap().unwrap();
+        assert!(earlier.rows.iter().all(|row| row.id < came), "{earlier:?}");
+        let sender = row.message.0.sender.identity.get();
+        let people = calls.principals(&[sender]).await.unwrap().unwrap();
+        let [person] = &people.people[..] else {
+            panic!("{people:?}");
         };
-        assert!(read.contains("还有一件事"), "{read}");
+        assert_eq!(person.identity, sender);
+        let roster = calls.roster(&[person.principal]).await.unwrap().unwrap();
+        assert_eq!(roster.known[0].name, "小红");
+        // No turn before this one.
+        let ends = calls.ends(started.turn, 0).await.unwrap().unwrap();
+        assert!(ends.ends.is_empty(), "{ends:?}");
         // What the agent goes by besides the ledger.
         let about = calls.about().await.unwrap().unwrap();
         assert!(about.group && !about.stopped);
@@ -628,16 +709,19 @@ mod tests {
             window: 100_000,
             max_output: None,
         };
-        let record = |started: &Started| {
+        let record = || {
             Opaque(Record {
                 spec: spec.clone(),
-                base: started.context.0.clone(),
+                base: Context {
+                    items: Vec::new(),
+                    roster: BTreeSet::new(),
+                },
                 transcript: Vec::new(),
             })
         };
         let answered = Opaque(Outcome::Answered);
         let finished = calls
-            .finish(started.turn, &record(&started), &answered, started.from)
+            .finish(started.turn, &record(), &answered, started.from)
             .await;
         finished.unwrap().unwrap();
         assert_eq!(outcome(started.turn).await, Outcome::Answered);
@@ -667,7 +751,7 @@ mod tests {
         served.mailbox.send(mention(1, "再来")).unwrap();
         let wakes = woken().await;
         let mut held = served.connect().await;
-        let stream = held.start(&wakes, &look).await.unwrap();
+        let stream = held.start(&wakes).await.unwrap();
         let mut stream = Box::pin(stream);
         let mut frame = async || {
             let frame = tokio::time::timeout(PATIENCE, stream.next()).await;
@@ -684,13 +768,13 @@ mod tests {
         assert_eq!(said, Err(Refused::Closed));
         let interrupted = Opaque(Outcome::Interrupted);
         let finished = calls
-            .finish(started.turn, &record(&started), &interrupted, started.from)
+            .finish(started.turn, &record(), &interrupted, started.from)
             .await;
         finished.unwrap().unwrap();
         assert_eq!(outcome(started.turn).await, Outcome::Interrupted);
         // What woke before the kill opens no turn after it.
         let mut other = served.connect().await;
-        let refused = pin!(other.start(&wakes, &look).await.unwrap()).next().await;
+        let refused = pin!(other.start(&wakes).await.unwrap()).next().await;
         assert_eq!(refused.unwrap().unwrap(), Err(Refused::Killed));
         drop(frame);
         drop(stream);
@@ -701,7 +785,7 @@ mod tests {
         served.mailbox.send(mention(3, "又来")).unwrap();
         let wakes = woken().await;
         let mut held = served.connect().await;
-        let stream = held.start(&wakes, &look).await.unwrap();
+        let stream = held.start(&wakes).await.unwrap();
         let mut stream = Box::pin(stream);
         let mut frame = async || {
             let frame = tokio::time::timeout(PATIENCE, stream.next()).await;
@@ -721,7 +805,7 @@ mod tests {
         served.mailbox.send(mention(5, "还在吗")).unwrap();
         let wakes = woken().await;
         let mut held = served.connect().await;
-        let stream = held.start(&wakes, &look).await.unwrap();
+        let stream = held.start(&wakes).await.unwrap();
         let mut stream = Box::pin(stream);
         let frame = tokio::time::timeout(PATIENCE, stream.next()).await;
         let started = frame.unwrap().unwrap().unwrap().unwrap().started.unwrap();

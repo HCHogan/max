@@ -1,6 +1,6 @@
-//! Token count estimation for what the agent puts before the model itself:
-//! a tool's output, a reply that was cut off, the memory file. The host
-//! counts what it projects.
+//! Token count estimation for what the agent puts before the model: the
+//! context it projects, a tool's output, a reply that was cut off, the
+//! memory file.
 
 /// Estimates the token count of `text` using the `o200k_base` tokenizer.
 #[must_use]

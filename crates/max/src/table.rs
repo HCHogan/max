@@ -257,11 +257,6 @@ impl Table {
                 conversation,
                 request,
             } => (conversation, Event::Request(request)),
-            Signal::Judging {
-                conversation,
-                rows,
-                reply,
-            } => (conversation, Event::Judging { rows, reply }),
             Signal::About {
                 conversation,
                 reply,

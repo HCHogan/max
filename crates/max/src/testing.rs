@@ -125,7 +125,6 @@ impl Guest {
                     Signal::About { reply, .. } => Event::About(reply),
                     Signal::Typing { .. } => Event::Typing,
                     Signal::Request { request, .. } => Event::Request(request),
-                    Signal::Judging { rows, reply, .. } => Event::Judging { rows, reply },
                     Signal::Post { post, taken, .. } => {
                         let _ = taken.send(());
                         Event::Post(post)

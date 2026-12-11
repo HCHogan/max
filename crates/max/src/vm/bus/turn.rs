@@ -1,8 +1,8 @@
 //! `io.maxx.Turn` on the bus: Max's turns, for an agent in the
 //! conversation's VM.
 //!
-//! Each call is what an agent inside `max` asks the conversation's actor
-//! (`Turning`), put on the wire. The stream of `Start` is the agent's hold
+//! Each call is what the agent asks the conversation's actor (`Turning`),
+//! put on the wire. The stream of `Start` is the agent's hold
 //! on its turn: when the stream is dropped, which zlink does when a reply
 //! can't be written, the actor is told that the agent left, and marks the
 //! turn as lost if it is still open. An idle stream writes nothing, so a
@@ -14,19 +14,22 @@ use std::time::Duration;
 use max_core::ids::{ConversationId, MessageId, TurnId};
 use max_core::message::Draft;
 use max_core::run::{Outcome, Record, Wake};
+use max_db::turns;
 use max_proto::Opaque;
-use max_proto::turn::{Closed, Frame, Look, Refused, Said, Sent, Shown, Started};
+use max_proto::turn::{Closed, End, Ends, Frame, Refused, Said, Sent, Started};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio::time::sleep;
+use tracing::warn;
 use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
 use zlink::{Reply, interface};
 
 use super::calling;
-use crate::conversation::turn::{self, Closing, NotOpened};
+use crate::conversation::turn::{Closing, NotOpened};
 use crate::conversation::{Refusal, Signal, Turning};
 use crate::service::Whose;
+use crate::vm::events;
 
 /// How often an open turn's stream says that max is there, which is when a
 /// stream whose agent is gone is found out. Tests don't wait that long.
@@ -153,20 +156,13 @@ where
         &self,
         more: bool,
         wakes: Opaque<Vec<Wake>>,
-        look: Look,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> impl futures_util::Stream<Item = Result<Reply<Frame>, Refused>> + Unpin + use<Sock> {
         let started = async {
             let conversation = self.calling(&mut peer).await?;
-            let look = turn::Look {
-                system: look.system,
-                window: look.window,
-                memory: look.memory,
-            };
             let (reply, answer) = oneshot::channel();
             let turning = Turning::Start {
                 wakes: wakes.0,
-                look,
                 reply,
             };
             let started = self.ask(conversation, turning, answer).await?;
@@ -186,8 +182,6 @@ where
                     turn: started.turn.get(),
                     ordinal: started.ordinal,
                     from: started.from.get(),
-                    context: Opaque(started.context),
-                    inputs: Opaque(started.inputs),
                 }),
                 more,
                 ended: false,
@@ -227,25 +221,32 @@ where
         Ok(Said { sent })
     }
 
-    /// Renders the row `id` for the caller's conversation's open turn
-    /// `turn`.
-    async fn show(
+    /// Where the bases of the caller's conversation's turns before `turn`
+    /// ended, for those that ended after the row `after`.
+    async fn ends(
         &self,
         turn: i64,
-        id: i64,
+        after: i64,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
-    ) -> Result<Shown, Refused> {
+    ) -> Result<Ends, Refused> {
         let conversation = self.calling(&mut peer).await?;
-        let (reply, answer) = oneshot::channel();
-        let turning = Turning::Show {
-            turn: TurnId::new(turn),
-            id: MessageId::new(id),
-            reply,
+        let follow = events::follow(&self.signals, conversation).await;
+        let follow = follow.ok_or(Refused::Unavailable)?;
+        let read = async {
+            let mut conn = follow.shared.services.db.read().await?;
+            let after = (after > 0).then(|| MessageId::new(after));
+            turns::tail_ends(&mut conn, conversation, after, TurnId::new(turn)).await
         };
-        let shown = self.ask(conversation, turning, answer).await?;
-        let input = shown.map_err(|_| Refused::Closed)?;
-        Ok(Shown {
-            input: input.map(Opaque),
+        let ends = read.await.map_err(|error| {
+            warn!(%conversation, %error, "couldn't read where the turns' bases ended");
+            Refused::Unavailable
+        })?;
+        let end = |end: &max_db::turns::TailEnd| End {
+            from: end.from.get(),
+            woken: end.woken.map(MessageId::get),
+        };
+        Ok(Ends {
+            ends: ends.iter().map(end).collect(),
         })
     }
 

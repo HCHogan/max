@@ -220,7 +220,6 @@ fn hearing(
                 | Signal::Post { .. }
                 | Signal::About { .. }
                 | Signal::Request { .. }
-                | Signal::Judging { .. }
                 | Signal::Typing { .. } => continue,
             };
             // Record the wake message before acknowledging `maxx wake` so subsequent

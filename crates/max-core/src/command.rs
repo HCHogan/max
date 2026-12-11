@@ -254,14 +254,14 @@ impl Command {
     #[must_use]
     pub fn handler(&self) -> Handler {
         match self {
-            Self::Model(_) | Self::Effort(_) | Self::Persona(_) => Handler::Agent,
+            Self::Model(_) | Self::Effort(_) | Self::Persona(_) | Self::Clear | Self::Unclear => {
+                Handler::Agent
+            }
             Self::Proactive(_) => Handler::Classifier,
             Self::Status
             | Self::Kill
             | Self::Stop
             | Self::Start
-            | Self::Clear
-            | Self::Unclear
             | Self::Config(_)
             | Self::Bind(_)
             | Self::Link(_)

@@ -55,23 +55,7 @@ pub struct Row {
     pub delivery: Option<Delivery>,
 }
 
-/// Outbound delivery outcome for a Max-authored message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Delivery {
-    /// Accepted by the platform.
-    Sent,
-    /// Rejected by the platform or failed in transport.
-    Failed,
-    /// Process crashed before receiving confirmation from the platform.
-    Unknown,
-}
-
-max_core::names!(Delivery, "delivery status", {
-    Sent => "sent",
-    Failed => "failed",
-    Unknown => "unknown",
-});
-
+pub use max_core::message::Delivery;
 // Keys of the `raw` JSON Max writes on its own rows, defined in `max_core::render`.
 pub use max_core::render::{ASK, COMPONENTS, FOR, LEVEL, QUIET, SAID_BY, TITLE, TOOL, UNIT};
 
@@ -341,6 +325,30 @@ pub async fn after(
         "select id from messages where conversation_id = $1 and id > $2 order by id limit $3",
         conversation.get(),
         id,
+        limit
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let ids: Vec<MessageId> = ids.into_iter().map(MessageId::new).collect();
+    picked(conn, conversation, &ids).await
+}
+
+/// Returns up to `limit` rows of `conversation` after the row `after` up to
+/// and including the row `upto`, oldest first: every row, as [`after`]
+/// gives them.
+pub async fn span(
+    conn: &mut Conn,
+    conversation: ConversationId,
+    after: i64,
+    upto: i64,
+    limit: i64,
+) -> sqlx::Result<Vec<Row>> {
+    let ids = sqlx::query_scalar!(
+        "select id from messages where conversation_id = $1 and id > $2 and id <= $3
+         order by id limit $4",
+        conversation.get(),
+        after,
+        upto,
         limit
     )
     .fetch_all(&mut *conn)

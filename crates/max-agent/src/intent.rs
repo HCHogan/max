@@ -35,7 +35,7 @@ use crate::bus::{self, Conn};
 use crate::catalog::{Catalog, Chosen};
 use crate::report::Report;
 use crate::settings::Judging;
-use crate::{Config, causes};
+use crate::{Config, causes, project};
 
 /// A classifier's answer about a batch, `None` when it had none.
 type Answered = (BatchId, Option<Verdict>);
@@ -199,6 +199,7 @@ impl Judge {
                     Ok(chosen) => {
                         let job = Job {
                             config: Arc::clone(&self.config),
+                            about: self.about.clone(),
                             chosen,
                             id,
                             batch,
@@ -257,6 +258,8 @@ fn state(on: bool) -> String {
 /// Input of a single classification.
 struct Job {
     config: Arc<Config>,
+    /// The chat, as max told of it.
+    about: About,
     /// The classifier's model.
     chosen: Chosen,
     /// Batch identifier echoed back with the answer.
@@ -283,12 +286,11 @@ async fn ask(job: Job, mailbox: UnboundedSender<Answered>) {
 async fn asked(job: &Job) -> Result<Option<Verdict>> {
     // On a connection of its own: the classifier's calls don't wait for it.
     let mut calls = bus::connect(&job.config.bus).await?;
-    let rows: Vec<i64> = job.batch.iter().map(|id| id.get()).collect();
-    let judging = bus::sent(calls.judging(&rows).await)?.map_err(bus::refused)?;
-    let Some(user) = judging.user else {
+    let chosen = &job.chosen;
+    let question = project::question(&mut calls, &job.about, chosen.window, &job.batch);
+    let Some(user) = question.await? else {
         return Ok(None);
     };
-    let chosen = &job.chosen;
     let system = classify::SYSTEM.to_owned();
     let request = Request {
         model: chosen.tag.clone(),

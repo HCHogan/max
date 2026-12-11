@@ -15,7 +15,7 @@ use futures_util::StreamExt;
 use max_core::run::Wake;
 use max_proto::Opaque;
 use max_proto::ledger::{Ledger as _, Row};
-use max_proto::turn::{Look, Refused, Started, Turn as _};
+use max_proto::turn::{Refused, Started, Turn as _};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -93,11 +93,7 @@ pub(crate) struct Hold(#[expect(dead_code, reason = "held for its drop")] JoinSe
 ///
 /// Returns an error if max can't be reached or goes away before it
 /// answers. A turn max wouldn't open is the inner error.
-pub(crate) async fn open(
-    path: &Path,
-    wakes: Vec<Wake>,
-    look: Look,
-) -> Result<Result<Held, Refused>> {
+pub(crate) async fn open(path: &Path, wakes: Vec<Wake>) -> Result<Result<Held, Refused>> {
     let (first, opened) = oneshot::channel();
     let (close, closed) = oneshot::channel();
     let path = path.to_owned();
@@ -107,7 +103,7 @@ pub(crate) async fn open(
         let held = async {
             let mut conn = connect(&path).await?;
             let wakes = Opaque(wakes);
-            let stream = conn.start(&wakes, &look).await;
+            let stream = conn.start(&wakes).await;
             let mut stream = pin!(stream.wrap_err("opening a turn")?);
             while let Some(frame) = stream.next().await {
                 let frame = match sent(frame)? {

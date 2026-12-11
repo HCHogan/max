@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use max_core::ids::{ConversationId, EndpointId, IdentityId, MessageId, PrincipalId};
+use max_core::ids::{ConversationId, EndpointId, IdentityId, PrincipalId};
 use max_core::limits::Overrides;
 pub use max_core::message::ConversationKind;
 use max_core::message::{Platform, Role};
@@ -366,15 +366,7 @@ pub async fn speaker(
     .transpose()
 }
 
-/// Roster entry for a principal: latest sender name and role in an endpoint,
-/// falling back to the principal's initial `display_name`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Known {
-    pub principal: PrincipalId,
-    pub name: String,
-    /// Latest group role, or `None` in direct chats or before speaking.
-    pub role: Option<Role>,
-}
+pub use max_core::project::Known;
 
 /// Fetches [`Known`] roster entries for `people` in `endpoint`, ordered by
 /// principal ID.
@@ -509,8 +501,6 @@ pub async fn save_gateway_session(
 /// files of the conversation's VM.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
-    /// Last ledger row excluded from context by `/clear`.
-    pub cleared_upto: Option<MessageId>,
     /// When `true` (`/stop`), messages are still recorded but no turns start.
     pub stopped: bool,
     /// Per-conversation limit overrides from `/config` or the `config` tool.
@@ -520,48 +510,16 @@ pub struct Settings {
 /// Loads [`Settings`] for `conversation`, returning defaults if no row exists.
 pub async fn settings(conn: &mut Conn, conversation: ConversationId) -> sqlx::Result<Settings> {
     let row = sqlx::query!(
-        "select cleared_upto, stopped, overrides
-         from conversation_settings where conversation_id = $1",
+        "select stopped, overrides from conversation_settings where conversation_id = $1",
         conversation.get()
     )
     .fetch_optional(conn)
     .await?;
     Ok(row.map_or_else(Settings::default, |row| Settings {
-        cleared_upto: row.cleared_upto.map(MessageId::new),
         stopped: row.stopped,
         // Fall back to defaults if stored JSON contains an obsolete/unparseable schema.
         overrides: serde_json::from_str(&row.overrides).unwrap_or_default(),
     }))
-}
-
-/// Returns the saved tail watermark (`tail_after`) for `conversation`, if set.
-pub async fn tail_after(
-    conn: &mut Conn,
-    conversation: ConversationId,
-) -> sqlx::Result<Option<MessageId>> {
-    let after = sqlx::query_scalar!(
-        "select tail_after from conversations where id = $1",
-        conversation.get()
-    )
-    .fetch_optional(conn)
-    .await?;
-    Ok(after.flatten().map(MessageId::new))
-}
-
-/// Updates the tail watermark (`tail_after`) for `conversation`.
-pub async fn set_tail_after(
-    conn: &mut Conn,
-    conversation: ConversationId,
-    after: MessageId,
-) -> sqlx::Result<()> {
-    sqlx::query!(
-        "update conversations set tail_after = $2 where id = $1",
-        conversation.get(),
-        after.get()
-    )
-    .execute(conn)
-    .await?;
-    Ok(())
 }
 
 /// Upserts [`Settings`] for `conversation`.
@@ -573,16 +531,13 @@ pub async fn save_settings(
 ) -> sqlx::Result<()> {
     sqlx::query!(
         r#"
-        insert into conversation_settings
-            (conversation_id, cleared_upto, stopped, overrides, updated_at)
-        values ($1, $2, $3, $4, $5)
+        insert into conversation_settings (conversation_id, stopped, overrides, updated_at)
+        values ($1, $2, $3, $4)
         on conflict (conversation_id) do update set
-            cleared_upto = excluded.cleared_upto,
             stopped = excluded.stopped, overrides = excluded.overrides,
             updated_at = excluded.updated_at
         "#,
         conversation.get(),
-        settings.cleared_upto.map(MessageId::get),
         settings.stopped,
         Json(&settings.overrides) as _,
         micros(at)

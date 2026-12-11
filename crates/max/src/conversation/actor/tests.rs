@@ -19,7 +19,7 @@ use crate::command;
 use crate::conversation::ingest::By;
 use crate::conversation::testing::{from_xiaohong, from_xiaoming, group, shared, text};
 use crate::conversation::{Act, Post, Refused};
-use crate::inbound::{InEvent, InNode};
+use crate::inbound::{InEvent, InNode, Quote};
 use crate::llm::testing::Answer;
 use crate::testing::{Guest as Harness, PATIENCE, Start};
 
@@ -58,6 +58,90 @@ async fn an_at_wakes_a_core_that_answers(pool: SqlitePool) {
         .count("select count(*) from llm_usage where purpose = 'turn'")
         .await;
     assert_eq!(calls, 1);
+}
+
+/// What a turn's model reads is the agent's to make of the ledger's rows:
+/// the chat's tail, then the people, and the rows that woke Max. A
+/// `/clear` cuts the tail at its row until an `/unclear`, and a row quoted
+/// from before the cut is shown as quoted.
+#[sqlx::test(migrator = "max_db::MIGRATOR")]
+async fn a_core_sees_the_tail_and_its_trigger(pool: SqlitePool) {
+    let mut h = Harness::unprompted(pool, 300).await;
+    let killed = async |h: &Harness, n: u32| {
+        h.send(from_xiaohong(90 + n, vec![me(), text("/kill")]));
+        let deadline = Instant::now() + PATIENCE;
+        while h.turns().await[n as usize].1.is_none() {
+            assert!(Instant::now() < deadline, "the core didn't end");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let quoting = |n: u32, said: &str| {
+        let mut ask = from_xiaohong(n, vec![me(), text(said)]);
+        ask.quote = Some(Quote {
+            quote_id: Some("IDX0".into()),
+            text: None,
+            files: Vec::new(),
+        });
+        ask
+    };
+    h.send(from_xiaoming(0, vec![text("早")]));
+    h.script.push(Answer::says("好"));
+    h.send(quoting(1, "帮我看看这个"));
+    assert_eq!(h.said().await.1, "好");
+    let texts = h.script.user_texts(0);
+    let [tail, volatile] = &texts[..] else {
+        panic!("{texts:?}");
+    };
+    assert_eq!(tail, "--- 2026-10-29 周四 ---\n[12:00 小明 #1]: 早\n");
+    let (before, new) = volatile.split_once("\n[新消息]\n").unwrap();
+    assert!(before.starts_with("[现在] "), "{volatile}");
+    let people = before.split_once("\n[上下文里的人]\n").unwrap().1;
+    let people: Vec<&str> = people
+        .lines()
+        .filter_map(|line| line.split_once("] "))
+        .map(|(_, name)| name)
+        .collect();
+    assert_eq!(people, ["maxx（你）", "小明", "小红（管理员）"]);
+    let asked = new.split_once("]帮我看看这个").unwrap().0;
+    assert!(
+        asked.starts_with("[12:01 小红 #2 @你]: [reply#1] [mention#"),
+        "{volatile}"
+    );
+    killed(&h, 0).await;
+
+    // After a `/clear` the tail begins after its row, and what a row quotes
+    // from before it is shown as quoted.
+    h.send(from_xiaohong(2, vec![me(), text("/clear")]));
+    let cleared = h.said().await.1;
+    assert!(
+        cleared.contains("context cleared (applies to next turn)") && cleared.contains("/unclear"),
+        "{cleared}"
+    );
+    h.script.push(Answer::says("看了"));
+    h.send(quoting(3, "再看看"));
+    assert_eq!(h.said().await.1, "看了");
+    let texts = h.script.user_texts(1);
+    let (tail, volatile) = (&texts[..texts.len() - 1].concat(), texts.last().unwrap());
+    assert!(
+        !tail.contains("早") && !tail.contains("帮我看看这个"),
+        "{tail}"
+    );
+    assert!(tail.contains("context cleared"), "{tail}");
+    let quoted = "[引用的消息]\n--- 2026-10-29 周四 ---\n[12:00 小明 #1]: 早\n";
+    assert!(volatile.contains(quoted), "{volatile}");
+    killed(&h, 1).await;
+
+    h.send(from_xiaohong(4, vec![me(), text("/unclear")]));
+    assert!(h.said().await.1.contains("context restored"));
+    h.script.push(Answer::says("都在"));
+    h.send(at_max(5, " 还记得吗"));
+    assert_eq!(h.said().await.1, "都在");
+    let shown = h.request_text(2);
+    assert!(shown.contains("[12:00 小明 #1]: 早\n"), "{shown}");
+    assert!(shown.contains("]帮我看看这个"), "{shown}");
+    h.send(from_xiaohong(6, vec![me(), text("/unclear")]));
+    assert!(h.said().await.1.contains("nothing to restore"));
+    h.stop().await;
 }
 
 /// Verifies that a conversation whose saved `/model` was removed from config

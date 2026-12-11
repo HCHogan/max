@@ -32,6 +32,16 @@ pub struct Row {
     pub delivery: Option<String>,
 }
 
+/// Some rows of the ledger, oldest first. A row read here has no `rank`:
+/// that is told to one who follows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, introspect::Type)]
+pub struct Page {
+    pub rows: Vec<Row>,
+}
+
+/// The most rows one call of [`Ledger::rows`] answers with.
+pub const PAGE: u32 = 200;
+
 /// Where a conversation's ledger ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
 pub struct Head {
@@ -71,4 +81,16 @@ pub trait Ledger {
 
     /// Where the ledger ends now.
     async fn head(&mut self) -> zlink::Result<Result<Head, Refused>>;
+
+    /// The rows after the row `after` up to the row `upto`, that one too:
+    /// every row, as one who follows is sent them, and [`PAGE`] of them at
+    /// most. One who wants the rest asks again, after the last it got.
+    async fn rows(&mut self, after: i64, upto: i64) -> zlink::Result<Result<Page, Refused>>;
+
+    /// The last `count` rows before the row `id`, without what commands
+    /// ordered.
+    async fn before(&mut self, id: i64, count: u32) -> zlink::Result<Result<Page, Refused>>;
+
+    /// Those of the rows `ids` the conversation has.
+    async fn picked(&mut self, ids: &[i64]) -> zlink::Result<Result<Page, Refused>>;
 }

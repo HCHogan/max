@@ -16,11 +16,10 @@ use max_core::message::{self, Content, Message, Order};
 use max_core::render::FOR;
 use max_core::run::{Input, Reason, Wake};
 use max_proto::ledger::Row;
-use max_proto::turn::Turn as _;
 use tracing::{debug, warn};
 
 use super::{Agent, RECENT};
-use crate::bus;
+use crate::project::{self, Reading};
 
 impl Agent {
     /// Reads the rows committed before now, if the run is about to go on:
@@ -107,7 +106,7 @@ impl Agent {
             debug!(row = %message.id, "a wake for rows a model has seen wakes nobody");
             return Ok(());
         }
-        self.show(message.id).await?;
+        self.show(row).await?;
         let chat = matches!(message.content, Content::Message { .. }) && !message.internal;
         if theirs && !row.command && chat {
             self.follow_up(message);
@@ -157,24 +156,26 @@ impl Agent {
         }
     }
 
-    /// Shows the row `id` to the running core. max, which projects what a
-    /// turn reads, renders it for the open turn: marked as later turns will
-    /// read it, with the people it brings and the pictures of what it
+    /// Shows `row` to the running core, rendered as later turns will read
+    /// it: marked, with the people it brings and the pictures of what it
     /// quotes.
-    async fn show(&mut self, id: MessageId) -> Result<()> {
-        let Some(turn) = self.core.as_ref().map(|active| active.turn) else {
+    async fn show(&mut self, row: &Row) -> Result<()> {
+        let Some(active) = self.core.as_ref() else {
             return Ok(());
         };
-        let shown = self.calls.show(turn.get(), id.get()).await;
-        // A turn max has closed reads nothing more.
-        let Ok(shown) = bus::sent(shown)? else {
-            return Ok(());
+        let reading = Reading {
+            about: &self.about,
+            from: active.from,
+            window: active.chosen.window,
+            seen: active.run.roster(),
+            after: active.last_at,
         };
-        if let Some(input) = shown.input
-            && let Some(active) = self.core.as_mut()
-            && let Err(rejected) = active.run.input(input.0)
-        {
-            warn!(turn = %active.turn, %rejected, "a row didn't fit the core");
+        let input = project::shown(&mut self.calls, reading, row).await?;
+        if let Some(active) = self.core.as_mut() {
+            active.last_at = Some(row.message.0.at);
+            if let Err(rejected) = active.run.input(input) {
+                warn!(turn = %active.turn, %rejected, "a row didn't fit the core");
+            }
         }
         Ok(())
     }

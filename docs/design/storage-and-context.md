@@ -10,7 +10,7 @@ Max keeps everything in one SQLite file, built into the binary (`/var/lib/<name>
 
 | Group | Tables | Notes |
 | --- | --- | --- |
-| Platform & Identity | `conversations`, `endpoints`, `principals`, `identities`, `conversation_settings`, `links` | `conversations` holds `kind`, `title`, and `tail_after`; `conversation_settings` holds per-chat overrides, each column written by the one whose setting it is: the host (`stopped`, `cleared_upto`, `overrides`), the agent (`model`, `effort`, `persona`) or the classifier (`proactive`); `links` stores directional VM access edges. |
+| Platform & Identity | `conversations`, `endpoints`, `principals`, `identities`, `conversation_settings`, `links` | `conversations` holds `kind` and `title`; `conversation_settings` holds what the host keeps of a chat (`stopped`, `overrides`), while the agent's and the classifier's settings are files of the conversation's directory; `links` stores directional VM access edges. |
 | Ledger | `messages`, `deliveries`, `delivery_parts` | Append-only message timeline. `deliveries` tracks outbound status (`sent`, `failed`, `unknown`); `delivery_parts` stores secondary platform IDs for split messages. |
 | Media | `media`, `message_media`, `media_captions` | Content-addressed by SHA-256. |
 | Turns & Usage | `turns`, `turn_outcomes`, `tool_calls`, `llm_usage` | `turns` records start marker (`ordinal` `t#N`, trigger, `from`); `turn_outcomes` stores final snapshot (`RunRecord`) and outcome; `tool_calls` (`t#N.n`) is written from the run in the outcome's transaction; `llm_usage` logs `turn`/`intent`/`caption` calls with `first_ms`, `took_ms`, `quiet_ms`, and `job` calls, which are a VM's own through `/llm`, read from the answer as it passes. |
@@ -74,12 +74,14 @@ All model text passes through `Segmenter` (whose chunker `chunk.rs` is formally 
 
 ## Context Projection and Prompt Cache Stability
 
-Each turn projects an immutable base context ordered from least-changing to most-changing:
+The agent, in the conversation's VM, projects each turn's immutable base context when the turn is opened. `max` gives the data over the bus and renders nothing of it: the ledger's rows (`Ledger.Rows`, `Before`, `Picked`), whose the identities in them are and what the chat calls those people (`Chat.Principals`, `Roster`), where earlier turns' bases ended (`Turn.Ends`), and the chat's clock, Max's own account and the VM links (`Chat.About`). The layout, the line format and the budgets are `max-core`'s (`project`, `render`), which the host uses too for what `history` gives a program, so a row reads the same wherever it is shown. A row that comes while a turn runs is rendered by the agent the same way, with a roster line for whoever the turn hasn't met. The context is ordered from least-changing to most-changing:
 
 1. **System**: Persona, chat rules, generated TypeScript tool declarations, platform notes, and host-keyed API summaries.
 2. **Tools**: Fixed two-tool schema (`run_code`, `shell`).
-3. **Raw tail**: Rows after `max(tail_after, cleared_upto)` up to `from` (excluding wake triggers), formatted as `[HH:MM name #id]: text` with date headers and silence-gap markers, split into separate user messages at prior turn boundaries.
+3. **Raw tail**: Rows after `max(tail_after, cleared_upto)` up to `from` (excluding wake triggers and what commands ordered), formatted as `[HH:MM name #id]: text` with date headers and silence-gap markers, split into separate user messages at prior turn boundaries.
 4. **Volatile block**: Current time (`utc_offset`), participant roster, `[记忆]` memory file, quoted/forwarded messages, wake triggers, and attached images.
+
+Where the tail begins is the conversation's own state, the file `/work/.max/context.json`: `tail_after`, the last row a tail over its budget was cut at, and `cleared_upto`, the row of the `/clear` in force. Like the agent's other settings it is a file anything in the VM can write, which is the conversation's own business.
 
 ### Token Budgets (`max_core::project::Budgets`)
 
@@ -94,7 +96,7 @@ Each turn projects an immutable base context ordered from least-changing to most
 ### Prefix Cache Stability Rules
 
 - **Turn-aligned tail splits**: Every turn after `tail_after` cuts the tail at its `turns.from_id` (and before its waking row), rendering each slice as its own user message. This keeps prior messages byte-identical across turns so Gemini's message-boundary implicit cache (~90% hit rate) and OpenAI's token-prefix cache stay warm.
-- **Chunked truncation**: When the tail exceeds the high watermark, `conversations.tail_after` advances in discrete `(high - low)` chunks rather than sliding one message at a time.
+- **Chunked truncation**: When the tail exceeds the high watermark, `tail_after` advances in discrete `(high - low)` chunks rather than sliding one message at a time.
 - **Anthropic cache breakpoints**: Places up to 4 markers — end of system prompt, end of second-to-last tail slice, end of last tail slice (guarding the 20-block lookback), and end of request. The first three use the provider's `cache_ttl` (`5m` or `1h`); the fourth uses `5m`.
 - **Session affinity**: Turn requests include `X-Session-Id: max-<conversation_id>` (and `prompt_cache_key` on Responses) so gateways route consecutive turns to the same cache.
 

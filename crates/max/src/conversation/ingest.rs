@@ -400,15 +400,7 @@ fn words(text: &str) -> String {
 /// Attribution tag stored under [`SAID_BY`](ledger::SAID_BY) for rows written
 /// under Max's account by non-model sources ([`PROGRAM`], [`HOST`], [`WAKE`],
 /// [`VM`], [`FAILED`]). Absent for normal model turn output.
-pub use max_core::render::PROGRAM;
-/// Host-generated message (slash-command reply or system notice).
-pub const HOST: &str = "host";
-/// Internal wake row triggered by `maxx wake` from a guest VM.
-pub const WAKE: &str = "wake";
-/// Internal wake row emitted by the VM service.
-pub const VM: &str = "vm";
-/// Internal failure row recorded when a non-direct turn fails.
-pub const FAILED: &str = "failed";
+pub use max_core::render::{FAILED, HOST, PROGRAM, VM, WAKE};
 
 /// Severity level for structured program notices (`maxx say --level`), rendered
 /// as a colored accent bar on Discord and a lightweight icon on QQ.
