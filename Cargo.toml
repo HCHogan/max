@@ -123,6 +123,11 @@ rustix = { version = "1.1", features = ["event", "fs"] }
 # is the service feature. On tokio; zlink wants one of its two logging
 # features, and tracing is in the tree.
 zlink = { version = "0.10", default-features = false, features = ["tokio", "proxy", "service", "tracing"] }
+# The sockets systemd listens at for max and hands it when it starts, by
+# their numbers (LISTEN_FDS): more than the one that can be a unit's
+# standard input, and std gives no file descriptor by its number without
+# `unsafe`.
+listenfd = "1.0.2"
 
 # Tests only.
 insta = "1.49"
