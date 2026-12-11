@@ -3,8 +3,8 @@
 //! Any program of the conversation sends a message (`Send`), changes one
 //! (`Edit`) and recalls one (`Recall`): what it is given goes to the chat as
 //! it is, so the text is the program's to write and to cut into messages.
-//! What the model says in a turn goes by `io.maxx.Turn`. The rest are the
-//! agent's own lines: the answer to a command that is the agent's, and the
+//! What the model says in a turn is sent so too, as Max's own words. The
+//! rest are the agent's own lines: the answer to a command that is the agent's, and the
 //! word that a turn failed for whoever it left without an answer. The
 //! classifier beside the agent wakes Max here, and both ask who the chat's
 //! people are, to render its rows.

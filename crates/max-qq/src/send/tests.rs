@@ -183,7 +183,6 @@ impl Setup {
             &mut conn,
             &self.place,
             draft,
-            None,
             ingest::By::Max,
             Utc::now(),
             offset(),

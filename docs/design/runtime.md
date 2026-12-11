@@ -131,7 +131,6 @@ Max does not use async drop. All resource lifecycles follow three patterns:
 
 | Location | Bound |
 | --- | --- |
-| The actor's main loop | One `sleep_until`: `stop_grace` (20s) for an open turn at a shutdown, and again for one closed under its agent and not finished; no turn wall-clock limit |
 | VM tool calls | Guest `RuntimeMaxSec` (120s default / 600s max; background 6h / 24h) + 30s host margin (`GUEST_MARGIN`) |
 | The bus's acts in the chat (`Chat.Send`, `Edit`, `Recall`, `Members.Mute`) | Per-chat `call_time_secs` (default 60s, range 10–600s) |
 | VM boot / attach / sweep | Boot 60s, attach 10s (100ms poll, each question to the guest's systemd capped by the same deadline); sweep every 1m for VMs to boot again, in which a running VM's guest has 50s to answer before it is attached to again |
@@ -140,9 +139,8 @@ Max does not use async drop. All resource lifecycles follow three patterns:
 | The bus's `io.maxx.Ledger` | 10s wait for the conversation's actor to give a place in its ledger |
 | `maxx events` | 1–30s backoff before it follows the ledger again once its stream has ended |
 | `max-agent` | One `sleep_until` in its main loop for the idle turn's `idle_window_secs` (default 300s); 30s for the rows up to the ledger's head to come by its stream before a run goes on, after which it comes to `max` again; model retry backoff 1/2/4/8s; the tool calls' 30s margin over the guest's `RuntimeMaxSec`; 1–30s backoff before it comes again to a `max` that went away; an interval's tick in its main loop every third of the unit's `WatchdogSec` (5m), at which it tells systemd that it is there; 15s for a turn at work to end once the agent is told to stop; a model's next chunk is waited for 30s longer than `/llm` waits, so that `max` is the one to give up; the classifier's model call 60s |
-| The bus's `io.maxx.Turn` | 10s between the replies of an open turn's stream that say only that `max` is there, which is when a stream whose agent is gone is found out |
 | Model & worker calls | Stream idle timeout per provider, at `/llm`; caption 2m; download 10s connect / 60s total; keyed API 10s connect / 60s chunk |
-| Platform & shutdown | Typing 5s; QQ proactive pacing (1m window); shutdown graces: intake 5s, stop 20s, table 25s, sender drain 15s, runtime 10s |
+| Platform & shutdown | Typing 5s; QQ proactive pacing (1m window); shutdown graces: intake 5s, table 25s, sender drain 15s, runtime 10s |
 
 ## Design Rationale
 

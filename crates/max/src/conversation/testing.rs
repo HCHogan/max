@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, TimeDelta, TimeZone, Utc};
 use max_core::ids::PrincipalId;
@@ -42,7 +41,6 @@ pub(crate) async fn shared(
         services: Arc::new(Services::bare(Db::from_pool(pool).await)),
         models: Arc::new(models),
         outbound: [(Platform::Qq, outbound)].into(),
-        stop_grace: Duration::from_millis(200),
         owners,
         direct: HashSet::new(),
         binds: Arc::default(),

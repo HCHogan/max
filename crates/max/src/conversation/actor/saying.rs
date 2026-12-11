@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::Result;
-use max_core::ids::{MessageId, TurnId};
+use max_core::ids::MessageId;
 use max_core::message::{Draft, DraftNode, Message};
 use max_core::render::Via;
 use tracing::warn;
 
-use super::{Conversation, Does, Outgoing};
+use super::{Conversation, Outgoing};
 use crate::conversation::ingest::{self, By};
 use crate::conversation::{Act, Notice, Post, Receipt, Refused};
 
@@ -28,15 +28,15 @@ impl Conversation {
                     reply_to: None,
                     nodes,
                 };
-                self.say(draft, None, By::Host, receipt).await?;
+                self.say(draft, By::Host, receipt).await?;
                 return Ok(());
             }
             Act::Notice(notice) => return self.notice(notice, receipt).await,
             act => act,
         };
-        if let Some(refused) = self.refuses(Does::ACTS) {
+        if let Some(refused) = self.refuses() {
             if let Some(receipt) = receipt {
-                let _ = receipt.send(Err(refused.into()));
+                let _ = receipt.send(Err(refused));
             }
             return Ok(());
         }
@@ -50,7 +50,7 @@ impl Conversation {
         }
         match act {
             Act::Speak { draft } => {
-                let said = self.say(draft, None, By::Max, None).await?;
+                let said = self.say(draft, By::Max, None).await?;
                 if let Some(receipt) = receipt {
                     let row = said.map(|(id, _)| id);
                     let _ = receipt.send(row.ok_or(Refused::NothingToSay));
@@ -70,7 +70,7 @@ impl Conversation {
                     title: options.title,
                     components: options.components,
                 };
-                self.say(draft, None, by, receipt).await?;
+                self.say(draft, by, receipt).await?;
             }
             Act::Queue {
                 draft,
@@ -86,7 +86,7 @@ impl Conversation {
                     title: None,
                     components: None,
                 };
-                let said = self.say(draft, None, by, None).await?;
+                let said = self.say(draft, by, None).await?;
                 if let Some(receipt) = receipt {
                     let row = said.map(|(id, _)| id);
                     let _ = receipt.send(row.ok_or(Refused::NothingToSay));
@@ -126,12 +126,12 @@ impl Conversation {
         let nodes = vec![DraftNode::Text { text }];
         let draft = Draft { reply_to, nodes };
         if by == By::Host {
-            self.say(draft, None, by, receipt).await?;
+            self.say(draft, by, receipt).await?;
             return Ok(());
         }
         let mut conn = self.shared.services.db.write().await?;
         let (now, offset) = (Utc::now(), self.shared.services.offset);
-        let said = ingest::said(&mut conn, &self.place, draft, None, by, now, offset);
+        let said = ingest::said(&mut conn, &self.place, draft, by, now, offset);
         let said = said.await?;
         drop(conn);
         let row = said.map(|message| {
@@ -153,7 +153,6 @@ impl Conversation {
     pub(super) async fn say(
         &mut self,
         draft: Draft,
-        turn: Option<TurnId>,
         by: By,
         receipt: Option<Receipt>,
     ) -> Result<Option<(MessageId, DateTime<Utc>)>> {
@@ -168,8 +167,7 @@ impl Conversation {
                 let mut conn = self.shared.services.db.write().await?;
                 let (now, offset) = (Utc::now(), self.shared.services.offset);
                 let by = by.clone();
-                let row =
-                    ingest::react(&mut conn, &self.place, target, emoji, turn, by, now, offset);
+                let row = ingest::react(&mut conn, &self.place, target, emoji, by, now, offset);
                 let row = row.await?;
                 drop(conn);
                 let told = if alone { receipt.take() } else { None };
@@ -187,7 +185,6 @@ impl Conversation {
             &mut conn,
             &self.place,
             draft,
-            turn,
             by,
             Utc::now(),
             self.shared.services.offset,
@@ -211,7 +208,6 @@ impl Conversation {
             &mut conn,
             &self.place,
             target,
-            None,
             Utc::now(),
             self.shared.services.offset,
         )

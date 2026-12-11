@@ -18,7 +18,6 @@ pub mod ledger;
 pub mod llm;
 pub mod media;
 pub mod members;
-pub mod turn;
 pub mod web;
 
 /// A value as `max-core` has it, which an interface describes as an object

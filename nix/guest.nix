@@ -267,7 +267,6 @@ in
     socketConfig = {
       Symlinks = map (interface: "/run/varlink/registry/io.maxx.${interface}") [
         "Ledger"
-        "Turn"
         "Chat"
         "Members"
         "Media"

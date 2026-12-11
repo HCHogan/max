@@ -15,14 +15,11 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use color_eyre::eyre::Result;
 use max_core::ids::ConversationId;
 use max_core::message::Platform;
-use max_core::run::Outcome;
+use max_db::Conn;
 use max_db::platform::{self, Account, ConversationKind, Endpoint};
-use max_db::turns;
-use max_db::{Conn, Db};
 use sqlx::Connection;
 use tokio::sync::mpsc::error::SendError;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -268,10 +265,6 @@ impl Table {
                 let _ = taken.send(());
                 (conversation, Event::Post(post))
             }
-            Signal::Turn {
-                conversation,
-                turning,
-            } => (conversation, Event::Turn(turning)),
         };
         if let Some(key) = self.chats.get(&conversation)
             && let Some(actor) = self.actors.get(key)
@@ -375,22 +368,6 @@ fn unbegun(signal: Signal) {
     if let Signal::Call { reply, .. } = signal {
         let _ = reply.send(Err(service::Failure::closed()));
     }
-}
-
-/// Marks unfinished turns left behind by a previous crashed process as
-/// [`Outcome::Lost`]. Must run before any conversation actors start.
-///
-/// # Errors
-///
-/// Returns an error if a database query fails.
-pub async fn close_unfinished(db: &Db) -> Result<()> {
-    let mut conn = db.write().await?;
-    let now = Utc::now();
-    for turn in turns::unfinished(&mut conn, None).await? {
-        info!(%turn, "a turn was running when Max crashed");
-        turns::close(&mut conn, turn, &Outcome::Lost, now).await?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

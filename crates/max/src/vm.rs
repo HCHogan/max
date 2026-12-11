@@ -37,7 +37,6 @@ use crate::llm::Upstreams;
 use crate::media::store::Store;
 use crate::scope::Scope;
 use crate::service;
-use crate::service::Turns;
 use crate::service::api::Apis;
 use max_db::Db;
 
@@ -170,8 +169,6 @@ pub struct Reached {
     pub apis: Arc<Apis>,
     /// Keeps the files guest tools send and fetch.
     pub store: Option<Arc<Store>>,
-    /// The open turns, whose model calls `/llm` takes.
-    pub turns: Turns,
 }
 
 impl Vms {
@@ -195,7 +192,6 @@ impl Vms {
             agents,
             apis,
             store,
-            turns,
         } = reached;
         let guest = Guest::load(&config.guest)?;
         std::fs::create_dir_all(&config.dir)?;
@@ -226,7 +222,7 @@ impl Vms {
         let (joins, joining) = mpsc::unbounded_channel();
         scope.spawn(move |stop| enter::join(joining, stop));
         let media = service::media(db.clone(), store);
-        let agents = service::agents(agents, db.clone(), turns, scope);
+        let agents = service::agents(agents, db.clone(), scope);
         let entering = enter::router(db, vms.clone(), joins);
         let carried = agents
             .merge(service::api::router(Arc::clone(&vms.apis)))

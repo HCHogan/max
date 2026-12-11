@@ -37,7 +37,7 @@ async fn mentions_quotes_and_commands(pool: SqlitePool) {
             text: "在的，说吧".into(),
         }],
     };
-    let mine = said(&mut conn, &place, draft, None, By::Max, at(1), offset())
+    let mine = said(&mut conn, &place, draft, By::Max, at(1), offset())
         .await
         .unwrap()
         .unwrap();

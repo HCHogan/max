@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, FixedOffset, Utc};
-use max_core::ids::{IdentityId, MessageId, PrincipalId, TurnId};
+use max_core::ids::{IdentityId, MessageId, PrincipalId};
 use max_core::message::{
     self, Content, Draft, DraftNode, MediaKind, MediaMeta, MediaRef, MentionTarget, Message, Node,
     Order, Sender,
@@ -487,7 +487,6 @@ pub async fn said(
     conn: &mut Conn,
     place: &Place,
     draft: Draft,
-    turn: Option<TurnId>,
     by: By,
     now: DateTime<Utc>,
     offset: FixedOffset,
@@ -592,7 +591,7 @@ pub async fn said(
     if let Some(options) = ask {
         raw[ledger::ASK] = options.into();
     }
-    let message = mine(&mut tx, place, content, &rendered, raw, turn, kept, now).await?;
+    let message = mine(&mut tx, place, content, &rendered, raw, kept, now).await?;
     for (ordinal, sha256) in (0..).zip(&files) {
         media::link(&mut tx, message.id, ordinal, sha256).await?;
     }
@@ -652,16 +651,11 @@ pub fn chat_message(message: &Message) -> bool {
 /// # Errors
 ///
 /// Returns an error if any database query fails.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the row's parts, each from the caller"
-)]
 pub async fn react(
     conn: &mut Conn,
     place: &Place,
     target: MessageId,
     emoji: String,
-    turn: Option<TurnId>,
     by: By,
     now: DateTime<Utc>,
     offset: FixedOffset,
@@ -697,7 +691,7 @@ pub async fn react(
         },
         by => by,
     };
-    let message = mine(conn, place, content, &rendered, raw(by), turn, SENT, now).await?;
+    let message = mine(conn, place, content, &rendered, raw(by), SENT, now).await?;
     Ok(Some(message))
 }
 
@@ -745,7 +739,7 @@ pub async fn edited(
         offset,
     }
     .content(&content);
-    let message = mine(&mut tx, place, content, &rendered, raw(by), None, SENT, now).await?;
+    let message = mine(&mut tx, place, content, &rendered, raw(by), SENT, now).await?;
     tx.commit().await?;
     Ok(Some(message))
 }
@@ -761,7 +755,6 @@ pub async fn unsend(
     conn: &mut Conn,
     place: &Place,
     target: MessageId,
-    turn: Option<TurnId>,
     now: DateTime<Utc>,
     offset: FixedOffset,
 ) -> sqlx::Result<Option<Message>> {
@@ -777,7 +770,7 @@ pub async fn unsend(
     }
     .content(&content);
     let raw = serde_json::Value::Null;
-    let message = mine(conn, place, content, &rendered, raw, turn, SENT, now).await?;
+    let message = mine(conn, place, content, &rendered, raw, SENT, now).await?;
     Ok(Some(message))
 }
 
@@ -852,14 +845,12 @@ const SENT: Kept = Kept {
 };
 
 /// Inserts a ledger row authored by Max's bot account.
-#[expect(clippy::too_many_arguments, reason = "the columns of a row")]
 async fn mine(
     conn: &mut Conn,
     place: &Place,
     content: Content,
     rendered: &str,
     raw: serde_json::Value,
-    turn: Option<TurnId>,
     kept: Kept,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Message> {
@@ -882,7 +873,7 @@ async fn mine(
             content: &content,
             raw: &raw,
             text: rendered,
-            turn,
+            turn: None,
             wake: kept.wake.as_deref(),
             internal: kept.internal,
         },
@@ -894,7 +885,7 @@ async fn mine(
         sender,
         at: now,
         content,
-        turn,
+        turn: None,
         wake: kept.wake,
         internal: kept.internal,
         raw,

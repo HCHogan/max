@@ -154,7 +154,6 @@ impl Setup {
             &mut conn,
             &self.place,
             draft,
-            None,
             ingest::By::Max,
             Utc::now(),
             offset(),
@@ -235,7 +234,6 @@ async fn a_reaction_goes_on_the_message_as_discord_has_it(pool: SqlitePool) {
             &s.place,
             target,
             emoji.into(),
-            None,
             by,
             Utc::now(),
             offset(),
@@ -300,7 +298,7 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: SqlitePool) {
             .unwrap(),
         Some(message.id)
     );
-    let unsend = ingest::unsend(&mut conn, &s.place, message.id, None, Utc::now(), offset())
+    let unsend = ingest::unsend(&mut conn, &s.place, message.id, Utc::now(), offset())
         .await
         .unwrap()
         .unwrap();
@@ -365,7 +363,6 @@ async fn an_edit_changes_the_parts_in_place(pool: SqlitePool) {
         &mut conn,
         &s.place,
         said(&format!("{long}\n{long}")),
-        None,
         program(Via::Say, "nightly.service"),
         Utc::now(),
         offset(),
@@ -523,7 +520,7 @@ async fn structured_program_notice_goes_out_as_a_card(pool: SqlitePool) {
         title: Some("每日备份".into()),
         components: None,
     };
-    let message = ingest::said(&mut conn, &s.place, draft, None, by, Utc::now(), offset())
+    let message = ingest::said(&mut conn, &s.place, draft, by, Utc::now(), offset())
         .await
         .unwrap()
         .unwrap();
@@ -633,7 +630,7 @@ async fn components_v2_sets_flag_lets_mentions_ping_and_omits_content_and_embeds
         title: None,
         components: Some(vec![card.clone()]),
     };
-    let message = ingest::said(&mut conn, &s.place, draft, None, by, Utc::now(), offset())
+    let message = ingest::said(&mut conn, &s.place, draft, by, Utc::now(), offset())
         .await
         .unwrap()
         .unwrap();

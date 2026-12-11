@@ -4,14 +4,13 @@
 use std::collections::BTreeSet;
 
 use max_core::message::{Content, Node, Role};
-use max_db::Db;
 use sqlx::SqlitePool;
 use tokio::sync::oneshot;
 
 use super::*;
 use crate::command;
-use crate::conversation::testing::{self, from_xiaoming, offset, shared, text};
-use crate::conversation::{Outgoing, ingest};
+use crate::conversation::Outgoing;
+use crate::conversation::testing::{from_xiaoming, shared, text};
 use crate::inbound::{Chat, InNode, Person};
 
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -191,23 +190,4 @@ async fn only_an_account_that_may_opens_a_direct_chat(pool: SqlitePool) {
         0
     );
     s.stop().await;
-}
-
-#[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_turn_running_in_a_crash_is_lost(pool: SqlitePool) {
-    let mut conn = pool.acquire().await.unwrap();
-    let place = testing::group(&mut conn).await;
-    let said = from_xiaoming(0, vec![text("在吗")]);
-    let committed = ingest::inbound(&mut conn, &place, said, Utc::now(), offset())
-        .await
-        .unwrap();
-    let from = committed.message.id;
-    let started = turns::start(&mut conn, place.conversation, &[], from, Utc::now())
-        .await
-        .unwrap();
-    drop(conn);
-    close_unfinished(&Db::from_pool(&pool).await).await.unwrap();
-    let mut conn = pool.acquire().await.unwrap();
-    let outcome = turns::outcome(&mut conn, started.turn).await.unwrap();
-    assert_eq!(outcome, Some(Outcome::Lost));
 }

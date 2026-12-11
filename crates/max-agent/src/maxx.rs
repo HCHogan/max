@@ -133,12 +133,6 @@ impl Refusal for max_proto::ledger::Refused {
     }
 }
 
-impl Refusal for max_proto::turn::Refused {
-    fn said(self) -> Result<(String, String), Self> {
-        Err(self)
-    }
-}
-
 impl Refusal for max_proto::chat::Refused {
     fn said(self) -> Result<(String, String), Self> {
         match self {

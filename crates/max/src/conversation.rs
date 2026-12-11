@@ -6,7 +6,6 @@ pub mod follow;
 pub mod ingest;
 #[cfg(test)]
 pub(crate) mod testing;
-pub mod turn;
 
 use std::sync::Arc;
 
@@ -16,7 +15,6 @@ use max_core::ids::{ConversationId, EndpointId, MessageId};
 use max_core::limits::Setting;
 use max_core::message::{Draft, Platform};
 pub use max_core::notice::Notice;
-pub(crate) use max_core::notice::{failure, unanswered};
 use max_core::render::Via;
 use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc::UnboundedSender;
@@ -24,7 +22,6 @@ use tokio::sync::oneshot;
 
 pub use actor::{Conversation, Outgoing, Shared};
 pub use follow::Follow;
-pub use turn::Turning;
 
 use crate::inbound::Inbound;
 use crate::service;
@@ -38,9 +35,6 @@ pub enum Event {
     Bound(Inbound),
     /// Out-of-band action not originating from model text (for example, a tool image or recall).
     Post(Post),
-    /// What the agent asks about a turn: to open it, to say something in
-    /// it, to finish it.
-    Turn(Turning),
     /// Synchronous request from a tool awaiting a reply from the actor.
     Request(Request),
     /// An act in the chat that a program inside the conversation's VM asks
@@ -118,23 +112,6 @@ pub enum Signal {
         /// dropped when the conversation takes none from its VM.
         taken: oneshot::Sender<()>,
     },
-    /// What an agent in a conversation's VM asks about a turn.
-    Turn {
-        /// Conversation of the VM the agent runs in.
-        conversation: ConversationId,
-        turning: Turning,
-    },
-}
-
-/// Reason an event is rejected under the conversation stop/shutdown rules.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum Refusal {
-    /// The conversation is paused via `/stop`.
-    #[error("Max is stopped here (/stop), so this wasn't done")]
-    Stopped,
-    /// The process is shutting down.
-    #[error("Max is restarting, so this wasn't done")]
-    Stopping,
 }
 
 /// Reason a tool request or post was rejected by the conversation actor.
@@ -146,9 +123,9 @@ pub enum Refused {
     /// The actor exited before replying to an in-flight request.
     #[error("the conversation stopped before answering")]
     Abandoned,
-    /// Rejected because the conversation is stopped or shutting down.
-    #[error(transparent)]
-    Rule(#[from] Refusal),
+    /// The conversation is paused via `/stop`: nothing is said in it.
+    #[error("Max is stopped here (/stop), so this wasn't done")]
+    Stopped,
     /// The draft contained no sendable content.
     #[error("there was nothing in it to send")]
     NothingToSay,
@@ -193,7 +170,8 @@ pub struct About {
     pub place: Arc<Place>,
     /// Whether the conversation is stopped (`/stop`).
     pub stopped: bool,
-    /// The last row the conversation's turns have read.
+    /// The last row of the ledger when max began with the conversation:
+    /// an agent that kept no place of its own reads on from it.
     pub read: Option<MessageId>,
     /// The chat's clock.
     pub offset: FixedOffset,

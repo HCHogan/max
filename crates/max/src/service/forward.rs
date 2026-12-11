@@ -13,12 +13,11 @@
 //! meter reads what it cost from it and records that for the caller's
 //! conversation.
 //!
-//! A call that names its turn (`X-Max-Turn`) is the turn's: it is made only
-//! while the turn is open, cut when the turn ends, and counted as the
-//! turn's. See `docs/design/vm-and-jobs.md`.
+//! A call says what it is for (`X-Max-Purpose`), which it is counted as: a
+//! turn's, the classifier's, or else a background agent's. See
+//! `docs/design/vm-and-jobs.md`.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{fmt, io};
 
@@ -30,7 +29,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use chrono::Utc;
 use futures_util::Stream;
-use max_core::ids::{ConversationId, TurnId};
+use max_core::ids::ConversationId;
 use max_core::item::{ModelTag, Protocol, Timing};
 use max_db::Db;
 use max_db::usage::{self, Purpose};
@@ -57,59 +56,9 @@ const CONNECT: Duration = Duration::from_secs(10);
 /// unmetered.
 const METERED: usize = 32 << 20;
 
-/// The request header that names the turn a call is made in.
-const TURN: &str = "x-max-turn";
-/// The request header that says what a call outside a turn is for:
+/// The request header that says what a call is for: `turn` for a turn's,
 /// `intent` for the classifier's; anything else is a background agent's.
 const PURPOSE: &str = "x-max-purpose";
-
-/// The turns that are open, each with its conversation and what cuts its
-/// model calls. A call through `/llm` that names a turn is made only while
-/// the turn is here.
-#[derive(Clone, Debug, Default)]
-pub struct Turns(Arc<Mutex<HashMap<TurnId, (ConversationId, CancellationToken)>>>);
-
-impl Turns {
-    /// Enters `turn` of `conversation`, until what is returned is dropped.
-    #[must_use]
-    pub fn open(&self, conversation: ConversationId, turn: TurnId) -> Opened {
-        let mut turns = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        turns.insert(turn, (conversation, CancellationToken::new()));
-        Opened {
-            turns: self.clone(),
-            turn,
-        }
-    }
-
-    /// Cuts the model calls `turn` has running and refuses those that come
-    /// after. A turn that isn't open has none.
-    pub fn close(&self, turn: TurnId) {
-        let mut turns = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, cut)) = turns.remove(&turn) {
-            cut.cancel();
-        }
-    }
-
-    /// What cuts a call of `turn`, if the turn is open and `caller`'s.
-    fn cut(&self, caller: Option<ConversationId>, turn: TurnId) -> Option<CancellationToken> {
-        let turns = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (conversation, cut) = turns.get(&turn)?;
-        (Some(*conversation) == caller).then(|| cut.clone())
-    }
-}
-
-/// A turn among the open ones; dropping it closes the turn to `/llm`.
-#[derive(Debug)]
-pub struct Opened {
-    turns: Turns,
-    turn: TurnId,
-}
-
-impl Drop for Opened {
-    fn drop(&mut self) {
-        self.turns.close(self.turn);
-    }
-}
 
 #[derive(Clone)]
 struct Forward {
@@ -118,18 +67,16 @@ struct Forward {
     client: reqwest::Client,
     /// Where an answer that has passed goes to be metered.
     passed: UnboundedSender<Passed>,
-    turns: Turns,
 }
 
 /// Builds the `/llm` and `/llm/{*path}` proxy router for background agents,
 /// and starts the meter in `scope`: it records in `db` what each answer cost.
-/// A call that names a turn is held to `turns`.
 ///
 /// # Panics
 ///
 /// Panics if constructing the `reqwest::Client` fails (unexpected with only a
 /// connect timeout configured).
-pub fn router(models: Arc<Upstreams>, db: Db, turns: Turns, scope: &mut Scope) -> Router {
+pub fn router(models: Arc<Upstreams>, db: Db, scope: &mut Scope) -> Router {
     let client = reqwest::Client::builder()
         .connect_timeout(CONNECT)
         .build()
@@ -140,7 +87,6 @@ pub fn router(models: Arc<Upstreams>, db: Db, turns: Turns, scope: &mut Scope) -
         models,
         client,
         passed,
-        turns,
     };
     Router::new()
         .route("/llm", get(about))
@@ -153,8 +99,6 @@ pub fn router(models: Arc<Upstreams>, db: Db, turns: Turns, scope: &mut Scope) -
 /// answer's bytes.
 struct Passed {
     conversation: Option<ConversationId>,
-    /// The turn the call was made in, if it named one.
-    turn: Option<TurnId>,
     purpose: Purpose,
     provider: String,
     model: ModelTag,
@@ -222,7 +166,6 @@ async fn meter(db: Db, mut answers: UnboundedReceiver<Passed>, stop: Cancellatio
 async fn record(db: &Db, passed: Passed) {
     let Passed {
         conversation,
-        turn,
         purpose,
         provider,
         model,
@@ -245,7 +188,7 @@ async fn record(db: &Db, passed: Passed) {
     };
     let call = usage::Call {
         conversation,
-        turn,
+        turn: None,
         purpose,
         provider: &provider,
         model: &model.model,
@@ -332,26 +275,11 @@ async fn call(
     body: Bytes,
 ) -> Response {
     let models = &forward.models;
-    // A turn's call is made only while the turn is open: one that comes
-    // after, such as a retry of a call that was cut, is refused.
     let named = |name| headers.get(name).and_then(|value| value.to_str().ok());
-    let turn = match named(TURN).map(str::parse::<i64>) {
-        None => None,
-        Some(Ok(turn)) => Some(TurnId::new(turn)),
-        Some(Err(_)) => return refuse(StatusCode::BAD_REQUEST, "x-max-turn isn't a turn's id"),
-    };
-    let cut = match turn {
-        None => None,
-        Some(turn) => match forward.turns.cut(conversation, turn) {
-            Some(cut) => Some(cut),
-            None => return closed(turn),
-        },
-    };
-    let purpose = match (turn, named(PURPOSE)) {
-        (Some(_), _) => Purpose::Turn,
-        (None, Some("turn")) => Purpose::Turn,
-        (None, Some("intent")) => Purpose::Intent,
-        (None, _) => Purpose::Job,
+    let purpose = match named(PURPOSE) {
+        Some("turn") => Purpose::Turn,
+        Some("intent") => Purpose::Intent,
+        _ => Purpose::Job,
     };
     let Ok(Fields(mut fields)) = serde_json::from_slice::<Fields<'_>>(&body) else {
         return refuse(StatusCode::BAD_REQUEST, "the request isn't a JSON object");
@@ -399,7 +327,7 @@ async fn call(
     }
     // A conversation's turns are one session to a gateway that keeps a
     // prompt cache by it.
-    if let (Some(_), Some(conversation)) = (turn, conversation) {
+    if let (Purpose::Turn, Some(conversation)) = (purpose, conversation) {
         sending = sending.header("x-session-id", format!("max-{conversation}"));
     }
     for (name, value) in &upstream.headers {
@@ -407,22 +335,15 @@ async fn call(
     }
     let idle = upstream.idle;
     let started = Instant::now();
-    let sent = async {
-        match &cut {
-            Some(cut) => cut.run_until_cancelled(timeout(idle, sending.send())).await,
-            None => Some(timeout(idle, sending.send()).await),
-        }
-    };
-    let answer = match sent.await {
-        None => return closed(turn.expect("only a turn's call is cut")),
-        Some(Ok(Ok(answer))) => answer,
-        Some(Ok(Err(error))) => {
+    let answer = match timeout(idle, sending.send()).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(error)) => {
             return refuse(
                 StatusCode::BAD_GATEWAY,
                 &format!("can't reach the model: {error}"),
             );
         }
-        Some(Err(_)) => {
+        Err(_) => {
             let quiet = format!("the model said nothing for {} seconds", idle.as_secs());
             return refuse(StatusCode::GATEWAY_TIMEOUT, &quiet);
         }
@@ -434,7 +355,6 @@ async fn call(
     let metered = answer.status().is_success().then(|| Metered {
         passed: Some(Passed {
             conversation,
-            turn,
             purpose,
             provider: upstream.provider.clone(),
             model: ModelTag {
@@ -449,7 +369,7 @@ async fn call(
         to: forward.passed.clone(),
     });
     response
-        .body(Body::from_stream(chunks(answer, idle, metered, cut)))
+        .body(Body::from_stream(chunks(answer, idle, metered)))
         .unwrap_or_else(|_| {
             refuse(
                 StatusCode::BAD_GATEWAY,
@@ -502,33 +422,22 @@ impl Serialize for Fields<'_> {
 }
 
 /// Streams `answer` chunks, aborting with `TimedOut` if no chunk arrives
-/// within `idle`, or when `cut` is cancelled. Each chunk is also kept in
-/// `metered`, which goes to the meter when the stream ends, however it ends.
+/// within `idle`. Each chunk is also kept in `metered`, which goes to the
+/// meter when the stream ends, however it ends.
 fn chunks(
     answer: reqwest::Response,
     idle: Duration,
     metered: Option<Metered>,
-    cut: Option<CancellationToken>,
 ) -> impl Stream<Item = io::Result<Bytes>> {
-    let passing = Some((answer, metered, cut));
+    let passing = Some((answer, metered));
     futures_util::stream::unfold(passing, move |passing| async move {
-        let (mut answer, mut metered, cut) = passing?;
-        let chunk = async {
-            match &cut {
-                Some(cut) => cut.run_until_cancelled(timeout(idle, answer.chunk())).await,
-                None => Some(timeout(idle, answer.chunk()).await),
-            }
-        };
-        let Some(chunk) = chunk.await else {
-            let cut = io::Error::new(io::ErrorKind::ConnectionAborted, "the turn is closed");
-            return Some((Err(cut), None));
-        };
-        match chunk {
+        let (mut answer, mut metered) = passing?;
+        match timeout(idle, answer.chunk()).await {
             Ok(Ok(Some(chunk))) => {
                 if let Some(metered) = &mut metered {
                     metered.chunk(&chunk);
                 }
-                Some((Ok(chunk), Some((answer, metered, cut))))
+                Some((Ok(chunk), Some((answer, metered))))
             }
             Ok(Ok(None)) => None,
             Ok(Err(error)) => Some((Err(io::Error::other(error)), None)),
@@ -538,12 +447,6 @@ fn chunks(
             }
         }
     })
-}
-
-/// Refuses a call of a turn that isn't open, or isn't the caller's, with a
-/// status a client doesn't retry.
-fn closed(turn: TurnId) -> Response {
-    refuse(StatusCode::CONFLICT, &format!("turn {turn} is closed"))
 }
 
 /// Formats an OpenAI-style JSON error response whose `message` `fx` displays.

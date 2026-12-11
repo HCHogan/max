@@ -342,7 +342,7 @@ async fn call(
         }
     }
     response
-        .body(Body::from_stream(chunks(answer, IDLE, None, None)))
+        .body(Body::from_stream(chunks(answer, IDLE, None)))
         .unwrap_or_else(|_| {
             refuse(
                 StatusCode::BAD_GATEWAY,

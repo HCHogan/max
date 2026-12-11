@@ -140,7 +140,6 @@ impl Guest {
                         followed.fetch_add(1, Ordering::SeqCst);
                         Event::Follow(reply)
                     }
-                    Signal::Turn { turning, .. } => Event::Turn(turning),
                     Signal::About { reply, .. } => Event::About(reply),
                     Signal::Typing { .. } => Event::Typing,
                     Signal::Request { request, .. } => Event::Request(request),
@@ -185,8 +184,7 @@ impl Guest {
         }
         let upstreams = Arc::new(Models::new(&llm).unwrap().upstreams().unwrap());
         let services = &shared.services;
-        let turns = services.turns.clone();
-        let app = service::agents(upstreams, services.db.clone(), turns, &mut scope);
+        let app = service::agents(upstreams, services.db.clone(), &mut scope);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = format!("http://{}", listener.local_addr().unwrap());
         scope.spawn(move |stop| serve(conversation, listener, app, stop));

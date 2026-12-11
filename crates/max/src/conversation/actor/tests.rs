@@ -12,12 +12,12 @@ use max_core::message::{Content, Draft, DraftNode, Node, Order};
 use max_core::render::Via;
 use max_core::run::{FailReason, Outcome};
 use sqlx::SqlitePool;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
 use super::*;
 use crate::command;
 use crate::conversation::ingest::By;
-use crate::conversation::testing::{from_xiaohong, from_xiaoming, group, shared, text};
+use crate::conversation::testing::{from_xiaohong, from_xiaoming, text};
 use crate::conversation::{Act, Post, Refused};
 use crate::inbound::{InEvent, InNode, Quote};
 use crate::llm::testing::Answer;
@@ -1016,7 +1016,7 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
             text: "CI 挂了".into(),
         }],
     };
-    let stopped = Refused::from(Refusal::Stopped);
+    let stopped = Refused::Stopped;
     assert_eq!(
         stopped.to_string(),
         "Max is stopped here (/stop), so this wasn't done"
@@ -1071,34 +1071,6 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
     let orders = "select count(*) from messages s join messages t on s.id < t.id \
                   where s.event = 'stop' and t.event = 'start'";
     assert_eq!(h.count(orders).await, 1);
-}
-
-/// Verifies that stop/shutdown refusals depend solely on [`Does`] side-effect flags.
-#[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn one_rule_says_what_is_refused(pool: SqlitePool) {
-    let mut conn = pool.acquire().await.unwrap();
-    let place = Arc::new(group(&mut conn).await);
-    drop(conn);
-    let (shared, _outbound) = shared(&pool, BTreeSet::new()).await;
-    let (mailbox, _events) = mpsc::unbounded_channel();
-    let mut actor = Conversation::new(Arc::new(shared), place, mailbox)
-        .await
-        .unwrap();
-    let kinds = [Does::ACTS, Does::RUNS, Does::STARTS];
-    let refused = |actor: &Conversation| kinds.map(|does| actor.refuses(does));
-    let (stopped, stopping) = (Some(Refusal::Stopped), Some(Refusal::Stopping));
-
-    // Normal operation: all event classes are allowed.
-    assert_eq!(refused(&actor), [None; 3]);
-    // Under `/stop`: actions are refused; non-acting runs are allowed.
-    actor.settings.stopped = true;
-    assert_eq!(refused(&actor), [stopped, None, stopped]);
-    // During shutdown: starting new work is refused; in-flight actions finish.
-    actor.settings.stopped = false;
-    actor.stopping = Some(Instant::now());
-    assert_eq!(refused(&actor), [None, stopping, stopping]);
-    actor.settings.stopped = true;
-    assert_eq!(refused(&actor), [stopped, stopping, stopped]);
 }
 
 /// Verifies that one who follows the ledger reads every row in the order it

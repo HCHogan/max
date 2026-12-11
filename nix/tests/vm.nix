@@ -246,8 +246,8 @@ pkgs.testers.runNixOSTest {
     described = machine.succeed("maxx-ssh 7 'varlinkctl introspect /run/max/bus.sock io.maxx.Ledger' < /dev/null")
     assert "method Subscribe(" in described, described
     # The registry has the bus under each of its interfaces.
-    registered = machine.succeed("maxx-ssh 7 'varlinkctl introspect /run/varlink/registry/io.maxx.Turn io.maxx.Turn' < /dev/null")
-    assert "method Start(" in registered, registered
+    registered = machine.succeed("maxx-ssh 7 'varlinkctl introspect /run/varlink/registry/io.maxx.Chat io.maxx.Chat' < /dev/null")
+    assert "method Send(" in registered, registered
     # The guest's agent and classifier are up. No chat leaves them turns
     # here: they ask again.
     # What it runs a call with is its unit's environment and nothing of a

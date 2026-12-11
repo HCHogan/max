@@ -34,7 +34,7 @@ use max::media::store::Store;
 use max::scope::Scope;
 use max::search::{self, Search};
 use max::service;
-use max::table::{self, Me, Table};
+use max::table::{Me, Table};
 use max::vm::{Reached, Vms};
 use max::worker::Rows;
 use max_core::message::Platform;
@@ -50,8 +50,6 @@ use self::vm_check::vm_check;
 // The middle two stages include a 5s outer scope buffer beyond their inner grace periods.
 /// Grace period for platform gateways to stop listening and save session state.
 const INTAKE_GRACE: Duration = Duration::from_secs(5);
-/// Grace period for an in-flight conversation turn before interrupting it.
-const STOP_GRACE: Duration = Duration::from_secs(20);
 /// Grace period for the conversation table to stop all active conversations.
 const CONVERSATIONS_GRACE: Duration = Duration::from_secs(25);
 /// Grace period for platform senders to flush and record queued outbound messages.
@@ -188,14 +186,12 @@ struct Running {
     failed: CancellationToken,
 }
 
-/// Opens the database, applying its migrations, and closes any turns left
-/// unfinished by a prior crash.
+/// Opens the database, applying its migrations.
 async fn database(path: &Path) -> Result<Db> {
     let db = Db::open(path)
         .await
         .wrap_err_with(|| format!("failed to open the database {}", path.display()))?;
     info!("database open, migrations applied");
-    table::close_unfinished(&db).await?;
     Ok(db)
 }
 
@@ -304,13 +300,11 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
     let store = pictures
         .as_ref()
         .map(|pictures| Arc::clone(&pictures.store));
-    let turns = service::Turns::default();
     let reached = Reached {
         db: db.clone(),
         agents,
         apis,
         store: store.clone(),
-        turns: turns.clone(),
     };
     let vms = match config.vm {
         Some(vm) => Some(Vms::start(vm, &mut services, signals, reached)?),
@@ -341,7 +335,6 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
         offset: config.utc_offset,
         search,
         store,
-        turns,
         platforms: platforms.clone(),
     });
     let mut outbound = HashMap::new();
@@ -355,7 +348,6 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
         services: tools,
         models,
         outbound,
-        stop_grace: STOP_GRACE,
         owners,
         direct,
         binds: Arc::default(),

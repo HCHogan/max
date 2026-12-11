@@ -9,9 +9,9 @@
 //! conversation. The connections are served side by side: a call that
 //! waits holds up only its own connection's.
 //!
-//! It also serves `io.maxx.Turn` (`bus/turn.rs`) and `io.maxx.Chat`
-//! (`bus/chat.rs`): Max's turns, and what is said outside them, to the
-//! agent that runs them. See `docs/design/vm-and-jobs.md`.
+//! It also serves `io.maxx.Chat` (`bus/chat.rs`): what is said in the
+//! chat, by the agent that runs Max's turns as by any other program. See
+//! `docs/design/vm-and-jobs.md`.
 
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::OwnedFd;
@@ -38,7 +38,6 @@ use zlink::{Connection, Listener, MultiServer, Reply, Service, interface};
 use self::chat::Chat;
 use self::media::Media;
 use self::members::Members;
-use self::turn::Turn;
 use self::web::Web;
 use crate::conversation::{Follow, Signal};
 use crate::service::{Whose, hung_up};
@@ -46,7 +45,6 @@ use crate::service::{Whose, hung_up};
 mod chat;
 mod media;
 mod members;
-mod turn;
 mod web;
 
 /// The host's socket of the bus, placed alongside the VM directories; a
@@ -173,7 +171,6 @@ struct Ledger {
 )]
 struct Bus {
     ledger: Ledger,
-    turn: Turn,
     chat: Chat,
     members: Members,
     media: Media,
@@ -726,10 +723,6 @@ async fn serve(
     let service = move |_: &mut _| {
         let place = place.lock().unwrap_or_else(PoisonError::into_inner).take();
         let caller = Caller::new(&whose, place);
-        let turn = Turn {
-            signals: signals.clone(),
-            caller: caller.clone(),
-        };
         let chat = Chat {
             signals: signals.clone(),
             caller: caller.clone(),
@@ -753,7 +746,6 @@ async fn serve(
         };
         Bus {
             ledger,
-            turn,
             chat,
             members,
             media,
@@ -780,20 +772,16 @@ mod tests {
 
     use chrono::Utc;
     use futures_util::{FutureExt, StreamExt};
-    use max_core::ids::TurnId;
-    use max_core::item::{ModelTag, Protocol};
+    use max_core::item::Protocol;
     use max_core::message::{Content, Draft, DraftNode, MediaRef, Message, Node, Order};
-    use max_core::run::{Context, Outcome, Reason, Record, RunSpec, Wake};
-    use max_db::turns;
+    use max_core::run::Outcome;
     use max_proto::chat::Chat as _;
     use max_proto::ledger::Ledger as _;
     use max_proto::media::Media as _;
     use max_proto::members::Members as _;
-    use max_proto::turn::{Refused, Turn as _};
     use sqlx::SqlitePool;
     use tokio::sync::mpsc;
 
-    use super::turn::BEAT;
     use super::*;
     use crate::conversation::testing::{
         from_xiaohong, from_xiaoming, group, shared, text, text as text_node,
@@ -844,7 +832,6 @@ mod tests {
                             followed.fetch_add(1, Ordering::SeqCst);
                             Event::Follow(reply)
                         }
-                        Signal::Turn { turning, .. } => Event::Turn(turning),
                         Signal::About { reply, .. } => Event::About(reply),
                         Signal::Typing { .. } => Event::Typing,
                         Signal::Request { request, .. } => Event::Request(request),
@@ -1540,224 +1527,6 @@ mod tests {
         served.stopped().await;
     }
 
-    /// An agent in the VM runs a turn over the bus: it opens the turn on a
-    /// wake, says something in it and finishes it. A `/kill` closes the next
-    /// under it, which it is told on the turn's stream, and max ends a
-    /// closed turn the agent doesn't; a turn whose stream is dropped
-    /// unfinished is lost.
-    #[sqlx::test(migrator = "max_db::MIGRATOR")]
-    async fn an_agent_in_the_vm_runs_turns(pool: SqlitePool) {
-        let served = Served::new(&pool).await;
-        let mention = |n, what: &str| {
-            let me = InNode::MentionMe {
-                display: "maxx".into(),
-            };
-            Event::Inbound(from_xiaohong(n, vec![me, text(what)]))
-        };
-        // The agent follows the ledger for what wakes it.
-        let mut rows = served.connect().await;
-        let rows = rows.subscribe(Some(0)).await.unwrap();
-        let mut rows = pin!(rows);
-        let mut woken = async || loop {
-            let row = tokio::time::timeout(PATIENCE, rows.next()).await;
-            let row = row.expect("no row came").unwrap().unwrap().unwrap();
-            if row.message.0.wake.is_some() {
-                let ids = vec![row.message.0.id];
-                let reason = Reason::Direct;
-                break Opaque(vec![Wake { ids, reason }]);
-            }
-        };
-        let mut calls = served.connect().await;
-        let outcome = async |turn: i64| loop {
-            let mut conn = pool.acquire().await.unwrap();
-            let outcome = turns::outcome(&mut conn, TurnId::new(turn)).await;
-            if let Some(outcome) = outcome.unwrap() {
-                break outcome;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
-
-        served.mailbox.send(mention(0, "在吗")).unwrap();
-        let wakes = woken().await;
-        let mut held = served.connect().await;
-        let stream = held.start(&wakes).await.unwrap();
-        let mut stream = Box::pin(stream);
-        let mut frame = async || {
-            let frame = tokio::time::timeout(PATIENCE, stream.next()).await;
-            frame.expect("no reply came").unwrap().unwrap()
-        };
-        let started = frame().await.unwrap().started.unwrap();
-        assert_eq!(started.from, wakes.0[0].ids[0].get());
-        // One turn at a time.
-        let mut other = served.connect().await;
-        let refused = pin!(other.start(&wakes).await.unwrap()).next().await;
-        assert_eq!(refused.unwrap().unwrap(), Err(Refused::Open));
-        let draft = Draft {
-            reply_to: None,
-            nodes: vec![DraftNode::Text {
-                text: "在。".into(),
-            }],
-        };
-        let said = calls
-            .say(started.turn, &Opaque(draft.clone()))
-            .await
-            .unwrap();
-        assert!(said.unwrap().sent.is_some());
-        // What the agent projects from: the rows, whose their people are
-        // and where the turns before began.
-        let before = calls.head().await.unwrap().unwrap().id;
-        let more = Event::Inbound(from_xiaohong(50, vec![text("还有一件事")]));
-        served.mailbox.send(more).unwrap();
-        let came = async {
-            loop {
-                let head = calls.head().await.unwrap().unwrap().id;
-                if head > before {
-                    break head;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        let came = tokio::time::timeout(PATIENCE, came).await.unwrap();
-        let page = calls.before(came + 1, 1).await.unwrap().unwrap();
-        let [row] = &page.rows[..] else {
-            panic!("{page:?}");
-        };
-        assert_eq!(row.id, came);
-        let said = serde_json::to_string(&row.message.0.content).unwrap();
-        assert!(said.contains("还有一件事"), "{said}");
-        let picked = calls.picked(&[came, came + 100]).await.unwrap().unwrap();
-        assert_eq!(picked.rows.len(), 1);
-        let earlier = calls.before(came, 1).await.unwrap().unwrap();
-        assert!(earlier.rows.iter().all(|row| row.id < came), "{earlier:?}");
-        let sender = row.message.0.sender.identity.get();
-        let people = calls.principals(&[sender]).await.unwrap().unwrap();
-        let [person] = &people.people[..] else {
-            panic!("{people:?}");
-        };
-        assert_eq!(person.identity, sender);
-        let roster = calls.roster(&[person.principal]).await.unwrap().unwrap();
-        assert_eq!(roster.known[0].name, "小红");
-        // What the agent goes by besides the ledger.
-        let about = calls.about().await.unwrap().unwrap();
-        assert!(about.group && !about.stopped);
-        assert_eq!(about.me, served.place.me.identity.get());
-        calls.typing().await.unwrap().unwrap();
-        let spec = RunSpec {
-            model: ModelTag {
-                protocol: Protocol::Chat,
-                model: "big".into(),
-            },
-            window: 100_000,
-            max_output: None,
-        };
-        let record = || {
-            Opaque(Record {
-                spec: spec.clone(),
-                base: Context {
-                    items: Vec::new(),
-                    roster: BTreeSet::new(),
-                },
-                transcript: Vec::new(),
-            })
-        };
-        let answered = Opaque(Outcome::Answered);
-        let finished = calls
-            .finish(started.turn, &record(), &answered, started.from)
-            .await;
-        finished.unwrap().unwrap();
-        assert_eq!(outcome(started.turn).await, Outcome::Answered);
-        // Outside a turn the agent answers its commands, and tells of a
-        // turn that failed.
-        let before = calls.head().await.unwrap().unwrap().id;
-        calls.answer("**model**: `big`").await.unwrap().unwrap();
-        let told = calls.notice(Some(started.from), "error: model request failed: 503");
-        told.await.unwrap().unwrap();
-        let posted = async {
-            while calls.head().await.unwrap().unwrap().id < before + 2 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        tokio::time::timeout(PATIENCE, posted).await.unwrap();
-        // Nothing is said in a turn that is over.
-        let said = calls
-            .say(started.turn, &Opaque(draft.clone()))
-            .await
-            .unwrap();
-        assert_eq!(said, Err(Refused::Closed));
-        drop(frame);
-        drop(stream);
-        drop(held);
-
-        // A turn that is killed: the agent is told, and finishes it.
-        served.mailbox.send(mention(1, "再来")).unwrap();
-        let wakes = woken().await;
-        let mut held = served.connect().await;
-        let stream = held.start(&wakes).await.unwrap();
-        let mut stream = Box::pin(stream);
-        let mut frame = async || {
-            let frame = tokio::time::timeout(PATIENCE, stream.next()).await;
-            frame.expect("no reply came").unwrap().unwrap()
-        };
-        let started = frame().await.unwrap().started.unwrap();
-        served.mailbox.send(mention(2, "/kill")).unwrap();
-        let closed = frame().await.unwrap().closed.unwrap();
-        assert!(closed.killed_by.is_some(), "{closed:?}");
-        let said = calls
-            .say(started.turn, &Opaque(draft.clone()))
-            .await
-            .unwrap();
-        assert_eq!(said, Err(Refused::Closed));
-        let interrupted = Opaque(Outcome::Interrupted);
-        let finished = calls
-            .finish(started.turn, &record(), &interrupted, started.from)
-            .await;
-        finished.unwrap().unwrap();
-        assert_eq!(outcome(started.turn).await, Outcome::Interrupted);
-        // What woke before the kill opens no turn after it.
-        let mut other = served.connect().await;
-        let refused = pin!(other.start(&wakes).await.unwrap()).next().await;
-        assert_eq!(refused.unwrap().unwrap(), Err(Refused::Killed));
-        drop(frame);
-        drop(stream);
-        drop(held);
-
-        // A killed turn the agent doesn't finish, though it holds on: max
-        // ends it itself after a grace.
-        served.mailbox.send(mention(3, "又来")).unwrap();
-        let wakes = woken().await;
-        let mut held = served.connect().await;
-        let stream = held.start(&wakes).await.unwrap();
-        let mut stream = Box::pin(stream);
-        let mut frame = async || {
-            let frame = tokio::time::timeout(PATIENCE, stream.next()).await;
-            frame.expect("no reply came").unwrap().unwrap()
-        };
-        let started = frame().await.unwrap().started.unwrap();
-        served.mailbox.send(mention(4, "/kill")).unwrap();
-        assert!(frame().await.unwrap().closed.is_some());
-        let ended = tokio::time::timeout(PATIENCE, outcome(started.turn)).await;
-        assert_eq!(ended.unwrap(), Outcome::Interrupted);
-        drop(frame);
-        drop(stream);
-        drop(held);
-
-        // A turn whose agent goes away: max finds out by the stream, and
-        // the turn is lost.
-        served.mailbox.send(mention(5, "还在吗")).unwrap();
-        let wakes = woken().await;
-        let mut held = served.connect().await;
-        let stream = held.start(&wakes).await.unwrap();
-        let mut stream = Box::pin(stream);
-        let frame = tokio::time::timeout(PATIENCE, stream.next()).await;
-        let started = frame.unwrap().unwrap().unwrap().unwrap().started.unwrap();
-        drop(stream);
-        drop(held);
-        let lost = tokio::time::timeout(BEAT * 2, outcome(started.turn)).await;
-        assert_eq!(lost.unwrap(), Outcome::Lost);
-        drop(woken);
-        served.stopped().await;
-    }
-
     /// A model's answer that calls `shell`, as Chat Completions streams it.
     const CALLS_SHELL: &str = concat!(
         r#"data: {"id":"a","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"shell","arguments":"{\"command\":\"echo hi\"}"}}]},"finish_reason":null}]}"#,
@@ -1815,12 +1584,11 @@ mod tests {
     /// The agent of a conversation's VM (`max-agent`), with max before it
     /// as a VM has it: the bus at a socket, `/llm` at a port. A message
     /// that addresses Max wakes it, though it came before the agent did; it
-    /// opens a turn, calls the model through
-    /// `/llm` in the turn's name, runs the tool the model calls, says what
-    /// the model says and finishes the turn. The model is sent the picture
+    /// begins a turn, calls the model through `/llm`, runs the tool the
+    /// model calls, says what the model says and ends the turn. The model is sent the picture
     /// of the row that woke Max and the one the tool call left, both through
-    /// `/media`. The agent answers its own commands, and finishes a turn
-    /// that is killed while its model call is in flight.
+    /// `/media`. The agent answers its own commands, and ends a turn that
+    /// is killed while its model call is in flight.
     #[sqlx::test(migrator = "max_db::MIGRATOR")]
     async fn the_vm_s_agent_runs_a_turn(pool: SqlitePool) {
         use axum::http::header::CONTENT_TYPE;
@@ -1867,8 +1635,7 @@ mod tests {
         });
         let models = deep(base_url);
         let services = &served.shared.services;
-        let turns = services.turns.clone();
-        let llm = service::agents(Arc::new(models), services.db.clone(), turns, &mut scope);
+        let llm = service::agents(Arc::new(models), services.db.clone(), &mut scope);
         let store = served.dir.join("store");
         let store = Arc::new(crate::media::store::Store::open(&store).await.unwrap());
         let llm = llm.merge(service::media(
@@ -2068,9 +1835,8 @@ mod tests {
             let _ = served.with_graceful_shutdown(stop.cancelled_owned()).await;
         });
         let services = &served.shared.services;
-        let turns = services.turns.clone();
         let models = Arc::new(deep(base_url));
-        let llm = service::agents(models, services.db.clone(), turns, &mut scope);
+        let llm = service::agents(models, services.db.clone(), &mut scope);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = format!("http://{}", listener.local_addr().unwrap());
         scope.spawn(move |stop| serve(conversation, listener, llm, stop));

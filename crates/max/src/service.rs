@@ -14,7 +14,7 @@ mod recall_message;
 mod send_components;
 mod send_file;
 
-pub use forward::{Opened, Turns, api, router as agents};
+pub use forward::{api, router as agents};
 pub(crate) use http::hung_up;
 pub use http::{Caller, Calling, Waited, Whose, serve};
 pub use media::router as media;
@@ -46,8 +46,6 @@ pub struct Services {
     pub search: Option<Arc<Search>>,
     /// Content-addressed media store for sent images, files, and voice notes.
     pub store: Option<Arc<Store>>,
-    /// The open turns, as `/llm` knows them.
-    pub turns: Turns,
     /// Registered chat platform adapters.
     pub platforms: Adapters,
 }
@@ -90,7 +88,6 @@ impl Services {
             offset: crate::conversation::testing::offset(),
             search: None,
             store: None,
-            turns: Turns::default(),
             platforms: Adapters::new(),
         }
     }

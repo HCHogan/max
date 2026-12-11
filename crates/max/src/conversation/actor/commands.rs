@@ -15,12 +15,11 @@ use max_core::message::{Draft, DraftNode, Order};
 use max_db::platform::{self, ConversationKind};
 use max_db::usage;
 use tokio::time::timeout;
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::Conversation;
 use crate::command::{self, Command, Handler};
 use crate::conversation::ingest::{self, By, Committed};
-use crate::conversation::turn::Closing;
 use crate::vm;
 
 mod spent;
@@ -100,14 +99,14 @@ impl Conversation {
         Ok(())
     }
 
-    /// Quietly closes the open turn for `/kill` or `/stop` (named by `name`)
-    /// and instructs the guest VM to stop any running background jobs/agents.
-    /// What was asked before the order, which is the ledger's head, opens no
-    /// turn after it, though the agent may read it only now.
+    /// Acts on a `/kill` or a `/stop` (named by `name`), whose order is the
+    /// ledger's head: nothing is sent from now on for one who had read the
+    /// ledger only up to before it, as the turn the order ends, whose agent
+    /// may read the order only later. The guest VM is told to stop its
+    /// running background jobs and agents.
     fn kill(&mut self, committed: &Committed, name: &str) {
         self.killed = self.head;
-        let reason = format!("{} ran /{name}", committed.message.sender.name);
-        self.close_turn(Closing::Kill(reason));
+        info!(by = committed.message.sender.name, "/{name}");
         self.stop_commands();
     }
 
@@ -167,7 +166,7 @@ impl Conversation {
                 text: text.to_owned(),
             }],
         };
-        self.say(draft, None, By::Host, None).await?;
+        self.say(draft, By::Host, None).await?;
         Ok(())
     }
 
@@ -196,16 +195,9 @@ impl Conversation {
         let mut head = Vec::new();
         head.push(format!("**maxx**: `{}`", crate::VERSION));
 
-        let mut state_line = Vec::new();
-        let core = match &self.open {
-            Some(open) => format!("t#{} · {}", open.ordinal, span(open.started.elapsed())),
-            None => "idle".to_owned(),
-        };
-        state_line.push(format!("**core**: {core}"));
         if settings.stopped {
-            state_line.push("**state**: stopped".to_owned());
+            head.push("**state**: stopped".to_owned());
         }
-        head.push(state_line.join(" · "));
 
         let mut flags_line = Vec::new();
         let mut link_parts = Vec::new();

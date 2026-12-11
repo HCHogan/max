@@ -5,13 +5,13 @@
 
 use color_eyre::eyre::Result;
 
-use super::{Conversation, Does};
+use super::Conversation;
 use crate::conversation::Request;
 
 impl Conversation {
     pub(super) async fn request(&mut self, request: Request) -> Result<()> {
-        if let Some(refused) = self.refuses(does(&request)) {
-            request.refuse(refused.into());
+        if let Some(refused) = self.refuses() {
+            request.refuse(refused);
             return Ok(());
         }
         match request {
@@ -20,12 +20,5 @@ impl Conversation {
             }
         }
         Ok(())
-    }
-}
-
-/// Classifies the side effects of a [`Request`] for stop/shutdown enforcement.
-fn does(request: &Request) -> Does {
-    match request {
-        Request::Act { .. } => Does::ACTS,
     }
 }

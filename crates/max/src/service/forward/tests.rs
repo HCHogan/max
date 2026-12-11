@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use axum::http::header::CONTENT_TYPE;
-use futures_util::StreamExt;
 use max_db::usage::used;
 use sqlx::SqlitePool;
 use tokio::net::TcpListener;
@@ -17,7 +16,6 @@ async fn proxied(
     scope: &mut Scope,
     pool: &SqlitePool,
     conversation: ConversationId,
-    turns: Turns,
     answer: impl Fn() -> Body + Clone + Send + Sync + 'static,
 ) -> String {
     let provider = Router::new().route(
@@ -67,47 +65,11 @@ async fn proxied(
         all: BTreeMap::from(all),
     };
     let db = Db::from_pool(pool).await;
-    let app = router(Arc::new(models), db, turns, scope);
+    let app = router(Arc::new(models), db, scope);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     scope.spawn(move |stop| serve(conversation, listener, app, stop));
     format!("http://127.0.0.1:{port}/llm/chat/completions")
-}
-
-/// A turn's call is made while the turn is open: closing the turn cuts the
-/// answer that is streaming, and a call that names it after is refused, as
-/// is one that names another conversation's turn.
-#[sqlx::test(migrator = "max_db::MIGRATOR")]
-async fn a_closed_turn_s_calls_are_cut_and_refused(pool: SqlitePool) {
-    let mut conn = pool.acquire().await.unwrap();
-    let conversation = group(&mut conn).await.conversation;
-    let turns = Turns::default();
-    // An answer that begins and then says nothing more.
-    let hangs = || {
-        let first = futures_util::stream::once(async { Ok(Bytes::from("data: {}\n\n")) });
-        let rest = futures_util::stream::pending::<io::Result<Bytes>>();
-        Body::from_stream(first.chain(rest))
-    };
-    let mut scope = Scope::new();
-    let url = proxied(&mut scope, &pool, conversation, turns.clone(), hangs).await;
-    let (mine, theirs) = (TurnId::new(7), TurnId::new(8));
-    let _open = turns.open(conversation, mine);
-    let _other = turns.open(ConversationId::new(conversation.get() + 1), theirs);
-
-    let client = reqwest::Client::new();
-    let call = |turn: TurnId| {
-        let asked = json!({ "stream": true, "messages": [] });
-        let call = client.post(&url).json(&asked);
-        call.header("x-max-turn", turn.to_string()).send()
-    };
-    let mut answer = call(mine).await.unwrap();
-    assert_eq!(answer.chunk().await.unwrap().unwrap(), "data: {}\n\n");
-    turns.close(mine);
-    assert!(answer.chunk().await.is_err());
-    for turn in [mine, theirs] {
-        assert_eq!(call(turn).await.unwrap().status(), StatusCode::CONFLICT);
-    }
-    scope.close(Duration::from_secs(5)).await;
 }
 
 /// What a background agent's call cost is read from the answer as it passes
@@ -124,7 +86,7 @@ async fn a_passed_answer_is_metered(pool: SqlitePool) {
     let mut conn = pool.acquire().await.unwrap();
     let conversation = group(&mut conn).await.conversation;
     let answers = move || Body::from(answer.clone());
-    let url = proxied(&mut scope, &pool, conversation, Turns::default(), answers).await;
+    let url = proxied(&mut scope, &pool, conversation, answers).await;
 
     let client = reqwest::Client::new();
     let asked = json!({ "model": "anything", "stream": true, "messages": [] });
@@ -152,14 +114,7 @@ async fn the_catalog_is_fx_s_and_an_agent_s(pool: SqlitePool) {
     let mut scope = Scope::new();
     let mut conn = pool.acquire().await.unwrap();
     let conversation = group(&mut conn).await.conversation;
-    let url = proxied(
-        &mut scope,
-        &pool,
-        conversation,
-        Turns::default(),
-        Body::empty,
-    )
-    .await;
+    let url = proxied(&mut scope, &pool, conversation, Body::empty).await;
     let url = url.strip_suffix("/chat/completions").unwrap();
     let about: serde_json::Value = reqwest::get(url).await.unwrap().json().await.unwrap();
     assert_eq!(about["model"], "deep/deepseek-v4-pro");

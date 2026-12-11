@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tracing::info;
 
-use super::{Conversation, Does};
+use super::Conversation;
 use crate::conversation::Poster;
 use crate::service;
 
@@ -29,11 +29,7 @@ impl Conversation {
         unit: Option<String>,
         mut reply: oneshot::Sender<Result<Value, service::Failure>>,
     ) -> Result<()> {
-        // What the act does in the chat is checked separately when posted.
-        if let Some(refused) = self.refuses(Does::RUNS) {
-            let _ = reply.send(Err(service::Failure::new("refused", refused.to_string())));
-            return Ok(());
-        }
+        // What the act does in the chat is checked when it is posted.
         let context = service::Context {
             services: Arc::clone(&self.shared.services),
             place: Arc::clone(&self.place),

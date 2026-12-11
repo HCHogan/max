@@ -113,7 +113,6 @@ async fn checked(config: Config, vm: config::Vm, command: String) -> Result<Vec<
         agents,
         apis: Arc::default(),
         store: Some(Arc::clone(&store)),
-        turns: service::Turns::default(),
     };
     let vms = Vms::start(vm, &mut services, signals, reached)?;
     let called = called(&config, &store, db);
@@ -157,7 +156,6 @@ fn called(config: &Config, store: &Arc<Store>, db: Db) -> service::Context {
             offset: config.utc_offset,
             search: None,
             store: Some(Arc::clone(store)),
-            turns: service::Turns::default(),
             platforms: max::adapter::Adapters::new(),
         }),
         place: Arc::new(Place {
@@ -209,7 +207,6 @@ fn hearing(
                 // guest's agent and classifier find none, and a program
                 // that reads the records is told they can't be.
                 Signal::Follow { .. }
-                | Signal::Turn { .. }
                 | Signal::Post { .. }
                 | Signal::Request { .. }
                 | Signal::Typing { .. } => {}

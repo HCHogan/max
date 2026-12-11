@@ -1,67 +1,39 @@
-//! Conversation actor event loop: commits ledger rows, routes events, and
-//! keeps the turn the agent has open.
+//! Conversation actor event loop: commits ledger rows and routes events.
 //!
-//! The actor is the single writer of its conversation's ledger. It runs no
-//! turn itself: the agent, a task beside it, reads the ledger and asks the
-//! actor to open a turn, to say what the model says in it and to finish it.
-//! At most one turn is open, and the actor may close it under the agent.
-//! The loop awaits only database I/O.
+//! The actor is the single writer of its conversation's ledger. It knows
+//! nothing of turns: the agent, a program of the conversation's VM, reads
+//! the ledger, runs Max's turns and sends what the model says as any
+//! program sends a message. What the actor holds to is that nothing is
+//! sent for one who hadn't read the last `/kill` or `/stop`. The loop
+//! awaits only database I/O.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::Utc;
 use color_eyre::eyre::{Report, Result};
-use max_core::ids::{ConversationId, MessageId, PrincipalId, TurnId};
+use max_core::ids::{ConversationId, MessageId, PrincipalId};
 use max_core::message::{Message, Platform};
-use max_core::run::{Outcome, Wake};
+use max_db::ledger;
 use max_db::platform::{self, Settings};
-use max_db::{ledger, turns};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use tokio::sync::{oneshot, watch};
-use tokio::time::{Instant, sleep_until};
+use tokio::sync::watch;
+use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use super::ingest;
-use super::turn::Closing;
-use super::{About, Event, Follow, Place, Receipt, Refusal, failure, unanswered};
+use super::{About, Event, Follow, Place, Receipt, Refused};
 use crate::bind::Binds;
-use crate::causes;
 use crate::code::Codes;
 use crate::config::Limits;
 use crate::inbound::{InEvent, Inbound};
 use crate::llm::Models;
 use crate::scope::Scope;
-use crate::service::{self, Opened};
+use crate::service;
 use crate::vm::Vms;
 use crate::worker::Rows;
-
-/// Classification of an event's side effects under `/stop` and shutdown rules.
-///
-/// - `acts`: emits user-visible output or actions (disallowed under `/stop`).
-/// - `starts`: initiates new work (disallowed during process shutdown).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Does {
-    acts: bool,
-    starts: bool,
-}
-
-impl Does {
-    /// Performs an action as part of already-running work.
-    pub(super) const ACTS: Self = Self::new(true, false);
-    /// Starts work that does not directly act (for example, a VM program tool
-    /// call, whose own action is checked separately).
-    pub(super) const RUNS: Self = Self::new(false, true);
-    /// Starts new work that acts in the conversation (for example, a wake).
-    pub(super) const STARTS: Self = Self::new(true, true);
-
-    const fn new(acts: bool, starts: bool) -> Self {
-        Self { acts, starts }
-    }
-}
 
 /// Dependencies shared across all conversation actors.
 #[derive(Debug)]
@@ -71,8 +43,6 @@ pub struct Shared {
     pub models: Arc<Models>,
     /// Per-platform outbound message channels.
     pub outbound: HashMap<Platform, UnboundedSender<Outgoing>>,
-    /// Grace period given to an active core during shutdown before aborting it.
-    pub stop_grace: Duration,
     /// Bot owners permitted to run all commands.
     pub owners: BTreeSet<PrincipalId>,
     /// Accounts that may open a direct chat with Max: the owners' and those
@@ -112,21 +82,17 @@ pub struct Conversation {
     settings: Settings,
     /// Latest committed row in the timeline, if any.
     head: Option<MessageId>,
-    /// The turn the agent has open, if any: at most one.
-    open: Option<Open>,
-    /// The row of the last `/kill` or `/stop`: no turn opens on what was
-    /// asked up to it.
+    /// The row of the last `/kill` or `/stop`: nothing is sent for one
+    /// who had read the ledger only up to before it.
     killed: Option<MessageId>,
-    /// The last row the conversation's turns have read: where the ledger
-    /// ended when this actor began, or the last turn after that. An agent
-    /// that comes anew reads the ledger after it, so a row that came while
-    /// no agent was there, as while its VM booted, still wakes Max, and one
-    /// a turn was given doesn't again.
-    read: Option<MessageId>,
+    /// Where the ledger ended when this actor began. An agent that kept
+    /// no place of its own reads the ledger after it, so a row that came
+    /// while no agent was there, as while a new conversation's VM booted,
+    /// still wakes Max.
+    began: Option<MessageId>,
     /// Background task scope for what the actor doesn't wait for: a VM
     /// program's tool call, a lookup at the platform.
     side: Scope,
-    stopping: Option<Instant>,
     mailbox: UnboundedSender<Event>,
     /// The id of the latest committed row, 0 before the first, for those who
     /// follow the ledger: they read the rows themselves, and this says when.
@@ -138,33 +104,8 @@ impl fmt::Debug for Conversation {
         f.debug_struct("Conversation")
             .field("conversation", &self.place.conversation)
             .field("head", &self.head)
-            .field("running", &self.open.is_some())
             .finish_non_exhaustive()
     }
-}
-
-/// The turn that is open.
-pub(super) struct Open {
-    pub(super) turn: TurnId,
-    /// The turn's number in its conversation.
-    pub(super) ordinal: i32,
-    pub(super) started: Instant,
-    /// What the turn was opened on: whom to tell if it is lost.
-    wakes: Vec<Wake>,
-    /// Whether anything was said in the turn.
-    said: bool,
-    /// The last row of the ledger when the turn was opened, which its
-    /// base ends at.
-    from: MessageId,
-    /// How to tell the agent the turn is closed under it; `None` once it has
-    /// been told: nothing more is said in the turn then.
-    close: Option<oneshot::Sender<Closing>>,
-    /// When the agent was told: it has the shutdown's grace from then to
-    /// finish the turn.
-    closed: Option<Instant>,
-    /// The turn's place among those `/llm` takes calls of, left when this
-    /// is dropped.
-    _calls: Opened,
 }
 
 impl Conversation {
@@ -189,29 +130,30 @@ impl Conversation {
             place,
             settings,
             head,
-            open: None,
             killed: None,
-            read: head,
+            began: head,
             side: Scope::new(),
-            stopping: None,
             mailbox,
             heads,
         })
     }
 
-    /// Runs the actor loop until `Event::Stop` drains the core or a fatal error occurs.
+    /// Runs the actor loop until `Event::Stop` or a fatal error. The turn
+    /// that may be open is the agent's: it finds max gone and deals with
+    /// it.
     ///
     /// # Errors
     ///
-    /// Returns the fatal error (typically a database failure). Any unfinished
-    /// turns are marked as lost before returning.
+    /// Returns the fatal error (typically a database failure).
     pub async fn run(mut self, mut mailbox: UnboundedReceiver<Event>) -> Result<()> {
         self.learn_title();
-        let served = self.serve(&mut mailbox).await;
-        if let Err(error) = &served {
-            self.give_up(error).await;
+        while let Some(event) = mailbox.recv().await {
+            if matches!(event, Event::Stop) {
+                break;
+            }
+            self.handle(event).await?;
         }
-        served
+        Ok(())
     }
 
     /// Queries the platform adapter once on startup for the chat's current title
@@ -254,7 +196,7 @@ impl Conversation {
         Ok(About {
             place: Arc::clone(&self.place),
             stopped: self.settings.stopped,
-            read: self.read,
+            read: self.began,
             offset: services.offset,
             enterable: enterable.iter().map(ToString::to_string).collect(),
             enterers: enterers.iter().map(ToString::to_string).collect(),
@@ -280,75 +222,11 @@ impl Conversation {
         Follow::new(place, shared, self.heads.subscribe())
     }
 
-    async fn serve(&mut self, mailbox: &mut UnboundedReceiver<Event>) -> Result<()> {
-        loop {
-            // The agent is a program of the VM, which comes and goes by the
-            // bus: the actor ends by itself when it is stopping and no turn
-            // is open.
-            if self.stopping.is_some() && self.open.is_none() {
-                return Ok(());
-            }
-            let deadline = self.deadline();
-            tokio::select! {
-                event = mailbox.recv() => match event {
-                    Some(event) => self.handle(event).await?,
-                    None => self.stop(),
-                },
-                // The grace of a shutdown ran out with the turn still open,
-                // or a closed turn's with the turn still unfinished.
-                () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-                    self.overdue().await?;
-                }
-            }
-        }
-    }
-
-    /// Winds up after a fatal error: unfinished turns are marked as lost
-    /// (mirroring crash recovery) and, if the database is reachable, whoever
-    /// the open turn left unanswered is told. The agent ends with the actor;
-    /// VM processes are left running because they outlive both.
-    async fn give_up(&mut self, error: &Report) {
-        let why = causes::chain(&**error);
-        if let Err(error) = self.wind_up(&why).await {
-            let conversation = self.place.conversation;
-            warn!(%conversation, %error, "couldn't wind up after the error");
-        }
-    }
-
-    async fn wind_up(&mut self, why: &str) -> Result<()> {
-        let mut conn = self.shared.services.db.write().await?;
-        for turn in turns::unfinished(&mut conn, Some(self.place.conversation)).await? {
-            turns::close(&mut conn, turn, &Outcome::Lost, Utc::now()).await?;
-        }
-        drop(conn);
-        // The actor has no run to ask what was handled: a turn that said
-        // nothing answered nobody.
-        if let Some(open) = self.open.take()
-            && !open.said
-            && let Some(notice) = unanswered(&open.wakes, &failure("internal error", why))
-        {
-            self.notice(notice, None).await?;
-        }
-        Ok(())
-    }
-
-    /// When the open turn is overdue: when the grace of a shutdown runs out,
-    /// for a turn the agent hasn't been told is closed; and the same grace
-    /// after it was told, for one it hasn't finished.
-    fn deadline(&self) -> Option<Instant> {
-        let open = self.open.as_ref()?;
-        match open.closed {
-            None => self.stopping,
-            Some(closed) => Some(closed + self.shared.stop_grace),
-        }
-    }
-
     async fn handle(&mut self, event: Event) -> Result<()> {
         match event {
             Event::Inbound(inbound) => self.inbound(inbound, false).await,
             Event::Bound(inbound) => self.inbound(inbound, true).await,
             Event::Post(post) => self.post(post).await,
-            Event::Turn(turning) => self.turning(turning).await,
             Event::Request(request) => self.request(request).await,
             Event::Call {
                 act,
@@ -368,10 +246,8 @@ impl Conversation {
                 self.typing();
                 Ok(())
             }
-            Event::Stop => {
-                self.stop();
-                Ok(())
-            }
+            // The loop ends at it.
+            Event::Stop => Ok(()),
         }
     }
 
@@ -381,12 +257,6 @@ impl Conversation {
         self.head = Some(message.id);
         self.shared.rows.send(&self.place, message);
         self.heads.send_replace(message.id.get());
-    }
-
-    fn stop(&mut self) {
-        if self.stopping.is_none() {
-            self.stopping = Some(Instant::now() + self.shared.stop_grace);
-        }
     }
 
     async fn inbound(&mut self, mut inbound: Inbound, bound: bool) -> Result<()> {
@@ -436,17 +306,14 @@ impl Conversation {
         Ok(())
     }
 
-    /// Checks whether an event with side effects `does` is refused under `/stop`
-    /// or process shutdown.
+    /// Why nothing is said or done in the chat now, if so: the conversation
+    /// is stopped (`/stop`).
     ///
-    /// Note that the host cannot distinguish whether an incoming VM tool call
-    /// belongs to a turn's program or a background unit, so a killed turn may
-    /// still emit one final message before its guest unit is stopped.
-    pub(super) fn refuses(&self, does: Does) -> Option<Refusal> {
-        if does.acts && self.settings.stopped {
-            return Some(Refusal::Stopped);
-        }
-        (does.starts && self.stopping.is_some()).then_some(Refusal::Stopping)
+    /// The host cannot tell a turn's program from a background unit, so a
+    /// killed turn's program may still send one last message before its
+    /// unit is stopped.
+    pub(super) fn refuses(&self) -> Option<Refused> {
+        self.settings.stopped.then_some(Refused::Stopped)
     }
 }
 
@@ -458,4 +325,3 @@ mod saying;
 mod settings;
 #[cfg(test)]
 mod tests;
-mod turning;
