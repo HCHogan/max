@@ -129,7 +129,19 @@ impl Guest {
                         let _ = taken.send(());
                         Event::Post(post)
                     }
-                    other => panic!("{other:?}"),
+                    Signal::Call {
+                        tool,
+                        args,
+                        unit,
+                        reply,
+                        ..
+                    } => Event::Call {
+                        tool,
+                        args,
+                        unit,
+                        reply,
+                    },
+                    other @ Signal::Vm { .. } => panic!("{other:?}"),
                 };
                 let _ = actor.send(event);
             }

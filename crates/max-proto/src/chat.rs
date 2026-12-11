@@ -1,13 +1,19 @@
-//! `io.maxx.Chat`: what the agent says in the chat outside a turn.
+//! `io.maxx.Chat`: what a program does in the chat as Max's account.
 //!
-//! What the model says in a turn goes by `io.maxx.Turn`. These are the
+//! Any program of the conversation sends a message (`Send`), changes one
+//! (`Edit`) and recalls one (`Recall`): what it is given goes to the chat as
+//! it is, so the text is the program's to write and to cut into messages.
+//! What the model says in a turn goes by `io.maxx.Turn`. The rest are the
 //! agent's own lines: the answer to a command that is the agent's, and the
 //! word that a turn failed for whoever it left without an answer. The
 //! classifier beside the agent wakes Max here, and both ask who the chat's
 //! people are, to render its rows.
 
+use max_core::message::Draft;
 use serde::{Deserialize, Serialize};
 use zlink::{ReplyError, introspect, proxy};
+
+use crate::Opaque;
 
 /// The interface's name.
 pub const INTERFACE: &str = "io.maxx.Chat";
@@ -84,6 +90,42 @@ pub struct Roster {
     pub known: Vec<Known>,
 }
 
+/// A message to send as Max's account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, introspect::Type)]
+pub struct Sending {
+    /// The message as `max-core` has one that is sent: what it replies to
+    /// and its nodes. A picture, a file or a voice message is a node that
+    /// names bytes the host has, by their hash (`POST /media`): what the
+    /// node says of their kind and size the host says over.
+    pub draft: Opaque<Draft>,
+    /// Whether the chat isn't notified of it, where the platform can do
+    /// that.
+    pub quiet: bool,
+    /// A status the message is shown with (`info`, `ok`, `warn`, `error`).
+    pub level: Option<String>,
+    /// A title the message is shown under.
+    pub title: Option<String>,
+    /// Discord's Components V2, sent in place of the draft's own nodes:
+    /// the draft then brings what the message replies to and the files the
+    /// components name, and the host makes the row's text of the components.
+    pub components: Option<Vec<Opaque<serde_json::Value>>>,
+    /// Whether the call is answered when the row is committed, and not when
+    /// the platform has taken the message: for what takes long to upload.
+    pub queued: bool,
+    /// The tool of the caller's the message is from, as the row records it
+    /// (`say`, `send_image`, `send_file`, `send_voice`, `send_components`).
+    pub via: String,
+    /// The guest's unit the caller is in, as the row records it; none for
+    /// what a turn's own call sends.
+    pub unit: Option<String>,
+}
+
+/// The row a message became.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Sent {
+    pub id: i64,
+}
+
 /// Why a call wasn't answered.
 #[derive(Debug, Clone, PartialEq, Eq, ReplyError, introspect::ReplyError)]
 #[zlink(interface = "io.maxx.Chat")]
@@ -93,6 +135,9 @@ pub enum Refused {
     NoConversation,
     /// The conversation didn't answer, or stopped.
     Unavailable,
+    /// What was asked wasn't done: `code` names why, for a program, and
+    /// `message` says it, for whoever reads the program's output.
+    Failed { code: String, message: String },
 }
 
 /// The calls of `io.maxx.Chat`.
@@ -127,6 +172,26 @@ pub trait Chat {
         source: &str,
         rows: &[i64],
     ) -> zlink::Result<Result<(), Refused>>;
+
+    /// Sends `message` to the chat. Answered when the platform has taken
+    /// it, or for a queued one when its row is committed.
+    async fn send(&mut self, message: &Sending) -> zlink::Result<Result<Sent, Refused>>;
+
+    /// Changes the message `target`, one of Max's account's, where the
+    /// platform lets it: to `draft`, which has only words and mentions, or
+    /// to `components` for one that was sent with components. `unit` is the
+    /// caller's, as in [`Sending`].
+    async fn edit(
+        &mut self,
+        target: i64,
+        draft: Option<&Opaque<Draft>>,
+        components: Option<&[Opaque<serde_json::Value>]>,
+        unit: Option<&str>,
+    ) -> zlink::Result<Result<(), Refused>>;
+
+    /// Recalls the message `target` while the platform lets it: one of
+    /// Max's account's, or in a group where it is an admin anyone's.
+    async fn recall(&mut self, target: i64) -> zlink::Result<Result<(), Refused>>;
 
     /// Whose the identities `identities` are; one max doesn't know is
     /// left out.

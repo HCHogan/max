@@ -22,7 +22,7 @@ use max_db::platform;
 /// included.
 const MAX_COMPONENTS: u32 = 40;
 /// Discord's limit on attachments per message.
-const MAX_FILES: u32 = 10;
+pub(super) const MAX_FILES: u32 = 10;
 /// Discord's limit on a control's `custom_id`.
 const MAX_CUSTOM_ID: usize = 100;
 

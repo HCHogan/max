@@ -1655,6 +1655,7 @@ dependencies = [
  "futures-util",
  "max-core",
  "serde",
+ "serde_json",
  "zlink",
 ]
 

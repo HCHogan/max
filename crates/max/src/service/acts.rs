@@ -1,0 +1,242 @@
+//! What the bus's calls do in a chat as Max's account: `io.maxx.Chat`'s
+//! `Send`, `Edit` and `Recall`.
+//!
+//! A call comes to the conversation's actor as a tool's does and is run
+//! with the same context, under the same refusals and the same limit of
+//! time. An act takes what it is given as it is: a draft that is already
+//! cut into one message, a file by the hash of bytes the host has. What
+//! the platform and the records don't allow is refused here; how a text
+//! becomes drafts is the caller's own business.
+
+use std::collections::HashSet;
+
+use max_core::ids::MessageId;
+use max_core::limits::{PICTURE_BYTES, SENT_VOICE_BYTES};
+use max_core::message::{Draft, DraftNode, Platform, Sha256};
+use max_core::render::Via;
+use max_db::media::{self, Blob};
+use max_proto::chat::{Sending, Sent};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use super::send_components::{self, MAX_FILES};
+use super::{Context, Failure, arguments, edit_message, internal, recall_message, send_file};
+use crate::conversation::SayOptions;
+
+/// `io.maxx.Chat.Send`.
+pub(crate) const SEND: &str = "chat.send";
+/// `io.maxx.Chat.Edit`.
+pub(crate) const EDIT: &str = "chat.edit";
+/// `io.maxx.Chat.Recall`.
+pub(crate) const RECALL: &str = "chat.recall";
+
+/// What `Edit` takes, besides the caller's unit.
+#[derive(Deserialize)]
+struct Edit {
+    target: i64,
+    draft: Option<Draft>,
+    components: Option<Vec<Value>>,
+}
+
+/// What `Recall` takes.
+#[derive(Deserialize)]
+struct Recall {
+    target: i64,
+}
+
+/// Does the act `name` with `args`; `None` if no act is named so.
+pub(super) async fn run(
+    name: &str,
+    context: &Context,
+    args: Value,
+) -> Option<Result<Value, Failure>> {
+    fn given<T: DeserializeOwned>(name: &str, args: Value) -> Result<T, Failure> {
+        arguments(name, args)
+    }
+    let done = match name {
+        SEND => match given(name, args) {
+            Ok(sending) => send(context, sending)
+                .await
+                .and_then(|sent| serde_json::to_value(sent).map_err(|_| internal())),
+            Err(wrong) => Err(wrong),
+        },
+        EDIT => match given(name, args) {
+            Ok(Edit {
+                target,
+                draft,
+                components,
+            }) => edit_message::change(context, target, draft, components)
+                .await
+                .map(|()| Value::Null),
+            Err(wrong) => Err(wrong),
+        },
+        RECALL => match given(name, args) {
+            Ok(Recall { target }) => recall_message::recall(context, target)
+                .await
+                .map(|()| Value::Null),
+            Err(wrong) => Err(wrong),
+        },
+        _ => return None,
+    };
+    Some(done)
+}
+
+/// Sends `sending` to the chat, and answers with its row.
+async fn send(context: &Context, sending: Sending) -> Result<Sent, Failure> {
+    let wrong = |message: &str| Failure::new("bad_arguments", message);
+    let Some(poster) = &context.poster else {
+        return Err(Failure::new("unavailable", "nothing can be sent from here"));
+    };
+    let via = Via::named(&sending.via).filter(|via| *via != Via::EditMessage);
+    let via = via.ok_or_else(|| wrong("via names no tool that sends"))?;
+    let level = sending.level.as_deref().map(str::parse).transpose();
+    let level = level.map_err(|_| wrong("level is info, ok, warn or error"))?;
+    let title = sending
+        .title
+        .map(|title| title.replace(['\n', '\r'], " ").trim().to_owned())
+        .filter(|title| !title.is_empty());
+    let Draft { reply_to, nodes } = sending.draft.0;
+    let nodes = stored(context, nodes).await?;
+    let (draft, components) = match sending.components {
+        Some(components) => {
+            if context.place.platform != Platform::Discord {
+                let message = "components are only sent on Discord";
+                return Err(Failure::new("unsupported", message));
+            }
+            let mut components: Vec<Value> = components.into_iter().map(|one| one.0).collect();
+            send_components::validate(&components)?;
+            attached(&nodes)?;
+            let mut said = send_components::summary(context, &mut components).await?;
+            said.extend(nodes);
+            (send_components::drafted(reply_to, said), Some(components))
+        }
+        None => (Draft { reply_to, nodes }, None),
+    };
+    let not_sent = |error| Failure::new("not_sent", format!("not sent: {error}"));
+    let id = if sending.queued {
+        if level.is_some() || title.is_some() || components.is_some() {
+            return Err(wrong("a queued message has no level, title or components"));
+        }
+        poster.queue(draft, via, sending.quiet).await
+    } else {
+        let options = SayOptions {
+            quiet: sending.quiet,
+            level,
+            title,
+            components,
+        };
+        let sending = poster.say(draft, via, options).map_err(not_sent)?;
+        sending.sent().await
+    };
+    let id: MessageId = id.map_err(not_sent)?;
+    Ok(Sent { id: id.get() })
+}
+
+/// The nodes as they are sent: a picture, a file or a voice message is of
+/// bytes the host has, of the kind and size the host knows them to be.
+async fn stored(context: &Context, nodes: Vec<DraftNode>) -> Result<Vec<DraftNode>, Failure> {
+    let names = |node: &DraftNode| {
+        matches!(
+            node,
+            DraftNode::Made { .. } | DraftNode::File { .. } | DraftNode::Voice { .. }
+        )
+    };
+    if !nodes.iter().any(names) {
+        return Ok(nodes);
+    }
+    let mut conn = context.services.db.read().await?;
+    let mut sent = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let node = match node {
+            DraftNode::Made {
+                sha256, spoiler, ..
+            } => {
+                let blob = blob(&mut conn, &sha256).await?;
+                if blob.size > PICTURE_BYTES {
+                    return Err(too_big("a picture", PICTURE_BYTES));
+                }
+                // A picture was decoded when it was uploaded.
+                let (Some(mime), Some(_)) = (blob.mime, blob.width) else {
+                    let message = "a picture is a PNG, JPEG, GIF or WebP that decodes";
+                    return Err(Failure::new("not_a_picture", message));
+                };
+                DraftNode::Made {
+                    sha256,
+                    mime,
+                    size: blob.size,
+                    spoiler,
+                }
+            }
+            DraftNode::File {
+                sha256,
+                name,
+                spoiler,
+                ..
+            } => DraftNode::File {
+                name: send_file::named(&name)?,
+                size: blob(&mut conn, &sha256).await?.size,
+                sha256,
+                spoiler,
+            },
+            DraftNode::Voice { sha256, .. } => {
+                let blob = blob(&mut conn, &sha256).await?;
+                if blob.size > SENT_VOICE_BYTES {
+                    return Err(too_big("a voice message", SENT_VOICE_BYTES));
+                }
+                DraftNode::Voice {
+                    sha256,
+                    size: blob.size,
+                }
+            }
+            other => other,
+        };
+        sent.push(node);
+    }
+    Ok(sent)
+}
+
+/// The bytes the host has by the hash `sha256`.
+async fn blob(conn: &mut max_db::Conn, sha256: &Sha256) -> Result<Blob, Failure> {
+    let blob = media::blob(conn, sha256).await?;
+    blob.ok_or_else(|| {
+        let message = format!("the host has no bytes by the hash {sha256}: POST /media first");
+        Failure::new("not_uploaded", message)
+    })
+}
+
+fn too_big(what: &str, most: u64) -> Failure {
+    Failure::new("too_big", format!("{what} is at most {} MiB", most >> 20))
+}
+
+/// Checks what a draft brings beside components: files alone, no more than
+/// the components may name, each by a name of its own that
+/// `attachment://<name>` finds.
+fn attached(nodes: &[DraftNode]) -> Result<(), Failure> {
+    if nodes.len() > MAX_FILES as usize {
+        let message = format!("at most {MAX_FILES} files can be attached");
+        return Err(Failure::new("too_many_files", message));
+    }
+    let mut seen = HashSet::with_capacity(nodes.len());
+    for node in nodes {
+        let DraftNode::File { name, .. } = node else {
+            let message =
+                "with components a draft brings only files: the rest is in the components";
+            return Err(Failure::new("bad_arguments", message));
+        };
+        // Discord rewrites a name of other characters, and a component's
+        // `attachment://<name>` then finds nothing.
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+        if !name.chars().all(plain) {
+            let message = format!(
+                "the file name {name} must be ASCII letters, digits, '.', '_' and '-' for attachment:// to find it"
+            );
+            return Err(Failure::new("bad_name", message));
+        }
+        if !seen.insert(name.as_str()) {
+            let message = format!("duplicate file name {name}: attachment:// names must be unique");
+            return Err(Failure::new("duplicate_file", message));
+        }
+    }
+    Ok(())
+}

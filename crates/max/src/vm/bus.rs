@@ -691,7 +691,7 @@ mod tests {
         dir: std::path::PathBuf,
         stop: CancellationToken,
         done: oneshot::Receiver<()>,
-        _outbound: mpsc::UnboundedReceiver<Outgoing>,
+        outbound: mpsc::UnboundedReceiver<Outgoing>,
         _scope: Scope,
     }
 
@@ -728,7 +728,19 @@ mod tests {
                             let _ = taken.send(());
                             Event::Post(post)
                         }
-                        other => panic!("{other:?}"),
+                        Signal::Call {
+                            tool,
+                            args,
+                            unit,
+                            reply,
+                            ..
+                        } => Event::Call {
+                            tool,
+                            args,
+                            unit,
+                            reply,
+                        },
+                        other @ Signal::Vm { .. } => panic!("{other:?}"),
                     };
                     let _ = actor.send(event);
                 }
@@ -747,7 +759,7 @@ mod tests {
                 dir,
                 stop,
                 done,
-                _outbound: outbound,
+                outbound,
                 _scope: scope,
             }
         }
@@ -984,6 +996,71 @@ mod tests {
             (served.place.conversation.get(), true, false)
         );
         assert_eq!(info.me, served.place.me.identity.get());
+        served.stopped().await;
+    }
+
+    /// A program sends a message to its chat over Varlink, as Max's account:
+    /// the draft goes as it is given, the row says which tool and unit it is
+    /// from, and the call is answered with the row when the platform has
+    /// taken it. What isn't sent is refused with a code and why.
+    #[sqlx::test(migrator = "max_db::MIGRATOR")]
+    async fn a_program_sends_to_its_chat(pool: SqlitePool) {
+        use max_proto::chat::{Refused, Sending};
+
+        let mut served = Served::new(&pool).await;
+        let mut client = served.connect().await;
+        let sending = |via: &str| Sending {
+            draft: Opaque(Draft {
+                reply_to: None,
+                nodes: vec![DraftNode::Text {
+                    text: "CI 全绿".into(),
+                }],
+            }),
+            quiet: false,
+            level: None,
+            title: None,
+            components: None,
+            queued: false,
+            via: via.into(),
+            unit: Some("nightly.service".into()),
+        };
+        let message = sending("say");
+        let (sent, taken) = tokio::join!(client.send(&message), async {
+            let outgoing = tokio::time::timeout(PATIENCE, served.outbound.recv()).await;
+            let outgoing = outgoing.unwrap().unwrap();
+            let row = outgoing.message;
+            outgoing.receipt.unwrap().send(Ok(row.id)).unwrap();
+            row
+        });
+        assert_eq!(sent.unwrap().unwrap().id, taken.id.get());
+        assert_eq!(
+            taken.content,
+            Content::Message {
+                reply_to: None,
+                nodes: vec![Node::Text {
+                    text: "CI 全绿".into()
+                }],
+            }
+        );
+        let marked: i64 = sqlx::query_scalar(
+            "select count(*) from messages where raw->>'said_by' = 'program'
+               and raw->>'tool' = 'say' and raw->>'unit' = 'nightly.service'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(marked, 1);
+
+        let refused = client.send(&sending("history")).await.unwrap();
+        let Err(Refused::Failed { code, .. }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(code, "bad_arguments");
+        let refused = client.recall(taken.id.get() + 1).await.unwrap();
+        assert!(
+            matches!(refused, Err(Refused::Failed { .. })),
+            "{refused:?}"
+        );
         served.stopped().await;
     }
 

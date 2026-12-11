@@ -73,6 +73,23 @@ async fn edit(
         components,
     }: Args,
 ) -> Result<(), Failure> {
+    let draft = match &text {
+        Some(text) => Some(written(context, text).await?),
+        None => None,
+    };
+    change(context, id, draft, components).await
+}
+
+/// Changes the message `id`, one of Max's account's in the context's chat:
+/// to `draft`, of words and mentions alone, for a message of text, or to
+/// `components` for one sent with components. Refused before anything is
+/// written where the records or the platform don't let it.
+pub(super) async fn change(
+    context: &Context,
+    id: i64,
+    draft: Option<Draft>,
+    components: Option<Vec<Value>>,
+) -> Result<(), Failure> {
     let place = &context.place;
     let adapter = context.services.platforms.get(&place.platform);
     let (Some(poster), Some(adapter)) = (context.poster.as_ref(), adapter) else {
@@ -99,8 +116,8 @@ async fn edit(
             ..
         }
     );
-    let (draft, components) = match (text, components) {
-        (Some(text), None) if !sent_as_components => (written(context, &text).await?, None),
+    let (draft, components) = match (draft, components) {
+        (Some(draft), None) if !sent_as_components => (words(draft)?, None),
         (None, Some(mut components)) if sent_as_components => {
             validate(&components)?;
             let draft = drafted(None, summary(context, &mut components).await?);
@@ -122,8 +139,23 @@ async fn edit(
     Ok(())
 }
 
-/// Parses `text` as a single text/mention-only card draft, rejecting `[split]`,
-/// unfilled placeholders, replies, media, and interactive elements.
+/// A draft an edit takes: words and mentions, and no quote.
+fn words(draft: Draft) -> Result<Draft, Failure> {
+    let words = draft
+        .nodes
+        .iter()
+        .all(|node| matches!(node, DraftNode::Text { .. } | DraftNode::Mention { .. }));
+    if draft.reply_to.is_some() || !words {
+        return Err(Failure::new(
+            "bad_text",
+            "an edit changes the words: it can't quote, react, ask, or add pictures, stickers or files",
+        ));
+    }
+    Ok(draft)
+}
+
+/// Parses `text` as the draft of a single message, rejecting `[split]` and
+/// unfilled placeholders; what an edit can't have in it, [`change`] refuses.
 async fn written(context: &Context, text: &str) -> Result<Draft, Failure> {
     let mut segments = segment::card(text, &known(context, text).await?);
     if let Some(marker) = segments.iter().flat_map(|segment| &segment.unfilled).next() {
@@ -135,16 +167,5 @@ async fn written(context: &Context, text: &str) -> Result<Draft, Failure> {
             "an edit is one message: no [split], and no picture of its own",
         ));
     };
-    let words = segment
-        .draft
-        .nodes
-        .iter()
-        .all(|node| matches!(node, DraftNode::Text { .. } | DraftNode::Mention { .. }));
-    if segment.draft.reply_to.is_some() || !words {
-        return Err(Failure::new(
-            "bad_text",
-            "an edit changes the words: it can't quote, react, ask, or add pictures, stickers or files",
-        ));
-    }
     Ok(segment.draft)
 }

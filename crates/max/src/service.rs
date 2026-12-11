@@ -1,6 +1,7 @@
 //! Host-side Max tools exposed to VM programs over the guest HTTP service.
 //! Each tool implements [`tool::Tool`]. See `docs/design/tools.md`.
 
+pub(crate) mod acts;
 mod chat_file;
 mod config;
 mod edit_message;
@@ -177,17 +178,22 @@ impl From<sqlx::Error> for Failure {
     }
 }
 
-/// Dispatches Max tool `name` with `args`, enforcing `context.call_time`.
+/// Dispatches Max tool `name` with `args`, or the act of the bus's named so
+/// ([`acts`]), enforcing `context.call_time`.
 ///
 /// # Errors
 ///
 /// Returns the tool's [`Failure`], `unknown_tool` if `name` is not registered,
 /// or `timeout` if execution exceeds `context.call_time`.
 pub async fn call(name: &str, context: &Context, args: Value) -> Result<Value, Failure> {
-    let Some(tool) = tool::find(name) else {
-        return Err(unknown(name));
+    let run = async {
+        let Some(tool) = tool::find(name) else {
+            let acted = acts::run(name, context, args).await;
+            return acted.unwrap_or_else(|| Err(unknown(name)));
+        };
+        tool.call(context, args).await
     };
-    let done = tokio::time::timeout(context.call_time, tool.call(context, args))
+    let done = tokio::time::timeout(context.call_time, run)
         .await
         .unwrap_or_else(|_| Err(http::late(context.call_time)));
     if let Err(failure) = &done {

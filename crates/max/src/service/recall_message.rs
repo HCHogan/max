@@ -49,7 +49,9 @@ impl Tool for RecallMessage {
     }
 }
 
-async fn recall(context: &Context, id: i64) -> Result<(), Failure> {
+/// Recalls the message `id` of the context's chat, if the records and the
+/// platform let it.
+pub(super) async fn recall(context: &Context, id: i64) -> Result<(), Failure> {
     let place = &context.place;
     let adapter = context.services.platforms.get(&place.platform);
     let (Some(poster), Some(adapter)) = (context.poster.as_ref(), adapter) else {
