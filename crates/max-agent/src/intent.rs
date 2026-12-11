@@ -68,7 +68,9 @@ pub(crate) struct Judge {
     /// Where a call of the classifier answers.
     answers: UnboundedSender<Answered>,
     answered: UnboundedReceiver<Answered>,
-    /// The calls of the classifier, at most one at a time.
+    /// What the classifier waits for beside its loop: its call of the
+    /// model, at most one at a time, and the wakes the agent hasn't
+    /// answered yet. They end with it.
     asking: JoinSet<()>,
 }
 
@@ -124,9 +126,14 @@ impl Judge {
     ///
     /// Returns an error when max is gone: a call or the stream broke off.
     pub(crate) async fn serve(&mut self, stop: &CancellationToken) -> Result<()> {
+        // The watchdog hears of the classifier when this loop comes round,
+        // as it does of the agent.
+        let mut beats = self.config.watchdog.beats();
         loop {
-            // Every branch is cancel safe: channels' `recv` and a token.
+            // Every branch is cancel safe: channels' `recv`, a token and an
+            // interval's tick.
             tokio::select! {
+                () = beats.tick() => self.config.watchdog.beat(),
                 row = self.rows.recv() => match row {
                     Some(row) => {
                         self.cursor = row.id;
@@ -182,27 +189,31 @@ impl Judge {
                 Decision::Wake { ids, note } => {
                     let text = format!("[判定：{note}]");
                     let rows: Vec<i64> = ids.iter().map(|id| id.get()).collect();
-                    // The agent is asked at its own socket: one that is
-                    // away, or takes no wake, leaves the chat unanswered.
-                    let woken = async {
-                        let mut agent = zlink::tokio::unix::connect(&self.config.agent).await?;
-                        // The bus has a call of the same name, which max no longer
-                        // answers for the agent.
-                        max_proto::agent::Agent::wake(&mut agent, &text, SOURCE, &rows).await
-                    };
-                    match woken.await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(refused)) => debug!(
-                            conversation = self.about.conversation,
-                            ?refused,
-                            "the classifier's wake was refused"
-                        ),
-                        Err(error) => warn!(
-                            conversation = self.about.conversation,
-                            %error,
-                            "the classifier couldn't reach the agent"
-                        ),
-                    }
+                    // The agent is asked at its own socket, by a task of
+                    // the wake's own: the agent answers when it has kept
+                    // the wake, which a caller waits for as long as the
+                    // agent is away from max, and the classifier reads on
+                    // meanwhile. One that is away for good, or takes no
+                    // wake, leaves the chat unanswered.
+                    let agent = self.config.agent.clone();
+                    let conversation = self.about.conversation;
+                    self.asking.spawn(async move {
+                        let woken = async {
+                            let mut agent = zlink::tokio::unix::connect(&agent).await?;
+                            // The proxy's method by its trait: the bus's
+                            // connection has others of the name.
+                            max_proto::agent::Agent::wake(&mut agent, &text, SOURCE, &rows).await
+                        };
+                        match woken.await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(refused)) => {
+                                debug!(conversation, ?refused, "the classifier's wake was refused");
+                            }
+                            Err(error) => {
+                                warn!(conversation, %error, "the classifier couldn't reach the agent");
+                            }
+                        }
+                    });
                 }
                 Decision::Classify { id, batch } => match self.catalog.intent() {
                     Ok(chosen) => {

@@ -339,6 +339,10 @@ in
       WorkingDirectory = "/work";
       Restart = "always";
       RestartSec = 1;
+      # Watched as the agent is: its loop says that it is there, and one
+      # that waits for a call max never answers is started again.
+      Type = "notify";
+      WatchdogSec = 300;
     };
   };
 

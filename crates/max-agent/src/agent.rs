@@ -11,7 +11,6 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,7 +27,7 @@ use max_proto::ledger::Info;
 use max_proto::ledger::{Ledger as _, Row};
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::task::{AbortHandle, JoinSet};
-use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until};
+use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
@@ -235,17 +234,13 @@ impl Agent {
         // The watchdog hears of the agent when this loop comes round: one
         // that waits within a step for longer than the unit's time is
         // killed and started again.
-        let mut beats = self.config.watchdog.every().map(|every| {
-            let mut beats = interval(every);
-            beats.set_missed_tick_behavior(MissedTickBehavior::Delay);
-            beats
-        });
+        let mut beats = self.config.watchdog.beats();
         loop {
             let deadline = self.deadline();
             // Every branch is cancel safe: channels' `recv`, a token, a
             // sleep and an interval's tick.
             tokio::select! {
-                () = beat(&mut beats) => {
+                () = beats.tick() => {
                     self.config.watchdog.beat();
                     continue;
                 }
@@ -428,16 +423,5 @@ impl Agent {
         self.core
             .as_mut()
             .is_some_and(|active| active.live.remove(&task))
-    }
-}
-
-/// The next time the watchdog is to hear of the agent; never, with nobody
-/// watching.
-async fn beat(beats: &mut Option<Interval>) {
-    match beats {
-        Some(beats) => {
-            beats.tick().await;
-        }
-        None => pending().await,
     }
 }

@@ -1,16 +1,18 @@
-//! systemd's watchdog over the agent's unit.
+//! systemd's watchdog over the unit of the agent, and of the classifier.
 //!
-//! The unit has `WatchdogSec=` (`nix/guest.nix`): systemd kills the agent
-//! and starts it again when it hasn't heard from it for that long. The
-//! agent says that it is there each time its loops come round, so one that
-//! waits for something that never comes, as a call max doesn't answer, is
-//! not left as it is. Without systemd's variables, as in a test or a run
+//! Each unit has `WatchdogSec=` (`nix/guest.nix`): systemd kills the
+//! program and starts it again when it hasn't heard from it for that long.
+//! The program says that it is there each time its loops come round, so one
+//! that waits for something that never comes, as a call max doesn't answer,
+//! is not left as it is. Without systemd's variables, as in a test or a run
 //! by hand, nothing is sent.
 
+use std::future::pending;
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use tokio::time::{Interval, MissedTickBehavior, interval};
 use tracing::warn;
 
 /// Where systemd is told of the unit, and how often it wants to hear.
@@ -41,10 +43,13 @@ impl Watchdog {
         }
     }
 
-    /// How often the agent is to say that it is there; `None` when nobody
-    /// watches.
-    pub(crate) fn every(&self) -> Option<Duration> {
-        self.every
+    /// The times a loop is to say that the program is there.
+    pub(crate) fn beats(&self) -> Beats {
+        Beats(self.every.map(|every| {
+            let mut beats = interval(every);
+            beats.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            beats
+        }))
     }
 
     /// Tells systemd that the process has started.
@@ -66,6 +71,22 @@ impl Watchdog {
         let sent = UnixDatagram::unbound().and_then(|from| from.send_to(state.as_bytes(), socket));
         if let Err(error) = sent {
             warn!(%error, state, "couldn't tell systemd of the unit");
+        }
+    }
+}
+
+/// The times the watchdog is to hear of the program, for a loop's `select!`.
+pub(crate) struct Beats(Option<Interval>);
+
+impl Beats {
+    /// The next of them; never, with nobody watching. Cancel safe, as an
+    /// interval's tick is.
+    pub(crate) async fn tick(&mut self) {
+        match &mut self.0 {
+            Some(beats) => {
+                beats.tick().await;
+            }
+            None => pending().await,
         }
     }
 }
