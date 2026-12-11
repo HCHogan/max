@@ -162,6 +162,7 @@ impl Context {
             title: None,
             components: None,
             queued: false,
+            system: false,
             via: Some(via.to_owned()),
             seen: None,
             unit: self.unit.clone(),

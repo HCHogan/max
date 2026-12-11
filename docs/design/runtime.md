@@ -89,8 +89,8 @@ Classifier and program wakes never restart an in-flight call.
   - `error: interrupted: server is restarting`
   - `error: interrupted: Max restarted`
   - `error: internal error: <cause>`
-  If no unhandled direct trigger exists (classifier or program wake), nothing is posted to the chat; an internal row (`said_by: "failed"`) is committed so future turns see what failed.
-- **Host attribution**: Error notices and command replies are stored with `raw.said_by = "host"` and rendered to future turns as `sent by the system` so the model does not mimic their log tone.
+  If no unhandled direct trigger exists (classifier or program wake), nothing is posted to the chat; the agent keeps the failure in its own database, as a wake that wakes nobody (source `failed`), so future turns see what failed.
+- **Host attribution**: Error notices and command replies, the agent's as `max`'s own (`Chat.Send` with `system`), are stored with `raw.said_by = "host"` and rendered to future turns as `sent by the system` so the model does not mimic their log tone.
 - **Restarts and crashes**:
   - *`max` goes away (a restart, a crash)*: The actor has nothing of a turn to wind up. The agent finds its calls and streams broken. An idle turn has answered what it was asked and ends there, as an idle one does. A turn at work has no end: its model calls went through `max`. The agent comes again to the next `max` (1–30s backoff), ends that turn as `Lost`, and tells whoever it left unanswered if nothing had been said in it. VM jobs, resident units and the agent itself continue running.
   - *The agent is stopped (its VM shuts down, its unit is restarted)*: No turn begins and an idle one ends at once. A turn at work gets **15s**, after which the agent ends it as `Interrupted` with partial output preserved and tells whoever it left unanswered.

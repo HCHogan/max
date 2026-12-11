@@ -3,10 +3,10 @@
 //! Any program of the conversation sends a message (`Send`), changes one
 //! (`Edit`) and recalls one (`Recall`): what it is given goes to the chat as
 //! it is, so the text is the program's to write and to cut into messages.
-//! What the model says in a turn is sent so too, as Max's own words. The
-//! rest are the agent's own lines: the answer to a command that is the
-//! agent's, and the word that a turn failed for whoever it left without an
-//! answer.
+//! What the model says in a turn is sent so too, as Max's own words, and
+//! so is the system's line: the answer to a command that is a program's
+//! to answer, and the word that a turn failed for whoever it left without
+//! an answer.
 
 use max_core::message::Draft;
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,12 @@ pub struct Sending {
     /// the row records no tool, and the call is answered when the row is
     /// committed.
     pub via: Option<String>,
+    /// Whether the message is the system's line and not Max's words: the
+    /// answer to a command, or the word that a turn failed, to whoever it
+    /// left without an answer. Its row says so, and it is sent under
+    /// `/stop` too. It comes with nothing but its draft, and the call is
+    /// answered when the row is committed.
+    pub system: bool,
     /// The last row of the ledger the sender had read: the message isn't
     /// sent if a `/kill` or a `/stop` came after that row, since what it
     /// answers was ended there (`killed`). Without it nothing is checked.
@@ -80,16 +86,6 @@ pub trait Chat {
     /// Shows the chat that Max is typing, where the platform has that. The
     /// sign lasts a few seconds: an agent at work repeats the call.
     async fn typing(&mut self) -> zlink::Result<Result<(), Refused>>;
-
-    /// Posts `text` as the answer to a command, as max's own answers are
-    /// posted: under `/stop` too. The call is answered when max has taken
-    /// the line, not when it is in the chat.
-    async fn answer(&mut self, text: &str) -> zlink::Result<Result<(), Refused>>;
-
-    /// Tells of a turn that failed: with `to`, a line in the chat in reply
-    /// to that row, which addressed Max and got no answer; without, a row
-    /// that only later turns read.
-    async fn notice(&mut self, to: Option<i64>, text: &str) -> zlink::Result<Result<(), Refused>>;
 
     /// Sends `message` to the chat. Answered when the platform has taken
     /// it, or for a queued one when its row is committed.

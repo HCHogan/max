@@ -257,15 +257,21 @@ impl<P: People> Render<'_, P> {
     }
 
     /// Renders the line of a wake that is no row of the ledger: one a
-    /// program of the conversation woke Max with, kept by the agent. It has
+    /// program of the conversation woke Max with, kept by the agent, or
+    /// the agent's own note of a turn that failed with nobody to tell
+    /// ([`FAILED`]). It has
     /// no id, and nothing replies to it or quotes it. A wake over
     /// [`EXCERPT_CHARS`] is shown `whole` or as its beginning.
     #[must_use]
     pub fn wake(&self, at: DateTime<Utc>, source: &str, text: &str, whole: bool) -> String {
         let time = at.with_timezone(&self.offset).format("%H:%M");
-        let name = if source == VM { "VM" } else { "max-wake" };
+        let name = match source {
+            VM => "VM",
+            FAILED => "出错",
+            _ => "max-wake",
+        };
         let unit = match source {
-            VM | PROGRAM => String::new(),
+            VM | PROGRAM | FAILED => String::new(),
             source => format!(" ({})", source.replace(['\n', '\r'], " ")),
         };
         if whole {

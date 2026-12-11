@@ -23,7 +23,6 @@ use max_core::item::{Item, ItemKind};
 use max_core::message::{Content, Message, Order};
 use max_core::run::Request;
 use max_llm::Endpoint;
-use max_proto::chat::Chat as _;
 use max_proto::ledger::Info;
 use max_proto::ledger::Row;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -251,15 +250,7 @@ impl Judge {
                 state(on)
             }
         };
-        let answered = self.calls.answer(&command::answer(&answer)).await;
-        if let Err(refused) = bus::sent(answered)? {
-            debug!(
-                conversation = self.about.conversation,
-                ?refused,
-                "the classifier's answer was refused"
-            );
-        }
-        Ok(())
+        bus::tell(&mut self.calls, None, &command::answer(&answer)).await
     }
 }
 

@@ -14,8 +14,6 @@ use max_core::command::{self, Choice, Command, Handler, Persona};
 use max_core::ids::{IdentityId, MessageId};
 use max_core::limits::IDLE_WINDOW_SECS;
 use max_core::message::{ConversationKind, Message};
-use max_proto::chat::Chat as _;
-use tracing::debug;
 
 use super::Agent;
 use crate::bus;
@@ -51,14 +49,7 @@ impl Agent {
                 _ => return Ok(()),
             }
         };
-        if let Err(refused) = bus::sent(self.calls.answer(&answer).await)? {
-            debug!(
-                conversation = self.about.conversation,
-                ?refused,
-                "the agent's answer was refused"
-            );
-        }
-        Ok(())
+        bus::tell(&mut self.calls, None, &answer).await
     }
 
     async fn settings(&self) -> Settings {

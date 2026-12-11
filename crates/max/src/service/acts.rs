@@ -150,10 +150,20 @@ async fn send(context: &Context, sending: Sending) -> Result<Sent, Failure> {
         };
         Failure::new(code, format!("not sent: {error}"))
     };
+    let plain = level.is_none() && title.is_none() && components.is_none();
+    let plain = plain && !sending.quiet && !sending.queued && sending.unit.is_none();
+    if sending.system {
+        // The system's line is a line: it has no tool, and no fence, since
+        // a command is answered whatever came after it.
+        if !plain || via.is_some() || sending.seen.is_some() {
+            return Err(wrong("the system's line comes with nothing but its draft"));
+        }
+        let id = poster.answer(draft).await.map_err(not_sent)?;
+        return Ok(Sent { id: id.get() });
+    }
     let Some(via) = via else {
         // Max's own words are words: a row of his as a model said it.
-        let plain = level.is_none() && title.is_none() && components.is_none();
-        if !plain || sending.quiet || sending.queued || sending.unit.is_some() {
+        if !plain {
             return Err(wrong("Max's own words come with nothing but what was read"));
         }
         let id = poster.speak(draft).await.map_err(not_sent)?;

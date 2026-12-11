@@ -408,6 +408,7 @@ impl Agent {
             title: None,
             components: None,
             queued: false,
+            system: false,
             via: None,
             seen: Some(self.cursor),
             unit: None,

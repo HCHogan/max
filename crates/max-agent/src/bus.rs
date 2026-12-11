@@ -12,9 +12,13 @@ use std::pin::pin;
 
 use color_eyre::eyre::{Report, Result, WrapErr, eyre};
 use futures_util::StreamExt;
+use max_core::ids::MessageId;
+use max_core::message::{Draft, DraftNode};
+use max_proto::Opaque;
+use max_proto::chat::{Chat as _, Sending};
 use max_proto::ledger::{Ledger as _, Row};
 use tokio::sync::mpsc::UnboundedSender;
-use tracing::warn;
+use tracing::{debug, warn};
 
 /// A connection to the bus.
 pub(crate) type Conn = zlink::tokio::unix::Connection;
@@ -35,6 +39,35 @@ pub(crate) fn sent<T, E>(reply: zlink::Result<Result<T, E>>) -> Result<Result<T,
 /// A refusal the agent can't go on from.
 pub(crate) fn refused(why: impl Debug) -> Report {
     eyre!("max refused a call: {why:?}")
+}
+
+/// Sends `text` to the chat as the system's line and not Max's words, in
+/// reply to the row `to` if there is one: the answer to a command, or the
+/// word that a turn failed. It is said under `/stop` too. A line max
+/// refuses is logged and left.
+pub(crate) async fn tell(calls: &mut Conn, to: Option<MessageId>, text: &str) -> Result<()> {
+    let nodes = vec![DraftNode::Text {
+        text: text.to_owned(),
+    }];
+    let line = Sending {
+        draft: Opaque(Draft {
+            reply_to: to,
+            nodes,
+        }),
+        quiet: false,
+        level: None,
+        title: None,
+        components: None,
+        queued: false,
+        system: true,
+        via: None,
+        seen: None,
+        unit: None,
+    };
+    if let Err(refused) = sent(calls.send(&line).await)? {
+        debug!(?refused, "the system's line was refused");
+    }
+    Ok(())
 }
 
 /// Follows the ledger after the row `after`, passing each row on to `rows`

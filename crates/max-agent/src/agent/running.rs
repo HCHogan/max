@@ -14,9 +14,9 @@ use max_core::limits::MEMORY_FILE_BYTES;
 use max_core::notice::{Notice, failure, unanswered};
 use max_core::project::MEMORY_FILE;
 use max_core::prompt;
+use max_core::render::FAILED;
 use max_core::run::{FailReason, Fill, Input, Outcome, Run, RunSpec, Step, Wake};
 use max_llm::Endpoint;
-use max_proto::chat::Chat as _;
 use tokio::io::AsyncReadExt;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -366,22 +366,28 @@ impl Agent {
     /// Reports a failed run with error line `why` to those of `unhandled`
     /// it left without an answer.
     ///
-    /// If an unhandled direct trigger exists, replies to the latest one visibly
-    /// in the chat. Otherwise, has max keep a failure row listing the
-    /// remaining wake IDs for future turns without triggering a new wake.
+    /// If an unhandled direct trigger exists, replies to the latest one
+    /// visibly in the chat. Otherwise the agent keeps the failure as a wake
+    /// that wakes nobody, which names the wakes left: later turns read it
+    /// at its place among the rows.
     async fn report_unanswered(&mut self, unhandled: &[Wake], why: &str) -> Result<()> {
-        let told = match unanswered(unhandled, why) {
-            Some(Notice::Reply { to, text }) => self.calls.notice(Some(to.get()), &text).await,
-            Some(Notice::Kept { text }) => self.calls.notice(None, &text).await,
-            None => return Ok(()),
-        };
-        if let Err(refused) = bus::sent(told)? {
-            debug!(
-                conversation = self.about.conversation,
-                ?refused,
-                "couldn't tell of a failed turn"
-            );
+        match unanswered(unhandled, why) {
+            Some(Notice::Reply { to, text }) => bus::tell(&mut self.calls, Some(to), &text).await,
+            Some(Notice::Kept { text }) => {
+                let left = unhandled.iter().flat_map(|wake| &wake.ids);
+                let rows: Vec<i64> = left.map(|id| id.get()).collect();
+                let kept = Waking {
+                    at: Utc::now(),
+                    source: FAILED,
+                    text: &text,
+                    rows: &rows,
+                    after: self.cursor,
+                    turn: 0,
+                };
+                self.db.wake(kept).await?;
+                Ok(())
+            }
+            None => Ok(()),
         }
-        Ok(())
     }
 }

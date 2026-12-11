@@ -14,7 +14,6 @@ use chrono::FixedOffset;
 use max_core::ids::{ConversationId, EndpointId, MessageId};
 use max_core::limits::Setting;
 use max_core::message::{Draft, Platform};
-pub use max_core::notice::Notice;
 use max_core::render::Via;
 use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc::UnboundedSender;
@@ -239,11 +238,10 @@ pub enum Act {
     /// Commit and send Max's own words, a model's in a turn, resolving the
     /// receipt as soon as the row is committed.
     Speak { draft: Draft },
-    /// Commit and send the answer to a command, from the one whose command
-    /// it is.
-    Answer { text: String },
-    /// Tell of a turn that failed, as [`Notice`] says.
-    Notice(Notice),
+    /// Commit and send the system's line, a program's answer to a command
+    /// or its word that a turn failed, resolving the receipt as soon as
+    /// the row is committed. It is said under `/stop` too.
+    Answer { draft: Draft },
     /// Recall an earlier message from this conversation's timeline.
     Unsend(MessageId),
     /// Edit an earlier message sent by Max's account with `draft`, or with
@@ -326,24 +324,15 @@ impl Poster {
         self.act(Act::Speak { draft })?.sent().await
     }
 
-    /// Submits `text` as the answer to a command, said as the host's answers
-    /// are: under `/stop` too.
+    /// Submits `draft` as the system's line, said as the host's own
+    /// answers are, under `/stop` too, and waits only until the row is
+    /// committed to the ledger.
     ///
     /// # Errors
     ///
-    /// Returns [`Refused::Gone`] if the conversation actor has stopped.
-    pub fn answer(&self, text: String) -> Result<Sending, Refused> {
-        self.act(Act::Answer { text })
-    }
-
-    /// Submits what is to be told of a turn that failed, said under `/stop`
-    /// and while max stops too.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refused::Gone`] if the conversation actor has stopped.
-    pub fn notice(&self, notice: Notice) -> Result<Sending, Refused> {
-        self.act(Act::Notice(notice))
+    /// Returns [`Refused`] if the actor is gone or the draft is empty.
+    pub async fn answer(&self, draft: Draft) -> Result<MessageId, Refused> {
+        self.act(Act::Answer { draft })?.sent().await
     }
 
     /// Submits `draft` attributed to tool `via` for asynchronous delivery and returns

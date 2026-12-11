@@ -89,6 +89,7 @@ impl Tool for SendFile {
         // with a file.
         let sending = Sending {
             queued: true,
+            system: false,
             ..context.sending(draft, Self::NAME, quiet.unwrap_or(false))
         };
         let mut bus = context.bus().await?;

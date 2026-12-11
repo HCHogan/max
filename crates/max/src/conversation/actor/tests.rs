@@ -709,7 +709,7 @@ async fn a_wake_is_kept_for_later_cores_to_read(pool: SqlitePool) {
 }
 
 /// Verifies that a failed program-woken turn (with no direct user trigger)
-/// sends nothing to the chat and records an internal failure row for future turns.
+/// sends nothing to the chat, and that the agent keeps the failure for future turns.
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn a_failed_wake_is_told_to_later_turns(pool: SqlitePool) {
     let mut h = Harness::unprompted(pool, 300).await;
@@ -720,25 +720,22 @@ async fn a_failed_wake_is_told_to_later_turns(pool: SqlitePool) {
     h.send(from_xiaohong(100, vec![text("水")]));
     assert_eq!(h.wake("agent 做完了", "program", &[]).await, Ok(()));
     let deadline = Instant::now() + PATIENCE;
-    // Wait for both the turn outcome and the subsequent failure row to commit.
-    let told = "select count(*) from messages where raw->>'said_by' = 'failed'";
-    while h.turns().await.first().is_none_or(|turn| turn.1.is_none()) || h.count(told).await == 0 {
+    // Wait for both the turn's outcome and the note of its failure.
+    let told = "select count(*) from wakes where source = 'failed'";
+    while h.turns().await.first().is_none_or(|turn| turn.1.is_none()) || h.kept(told).await == 0 {
         assert!(Instant::now() < deadline, "the core didn't end");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let failed: i64 = h
-        .count("select id from messages where raw->>'said_by' = 'failed'")
-        .await;
+    // Nothing of it is a row of the ledger.
+    assert_eq!(h.count("select count(*) from messages").await, 1);
 
     h.script.push(Answer::says("刚才没接上，我看看"));
     h.send(at_max(1, " 好了吗"));
     // First outbound message is the next turn's reply.
     assert_eq!(h.said().await.1, "刚才没接上，我看看");
-    let line = format!(
-        " 出错 #{failed}]: error: model request failed: the provider answered 400: nope（这一轮停在这里，叫醒它的事没处理完）\n"
-    );
+    let line = " 出错]: error: model request failed: the provider answered 400: nope（这一轮停在这里，叫醒它的事没处理完）\n";
     let shown = h.request_text(1);
-    assert!(shown.contains(&line), "{shown}");
+    assert!(shown.contains(line), "{shown}");
     h.stop().await;
 }
 
@@ -769,6 +766,7 @@ async fn a_program_says_things_marked_as_its_own(pool: SqlitePool) {
         title: None,
         components: None,
         queued: false,
+        system: false,
         via: Some("say".into()),
         seen: None,
         unit: Some("nightly.service".into()),
