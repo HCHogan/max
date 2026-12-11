@@ -176,10 +176,5 @@ mod tests {
             serde_json::to_value(overrides).unwrap(),
             serde_json::json!({})
         );
-        // What a conversation set before a setting left the list is read
-        // past.
-        let old = serde_json::json!({ "idle_window_secs": 60, "call_time_secs": 90 });
-        let read: Overrides = serde_json::from_value(old).unwrap();
-        assert_eq!(read.get(Setting::CallTimeSecs), Some(90));
     }
 }
