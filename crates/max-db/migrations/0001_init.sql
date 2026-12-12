@@ -67,12 +67,17 @@ create table events (
     -- [{"sha256", "kind", "name", "mime", "size", "error"}]
     attachments text not null default '[]',
     native_id text,
+    -- The id the platform quotes it by, where that isn't native_id (QQ's
+    -- msg_idx and ref_idx).
+    quote_id text,
     raw text not null default 'null',
     check (kind = 'message' or target_id is not null)
 );
 create index events_sandbox_id_id_idx on events (sandbox_id, id);
 create unique index events_source_id_native_id_idx on events (source_id, native_id)
     where native_id is not null;
+create index events_source_id_quote_id_idx on events (source_id, quote_id)
+    where quote_id is not null;
 create index events_sandbox_id_sender_id_id_idx on events (sandbox_id, sender_id, id);
 
 -- Content-addressed files, stored under the media directory by hash.

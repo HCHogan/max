@@ -94,6 +94,7 @@ async fn an_event_reads_back_as_written(pool: SqlitePool) {
         mentions: &mentions,
         attachments: &attachments,
         native_id: Some("M1"),
+        quote_id: None,
         raw: &raw,
     };
     let recorded = events::record(&mut conn, &new).await.unwrap();
@@ -145,6 +146,7 @@ async fn a_platform_id_is_recorded_once(pool: SqlitePool) {
         mentions: &none,
         attachments: &[],
         native_id,
+        quote_id: None,
         raw: &raw,
     };
     let first = events::record(&mut conn, &new(Some("N1"))).await.unwrap();
@@ -186,6 +188,7 @@ async fn starting_a_stopped_sandbox_marks_where_it_resumed(pool: SqlitePool) {
         mentions: &BTreeMap::new(),
         attachments: &[],
         native_id: None,
+        quote_id: None,
         raw: &raw,
     };
     // Starting one that runs changes nothing.

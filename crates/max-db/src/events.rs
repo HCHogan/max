@@ -26,6 +26,8 @@ pub struct NewEvent<'a> {
     pub mentions: &'a BTreeMap<PrincipalId, String>,
     pub attachments: &'a [Attachment],
     pub native_id: Option<&'a str>,
+    /// The id the platform quotes it by, where that isn't `native_id`.
+    pub quote_id: Option<&'a str>,
     pub raw: &'a Value,
 }
 
@@ -73,8 +75,8 @@ pub async fn record(conn: &mut Conn, event: &NewEvent<'_>) -> sqlx::Result<Recor
     let inserted = sqlx::query_scalar!(
         r#"insert into events (sandbox_id, source_id, at, kind, sender_id, sender_name,
             sender_role, sender_owner, addressed, target_id, text, mentions, attachments,
-            native_id, raw)
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            native_id, quote_id, raw)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         on conflict (source_id, native_id) where native_id is not null do nothing
         returning id as "id!""#,
         event.sandbox,
@@ -91,6 +93,7 @@ pub async fn record(conn: &mut Conn, event: &NewEvent<'_>) -> sqlx::Result<Recor
         mentions,
         attachments,
         event.native_id,
+        event.quote_id,
         raw
     )
     .fetch_optional(&mut *tx)
@@ -236,14 +239,15 @@ pub async fn get(conn: &mut Conn, sandbox: SandboxId, id: EventId) -> sqlx::Resu
     .transpose()
 }
 
-/// The event a source's platform id names.
+/// The event a source's platform id, or the id it is quoted by, names.
 pub async fn by_native(
     conn: &mut Conn,
     source: &str,
     native_id: &str,
 ) -> sqlx::Result<Option<EventId>> {
     sqlx::query_scalar!(
-        r#"select id as "id!" from events where source_id = ? and native_id = ? limit 1"#,
+        r#"select id as "id!" from events
+        where source_id = ?1 and (native_id = ?2 or quote_id = ?2) order by id limit 1"#,
         source,
         native_id
     )

@@ -82,6 +82,7 @@ impl Adapter for Recording {
             self.sent.lock().unwrap().push(message);
             Ok(Sent {
                 native_id: format!("SENT_{n}"),
+                quote_id: Some(format!("REFIDX_{n}")),
                 at: Utc::now(),
                 raw: json!({ "id": format!("SENT_{n}"), "ext_info": { "ref_idx": format!("REFIDX_{n}") } }),
             })
@@ -176,6 +177,7 @@ fn said(source: &Source, speaker: &Speaker, text: &str) -> Inbound {
         said: vec![Said::Text(text.into())],
         files: Vec::new(),
         native_id: None,
+        quote_id: None,
         raw: json!({}),
     }
 }
@@ -344,7 +346,10 @@ async fn a_message_sent_is_in_the_chat_and_the_ledger(pool: SqlitePool) {
     assert_eq!(
         sent.pieces,
         [
-            Piece::Mention("U_XM".into()),
+            Piece::Mention {
+                native_id: "U_XM".into(),
+                name: "小明".into(),
+            },
             Piece::Text(" 好的，`<@".to_owned() + &xm.to_string() + ">` 不算")
         ]
     );

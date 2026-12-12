@@ -1,0 +1,176 @@
+use axum::Router;
+use axum::http::Method;
+use axum::routing::{get, post};
+use serde_json::json;
+
+use super::*;
+
+fn me() -> Bot {
+    Bot {
+        id: "BOT".into(),
+        name: "maxx".into(),
+    }
+}
+
+fn group(native_id: &str) -> Source {
+    Source {
+        id: format!("qq-g-{native_id}"),
+        sandbox: 1,
+        platform: Platform::Qq,
+        direct: false,
+        native_id: native_id.into(),
+        scope: json!({ "group_openid": native_id }),
+        title: None,
+    }
+}
+
+#[test]
+fn a_group_message_is_what_the_ledger_records() {
+    let data = json!({
+        "id": "ROBOT1.0_MSG1",
+        "group_openid": "GROUP1",
+        "author": { "member_openid": "XIAOMING", "username": "小明", "member_role": "admin" },
+        "content": "<@BOT> 看<@XIAOHONG>这个<faceType=1,faceId=\"306\",ext=\"eyJ0ZXh0IjogIueJm+awlOWGsuWkqSJ9\"> a<b <@all>",
+        "timestamp": "2026-10-29T10:00:00+08:00",
+        "mentions": [
+            { "id": "BOT", "username": "maxx", "bot": true, "is_you": true },
+            { "member_openid": "XIAOHONG", "username": "小红" }
+        ],
+        "attachments": [{
+            "content_type": "image/png", "url": "https://example.com/a.png",
+            "filename": "a.png", "size": 1024, "width": 10, "height": 10
+        }],
+        "message_scene": { "source": "default", "ext": ["msg_idx=IDX9", "ref_msg_idx=IDX8"] },
+        "msg_elements": [{ "msg_idx": "IDX8", "message_type": 103, "content": "早" }]
+    });
+    let kind = "GROUP_MESSAGE_CREATE";
+    let mut dispatch = qqbot::Dispatch {
+        kind: kind.into(),
+        id: None,
+        seq: Some(7),
+        event: qqbot::Event::parse(kind, &data),
+        data: data.clone(),
+    };
+    let got = inbound::inbound(&mut dispatch, &me(), Utc::now()).unwrap();
+    assert_eq!(got.chat.native_id, "GROUP1");
+    assert_eq!(got.chat.scope, json!({ "group_openid": "GROUP1" }));
+    assert_eq!(
+        got.sender,
+        Speaker {
+            native_id: "XIAOMING".into(),
+            name: "小明".into(),
+            role: Some(max_wire::Role::Admin),
+        }
+    );
+    assert!(got.addressed, "it mentions the bot");
+    let mention = |id: &str, name: &str| Said::Mention {
+        native_id: id.into(),
+        name: name.into(),
+    };
+    assert_eq!(
+        got.said,
+        [
+            mention("BOT", "maxx"),
+            Said::Text(" 看".into()),
+            mention("XIAOHONG", "小红"),
+            Said::Text("这个".into()),
+            Said::Text("[牛气冲天]".into()),
+            Said::Text(" a<b ".into()),
+            Said::All,
+        ]
+    );
+    assert_eq!(got.native_id.as_deref(), Some("ROBOT1.0_MSG1"));
+    assert_eq!(got.quote_id.as_deref(), Some("IDX9"));
+    assert_eq!(got.target.as_deref(), Some("IDX8"));
+    assert_eq!(got.files.len(), 1);
+    assert_eq!(got.files[0].url, "https://example.com/a.png");
+    assert_eq!(got.at.to_rfc3339(), "2026-10-29T02:00:00+00:00");
+    assert_eq!(got.raw, data);
+}
+
+#[test]
+fn a_full_window_refuses_with_how_long_to_wait() {
+    let mut window = Window::default();
+    let start = Instant::now();
+    for n in 0..CHAT_RATE {
+        let at = start + Duration::from_secs(u64::try_from(n).unwrap());
+        assert_eq!(window.take("G1", at), Ok(()));
+    }
+    let now = start + Duration::from_secs(30);
+    assert_eq!(window.take("G1", now), Err(Duration::from_secs(30)));
+    assert_eq!(window.take("G2", now), Ok(()), "another chat has its own");
+    assert_eq!(window.take("G1", start + MINUTE), Ok(()));
+}
+
+#[test]
+fn native_calls_stay_in_their_chat() {
+    let source = group("G1");
+    assert!(allowed(&source, "/v2/groups/G1/messages"));
+    assert!(allowed(&source, "/v2/groups/G1/files"));
+    for path in [
+        "/v2/groups/G2/messages",
+        "/v2/groups/G1",
+        "/v2/groups/G1/",
+        "/v2/groups/G1/../G2/messages",
+        "/v2/groups/G1/%2e%2e/G2/messages",
+        "/v2/users/G1/messages",
+        "/users/@me",
+    ] {
+        assert!(!allowed(&source, path), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_native_send_is_recorded_from_its_answer() {
+    let qq = Router::new()
+        .route(
+            "/token",
+            post(|| async { axum::Json(json!({ "access_token": "T", "expires_in": "7200" })) }),
+        )
+        .route(
+            "/users/@me",
+            get(|| async { axum::Json(json!({ "id": "BOT", "username": "maxx" })) }),
+        )
+        .route(
+            "/v2/groups/G1/messages",
+            post(|headers: HeaderMap| async move {
+                assert_eq!(headers[header::AUTHORIZATION], "QQBot T");
+                axum::Json(json!({ "id": "SENT1", "ext_info": { "ref_idx": "REF1" } }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut scope = max::scope::Scope::new();
+    scope.spawn(move |_| async move { axum::serve(listener, qq).await.unwrap() });
+    let credentials = qqbot::Credentials {
+        app_id: "APP".into(),
+        secret: "SECRET".into(),
+    };
+    let client = qqbot::Client::with_urls(credentials, &base, format!("{base}/token")).unwrap();
+    let qq = Qq::at(client, &base).await.unwrap();
+
+    let call = |path: &str| NativeCall {
+        method: Method::POST,
+        path: path.into(),
+        headers: HeaderMap::from_iter([(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )]),
+        body: Bytes::from(r#"{"msg_type":2,"markdown":{"content":"**hi**"},"keyboard":{}}"#),
+    };
+    let source = group("G1");
+    let answer = qq
+        .native(&source, call("/v2/groups/G1/messages"))
+        .await
+        .unwrap();
+    assert_eq!(answer.status, StatusCode::OK);
+    let sent = answer.sent.expect("a send is recorded");
+    assert_eq!(sent.native_id.as_deref(), Some("SENT1"));
+    assert_eq!(sent.quote_id.as_deref(), Some("REF1"));
+    assert_eq!(sent.sender.native_id, "BOT");
+    assert_eq!(sent.said, [Said::Text("**hi**".into())]);
+    assert_eq!(sent.raw["request"]["keyboard"], json!({}));
+
+    let refused = qq.native(&source, call("/v2/groups/G2/messages")).await;
+    assert_eq!(refused.unwrap_err().code, max_wire::ErrorCode::Forbidden);
+}

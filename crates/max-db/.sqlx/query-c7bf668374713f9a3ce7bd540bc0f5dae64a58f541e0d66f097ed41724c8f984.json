@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "select id as \"id!\" from events where source_id = ? and native_id = ? limit 1",
+  "query": "select id as \"id!\" from events\n        where source_id = ?1 and (native_id = ?2 or quote_id = ?2) order by id limit 1",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "49b3823a63264ddac4fc6a468a8c7fd1fb172b140a7cf45eec199249710c9bc2"
+  "hash": "c7bf668374713f9a3ce7bd540bc0f5dae64a58f541e0d66f097ed41724c8f984"
 }

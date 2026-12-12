@@ -329,7 +329,8 @@ async fn messages(
         let mut raw: Value = serde_json::from_str(&row.get::<String, _>(13)).unwrap_or(Value::Null);
         // QQ quotes a message by an index of its own: of Max's messages, it
         // was what the send answered, which is where a sent event keeps it.
-        if let Some(quote) = row.get::<Option<String>, _>(16)
+        let quote_id: Option<String> = row.get(16);
+        if let Some(quote) = &quote_id
             && raw.get("message_scene").is_none()
         {
             if !raw.is_object() {
@@ -374,6 +375,7 @@ async fn messages(
                 mentions: &body.mentions,
                 attachments: &body.attachments,
                 native_id: native_id.as_deref(),
+                quote_id: quote_id.as_deref(),
                 raw: &raw,
             },
         )

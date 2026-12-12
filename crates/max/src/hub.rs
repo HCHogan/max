@@ -94,6 +94,7 @@ impl Hub {
             mentions: &mentions,
             attachments,
             native_id: inbound.native_id.as_deref(),
+            quote_id: inbound.quote_id.as_deref(),
             raw: &inbound.raw,
         };
         self.write(&mut conn, &event).await

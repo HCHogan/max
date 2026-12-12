@@ -101,6 +101,7 @@ pub async fn post(hub: &Hub, source: &Source, message: PostMessage) -> Result<Po
         mentions: &mentions,
         attachments: &attachments,
         native_id: Some(&sent.native_id),
+        quote_id: sent.quote_id.as_deref(),
         raw: &sent.raw,
     };
     let recorded = hub.write(&mut conn, &event).await?;
@@ -263,6 +264,7 @@ async fn changed(
         mentions,
         attachments: &[],
         native_id: native.as_deref(),
+        quote_id: None,
         raw: &raw,
     };
     let recorded = hub.write(&mut conn, &event).await?;
@@ -306,8 +308,12 @@ async fn written(
                 let account = sandboxes::account_of(conn, principal, platform).await?;
                 match (account, name) {
                     (Some(account), name) => {
-                        pieces.push(Piece::Mention(account));
-                        mentions.insert(principal, name.unwrap_or_default());
+                        let name = name.unwrap_or_default();
+                        pieces.push(Piece::Mention {
+                            native_id: account,
+                            name: name.clone(),
+                        });
+                        mentions.insert(principal, name);
                     }
                     (None, Some(name)) => push(&mut pieces, &format!("@{name}")),
                     (None, None) => push(&mut pieces, &format!("<@{principal}>")),

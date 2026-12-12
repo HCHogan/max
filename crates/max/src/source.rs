@@ -97,6 +97,8 @@ pub struct Inbound {
     pub said: Vec<Said>,
     pub files: Vec<Remote>,
     pub native_id: Option<String>,
+    /// The id the platform quotes it by, where that isn't `native_id`.
+    pub quote_id: Option<String>,
     pub raw: Value,
 }
 
@@ -104,8 +106,11 @@ pub struct Inbound {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Piece {
     Text(String),
-    /// The account with this platform id.
-    Mention(String),
+    /// The account with this platform id, and the name it goes by.
+    Mention {
+        native_id: String,
+        name: String,
+    },
     All,
 }
 
@@ -134,6 +139,7 @@ pub struct Outgoing {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sent {
     pub native_id: String,
+    pub quote_id: Option<String>,
     pub at: DateTime<Utc>,
     /// What the platform answered, kept as the event's `raw`.
     pub raw: Value,
