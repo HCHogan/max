@@ -388,7 +388,7 @@ async fn what_a_program_edits_reaches_the_running_core(pool: SqlitePool) {
     assert_eq!(h.said().await.1, "看到了");
     let tail = h.request_tail(1);
     let line = format!(
-        " #{} sent by maxx edit-message (app.service)]: [edit#{}] 改了\n",
+        " #{} sent by maxx edit_message (app.service)]: [edit#{}] 改了\n",
         sent.message.id, said.id
     );
     assert!(tail.contains(&line), "{tail}");

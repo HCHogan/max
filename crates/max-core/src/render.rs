@@ -106,7 +106,7 @@ pub fn wake_name(source: &str) -> String {
         VM => "VM".to_owned(),
         FAILED => "出错".to_owned(),
         PROGRAM => "max-wake".to_owned(),
-        source => format!("max-wake ({})", source.replace(['\n', '\r'], " ")),
+        source => format!("max-wake ({})", source.replace(BREAKS, " ")),
     }
 }
 
@@ -140,7 +140,7 @@ const OPTION_CHARS: usize = 80;
 pub fn options<'a>(written: impl IntoIterator<Item = &'a str>) -> Option<Vec<String>> {
     let options: Vec<String> = written
         .into_iter()
-        .map(|option| option.replace(['\n', '\r'], " "))
+        .map(|option| option.replace(BREAKS, " "))
         .map(|option| option.trim().chars().take(OPTION_CHARS).collect::<String>())
         .filter(|option| !option.is_empty())
         .take(OPTIONS)
@@ -276,15 +276,16 @@ impl<P: People> Render<'_, P> {
         let time = message.at.with_timezone(&self.offset).format("%H:%M");
         // Internal notices are not chat messages, so replace the sender name
         // with a fixed source tag.
-        let name = message.sender.name.replace(['\n', '\r'], " ");
+        let name = message.sender.name.replace(BREAKS, " ");
         let raw = |key| message.raw.get(key).and_then(serde_json::Value::as_str);
         let note = match mark {
             Mark::MentionsYou => " @你".to_owned(),
             Mark::RepliesToYou => " 回复你".to_owned(),
-            // As the command line spells the tool: `maxx send-image`.
+            // The tool's name as its caller gave it, which the guide and the
+            // command line spell the same: `maxx send_image`.
             Mark::Program => match raw(TOOL).filter(|name| tool(name)) {
-                Some(name) => format!(" sent by maxx {}", name.replace('_', "-")),
-                // Older ledger rows did not record the specific tool name.
+                Some(name) => format!(" sent by maxx {name}"),
+                // A program that names no tool, and rows from before the name was kept.
                 None => " sent from the VM".to_owned(),
             },
             Mark::Host => " sent by the system".to_owned(),
@@ -294,7 +295,7 @@ impl<P: People> Render<'_, P> {
             Mark::Program => raw(UNIT),
             _ => None,
         };
-        let unit = unit.map(|unit| format!(" ({})", unit.replace(['\n', '\r'], " ")));
+        let unit = unit.map(|unit| format!(" ({})", unit.replace(BREAKS, " ")));
         let unit = unit.as_deref().unwrap_or_default();
         format!("[{time} {name} #{}{note}{unit}]: ", message.id)
     }
@@ -353,7 +354,7 @@ impl<P: People> Render<'_, P> {
             } => format!("[use#{target}: {control} = {}]", values.join(", ")),
             Content::Order { target, order } => format!("[{order}#{target}]"),
         };
-        text.trim().replace("\r\n", "\n").replace('\n', " ⏎ ")
+        one_line(text.trim())
     }
 
     fn nodes(&self, id: Option<MessageId>, nodes: &[Node]) -> String {
@@ -446,11 +447,22 @@ fn title_of(message: &Message) -> Option<&str> {
     raw.get(TITLE)?.as_str()
 }
 
+/// What ends a line in a text: a line feed, a carriage return alone, and
+/// Unicode's own line and paragraph breaks.
+pub const BREAKS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
+
+/// `text` on one line, each of its line breaks shown as ` ⏎ `: a row's
+/// line is one line, whatever its sender typed, so that nothing in a
+/// message can pass for the header of another.
+fn one_line(text: &str) -> String {
+    text.replace("\r\n", "\n").replace(BREAKS, " ⏎ ")
+}
+
 /// Prepends an optional notice title to rendered message content.
 #[must_use]
 pub fn titled(title: Option<&str>, content: String) -> String {
-    match title {
-        Some(title) if content.is_empty() => title.to_owned(),
+    match title.map(|title| one_line(title.trim())) {
+        Some(title) if content.is_empty() => title,
         Some(title) => format!("{title} ⏎ {content}"),
         None => content,
     }

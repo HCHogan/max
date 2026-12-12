@@ -91,7 +91,7 @@ pub fn peer_line(conversation: i64, title: Option<&str>) -> String {
 /// Formats a roster entry such as `[mention#12] 小明（管理员）`.
 #[must_use]
 pub fn roster_line(principal: PrincipalId, name: &str, role: Option<Role>, is_max: bool) -> String {
-    let name = name.replace(['\n', '\r'], " ");
+    let name = name.replace(render::BREAKS, " ");
     let note = match (is_max, role) {
         (true, _) => "（你）",
         (false, Some(Role::Owner)) => "（群主）",

@@ -198,7 +198,7 @@ async fn send(context: &Context, sending: Sending) -> Result<MessageId, Failure>
     let level = level.map_err(|_| wrong("level is info, ok, warn or error"))?;
     let title = sending
         .title
-        .map(|title| title.replace(['\n', '\r'], " ").trim().to_owned())
+        .map(|title| title.replace(render::BREAKS, " ").trim().to_owned())
         .filter(|title| !title.is_empty());
     let Draft { reply_to, nodes } = checked(context, sending.draft.0).await?;
     let (draft, components) = match sending.components {

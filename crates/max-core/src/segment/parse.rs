@@ -310,9 +310,14 @@ fn display(s: &str) -> Option<usize> {
     }
 }
 
-/// Matches hallucinated bracketed tool calls (`[ident ...=...]` or quoted args).
+/// Matches hallucinated bracketed tool calls: a name and then an argument
+/// that is keyed (`[find_stickers query="无语"]`) or quoted
+/// (`[show "a.png"]`). A Markdown link's label (`[see "this"](https://…)`)
+/// and brackets that only have a `=` or a quote somewhere in them
+/// (`[note that x = 5]`) are the model's words and stay.
 fn tool_call(s: &str) -> Option<usize> {
     let body = s.strip_prefix('[')?;
+    let word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
     let name = body
         .bytes()
         .take_while(|b| b.is_ascii_alphabetic() || *b == b'_')
@@ -320,8 +325,12 @@ fn tool_call(s: &str) -> Option<usize> {
     let end = body.find(']')?;
     let inside = &body[..end];
     let spaced = inside[name..].starts_with(char::is_whitespace);
-    let call_like = inside.contains(['=', '"', '“', '”']);
-    (name > 0 && spaced && call_like).then_some(1 + end + 1)
+    let arguments = inside[name..].trim_start();
+    let key = arguments.bytes().take_while(word).count();
+    let keyed = key > 0 && arguments[key..].starts_with('=');
+    let quoted = arguments.starts_with(['"', '“']);
+    let link = body[end + 1..].starts_with('(');
+    (name > 0 && spaced && (keyed || quoted) && !link).then_some(1 + end + 1)
 }
 
 #[cfg(test)]
@@ -452,6 +461,10 @@ mod tests {
             say("[look up=“x”] 数组 [a b]").nodes,
             vec![text("数组 [a b]")]
         );
+        assert_eq!(say("[show \"a.png\"] 好").nodes, vec![text("好")]);
+        // A link's label and a remark in brackets are words.
+        let kept = "见 [the \"docs\"](https://example.com) [note that x = 5]";
+        assert_eq!(say(kept).nodes, vec![text(kept)]);
     }
 
     #[test]
