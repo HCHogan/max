@@ -11,7 +11,7 @@
 //!                                        that requires none
 //! maxx history '{"query": "示波器"}'      or as JSON; - reads it from stdin
 //! maxx say --text - <<'EOF'              a value of - is standard input
-//! maxx say -- '--help 是什么'            after --, every word is a text
+//! maxx say -- '--help 是什么'            after --, no word is a flag
 //! maxx units apply                       one of the guest's own, by its words
 //! maxx events --after 123                the chat's rows after #123 as they
 //!                                        come, a JSON line each
