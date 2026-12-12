@@ -1530,6 +1530,7 @@ dependencies = [
  "avouch",
  "axum",
  "chrono",
+ "clap",
  "futures-util",
  "image",
  "insta",

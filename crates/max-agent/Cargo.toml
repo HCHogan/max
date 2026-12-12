@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 avouch.workspace = true
 chrono = { workspace = true, features = ["clock"] }
+clap.workspace = true
 futures-util.workspace = true
 image.workspace = true
 max-wire.workspace = true
