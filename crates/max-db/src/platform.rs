@@ -564,13 +564,13 @@ pub async fn save_gateway_session(
 }
 
 /// Persisted per-conversation settings of the host's, configured via slash
-/// commands or tools. What the agent and the classifier go by is theirs,
-/// files of the conversation's VM.
+/// commands. What the agent and the classifier go by is theirs, files of
+/// the conversation's VM.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     /// When `true` (`/stop`), messages are still recorded but no turns start.
     pub stopped: bool,
-    /// Per-conversation limit overrides from `/config` or the `config` tool.
+    /// Per-conversation limit overrides from `/config`.
     pub overrides: Overrides,
 }
 

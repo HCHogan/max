@@ -32,9 +32,6 @@ pub const BACKGROUND_TIME_MAX: Duration = Duration::from_secs(24 * 60 * 60);
 /// Maximum bytes of command output shown inline; longer output is truncated to
 /// equal head and tail halves, with the full output saved to `/work`.
 pub const SHOWN_BYTES: usize = 16 * 1024;
-/// Default wall-clock timeout for a single Max tool call invoked from a guest
-/// program or command (overridable via [`Setting::CallTimeSecs`]).
-pub const CALL_TIME: Duration = Duration::from_secs(60);
 /// Maximum concurrent connections a VM may hold to each of `max`'s sockets,
 /// its HTTP's and its bus's; excess connections are closed immediately.
 ///
@@ -91,14 +88,15 @@ pub const EVENTS_CAUGHT_UP: i64 = 1000;
 /// replies, DMs) do not count toward this cap.
 pub const JUDGED_WAKES_PER_HOUR: usize = 20;
 
-/// Per-conversation configurable limit, shared across the config file,
-/// `/config`, and the `config` tool.
+/// Per-conversation configurable limit of the host's, shared by the config
+/// file and `/config`.
 ///
 /// Precedence is: conversation override, then config file (`[limits]`), then
-/// built-in default. See `docs/design/operations.md`.
+/// the host's built-in default. See `docs/design/operations.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
-    /// Default tool call timeout; see [`CALL_TIME`].
+    /// Seconds one act in the chat may take that a guest's program asks the
+    /// host for over the bus.
     CallTimeSecs,
 }
 

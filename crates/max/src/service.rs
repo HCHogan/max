@@ -99,7 +99,7 @@ impl Context {
         Self {
             services: Arc::new(services),
             place,
-            call_time: max_core::limits::CALL_TIME,
+            call_time: Duration::from_secs(crate::config::Limits::default().call_time_secs),
             poster: None,
         }
     }

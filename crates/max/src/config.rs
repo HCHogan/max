@@ -15,7 +15,7 @@ use std::str::FromStr;
 use chrono::FixedOffset;
 use color_eyre::eyre::{Result, WrapErr, bail, ensure, eyre};
 use max_core::item::Protocol;
-use max_core::limits::{self, Setting};
+use max_core::limits::Setting;
 use max_core::message::Platform;
 use serde::Deserialize;
 use tracing::level_filters::LevelFilter;
@@ -62,6 +62,10 @@ pub struct Config {
     pub limits: Limits,
 }
 
+/// Built-in default of [`Setting::CallTimeSecs`]: the seconds one act in the
+/// chat may take that a guest's program asks for over the bus.
+const CALL_TIME_SECS: u64 = 60;
+
 /// Default values for per-conversation configurable limits (see [`Setting`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -73,7 +77,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            call_time_secs: limits::CALL_TIME.as_secs(),
+            call_time_secs: CALL_TIME_SECS,
         }
     }
 }
