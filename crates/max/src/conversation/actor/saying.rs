@@ -238,8 +238,16 @@ impl Conversation {
             receipt,
         };
         let sender = self.shared.outbound.get(&self.place.platform);
-        if sender.is_none_or(|sender| sender.send(outgoing).is_err()) {
+        let unsent = match sender {
+            Some(sender) => sender.send(outgoing).err().map(|unsent| unsent.0),
+            None => Some(outgoing),
+        };
+        if let Some(unsent) = unsent {
             warn!(message = %message.id, "the platform's sender is gone");
+            if let Some(receipt) = unsent.receipt {
+                let why = "the row is kept, and nothing sends it to the platform now";
+                let _ = receipt.send(Err(Refused::Unsent(why.to_owned())));
+            }
         }
         Some(message)
     }

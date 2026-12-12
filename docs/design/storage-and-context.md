@@ -30,7 +30,7 @@ Schema conventions:
 The conversation actor is the sole writer for its conversation's timeline, committing one row per transaction before handling the next event so `id` order equals commit and processing order. The actor tracks three positions:
 
 - `head`: Latest committed row ID.
-- `killed`: The row of the last `/kill` or `/stop`. What Max says himself (`Chat.Say`, his own `Chat.React`) names the row its model had read up to, and is refused if that is before `killed`.
+- `killed`: The row of the last `/kill` or `/stop`. What Max says himself (`Chat.Say`, his own `Chat.React`) names the row its model had read up to, and is refused if that is before `killed`. It is read from the ledger when the actor begins, the row of the last such order, so the fence holds over a restart of `max`. `/stop` and `/start` commit the setting and the order's row in one transaction: those who follow the ledger are told of every change of what `Info` says.
 - `began`: Where the ledger ended when the actor began. An agent that kept no place of its own reads the ledger after it.
 
 A turn's positions are the agent's: `from`, where the turn's base context ended (`..=from` in the base; `> from` fed as follow-up), and the last row it read, which it names in what it says.

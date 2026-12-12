@@ -226,6 +226,23 @@ pub async fn head(
     Ok(id.map(MessageId::new))
 }
 
+/// Returns the row of `conversation`'s last `/kill` or `/stop`: the order's
+/// row, which whoever had read the ledger only up to before it says nothing
+/// after.
+pub async fn fence(
+    conn: &mut Conn,
+    conversation: ConversationId,
+) -> sqlx::Result<Option<MessageId>> {
+    let id = sqlx::query_scalar!(
+        "select max(id) from messages
+         where conversation_id = $1 and event in ('kill', 'stop')",
+        conversation.get()
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(id.map(MessageId::new))
+}
+
 struct Raw {
     id: i64,
     conversation_id: i64,

@@ -98,6 +98,16 @@ pub trait Adapter: Send + Sync + 'static {
     /// Returns a platform-specific reason why the message cannot be edited.
     fn editable(&self, message: &Message) -> Result<(), String>;
 
+    /// Checks whether the platform has reactions to messages. A reaction
+    /// that it hasn't is refused before a row is written for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns why there is no reacting here.
+    fn reactable(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Mutes `member` in group `place` until `until`, or unmutes them if
     /// `None`. Muting an already-muted member updates the expiration time.
     /// The caller guarantees `member` is not Max and has spoken in the group.

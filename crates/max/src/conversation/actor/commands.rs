@@ -12,7 +12,7 @@ use std::time::Duration;
 use chrono::{TimeDelta, Utc};
 use color_eyre::eyre::Result;
 use max_core::message::{Draft, DraftNode, Order};
-use max_db::platform::{self, ConversationKind};
+use max_db::platform::{self, ConversationKind, Settings};
 use max_db::usage;
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -134,10 +134,8 @@ impl Conversation {
         if self.settings.stopped {
             return Ok("already stopped".to_owned());
         }
-        self.settings.stopped = true;
-        self.save_settings().await?;
         // The classifier reads the order and forgets what it was asking.
-        self.order(committed, Order::Stop).await?;
+        self.stopped(committed, true).await?;
         self.kill(committed, "stop");
         let how = command::how(self.place.kind, &self.place.my_name, "/start");
         Ok(format!("stopped; run {how} to resume"))
@@ -149,10 +147,31 @@ impl Conversation {
         if !self.settings.stopped {
             return Ok("already running".to_owned());
         }
-        self.settings.stopped = false;
-        self.save_settings().await?;
-        self.order(committed, Order::Start).await?;
+        self.stopped(committed, false).await?;
         Ok("resumed".to_owned())
+    }
+
+    /// Stops the conversation or starts it again, by the command
+    /// `committed`: the setting and the order's row are committed
+    /// together, so that those who follow the ledger are told of every
+    /// change of what `Info` says.
+    async fn stopped(&mut self, committed: &Committed, stopped: bool) -> Result<()> {
+        let order = if stopped { Order::Stop } else { Order::Start };
+        let settings = Settings {
+            stopped,
+            ..self.settings.clone()
+        };
+        let (now, offset) = (Utc::now(), self.shared.services.offset);
+        let mut conn = self.shared.services.db.write().await?;
+        let mut tx = max_db::begin(&mut conn).await?;
+        platform::save_settings(&mut tx, self.place.conversation, &settings, now).await?;
+        let command = &committed.message;
+        let message = ingest::order(&mut tx, &self.place, command, order, now, offset).await?;
+        tx.commit().await?;
+        drop(conn);
+        self.settings = settings;
+        self.committed(&Arc::new(message));
+        Ok(())
     }
 
     async fn answer(&mut self, body: &str) -> Result<()> {

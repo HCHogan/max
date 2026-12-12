@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Utc;
 use color_eyre::eyre::{Report, Result};
@@ -65,6 +66,10 @@ pub struct Shared {
     pub limits: Limits,
 }
 
+/// The least time between two signs that Max is typing: the platforms
+/// show one for longer, and an agent at work repeats it less often.
+const TYPING_EVERY: Duration = Duration::from_secs(3);
+
 /// Committed outbound message queued for a platform adapter's sender.
 #[derive(Debug)]
 pub struct Outgoing {
@@ -82,14 +87,17 @@ pub struct Conversation {
     settings: Settings,
     /// Latest committed row in the timeline, if any.
     head: Option<MessageId>,
-    /// The row of the last `/kill` or `/stop`: nothing is sent for one
-    /// who had read the ledger only up to before it.
+    /// The row of the last `/kill` or `/stop`, as the ledger has it:
+    /// nothing is sent for one who had read the ledger only up to before
+    /// it, whichever max the order came to.
     killed: Option<MessageId>,
     /// Where the ledger ended when this actor began. An agent that kept
     /// no place of its own reads the ledger after it, so a row that came
     /// while no agent was there, as while a new conversation's VM booted,
     /// still wakes Max.
     began: Option<MessageId>,
+    /// When the chat was last shown that Max is typing.
+    typed: Option<Instant>,
     /// Background task scope for what the actor doesn't wait for: a VM
     /// program's tool call, a lookup at the platform.
     side: Scope,
@@ -123,6 +131,7 @@ impl Conversation {
     ) -> Result<Self> {
         let mut conn = shared.services.db.read().await?;
         let head = ledger::head(&mut conn, place.conversation).await?;
+        let killed = ledger::fence(&mut conn, place.conversation).await?;
         let settings = platform::settings(&mut conn, place.conversation).await?;
         let heads = watch::Sender::new(head.map_or(0, MessageId::get));
         Ok(Self {
@@ -130,8 +139,9 @@ impl Conversation {
             place,
             settings,
             head,
-            killed: None,
+            killed,
             began: head,
+            typed: None,
             side: Scope::new(),
             mailbox,
             heads,
@@ -205,11 +215,19 @@ impl Conversation {
         })
     }
 
-    /// Shows the chat that Max is typing, where the platform has that.
+    /// Shows the chat that Max is typing, where the platform has that:
+    /// not in a conversation that is stopped, where nothing is said, and
+    /// not again within [`TYPING_EVERY`], however often a program asks.
     fn typing(&mut self) {
+        let now = Instant::now();
+        let lately = |shown: Instant| now.duration_since(shown) < TYPING_EVERY;
+        if self.settings.stopped || self.typed.is_some_and(lately) {
+            return;
+        }
         let Some(adapter) = self.shared.services.platforms.get(&self.place.platform) else {
             return;
         };
+        self.typed = Some(now);
         let (adapter, place) = (Arc::clone(adapter), Arc::clone(&self.place));
         self.side
             .spawn(move |_| async move { adapter.typing(&place).await });

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "select max(id) from messages\n         where conversation_id = $1 and event in ('kill', 'stop')",
+  "describe": {
+    "columns": [
+      {
+        "name": "max(id)",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "55a963b904d0424e7757a7d4022ceac4817c02f8f5f7a037d1daa15d02271c55"
+}

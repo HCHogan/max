@@ -181,6 +181,10 @@ async fn react(
     }
     let poster = poster(context)?.clone().fenced(seen.map(MessageId::new));
     let via = via.map(sender).transpose()?;
+    if let Some(adapter) = context.services.platforms.get(&context.place.platform) {
+        let reactable = adapter.reactable();
+        reactable.map_err(|why| Failure::new("unsupported", why))?;
+    }
     let reacted = poster.react(MessageId::new(target), emoji.to_owned(), via);
     reacted.await.map_err(not_sent)
 }

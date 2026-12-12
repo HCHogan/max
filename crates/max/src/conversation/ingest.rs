@@ -18,7 +18,6 @@ use max_db::Conn;
 use max_db::ledger::{self, NewMessage};
 use max_db::media::{self, Stored};
 use max_db::platform::{self, Account, ConversationKind};
-use sqlx::Connection;
 use tracing::warn;
 
 use super::Place;
@@ -80,7 +79,7 @@ pub async fn inbound(
     let text = inbound.plain_text();
     let mentions_me = inbound.mentions_me();
     let command = command::in_text(inbound.chat.kind, mentions_me, &text);
-    let mut tx = conn.begin().await?;
+    let mut tx = max_db::begin(conn).await?;
     let person = inbound.sender;
     let sender = platform::account(
         &mut tx,
@@ -196,7 +195,7 @@ pub async fn event(
     {
         return Ok(None);
     }
-    let mut tx = conn.begin().await?;
+    let mut tx = max_db::begin(conn).await?;
     let mut people = BTreeMap::from([(place.me.identity, place.me.principal)]);
     let (sender, content) = match event {
         InEvent::Unsend { .. } => {
@@ -470,11 +469,12 @@ pub async fn said(
     now: DateTime<Utc>,
     offset: FixedOffset,
 ) -> sqlx::Result<Option<Message>> {
-    let mut tx = conn.begin().await?;
+    let mut tx = max_db::begin(conn).await?;
     let mut draft = draft;
     if let Some(target) = draft.reply_to {
         let row = ledger::row(&mut tx, place.conversation, target).await?;
-        let quotable = row.is_some_and(|row| chat_message(&row.message));
+        let quotable =
+            row.is_some_and(|row| row.endpoint == place.endpoint && chat_message(&row.message));
         if !quotable {
             warn!(conversation = %place.conversation, %target, "dropped a quote of no message here");
             draft.reply_to = None;
@@ -632,8 +632,11 @@ pub async fn react(
     now: DateTime<Utc>,
     offset: FixedOffset,
 ) -> sqlx::Result<Option<Message>> {
+    // A message the conversation had at another endpoint, as of a chat it
+    // was moved from, is none the platform knows here.
     let row = ledger::row(conn, place.conversation, target).await?;
-    let reactable = row.is_some_and(|row| chat_message(&row.message));
+    let reactable =
+        row.is_some_and(|row| row.endpoint == place.endpoint && chat_message(&row.message));
     if !reactable {
         warn!(conversation = %place.conversation, %target, "dropped a reaction to no message here");
         return Ok(None);
@@ -685,7 +688,7 @@ pub async fn edited(
     now: DateTime<Utc>,
     offset: FixedOffset,
 ) -> sqlx::Result<Option<Message>> {
-    let mut tx = conn.begin().await?;
+    let mut tx = max_db::begin(conn).await?;
     let row = ledger::row(&mut tx, place.conversation, target).await?;
     let editable = row.is_some_and(|row| {
         chat_message(&row.message) && row.message.sender.identity == place.me.identity

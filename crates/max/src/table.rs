@@ -20,7 +20,6 @@ use max_core::ids::ConversationId;
 use max_core::message::Platform;
 use max_db::Conn;
 use max_db::platform::{self, Account, ConversationKind, Endpoint};
-use sqlx::Connection;
 use tokio::sync::mpsc::error::SendError;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tracing::{debug, error, info, warn};
@@ -131,9 +130,12 @@ impl Table {
             warn!(platform = ?inbound.platform, "a message from a platform Max isn't on");
             return Ok(());
         };
-        let mut conn = self.shared.services.db.write().await?;
+        // The chat's endpoint is read: only a chat that is new is written.
+        let db = &self.shared.services.db;
+        let mut conn = db.read().await?;
         let (platform, chat) = (inbound.platform, &inbound.chat.native_id);
         let found = platform::find_endpoint(&mut conn, platform, chat, me.account.identity).await?;
+        drop(conn);
         let (endpoint, event) = match (found, inbound.chat.kind) {
             (Some(endpoint), _) => (endpoint, Event::Inbound(inbound)),
             // Ignore message-mutation events for chats without an existing timeline.
@@ -149,6 +151,7 @@ impl Table {
                     );
                     return Ok(());
                 }
+                let mut conn = db.write().await?;
                 let endpoint = platform::endpoint(
                     &mut conn,
                     platform,
@@ -160,15 +163,17 @@ impl Table {
                 .await?;
                 (endpoint, Event::Inbound(inbound))
             }
-            (None, ConversationKind::Group) => match self.bind(&mut conn, &me, &inbound).await? {
-                Some(endpoint) => (endpoint, Event::Bound(inbound)),
-                None => {
-                    debug!(chat, "dropped a message from a group nobody bound");
-                    return Ok(());
+            (None, ConversationKind::Group) => {
+                let mut conn = db.write().await?;
+                match self.bind(&mut conn, &me, &inbound).await? {
+                    Some(endpoint) => (endpoint, Event::Bound(inbound)),
+                    None => {
+                        debug!(chat, "dropped a message from a group nobody bound");
+                        return Ok(());
+                    }
                 }
-            },
+            }
         };
-        drop(conn);
         let mailbox = self.start(key, endpoint, me).await?;
         let _ = mailbox.send(event);
         Ok(())
@@ -309,7 +314,7 @@ impl Table {
             info!(chat, "dropped a /bind with a code that isn't valid");
             return Ok(None);
         };
-        let mut tx = conn.begin().await?;
+        let mut tx = max_db::begin(conn).await?;
         let endpoint = platform::attach(
             &mut tx,
             inbound.platform,

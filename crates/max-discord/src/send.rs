@@ -26,7 +26,6 @@ use max_db::ledger::{self, Sent as Delivered};
 use max_db::platform;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::Connection;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::{info, warn};
 use twilight_http::request::channel::reaction::RequestReactionType;
@@ -401,7 +400,7 @@ impl Shared {
             Err(Unsent::Unknown(_)) => Delivered::Unknown,
         };
         let mut conn = self.db.write().await?;
-        let mut tx = conn.begin().await?;
+        let mut tx = max_db::begin(&mut conn).await?;
         ledger::record_delivery(&mut tx, message.id, place.endpoint, &delivered, Utc::now())
             .await?;
         if let Ok(Some(sent)) = &result {
