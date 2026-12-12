@@ -51,7 +51,7 @@ A model is named `provider/model` everywhere. `llm.job` (`model`, `effort`) is t
 
 ### `max migrate-v1`
 
-`max migrate-v1 --from <old.db> --to <new.db> [--owners <file>]` copies a database of the previous schema into a new, empty ledger. It keeps the ids, so sandbox directories, links and `#id`s carry over. The old file is only read.
+`max migrate-v1 --from <old.db> --to <new.db> [--owners <file>]` copies a database of the previous schema into a new, empty ledger. It keeps the ids, so sandbox directories, links and `#id`s carry over. Chats of a retired QQ account keep their history as QQ sources whose native ids begin with `legacy:`: no chat of the bot's matches one, so nothing arrives there, and QQ refuses what is sent to one. Sends that failed and the agent's orders aren't copied. The old file is only read.
 
 ## Host Commands
 
