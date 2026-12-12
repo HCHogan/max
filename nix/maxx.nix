@@ -1,7 +1,8 @@
 # maxx: Max's tools in a group's VM, on the command line and for a
 # program in JS, and all there is of Max's own on the guest's PATH. The
 # tools are a program of the agent's crate (crates/max-agent's `maxx`),
-# which asks max at the bus; a program's `tools` call it (tools.js).
+# which asks max at 127.0.0.1:7777; a program's `tools` call it
+# (tools.js).
 # Beside the tools are what the guest's
 # systemd does, scripts here: `maxx units apply` (max-units.sh), a tool,
 # and `maxx jobs` (max-jobs.sh), none: what max runs for a call and for a

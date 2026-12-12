@@ -38,12 +38,18 @@ pub struct Config {
     pub api: BTreeMap<String, Api>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Log {
     /// A `tracing` filter, such as `info` or `max=debug,info`.
     #[serde(default = "info")]
     pub level: String,
+}
+
+impl Default for Log {
+    fn default() -> Self {
+        Self { level: info() }
+    }
 }
 
 fn info() -> String {
@@ -215,7 +221,7 @@ pub struct Search {
     /// Whether the keyless search is tried.
     #[serde(default = "yes")]
     pub free: bool,
-    /// Brave Search keys, one per line, taken in turn.
+    /// Exa keys, one per line, taken in turn.
     pub api_key_file: Option<PathBuf>,
 }
 

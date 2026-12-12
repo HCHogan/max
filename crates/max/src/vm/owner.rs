@@ -333,7 +333,10 @@ impl Service {
         let (config, booted) = (Arc::clone(&self.config), self.booted.clone());
         self.boots.spawn(move |_| async move {
             let result = match machine::attach(&config, sandbox).await {
-                Ok(Some(attached)) => Ok(attached),
+                Ok(Some(attached)) => {
+                    info!(sandbox, "attached to a VM that runs");
+                    Ok(attached)
+                }
                 Ok(None) => Err(Unusable::Gone),
                 Err(error) => Err(Unusable::Failed(format!("{error:#}"))),
             };

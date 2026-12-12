@@ -1,19 +1,18 @@
-# The groups' VMs on one machine, nested: the module makes the taps, the
-# firewall's rules and the service's sandbox, and vm-check boots the
-# flake's guest the way max does, runs a command in it, runs a program
-# whose call of a tool reaches max's bus, one that
-# opens a page in the browser and saves a screenshot to /work, loads an
-# extension into the browser by Max's flags, shows the model a video
-# ffmpeg made, asks max with maxx from a command, and keeps a
-# unit in
-# /work/.max/systemd, which the next boot starts again, and wakes Max with
-# maxx wake. A VM outlives max: its port for the host is a link to max's
-# socket, which is systemd's, so what the guest asks of max while max
-# restarts waits there, and max knows whose VM a call is from by the
+# The sandboxes' VMs on one machine, nested: the module makes the taps,
+# the firewall's rules and the service's sandbox, and vm-check boots the
+# flake's guest the way max does, for a sandbox of a database of its own,
+# and runs a script in it: it asks max what the sandbox is, opens a page
+# in the browser and saves a screenshot to /work, runs a background
+# command and keeps a unit in /work/.max/systemd. The guest's agent is up,
+# and an agent of Max's own at /work/.max/agent that fails gives way to
+# the image's fallback. A VM outlives max: its port for the host is a link
+# to max's socket, which is systemd's, so what the guest asks of max while
+# max restarts waits there, and max knows whose VM a call is from by the
 # process that made its connection. A model's answer streams to the guest
-# through max. Along a link, one VM's ssh enters another's. Then a VM
-# can't reach a stand-in for the machine's tailnet, which the machine
-# reaches, nor the machine's own address on it.
+# through max. Along a link, one VM's ssh enters another's. A sandbox
+# that isn't enabled has no VM. Then a VM can't reach a stand-in for the
+# machine's tailnet, which the machine reaches, nor the machine's own
+# address on it.
 {
   pkgs,
   module,
@@ -59,7 +58,45 @@ let
   '';
   # A call, as the guest's agent runs one.
   call = pkgs.writeText "call.sh" ''
-    exec "$MAX_MAXX" jobs run '{"limit": 10, "shown": 100, "command": "echo ran"}' < /dev/null
+    exec maxx jobs run '{"limit": 10, "shown": 100, "command": "echo ran"}' < /dev/null
+  '';
+  # A page in the browser, by a program, as Max opens one.
+  page = pkgs.writeText "page.js" ''
+    const max = require("/run/max/browser.js");
+    (async () => {
+      const page = await (await max.browser()).newPage();
+      await page.setContent('<title>检查</title><input aria-label="词"><button>搜索</button>');
+      console.log(JSON.stringify({ tree: await max.snapshot(page) }));
+      await page.screenshot({ path: "/work/.max/browser-check.png" });
+      process.exit(0);
+    })().catch(error => {
+      console.error(error);
+      process.exit(1);
+    });
+  '';
+  # What vm-check runs in its VM, as root in /work.
+  check = pkgs.writeText "check.sh" ''
+    set -u
+    uname -a
+    curl -s http://127.0.0.1:7777/info | jq -c '{sandbox, sources}'
+    for _ in $(seq 50); do
+      systemctl -q is-active max-agent.service && break
+      sleep 0.2
+    done
+    systemctl is-active max-agent.service
+    node ${page}
+    job=$(maxx jobs start '{"limit": 60, "command": "echo built"}' | jq -r .unit)
+    for _ in $(seq 100); do
+      grep -q built /work/.max/out/$job.txt 2> /dev/null && break
+      sleep 0.1
+    done
+    echo "后台命令：$(cat /work/.max/out/$job.txt)"
+    mkdir -p /work/.max/systemd
+    printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/sh -c "date >> /work/.max/boots"\n[Install]\nWantedBy=multi-user.target\n' \
+      > /work/.max/systemd/boot-note.service
+    echo "开机时：$(systemctl is-active boot-note.service)"
+    maxx units apply | jq -r '.units[] | "\(.name)：\(.state)"'
+    echo "记下了 $(wc -l < /work/.max/boots) 次开机"
   '';
   probeUnit = pkgs.writeText "probe.service" ''
     [Service]
@@ -83,6 +120,7 @@ pkgs.testers.runNixOSTest {
         slots = 2;
       };
       # What the VMs' agent and classifier run on: a file of the image.
+      # Never called: nothing here has a chat.
       vm.agent = {
         model = "local/small";
         intent.model = "local/small";
@@ -93,8 +131,8 @@ pkgs.testers.runNixOSTest {
           memory_mib = 1024;
           disk_gib = 2;
         };
-        # Never called: nothing here triggers a turn. The agents' model
-        # is, by a program in a VM: the slow one above.
+        # The background agents' model is called, by a program in a VM:
+        # the slow one above.
         llm = {
           job.model = "slow/slow";
           providers.local = {
@@ -122,70 +160,38 @@ pkgs.testers.runNixOSTest {
     services.resolved.enable = true;
   };
   testScript = ''
+    sqlite = "runuser -u maxx -- ${pkgs.lib.getBin pkgs.sqlite}/bin/sqlite3 -bail -cmd '.timeout 5000' /var/lib/maxx/max.db "
     machine.wait_for_unit("maxx.service")
     machine.wait_until_succeeds("ip -br address show maxx-vm1 | grep -q 10.235.0.5/30")
-    machine.succeed("systemctl start maxx-vm-check.service")
-    # vm-check prints what it found as it ends: the journal has all of it
-    # only once journald has caught up.
-    machine.succeed("journalctl --sync")
-    shown = machine.succeed("journalctl -u maxx-vm-check.service -o cat")
-    assert "exit status 0" in shown and "Linux max" in shown, shown
-    # The program's call of a tool came to max's bus and back: the check
-    # has no chat, so max's ledger has no row to read it.
-    assert '"history":"not_found"' in shown, shown
+    vm_check = (
+        "systemd-run --wait --collect --pipe -p User=maxx -p Group=maxx -p SupplementaryGroups=kvm "
+        + "$(systemctl show -P ExecStart maxx-vm-check.service | grep -o '/nix/store/[^ ;]*/bin/max vm-check --config [^ ;]*') "
+    )
+    shown = machine.succeed(vm_check + "--command 'bash ${check}' 2>&1")
+    print(shown)
+    assert "Linux max" in shown, shown
+    # max answers the check's VM as its sandbox's, which has no chat.
+    assert '{"sandbox":1,"sources":[]}' in shown, shown
+    assert "\nactive\n" in shown, shown
     # The page's accessibility tree, with refs.
-    assert '"tree":"检查\\n' in shown and 'button \\"搜索\\" [ref=e4]' in shown, shown
-    # The next program finds its tab as it left it.
-    assert '"kept":"还在"' in shown, shown
-    # The next program clicks by the ref the first one's snapshot gave.
-    assert '"clicked":"1"' in shown, shown
-    # The browser loads an extension by Max's own flags.
-    assert "浏览器重启了" in shown and '"hello":"扩展在"' in shown, shown
-    # The guest's ffmpeg made a clip and the model's copy of it, and
-    # left it and a picture for the model in the call's directory; the
-    # guest gave max both, which said what it couldn't show.
-    assert '{"seconds":3}' in shown and '{"path":"/work/.max/check.png"}' in shown, shown
-    assert "给模型看的视频：3 秒" in shown and "给模型看的图片" in shown, shown
-    assert "/work/.max/check.txt wasn't shown: it isn't a PNG, JPEG, GIF or WebP that decodes" in shown, shown
-    # maxx asks max from a command, as the program did, and lists the
-    # tools.
-    assert " (not_found)\nmaxx 退出码 1\n1\n" in shown, shown
-    # What /status asks of a guest: its NixOS and its memory, and how its
-    # systemd has the unit of Max's.
-    assert "客户机：NixOS 2" in shown and "unit：boot-note.service loaded exited" in shown, shown
-    # A background command is a unit of the guest's: the call comes back
-    # with its name at once, its output is in its file while it runs, and
-    # the guest tells of its end.
-    assert "It runs in the background as max-job-" in shown, shown
-    assert "后台命令结束的通知：[max-job-" in shown and "exit status 0, ran for" in shown, shown
-    # A background agent is one too: the guest's fx, its model calls
-    # through max, and its last words in the notice.
-    assert "后台 agent 的报告：[max-job-" in shown and "完成] $ fx ask <<<" in shown, shown
-    assert "vm-check 的 agent 说完了" in shown, shown
-    assert "后台 agent 的模型调用：1 次\n" in shown, shown
+    assert '"tree":"检查\\n' in shown and 'button \\"搜索\\" [ref=e' in shown, shown
+    assert "后台命令：built" in shown, shown
     # A unit in /work/.max/systemd, started by maxx units apply, with the
     # system's commands on its PATH.
-    assert "boot-note.service：active" in shown, shown
-    assert "开机时：inactive" in shown and "记下了 1 次开机" in shown, shown
-    # Commands and units have /work for a home, and the login shell's PATH
-    # is built from it.
-    assert "家：/work，unit 的家：/work" in shown and "PATH 里有家里的 profile" in shown, shown
-    # The guest's agent answers at the socket systemd gave it.
-    assert "agent 在自己的 socket 上答了" in shown, shown
-    # maxx wake, from the background command, asks Max's agent, in whose
-    # place vm-check listens.
-    assert "后台起了\n1\nwoke Max" in shown and "叫醒：vm-check 叫醒了自己" in shown, shown
-    # The next boot starts it before vm-check runs maxx units apply.
-    machine.succeed("systemctl start maxx-vm-check.service")
-    machine.succeed("journalctl --sync")
-    again = machine.succeed("journalctl -u maxx-vm-check.service -o cat")
+    assert "开机时：inactive" in shown and "boot-note.service：active" in shown, shown
+    assert "记下了 1 次开机" in shown, shown
+    # The next boot starts it before the check runs maxx units apply; the
+    # check's database is made again, its sandbox the same.
+    again = machine.succeed(vm_check + "--command 'bash ${check}' 2>&1")
     assert "开机时：active" in again and "记下了 2 次开机" in again, again
     # vm-check's VM was a unit of its own, and vm-check stopped it.
-    machine.fail("systemctl is-active maxx-vm@check-0.service")
+    machine.fail("systemctl is-active maxx-vm@check-1.service")
+    machine.succeed("head -c 8 /var/lib/maxx/vm/check/1/work/.max/browser-check.png | grep -q PNG")
+    machine.copy_from_machine("/var/lib/maxx/vm/check/1/work/.max/browser-check.png")
 
-    # A VM outlives max. Conversation 7 has a unit in its /work, so max
-    # keeps its VM on: the unit asks max for its models every second, and
-    # notes the answer with the boot it runs in.
+    # A VM outlives max. Sandboxes 7 and 8 are enabled, so max keeps their
+    # VMs on; 7 has a unit in its /work that asks max for its models every
+    # second, and notes the answer with the boot it runs in.
     work = "/var/lib/maxx/vm/7/work"
     machine.succeed(
         f"install -d -o maxx -g maxx -m 700 /var/lib/maxx/vm/7 {work} {work}/.max {work}/.max/systemd",
@@ -193,9 +199,11 @@ pkgs.testers.runNixOSTest {
         f"install -o maxx -g maxx -m 755 ${probe} {work}/probe.sh",
         f"install -o maxx -g maxx -m 755 ${asks} {work}/asks.sh",
         f"install -o maxx -g maxx -m 755 ${call} {work}/call.sh",
+        sqlite + "\"insert into sandboxes (id, created_at) values (7, 0), (8, 0); "
+        + "insert into links (from_id, to_id, made_at) values (7, 8, 0)\"",
         "systemctl restart maxx.service",
     )
-    machine.wait_until_succeeds("systemctl is-active maxx-vm@7.service", timeout=120)
+    machine.wait_until_succeeds("systemctl is-active maxx-vm@7.service maxx-vm@8.service", timeout=120)
     machine.wait_until_succeeds(f"grep -q ' 200 first$' {work}/probe.log", timeout=180)
     last = f"tail -n 1 {work}/probe.log"
 
@@ -219,13 +227,8 @@ pkgs.testers.runNixOSTest {
     machined = machine.succeed("machinectl show maxx-7 -p Unit -p Leader").split()
     assert sorted(machined) == [f"Leader={pid}", "Unit=maxx-vm@7.service"], machined
     assert machine.succeed("maxx-ssh 7 'hostname; id -un; pwd' < /dev/null").split() == ["maxvm7", "root", "/work"]
-    # Along a link from 7 to 8, 7's ssh is root in 8's VM, which max
-    # boots for it; and 8's isn't let into 7's.
-    machine.succeed(
-        "runuser -u maxx -- ${pkgs.lib.getBin pkgs.sqlite}/bin/sqlite3 -bail -cmd '.timeout 5000' /var/lib/maxx/max.db "
-        + "\"insert or ignore into conversations (id, kind) values (7, 'group'), (8, 'group'); "
-        + "insert into links (from_id, to_id, made_at) values (7, 8, 0)\""
-    )
+    # Along the link from 7 to 8, 7's ssh is root in 8's VM; 8's isn't let
+    # into 7's.
     machine.succeed("maxx-ssh 7 'echo from 7 | ssh c8.max \"cat > /work/entered\"' < /dev/null")
     assert machine.succeed("cat /var/lib/maxx/vm/8/work/entered").strip() == "from 7"
     refused = machine.fail("maxx-ssh 8 'ssh c7.max true' < /dev/null 2>&1")
@@ -233,30 +236,34 @@ pkgs.testers.runNixOSTest {
     # What the VM booted is rooted for as long as it runs.
     machine.succeed("readlink /nix/var/nix/gcroots/per-user/maxx/7 | grep -q max-guest.json")
     # Where the guest reaches the host is a link to max's socket, and max
-    # took every call there for a VM's: the unit's 200s are conversation
-    # 7's, which systemd says the process at the other end is of.
+    # took every call there for a VM's: the unit's 200s are sandbox 7's,
+    # which systemd says the process at the other end is of. There is no
+    # other port for the host.
     assert machine.succeed("readlink /var/lib/maxx/vm/7/notify.vsock_7777").strip() == "../max.sock"
-    machine.fail("journalctl -u maxx.service -u maxx-vm-check.service -o cat | grep \"that no VM's process made\"")
-    # The VM's port 7776 is max's bus, which a program reaches over Varlink.
-    # max knows the caller for conversation 7's, which is of no chat: it is
-    # told so, and not that it is nobody's.
-    assert machine.succeed("readlink /var/lib/maxx/vm/7/notify.vsock_7776").strip() == "../bus.sock"
-    bus = machine.succeed("maxx-ssh 7 'varlinkctl call /run/max/bus.sock io.maxx.Ledger.Head {} 2>&1 || true' < /dev/null")
-    assert "io.maxx.Ledger.Unavailable" in bus, bus
-    described = machine.succeed("maxx-ssh 7 'varlinkctl introspect /run/max/bus.sock io.maxx.Ledger' < /dev/null")
-    assert "method Subscribe(" in described, described
-    # The registry has the bus under each of its interfaces.
-    registered = machine.succeed("maxx-ssh 7 'varlinkctl introspect /run/varlink/registry/io.maxx.Chat io.maxx.Chat' < /dev/null")
-    assert "method Send(" in registered, registered
-    # The guest's agent and classifier are up. No chat leaves them turns
-    # here: they ask again.
-    # What it runs a call with is its unit's environment and nothing of a
-    # login's: a call starts from there.
-    machine.succeed("maxx-ssh 7 'systemctl is-active max-agent.service max-intent.service' < /dev/null")
-    # Which model they are on is the image's to say, as the module was told.
+    machine.fail("test -e /var/lib/maxx/vm/7/notify.vsock_7776")
+    machine.fail("journalctl -u maxx.service -o cat | grep 'the call comes from no VM'")
+    # The guest's agent is up, on the model the image says, as the module
+    # was told; what it runs a call with is its unit's environment and
+    # nothing of a login's.
+    machine.succeed("maxx-ssh 7 'systemctl is-active max-agent.service' < /dev/null")
     assert machine.succeed("maxx-ssh 7 'jq -r .model,.intent.model /etc/max/agent.json' < /dev/null").split() == ["local/small"] * 2
     ran = machine.succeed("maxx-ssh 7 'env -i $(systemctl show -P Environment max-agent.service) /bin/sh /work/call.sh' < /dev/null")
     assert '"status":"0"' in ran and '"head":"ran\\n"' in ran, ran
+    # An agent of Max's own at /work/.max/agent runs in place of the
+    # image's; one that keeps failing gives way to the image's fallback,
+    # which starting max-agent again stops.
+    machine.succeed(
+        "maxx-ssh 7 'printf \"#!/bin/sh\\nexit 1\\n\" > /work/.max/agent && chmod +x /work/.max/agent"
+        + " && systemctl restart max-agent.service' < /dev/null"
+    )
+    machine.wait_until_succeeds("maxx-ssh 7 'systemctl is-active max-agent-fallback.service' < /dev/null", timeout=60)
+    machine.succeed("maxx-ssh 7 'systemctl is-failed max-agent.service' < /dev/null")
+    machine.succeed(
+        "maxx-ssh 7 'rm /work/.max/agent && systemctl reset-failed max-agent.service"
+        + " && systemctl start max-agent.service' < /dev/null"
+    )
+    machine.succeed("maxx-ssh 7 'systemctl is-active max-agent.service' < /dev/null")
+    machine.fail("maxx-ssh 7 'systemctl is-active max-agent-fallback.service' < /dev/null")
     # max restarts, as at a deploy. The socket the guests reach it at is
     # systemd's, which goes on listening: what the unit asks meanwhile
     # waits there, and the max that comes attaches to the VM and answers.
@@ -342,27 +349,22 @@ pkgs.testers.runNixOSTest {
         "journalctl -u maxx.service -o cat | grep -q 'a VM that ran has ended by itself'", timeout=120
     )
     back(f"test \"$({last} | cut -d' ' -f1)\" != {boot} && {last} | grep -q ' 200 newer$'", 300)
-    assert "couldn't attach to a VM" not in machine.succeed("journalctl -u maxx.service -o cat")
     pid = machine.succeed("systemctl show -P MainPID maxx-vm@7.service").strip()
-    boot = machine.succeed(f"{last} | cut -d' ' -f1").strip()
     # The machine is the boot that runs now.
     assert machine.succeed("machinectl show maxx-7 -p Leader --value").strip() == pid
-    # Without its unit the VM isn't kept, and a stopped one's root goes.
+    # A sandbox that isn't enabled has no VM: max, starting, stops the one
+    # that runs, and its root goes.
     machine.succeed(
         "systemctl stop maxx.socket maxx.service",
-        f"rm -rf {work}/.max/systemd",
-        "systemctl stop maxx-vm@7.service",
+        sqlite + "'update sandboxes set enabled = 0 where id = 7'",
         "systemctl start maxx.service",
     )
     machine.wait_for_unit("maxx.service")
+    machine.wait_until_fails("systemctl is-active maxx-vm@7.service", timeout=60)
     machine.wait_until_fails("ls /nix/var/nix/gcroots/per-user/maxx/ | grep -q '^7'", timeout=60)
     # Nor is it a machine any more, or to be got into.
     machine.wait_until_fails("machinectl show maxx-7", timeout=30)
     machine.fail("maxx-ssh 7 true < /dev/null")
-    # The screenshot, among the test's outputs.
-    machine.succeed("head -c 8 /var/lib/maxx/vm/check/0/work/.max/browser-check.png | grep -q PNG")
-    machine.copy_from_machine("/var/lib/maxx/vm/check/0/work/.max/browser-check.png")
-    print(shown)
 
     # The machine's tailnet, as tank's: another machine on it, behind a
     # veth, and the machine's own address, on a dummy.
@@ -378,12 +380,8 @@ pkgs.testers.runNixOSTest {
         "ip link set tailnet0 up",
         "ping -c 1 -W 5 100.64.0.2",
     )
-    check = (
-        "systemd-run --wait --collect --pipe -p User=maxx -p Group=maxx -p SupplementaryGroups=kvm "
-        + "$(systemctl show -P ExecStart maxx-vm-check.service | grep -o '/nix/store/[^ ;]*/bin/max vm-check --config [^ ;]*') "
-    )
     refused = machine.succeed(
-        check + "--command 'ping -c 1 -W 5 100.64.0.2; ping -c 1 -W 5 100.64.0.9' 2>&1"
+        vm_check + "--command 'ping -c 1 -W 5 100.64.0.2; ping -c 1 -W 5 100.64.0.9; true' 2>&1"
     )
     assert refused.count(" 0 received") == 2, refused
   '';

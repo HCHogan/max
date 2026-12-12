@@ -4,8 +4,8 @@
 # nft table, which the host's own polkit and nft load, virtiofsd's
 # AppArmor profile, which Ubuntu's restriction on user namespaces needs,
 # the kvm group, the tools from the flake's systemd, and a deploy, which
-# restarts max and leaves a VM that runs. vm-check boots a VM and runs
-# what it runs on NixOS. `config` is the configuration alone, which the
+# restarts max and leaves a VM that runs. vm-check boots a VM and runs a
+# command in it. `config` is the configuration alone, which the
 # flake's checks evaluate; `test` boots it.
 {
   pkgs,
@@ -15,23 +15,8 @@
   module,
 }:
 let
-  # A model for the background agents: vm-check's agent asks it once.
-  model = pkgs.writeText "model.py" ''
-    import http.server
-
-    class Model(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers.get("content-length", 0)))
-            self.send_response(200)
-            self.send_header("content-type", "text/event-stream")
-            self.end_headers()
-            piece = '{"choices":[{"index":0,"delta":{"content":"piece"}}]}'
-            self.wfile.write(b"data: " + piece.encode() + b"\n\ndata: [DONE]\n\n")
-
-    http.server.ThreadingHTTPServer(("127.0.0.1", 9100), Model).serve_forever()
-  '';
-  # A unit Max might keep in a VM, which keeps the VM on: it asks max for
-  # its models every second and notes the answer's status.
+  # A unit Max might keep in a VM: it asks max for its models every second
+  # and notes the answer's status.
   probe = pkgs.writeText "probe.sh" ''
     while true; do
       code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' http://127.0.0.1:7777/llm || true)
@@ -68,25 +53,13 @@ let
                 memory_mib = 1024;
                 disk_gib = 2;
               };
-              # Never called but by the agents in a VM.
-              llm = {
-                job.model = "model/model";
-                providers.local = {
-                  base_url = "http://127.0.0.1:9/v1";
-                  protocol = "chat";
-                  models.small.context_window = 32768;
-                };
-                providers.model = {
-                  base_url = "http://127.0.0.1:9100/v1";
-                  protocol = "chat";
-                  models.model.context_window = 32768;
-                };
+              # Never called.
+              llm.providers.local = {
+                base_url = "http://127.0.0.1:9/v1";
+                protocol = "chat";
+                models.small.context_window = 32768;
               };
             };
-          };
-          systemd.services.model = {
-            wantedBy = [ "system-manager.target" ];
-            serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${model}";
           };
         }
       ];
@@ -108,6 +81,7 @@ in
       deployed
       probe
       probeUnit
+      (pkgs.lib.getBin pkgs.sqlite)
     ];
     testScript = ''
       vm.wait_for_unit("multi-user.target")
@@ -121,7 +95,7 @@ in
 
       activate("${config}")
       vm.wait_for_unit("maxx.service")
-      vm.wait_until_succeeds("journalctl -u maxx.service | grep -q 'migrations applied'", timeout=120)
+      vm.wait_until_succeeds("journalctl -u maxx.service | grep -q 'max is up'", timeout=120)
       vm.wait_until_succeeds("ip -br address show maxx-vm1 | grep -q 10.235.0.5/30")
       vm.succeed("nft list table inet maxx-vm")
       # virtiofsd's profile, which Ubuntu's restriction on user namespaces
@@ -137,26 +111,23 @@ in
       if status != 0:
           print(vm.execute(
               "journalctl -b --no-pager -o cat -u maxx-vm-check.service -u 'maxx-vm@*' -u polkit.service | tail -n 80;"
-              " for f in /var/lib/maxx/vm/check/0/*.log; do echo == $f; tail -n 30 $f; done;"
+              " for f in /var/lib/maxx/vm/check/1/*.log; do echo == $f; tail -n 30 $f; done;"
               " sysctl kernel.apparmor_restrict_unprivileged_userns;"
               " journalctl -k --no-pager | grep -i -E 'apparmor|landlock' | tail -n 20; true"
           )[1])
           raise Exception("vm-check failed")
       shown = vm.succeed("journalctl -u maxx-vm-check.service -o cat")
-      assert "exit status 0" in shown and "Linux max" in shown, shown
-      assert '"history":"not_found"' in shown, shown
-      assert '"tree":"检查\\n' in shown and '"kept":"还在"' in shown, shown
-      assert "后台命令结束的通知：[max-job-" in shown, shown
-      assert "vm-check 的 agent 说完了" in shown, shown
-      assert "boot-note.service：active" in shown, shown
-      vm.fail("systemctl is-active maxx-vm@check-0.service")
+      assert "Linux max" in shown, shown
+      vm.fail("systemctl is-active maxx-vm@check-1.service")
 
-      # Conversation 7 keeps its VM on, by a unit in its /work.
+      # Sandbox 7 is enabled, so max keeps its VM on.
       work = "/var/lib/maxx/vm/7/work"
       vm.succeed(
           f"install -d -o maxx -g maxx -m 700 /var/lib/maxx/vm/7 {work} {work}/.max {work}/.max/systemd",
           f"install -o maxx -g maxx -m 644 ${probeUnit} {work}/.max/systemd/probe.service",
           f"install -o maxx -g maxx -m 755 ${probe} {work}/probe.sh",
+          "runuser -u maxx -- ${pkgs.lib.getBin pkgs.sqlite}/bin/sqlite3 -cmd '.timeout 5000' /var/lib/maxx/max.db"
+          + " 'insert into sandboxes (id, created_at) values (7, 0)'",
           "systemctl restart maxx.service",
       )
       vm.wait_until_succeeds("systemctl is-active maxx-vm@7.service", timeout=120)
@@ -176,7 +147,7 @@ in
       vm_pid = vm.succeed("systemctl show -P MainPID maxx-vm@7.service").strip()
       max_pid = vm.succeed("systemctl show -P MainPID maxx.service").strip()
       boot = vm.succeed(f"tail -n 1 {work}/probe.log | cut -d' ' -f1").strip()
-      checks = vm.succeed("journalctl -u maxx-vm-check.service -o cat | grep -c 'exit status 0'").strip()
+      checks = vm.succeed("journalctl -u maxx-vm-check.service -o cat | grep -c 'Linux max'").strip()
       asked = int(vm.succeed(f"wc -l < {work}/probe.log"))
       activate("${deployed}")
       vm.wait_until_succeeds(
@@ -188,7 +159,7 @@ in
       assert vm.succeed(f"tail -n 1 {work}/probe.log | cut -d' ' -f1").strip() == boot
       since = vm.succeed(f"tail -n +{asked + 1} {work}/probe.log").splitlines()
       assert all(line.split()[1] == "200" for line in since), since
-      assert vm.succeed("journalctl -u maxx-vm-check.service -o cat | grep -c 'exit status 0'").strip() == checks
+      assert vm.succeed("journalctl -u maxx-vm-check.service -o cat | grep -c 'Linux max'").strip() == checks
     '';
   }).sandboxed;
 }

@@ -8,9 +8,8 @@
 # section are enabled for this boot and started, and changed ones that
 # were running are restarted. Files that are gone are stopped and removed.
 # A name a system unit has is skipped: the system's would win anyway. So
-# is a link: max keeps a VM on while its /work has units, which it reads
-# on the host's side, and counts only files, since there a link could
-# point anywhere.
+# is a link, which could point anywhere: only the files /work has are
+# units.
 #
 # It prints one JSON object: units, each with its state as systemd has it
 # and the end of the log of one that failed; skipped, the files that

@@ -1,29 +1,24 @@
 # What Max runs in a guest, as units (nix/jobs.nix, nix/max-jobs.sh),
 # asked for as max asks, `maxx jobs` and a JSON object: a call's line, a
-# background command's notice, and what becomes of each when it is
-# stopped, when max is away, and when its caller is; what max asks the
-# guest's systemd of them; a call of maxx's made while max restarts,
-# which waits; a background agent, the guest's fx (nix/fx.sh) in a
-# background command against a model that says what the test has it say,
-# and the same agent going on; and a unit that /work/.max/systemd keeps
-# (nix/max-units.sh). The machine has the guest's jobs without a VM's
-# shares; a fake max keeps what wakes it, at the socket Max's agent is
-# asked at, and answers for the agents' model at 127.0.0.1:7777.
+# background command's notice, kept in the agent's database for the agent
+# to take, and what becomes of each when it is stopped and when its
+# caller is; what max asks the guest's systemd of them; a call of maxx's
+# made while max restarts, which waits; a background agent, the guest's
+# fx (nix/fx.sh) in a background command against a model that says what
+# the test has it say, and the same agent going on; and a unit that
+# /work/.max/systemd keeps (nix/max-units.sh). The machine has the
+# guest's jobs without a VM's shares and without an agent; a fake max
+# answers for the agents' model and takes a message to send at
+# 127.0.0.1:7777.
 {
   pkgs,
   fx,
   agent,
 }:
 let
-  # The machine's own, by the same name: a program requires its tools.
-  maxx = import ../maxx.nix {
-    inherit pkgs agent;
-    inherit (pkgs) systemd;
-  };
   host = pkgs.writeText "fake-max.js" ''
     const http = require("node:http");
     const fs = require("node:fs");
-    const net = require("node:net");
     // What the agents' model says, by how far it is: a tool call, or its
     // last words.
     const said = n => [{ tool: "sleep 3; echo 查过了" }, { content: "报告：做完了" }][n] ?? { content: "多说了" };
@@ -63,35 +58,15 @@ let
           return res.end(JSON.stringify({ ...own, effort: null, models: [own, wide] }));
         }
         if (req.url === "/llm/chat/completions") return model(body, res);
+        if (req.url === "/sources/qq-g-G1/messages") {
+          fs.appendFileSync("/run/sent", JSON.stringify(JSON.parse(body).text) + "\n");
+          res.writeHead(200, { "content-type": "application/json" });
+          return res.end(JSON.stringify({ id: 1, native_id: "N1" }));
+        }
         res.writeHead(404);
         res.end();
       });
     }).listen(7777, "127.0.0.1");
-    // Where maxx wakes Max, by asking his agent: Varlink, a call and its
-    // reply each a JSON object and a NUL. A wake is kept; nothing else is
-    // served.
-    fs.mkdirSync("/run/max", { recursive: true });
-    // One that went away left its socket's file behind.
-    fs.rmSync("/run/max/agent.sock", { force: true });
-    net.createServer(socket => {
-      let read = Buffer.alloc(0);
-      socket.on("error", () => {});
-      socket.on("data", async chunk => {
-        read = Buffer.concat([read, chunk]);
-        let end;
-        while ((end = read.indexOf(0)) >= 0) {
-          const call = JSON.parse(read.subarray(0, end).toString("utf8"));
-          read = read.subarray(end + 1);
-          while (fs.existsSync("/run/away")) await new Promise(resolve => setTimeout(resolve, 200));
-          let reply = { error: "org.varlink.service.MethodNotFound", parameters: { method: call.method } };
-          if (call.method === "io.maxx.Agent.Wake") {
-            fs.appendFileSync("/run/wakes", JSON.stringify(call.parameters.text) + "\n");
-            reply = {};
-          }
-          socket.write(JSON.stringify(reply) + "\0");
-        }
-      });
-    }).listen("/run/max/agent.sock");
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -108,6 +83,8 @@ pkgs.testers.runNixOSTest {
       systemd.tmpfiles.rules = [ "d /work 0755 root root -" ];
       environment.systemPackages = [
         pkgs.jq
+        # What reads the agent's database.
+        pkgs.sqlite
         # A program of Max's own.
         pkgs.nodejs
         # The background agents' harness, as the guest has it.
@@ -125,8 +102,6 @@ pkgs.testers.runNixOSTest {
 
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_open_port(7777)
-    machine.wait_for_file("/run/max/agent.sock")
-    machine.succeed("touch /run/wakes")
 
     def maxx(words, **arguments):
         # As max asks: the words, and the arguments as a JSON object.
@@ -156,7 +131,19 @@ pkgs.testers.runNixOSTest {
         return [line.split()[0].removesuffix(".service") for line in listed.splitlines()]
 
     def wakes():
-        return [json.loads(line) for line in machine.succeed("cat /run/wakes").splitlines()]
+        # As the agent will take them, from its database.
+        listed = machine.succeed(
+            "test ! -e /work/.max/agent.db"
+            " || sqlite3 /work/.max/agent.db 'select json_quote(text) from wakes order by id'"
+        )
+        return [json.loads(line) for line in listed.splitlines()]
+
+    def woken(count):
+        machine.wait_until_succeeds(
+            f"test -e /work/.max/agent.db && test $(sqlite3 /work/.max/agent.db 'select count(*) from wakes') -ge {count}",
+            timeout=180,
+        )
+        return wakes()[count - 1]
 
     def left():
         # What calls leave behind them.
@@ -210,7 +197,7 @@ pkgs.testers.runNixOSTest {
             {"kind": "image", "path": "/work/a.png"},
             {"kind": "video", "path": "/work/b.mp4"},
         ], said
-        assert "show: nope.png doesn't exist (not_found)" in said["out"]["head"], said
+        assert "maxx: nope.png doesn't exist" in said["out"]["head"], said
         assert left() == [], left()
         # What an earlier call left in /work for the host is cleared away.
         machine.fail("test -e /work/.max/shown/max-call-old")
@@ -290,8 +277,7 @@ pkgs.testers.runNixOSTest {
         # command's first line.
         assert running() == [made], running()
         assert machine.succeed(f"systemctl show -P Description {made}").strip() == "$ echo building; sleep 3; echo built; (exit 1)"
-        machine.wait_until_succeeds("test $(wc -l < /run/wakes) -eq 1", timeout=30)
-        notice = wakes()[0]
+        notice = woken(1)
         print(notice)
         assert notice.splitlines()[0] == f"[{made} 完成] $ echo building; sleep 3; echo built; (exit 1)", notice
         assert notice.splitlines()[1].startswith("exit status 1, ran for "), notice
@@ -308,8 +294,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a background command at its limit is told as stopped"):
         slow = start("sleep 60", limit=2)
-        machine.wait_until_succeeds("test $(wc -l < /run/wakes) -eq 2", timeout=30)
-        notice = wakes()[1]
+        notice = woken(2)
         assert notice.splitlines()[0] == f"[{slow} 到点了，下面是做到一半的] $ sleep 60", notice
         assert "not done in 2s; it was stopped\n(no output)" in notice, notice
 
@@ -331,20 +316,6 @@ pkgs.testers.runNixOSTest {
         machine.succeed("sleep 3")
         assert len(wakes()) == 2, wakes()
         assert machine.succeed("ls /run/max/jobs").split() == [], machine.succeed("ls /run/max/jobs")
-
-    with subtest("while max is away the notice waits, and arrives once it is back"):
-        machine.succeed("systemctl stop fake-max.service")
-        meanwhile = start("echo ran")
-        machine.wait_until_succeeds(
-            f"systemctl show -P NRestarts max-notify@{meanwhile}.service | grep -qx '[2-9]'", timeout=60
-        )
-        assert len(wakes()) == 2, wakes()
-        waiting = machine.succeed("systemctl list-units --all --no-legend --plain 'max-notify@*'")
-        assert f"max-notify@{meanwhile}.service" in waiting, waiting
-        machine.succeed("systemctl start fake-max.service")
-        machine.wait_until_succeeds("test $(wc -l < /run/wakes) -eq 3", timeout=90)
-        assert wakes()[2].startswith(f"[{meanwhile} 完成] $ echo ran\nexit status 0, ran for "), wakes()[2]
-        machine.wait_until_fails(f"test -e /run/max/jobs/{meanwhile}.json")
 
     with subtest("a call whose caller went away is stopped, and nobody is told"):
         # The caller holds on for two seconds of the call's sixty.
@@ -375,22 +346,17 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_fails(f"test -e /run/max/jobs/{orphans[0]}")
         assert left() == [], left()
         machine.succeed("sleep 2")
-        assert len(wakes()) == 3, wakes()
+        assert len(wakes()) == 2, wakes()
 
     with subtest("a call made while max restarts waits until it is back"):
         machine.succeed("touch /run/away")
-        machine.succeed("(maxx wake --text 回来了吗 > /run/away.out 2>&1; echo $? > /run/away.status) > /dev/null 2>&1 &")
+        machine.succeed("(maxx send --to qq-g-G1 回来了吗 > /run/away.out 2>&1; echo $? > /run/away.status) > /dev/null 2>&1 &")
         machine.succeed("sleep 4")
         machine.fail("test -e /run/away.status")
-        assert len(wakes()) == 3, wakes()
         machine.succeed("rm /run/away")
         machine.wait_until_succeeds("test -e /run/away.status", timeout=30)
         assert machine.succeed("cat /run/away.status").strip() == "0", machine.succeed("cat /run/away.out")
-        assert wakes()[3] == "回来了吗", wakes()
-
-    def woken(count):
-        machine.wait_until_succeeds(f"test $(wc -l < /run/wakes) -ge {count}", timeout=180)
-        return wakes()[count - 1]
+        assert machine.succeed("cat /run/sent") == '"回来了吗"\n'
 
     with subtest("an agent is fx in a background command, whose last words wake Max and whose session goes on"):
         # As Max runs one: in its directory, by a name, the task on
@@ -398,7 +364,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("mkdir -p /work/proj")
         first = "cd /work/proj && fx ask --session weather <<'EOF'"
         agent = start(f"{first}\n查一下明天的天气\nEOF", limit=600)
-        notice = woken(5)
+        notice = woken(3)
         assert notice.startswith(f"[{agent} 完成] $ {first}\nexit status 0, ran for "), notice
         assert "报告：做完了" in notice, notice
         # On the agents' own model, by max's name for it, asked for no
@@ -407,7 +373,7 @@ pkgs.testers.runNixOSTest {
         # The same name in the same directory goes on with all of it, on
         # the model and effort named.
         again = start("cd /work/proj && fx ask --session weather --model test/team/wide --effort xhigh 顺便看后天", limit=600)
-        notice = woken(6)
+        notice = woken(4)
         assert notice.startswith(f"[{again} 完成] $ cd /work/proj && fx ask --session weather --model test/team/wide --effort xhigh 顺便看后天\nexit status 0, "), notice
         heard = json.loads(machine.succeed("tail -n 1 /run/llm-heard"))
         assert "查一下明天的天气" in heard[0] and "顺便看后天" in heard[-1], heard
@@ -421,15 +387,15 @@ pkgs.testers.runNixOSTest {
     with subtest("a background command that removes its own directory is still told of"):
         machine.succeed("mkdir -p /work/tmp/gone")
         gone = start("echo going; cd / && rm -rf /work/tmp/gone", workdir="/work/tmp/gone")
-        notice = woken(7)
+        notice = woken(5)
         assert notice.startswith(f"[{gone} 完成] $ echo going; cd / && rm -rf /work/tmp/gone\nexit status 0, ran for "), notice
 
     with subtest("a background command that ends itself with SIGTERM is told of, as nobody asked"):
         own = start("echo bye; kill -TERM $$")
-        notice = woken(8)
+        notice = woken(6)
         assert notice.startswith(f"[{own} 完成] $ echo bye; kill -TERM $$\nended by SIGTERM, after "), notice
 
-    with subtest("what /work/.max/systemd keeps is installed, and a program has the tool by its name"):
+    with subtest("what /work/.max/systemd keeps is installed, and what is gone from it removed"):
         machine.succeed("mkdir -p /work/.max/systemd")
         machine.succeed("printf '[Service]\nExecStart=/run/current-system/sw/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n' > /work/.max/systemd/keep.service")
         machine.succeed("printf '[Service]\nExecStart=/run/current-system/sw/bin/false\n[Install]\nWantedBy=multi-user.target\n' > /work/.max/systemd/broken.service")
@@ -448,14 +414,12 @@ pkgs.testers.runNixOSTest {
         # leaves it.
         machine.succeed("systemctl stop 'max-job-*.service'")
         machine.succeed("systemctl is-active keep.service")
-        # Gone from the directory, it is stopped and removed: by a
-        # program, which has the tool by its name.
+        # Gone from the directory, it is stopped and removed.
         machine.succeed("rm /work/.max/systemd/keep.service /work/.max/systemd/link.service")
-        program = "const { tools } = require('${maxx}/lib/max-sdk/tools.js'); (async () => console.log(JSON.stringify(await tools.units_apply())))()"
-        applied = json.loads(machine.succeed(f"node -e {shlex.quote(program)}"))
+        applied = json.loads(machine.succeed("maxx units apply"))
         assert applied["removed"] == ["keep.service"] and applied["skipped"] == [], applied
         machine.fail("systemctl is-active keep.service")
         machine.succeed("sleep 2")
-        assert len(wakes()) == 8, wakes()
+        assert len(wakes()) == 6, wakes()
   '';
 }

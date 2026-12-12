@@ -54,10 +54,10 @@ in
     serviceConfig.Type = "oneshot";
   };
 
-  # A background command's end, told to Max: `maxx wake`, tried again for
-  # as long as Max's agent doesn't take it, as while max restarts. One that waits
-  # is a unit still activating, so `systemctl list-units 'max-notify@*'`
-  # lists what Max hasn't heard yet.
+  # A background command's end, told to Max: `maxx wake`, which keeps it
+  # in the agent's database for the agent to take, tried again for as
+  # long as that fails. One that waits is a unit still activating, so
+  # `systemctl list-units 'max-notify@*'` lists what isn't kept yet.
   systemd.services."max-notify@" = {
     description = "Tell Max that %i ended";
     unitConfig.StartLimitIntervalSec = 0;

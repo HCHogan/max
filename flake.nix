@@ -64,8 +64,7 @@
           craneLib = (crane.mkLib pkgs).overrideToolchain (_: toolchain);
           # Cargo's sources plus what the build reads besides: insta's
           # snapshots, max-db's migrations and its offline query data,
-          # max-llm's recorded responses, and the guest's scripts, of
-          # which max-agent's tests run `nix/tools.js` with Node.
+          # and max-agent's recorded responses.
           src = pkgs.lib.cleanSourceWith {
             src = ./.;
             name = "source";
@@ -75,17 +74,7 @@
               || pkgs.lib.hasSuffix ".snap" path
               || pkgs.lib.hasSuffix ".sql" path
               || pkgs.lib.hasSuffix ".sse" path
-              || pkgs.lib.hasInfix "/.sqlx/" path
-              || (
-                pkgs.lib.hasInfix "/nix/" path
-                && (
-                  pkgs.lib.hasSuffix ".js" path
-                  || pkgs.lib.hasSuffix ".py" path
-                  # The guest's own tools, which the system prompt
-                  # declares too.
-                  || pkgs.lib.hasSuffix ".json" path
-                )
-              );
+              || pkgs.lib.hasInfix "/.sqlx/" path;
           };
           commonArgs = {
             inherit src;
@@ -145,11 +134,7 @@
                     let
                       rel = pkgs.lib.removePrefix (toString ./. + "/") (toString path);
                     in
-                    # The guest's own tools, which the crate reads the
-                    # declarations of (crates/max-agent/src/maxx/tool.rs).
-                    rel == "nix"
-                    || rel == "nix/local.json"
-                    || craneLib.filterCargoSources path type
+                    craneLib.filterCargoSources path type
                     && (
                       rel == "Cargo.toml"
                       || rel == "Cargo.lock"
@@ -285,16 +270,7 @@
                 inherit cargoArtifacts;
                 # reqwest loads the system's CA certificates when a client
                 # is built, even one that only talks to a local server.
-                nativeBuildInputs = [
-                  pkgs.cacert
-                  # max-agent's tests run a script's calls of tools
-                  # with Node. No test runs the rest, which `maxx` finds
-                  # on a guest's PATH.
-                  pkgs.nodejs
-                  (pkgs.python3.withPackages (p: [ p.trafilatura ]))
-                  pkgs.poppler-utils
-                  pkgs.ffmpeg-headless
-                ];
+                nativeBuildInputs = [ pkgs.cacert ];
               }
             );
 

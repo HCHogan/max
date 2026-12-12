@@ -556,7 +556,8 @@ async fn media_put(host: &Host, args: Path) -> Result<Value, Failure> {
 fn show(args: Show) -> Result<Value, Failure> {
     let call = std::env::var("MAX_CALL")
         .map_err(|_| bad("show works in a turn's shell call only: nobody else would see it"))?;
-    let path = std::fs::canonicalize(&args.path)?;
+    let path = std::fs::canonicalize(&args.path)
+        .map_err(|_| Failure::new(ErrorCode::NotFound, format!("{} doesn't exist", args.path)))?;
     let video = matches!(
         path.extension().and_then(|ext| ext.to_str()),
         Some("mp4" | "webm" | "mov" | "mkv")

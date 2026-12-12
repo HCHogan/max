@@ -37,6 +37,13 @@ let
   flags = "/work/.max/chromium-flags";
   # Chromium's own, without "HeadlessChrome" in it.
   userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${lib.versions.major pkgs.chromium.version}.0.0.0 Safari/537.36";
+  # What the agent and its fallback have in common.
+  agent = {
+    WorkingDirectory = "/work";
+    RestartSec = 1;
+    # A turn at work has 15 seconds of the agent's own to end.
+    TimeoutStopSec = 20;
+  };
 in
 {
   # Max's calls and background commands, as units, and what the agent
@@ -235,9 +242,9 @@ in
     '';
   };
 
-  # A guest reaches the host's HTTP at 127.0.0.1:7777: the models and
-  # APIs the host keeps the keys of, the chat's files, and the way into
-  # another conversation's VM. It is the hybrid vsock's port 7777, which on the host is
+  # A guest reaches the host at 127.0.0.1:7777 (docs/protocol.md): the
+  # sandbox's events and chats, its files, the models and APIs the host
+  # keeps the keys of, and the way into another sandbox's VM. It is the hybrid vsock's port 7777, which on the host is
   # max's own socket (module.nix). One socat takes the connections from
   # the socket and forks for each: a unit for each connection cost its
   # caller 50ms, a fork costs 5.
@@ -254,101 +261,55 @@ in
     serviceConfig.ExecStart = "${pkgs.socat}/bin/socat ACCEPT-FD:3,fork VSOCK-CONNECT:2:7777";
   };
 
-  # max's bus, where a conversation's programs follow its rows and
-  # Max's tools ask max, over Varlink, is at /run/max/bus.sock: the hybrid vsock's port 7776, which
-  # on the host is the bus's socket. `varlinkctl call --more
-  # /run/max/bus.sock io.maxx.Ledger.Subscribe '{"after":0}'` shows the
-  # rows. The socket is in the system's Varlink registry under each
-  # interface it serves, as a public interface of the VM is
-  # (`varlinkctl list-registry`).
-  systemd.sockets.max-bus = {
-    wantedBy = [ "sockets.target" ];
-    listenStreams = [ "/run/max/bus.sock" ];
-    socketConfig = {
-      Symlinks = map (interface: "/run/varlink/registry/io.maxx.${interface}") [
-        "Ledger"
-        "Chat"
-        "Members"
-        "Media"
-        "Web"
-      ];
-    };
-  };
-  systemd.services.max-bus = {
-    unitConfig.DefaultDependencies = false;
-    serviceConfig.ExecStart = "${pkgs.socat}/bin/socat ACCEPT-FD:3,fork VSOCK-CONNECT:2:7776";
-  };
-
-  # Where the conversation's programs ask its agent (io.maxx.Agent), as
-  # `maxx wake` does. The socket is systemd's, so a wake made while the
-  # agent starts, or starts again, waits here and the agent answers it.
-  systemd.sockets.max-agent = {
-    wantedBy = [ "sockets.target" ];
-    listenStreams = [ "/run/max/agent.sock" ];
-    socketConfig.Symlinks = [ "/run/varlink/registry/io.maxx.Agent" ];
-  };
-
-  # The agent that runs the conversation's turns (crates/max-agent), in
-  # the VMs of the conversations max leaves theirs to; in any other it
-  # only follows the rows. It reaches max by the two sockets above, and
-  # runs a call as maxx jobs does for anyone. It is no job: /kill ends
-  # its turn at max, not the agent.
+  # The sandbox's agent (crates/max-agent): the image's, or the one at
+  # /work/.max/agent when that is there and can run, so that Max can
+  # change what Max is. An agent that fails three times in two minutes is
+  # left failed, and the image's runs in its place as the fallback, which
+  # tells the chat why with the agent's last lines of log. Starting
+  # max-agent again, once /work/.max/agent is mended, stops the
+  # fallback; so does max's /host fallback the other way round.
   systemd.services.max-agent = {
     wantedBy = [ "multi-user.target" ];
-    requires = [ "max-agent.socket" ];
     after = [
-      "max-agent.socket"
-      "max-bus.socket"
+      "max-guest.service"
       "max-host.socket"
     ];
-    unitConfig.RequiresMountsFor = "/work";
-    environment.MAX_MAXX = lib.getExe maxx;
+    conflicts = [ "max-agent-fallback.service" ];
+    onFailure = [ "max-agent-fallback.service" ];
+    unitConfig = {
+      RequiresMountsFor = "/work";
+      StartLimitIntervalSec = 120;
+      StartLimitBurst = 3;
+    };
     # A call's unit is started by the names a login finds, bash first:
     # the system's own.
     path = [ "/run/current-system/sw" ];
-    serviceConfig = {
-      ExecStart = lib.getExe maxAgent;
-      WorkingDirectory = "/work";
-      Restart = "always";
-      RestartSec = 1;
-      # The agent says that it is there each time its loop comes round
-      # (crates/max-agent/src/watchdog.rs). One that hasn't for this
-      # long waits for something that doesn't come, as a call max never
-      # answers: it is killed and started again, and comes to max anew.
-      # A step of its loop is a few calls to max, each answered in
-      # seconds.
-      Type = "notify";
-      WatchdogSec = 300;
-      # A turn at work has 15 seconds of the agent's own to end.
-      TimeoutStopSec = 20;
+    serviceConfig = agent // {
+      ExecStart = pkgs.writeShellScript "max-agent" ''
+        if [ -x /work/.max/agent ]; then
+          exec /work/.max/agent
+        fi
+        exec ${lib.getExe maxAgent}
+      '';
+      Restart = "on-failure";
+      # Restarts don't pass through the failed state, so the fallback
+      # starts only once they have run out.
+      RestartMode = "direct";
     };
   };
-
-  # The classifier beside it (max-agent's other program), which wakes Max
-  # when the chat seems to want him, where max leaves that to the VM. It
-  # runs nothing: it asks max and a model, through the same two sockets.
-  systemd.services.max-intent = {
-    wantedBy = [ "multi-user.target" ];
-    after = [
-      "max-bus.socket"
-      "max-host.socket"
-    ];
+  systemd.services.max-agent-fallback = {
+    after = [ "max-host.socket" ];
     unitConfig.RequiresMountsFor = "/work";
-    serviceConfig = {
-      ExecStart = "${maxAgent}/bin/max-intent";
-      WorkingDirectory = "/work";
+    path = [ "/run/current-system/sw" ];
+    serviceConfig = agent // {
+      ExecStart = "${lib.getExe maxAgent} --fallback";
       Restart = "always";
-      RestartSec = 1;
-      # Watched as the agent is: its loop says that it is there, and one
-      # that waits for a call max never answers is started again.
-      Type = "notify";
-      WatchdogSec = 300;
     };
   };
 
   # max asks the guest's systemd how the guest and its units are, and has
-  # it stop the background commands, at systemd's own Varlink socket: the
-  # hybrid vsock's port 7778 leads to it. What is trusted is the way, as
+  # it start the fallback (/host fallback), at systemd's own Varlink
+  # socket: the hybrid vsock's port 7778 leads to it. What is trusted is the way, as
   # with sshd below: on the host only root and max's user can open the VM's
   # socket.
   # A guest that answers here is up, to max: sshd's socket comes first, so
@@ -437,16 +398,16 @@ in
   };
   # A boot without those units (max.units=off, which max boots a VM with
   # that didn't come up twice, or stopped by itself) is told to Max, who
-  # is the one to mend them. The wake waits at the agent's socket until
-  # the agent takes it.
+  # is the one to mend them. The wake is kept in the agent's database
+  # until the agent takes it.
   systemd.services.max-units-off = {
     wantedBy = [ "multi-user.target" ];
-    after = [ "max-agent.socket" ];
+    after = [ "max-guest.service" ];
     unitConfig.ConditionKernelCommandLine = "max.units=off";
     serviceConfig = {
       Type = "oneshot";
       ExecStart = pkgs.writeShellScript "max-units-off" ''
-        exec ${maxx}/bin/maxx wake --source vm --text - <<'EOF'
+        exec ${maxx}/bin/maxx wake --source vm - <<'EOF'
         这个群的 VM 最近两次没开起来，或者开着开着自己停了，这次开机就没装 /work/.max/systemd 里的 unit。多半是哪个 unit 的问题：用 systemctl、journalctl 查清楚、改好，再跑 maxx units apply。
         EOF
       '';
@@ -608,8 +569,7 @@ in
     jq
     ripgrep
     gnumake
-    # max-call, which runs one call as the agent runs a turn's: what
-    # max vm-check checks a guest's calls by.
+    # The image's agent, which max-agent.service falls back on.
     maxAgent
   ];
 }

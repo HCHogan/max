@@ -163,7 +163,7 @@ let
       ReadWritePaths = [ roots ];
     };
 
-  # Each conversation's VM keeps its files in a directory here.
+  # Each sandbox's VM keeps its files in a directory here.
   vmDir = "/var/lib/${name}/vm";
   # A VM's unit, by instance: the VM's directory under `vmDir`.
   vmUnit = "${name}-vm@";
@@ -259,7 +259,7 @@ let
     machined RegisterMachine sayssus "$machine" 0 ${name} vm "$MAINPID" ""
   '';
 
-  # A shell in a conversation's VM, or a command there, as root in the
+  # A shell in a sandbox's VM, or a command there, as root in the
   # guest: for debugging, by whoever reads max's files on the host, which
   # is root. It goes to the guest's sshd on the VM's vsock socket, which
   # asks for nothing.
@@ -497,7 +497,7 @@ in
         };
         description = ''
           What the agent and the classifier in a VM run on where a
-          conversation set nothing (`max.agent` in nix/agent.nix): `model`
+          sandbox set nothing (`max.agent` in nix/agent.nix): `model`
           and `effort` for turns, `intent.model` and `intent.effort` for
           the classifier, each model as `provider/model` of
           `settings.llm.providers`. It is part of the guest's image, which
@@ -589,9 +589,10 @@ in
           # whatever is left after it exits is killed with the cgroup. The
           # VMs aren't in it: they are units of their own, and stay.
           KillMode = "mixed";
-          # max's own graces come to 65 seconds at the worst (see
-          # max-cli's main).
-          TimeoutStopSec = 75;
+          # max's own graces come to 20 seconds at the worst: 10 for what
+          # it runs (`GRACE` in crates/max/src/lib.rs), 10 for blocking
+          # work after (`SHUTDOWN` in max-cli's main).
+          TimeoutStopSec = 30;
           # Several times what max takes when all is well. What the
           # guests can have it hold at once is far more: a request to
           # /llm or /api is up to 64 MiB, on each of a VM's connections.
@@ -600,8 +601,8 @@ in
           MemoryMax = "4G";
         }
         // lib.optionalAttrs vm {
-          # A VM holds up to 256 connections at the socket
-          # (`CONNECTIONS_AT_ONCE` in crates/max-core/src/limits.rs), and
+          # A VM holds up to 256 connections at the socket (`AT_ONCE` in
+          # crates/max/src/http.rs), and
           # one may have another behind it: a model's, an API's, another
           # VM's sshd. The VMs of 64 slots, the most there can be, holding
           # them all come to half of this, with the rest for the database
@@ -610,8 +611,8 @@ in
         };
     };
 
-    # Where the VMs' guests reach max, its HTTP and its bus, each VM's
-    # port for the host being a link to one: systemd listens there, whether
+    # Where the VMs' guests reach max's HTTP, each VM's port for the host
+    # being a link to it: systemd listens there, whether
     # max runs or not, and max is given the sockets when it starts. What a
     # guest asks while max restarts, as at every deploy, waits at it, and
     # the max that comes answers; nothing in a guest asks twice. It is the
@@ -623,12 +624,7 @@ in
       description = "Where the VMs' guests reach max (${name})";
       wantedBy = [ "${name}.target" ];
       partOf = [ "${name}.target" ];
-      # max tells the two apart by where each is bound (`given` in
-      # crates/max/src/vm.rs).
-      listenStreams = [
-        "${vmDir}/max.sock"
-        "${vmDir}/bus.sock"
-      ];
+      listenStreams = [ "${vmDir}/max.sock" ];
       socketConfig = {
         SocketUser = name;
         SocketGroup = name;
@@ -639,7 +635,7 @@ in
       };
     };
 
-    # Per-conversation microVM unit managed by max via systemd. VMs outlive max
+    # Per-sandbox microVM unit managed by max via systemd. VMs outlive max
     # restarts and are not restarted when this unit file changes; changes apply
     # on the next VM boot. See docs/design/vm-and-jobs.md.
     systemd.services.${vmUnit} = lib.mkIf vm {
@@ -658,10 +654,8 @@ in
 
     systemd.tmpfiles.rules = lib.mkIf vm [ "d ${roots} 0755 ${name} ${name} -" ];
 
-    # `systemctl start ${name}-vm-check` boots a VM on the last slot, runs
-    # `uname -a` in it, a program that calls max's service and one that
-    # opens a page in the browser, keeps a unit in /work/.max/systemd and
-    # runs a background command, and logs what the model would be shown.
+    # `systemctl start ${name}-vm-check` boots a VM on the last slot, for a
+    # sandbox of a database of its own, and runs `uname -a` in it.
     systemd.services."${name}-vm-check" = lib.mkIf vm {
       description = "Boot one of max's VMs and run a command in it (${name})";
       wants = [ "${name}-taps.service" ];

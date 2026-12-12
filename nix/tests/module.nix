@@ -19,7 +19,7 @@ pkgs.testers.runNixOSTest {
   };
   testScript = ''
     machine.wait_for_unit("maxx.service")
-    machine.wait_until_succeeds("journalctl -u maxx.service | grep -q 'migrations applied'")
+    machine.wait_until_succeeds("journalctl -u maxx.service | grep -q 'max is up'")
 
     def sql(query):
         return machine.succeed(f"maxx-sqlite \"{query}\"").strip()
