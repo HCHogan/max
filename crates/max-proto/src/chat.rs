@@ -49,15 +49,6 @@ pub struct Sending {
     pub unit: Option<String>,
 }
 
-/// The program a reaction is from, as its row records it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
-pub struct Origin {
-    /// The tool, as in [`Sending`].
-    pub via: String,
-    /// The guest's unit, as in [`Sending`].
-    pub unit: Option<String>,
-}
-
 /// The row a message became.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
 pub struct Sent {
@@ -123,17 +114,26 @@ pub trait Chat {
     /// Max's account's, or in a group where it is an admin anyone's.
     async fn recall(&mut self, target: i64) -> zlink::Result<Result<(), Refused>>;
 
-    /// Reacts to the message `target` with `emoji`, where the platform has
-    /// reactions, and answers with the reaction's row. A program's reaction
-    /// says which it is `from`, and the call is answered when the platform
-    /// has taken it; without that the reaction is Max's own, a model's in a
-    /// turn, and the call is answered when the row is committed. `seen` is
-    /// as in `Say`.
+    /// Reacts to the message `target` with `emoji` as Max's own, a model's
+    /// in a turn, where the platform has reactions, and answers with the
+    /// reaction's row. Its row records no tool, `seen` is as in `Say`, and
+    /// the call is answered when the row is committed.
     async fn react(
         &mut self,
         target: i64,
         emoji: &str,
-        from: Option<&Origin>,
         seen: Option<i64>,
+    ) -> zlink::Result<Result<Sent, Refused>>;
+
+    /// Reacts to the message `target` with `emoji` as a program's, and
+    /// answers with the reaction's row. `via` and `unit` are the caller's,
+    /// as in [`Sending`], and the call is answered when the platform has
+    /// taken the reaction.
+    async fn send_reaction(
+        &mut self,
+        target: i64,
+        emoji: &str,
+        via: &str,
+        unit: Option<&str>,
     ) -> zlink::Result<Result<Sent, Refused>>;
 }

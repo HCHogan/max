@@ -15,7 +15,7 @@ use futures_util::StreamExt;
 use max_core::ids::MessageId;
 use max_core::message::{Draft, DraftNode};
 use max_proto::Opaque;
-use max_proto::chat::{Chat as _, Origin, Refused, Sending, Sent};
+use max_proto::chat::{Chat as _, Refused, Sending, Sent};
 use max_proto::ledger::{Ledger as _, Row};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, warn};
@@ -69,18 +69,31 @@ pub(crate) fn refused(why: impl Debug) -> Report {
 /// why the first that it refused was.
 type Reacted = (Vec<Sent>, Option<Refused>);
 
-/// Reacts with each of `reactions` by `Chat.React`, as the program `from`
-/// or as Max himself. A reaction max refuses doesn't keep the others
-/// back.
+/// Who reacts: a program, by its tool and its unit, or Max himself, who
+/// had read the ledger up to a row.
+enum Reacting<'a> {
+    Program(&'a str, Option<&'a str>),
+    Max(i64),
+}
+
+/// Reacts with each of `reactions`, by `Chat.SendReaction` as a program
+/// or by `Chat.React` as Max himself. A reaction max refuses doesn't keep
+/// the others back.
 async fn react(
     calls: &mut Conn,
     reactions: Vec<(MessageId, String)>,
-    from: Option<&Origin>,
-    seen: Option<i64>,
+    who: Reacting<'_>,
 ) -> zlink::Result<Reacted> {
     let (mut rows, mut refused) = (Vec::new(), None);
     for (target, emoji) in reactions {
-        match calls.react(target.get(), &emoji, from, seen).await? {
+        let reacted = match who {
+            Reacting::Program(via, unit) => {
+                let sent = calls.send_reaction(target.get(), &emoji, via, unit);
+                sent.await?
+            }
+            Reacting::Max(seen) => calls.react(target.get(), &emoji, Some(seen)).await?,
+        };
+        match reacted {
             Ok(sent) => rows.push(sent),
             Err(why) => {
                 debug!(?why, %target, "a reaction was refused");
@@ -98,7 +111,7 @@ fn reacted((rows, refused): Reacted) -> Option<Result<Sent, Refused>> {
 }
 
 /// Sends a program's `message` as the bus takes one: each reaction of its
-/// draft by `Chat.React` and what is left of the draft, if anything, by
+/// draft by `Chat.SendReaction` and what is left of the draft, if anything, by
 /// `Chat.Send`. The answer is the message's row, or the first reaction's
 /// where the draft had nothing else.
 pub(crate) async fn send(
@@ -114,11 +127,8 @@ pub(crate) async fn send(
     if reactions.is_empty() {
         return calls.send(&message).await;
     }
-    let from = Origin {
-        via: message.via.clone(),
-        unit: message.unit.clone(),
-    };
-    let done = react(calls, reactions, Some(&from), None).await?;
+    let who = Reacting::Program(&message.via, message.unit.as_deref());
+    let done = react(calls, reactions, who).await?;
     match reacted(done) {
         Some(answer) if message.draft.0.nodes.is_empty() => Ok(answer),
         _ => calls.send(&message).await,
@@ -133,7 +143,7 @@ pub(crate) async fn send(
 pub(crate) async fn say(calls: &mut Conn, draft: Draft, seen: i64) -> Result<Vec<i64>> {
     let (reactions, draft) = draft.reactions();
     let words = reactions.is_empty() || !draft.nodes.is_empty();
-    let reacted = react(calls, reactions, None, Some(seen)).await;
+    let reacted = react(calls, reactions, Reacting::Max(seen)).await;
     let (rows, _) = reacted.map_err(broke)?;
     let mut rows: Vec<i64> = rows.into_iter().map(|sent| sent.id).collect();
     if words {

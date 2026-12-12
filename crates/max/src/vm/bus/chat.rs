@@ -3,7 +3,7 @@
 
 use max_core::message::Draft;
 use max_proto::Opaque;
-use max_proto::chat::{Origin, Refused, Sending, Sent};
+use max_proto::chat::{Refused, Sending, Sent};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use zlink::connection::PeerInfo;
@@ -116,25 +116,35 @@ where
         Ok(())
     }
 
-    /// Reacts to the message `target` of the caller's chat with `emoji`.
+    /// Reacts to the message `target` of the caller's chat with `emoji`,
+    /// as Max's own.
     async fn react(
         &self,
         target: i64,
         emoji: String,
-        from: Option<Origin>,
         seen: Option<i64>,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<Sent, Refused> {
-        let (via, unit) = match from {
-            Some(Origin { via, unit }) => (Some(via), unit),
-            None => (None, None),
-        };
         let call = Call::React {
             target,
             emoji,
-            via,
             seen,
         };
+        let acted = act(&self.signals, &self.caller, &mut peer, call, None);
+        Ok(row(acted.await?)?)
+    }
+
+    /// Reacts to the message `target` of the caller's chat with `emoji`,
+    /// as the caller's tool `via`.
+    async fn send_reaction(
+        &self,
+        target: i64,
+        emoji: String,
+        via: String,
+        unit: Option<String>,
+        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
+    ) -> Result<Sent, Refused> {
+        let call = Call::SendReaction { target, emoji, via };
         let acted = act(&self.signals, &self.caller, &mut peer, call, unit);
         Ok(row(acted.await?)?)
     }

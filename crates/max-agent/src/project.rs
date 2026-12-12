@@ -161,7 +161,8 @@ async fn back(
     let mut before = span.upto.get() + 1;
     let mut cost = 0_u64;
     loop {
-        let page = bus::sent(calls.before(before, PAGE).await)?.map_err(bus::refused)?;
+        let page = calls.rows(None, Some(before), None, true, PAGE).await;
+        let page = bus::sent(page)?.map_err(bus::refused)?;
         let first = page.rows.first().map(|row| row.id);
         // The last page: the ledger begins in it, or the tail's beginning
         // is in it or before it.
@@ -606,7 +607,8 @@ pub(crate) async fn question(
             (row.message, mark)
         })
         .collect();
-    let before = calls.before(first.get(), CONTEXT_LINES).await;
+    let before = calls.rows(None, Some(first.get()), None, true, CONTEXT_LINES);
+    let before = before.await;
     let before = bus::sent(before)?.map_err(bus::refused)?;
     let context: Vec<(Message, Mark)> = chat(before.rows)
         .into_iter()

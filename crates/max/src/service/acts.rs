@@ -45,8 +45,13 @@ pub enum Call {
     React {
         target: i64,
         emoji: String,
-        via: Option<String>,
         seen: Option<i64>,
+    },
+    /// `io.maxx.Chat.SendReaction`.
+    SendReaction {
+        target: i64,
+        emoji: String,
+        via: String,
     },
     /// `io.maxx.Members.Mute`.
     Mute { member: i64, seconds: i64 },
@@ -63,6 +68,7 @@ impl Call {
             Self::Edit { .. } => "chat.edit",
             Self::Recall { .. } => "chat.recall",
             Self::React { .. } => "chat.react",
+            Self::SendReaction { .. } => "chat.send_reaction",
             Self::Mute { .. } => "members.mute",
         }
     }
@@ -100,10 +106,13 @@ pub(super) async fn run(context: &Context, call: Call) -> Result<Done, Failure> 
         Call::React {
             target,
             emoji,
-            via,
             seen,
         } => {
-            let reacted = react(context, target, &emoji, via.as_deref(), seen);
+            let reacted = react(context, target, &emoji, None, seen);
+            reacted.await.map(Done::Sent)
+        }
+        Call::SendReaction { target, emoji, via } => {
+            let reacted = react(context, target, &emoji, Some(&via), None);
             reacted.await.map(Done::Sent)
         }
         Call::Mute { member, seconds } if seconds >= 0 => {

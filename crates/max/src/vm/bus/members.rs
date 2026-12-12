@@ -57,7 +57,10 @@ where
         };
         let (people, roster) = read.await.map_err(|error| {
             warn!(%conversation, %error, "couldn't read the chat's people");
-            Refused::Unavailable
+            Refused::Failed {
+                code: "internal".to_owned(),
+                message: "the database failed; try again later".to_owned(),
+            }
         })?;
         let person = |(identity, principal): (IdentityId, PrincipalId)| Person {
             identity: identity.get(),

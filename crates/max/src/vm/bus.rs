@@ -488,22 +488,6 @@ where
         Ok(Head { id: follow.head() })
     }
 
-    /// The last `count` rows of the caller's conversation before `id`.
-    async fn before(
-        &self,
-        id: i64,
-        count: u32,
-        #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
-    ) -> Result<Page, Refused> {
-        let conversation = self.of(&mut peer).await?;
-        let read = async {
-            let mut conn = self.reads.db.read().await?;
-            let (before, count) = (MessageId::new(id), i64::from(count.min(PAGE)));
-            max_db::ledger::recent(&mut conn, conversation, before, count).await
-        };
-        page(conversation, read.await)
-    }
-
     /// Those of the rows `ids` the caller's conversation has.
     async fn picked(
         &self,
@@ -586,7 +570,8 @@ where
             .map(|term| recall::fold(term).into_iter().collect())
             .collect();
         let long = |term: &String| term.is_empty() || term.chars().count() > TERM_CHARS;
-        if terms.len() > TERMS || terms.iter().any(long) {
+        let nothing = terms.is_empty() && sender.is_none();
+        if nothing || terms.len() > TERMS || terms.iter().any(long) {
             return Err(Refused::Invalid);
         }
         let Ok(_slot) = SEARCHES.acquire().await else {

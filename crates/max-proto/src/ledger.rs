@@ -153,7 +153,7 @@ pub enum Refused {
     /// The rows couldn't be read.
     Failed,
     /// What was asked for is not something the ledger is read by: too many
-    /// terms, or one too long.
+    /// terms, one too long, or a search with neither a term nor a sender.
     Invalid,
 }
 
@@ -173,11 +173,6 @@ pub trait Ledger {
 
     /// Where the ledger ends now.
     async fn head(&mut self) -> zlink::Result<Result<Head, Refused>>;
-
-    /// The last `count` rows before the row `id`, [`PAGE`] of them at most,
-    /// without what commands ordered. One who wants more asks again, before
-    /// the first it got.
-    async fn before(&mut self, id: i64, count: u32) -> zlink::Result<Result<Page, Refused>>;
 
     /// Those of the rows `ids` the conversation has.
     async fn picked(&mut self, ids: &[i64]) -> zlink::Result<Result<Page, Refused>>;
@@ -202,7 +197,8 @@ pub trait Ledger {
     /// The chat messages that have any of `terms`, in their text or in the
     /// descriptions of their pictures, without regard to case, among the
     /// rows [`Ledger::rows`] reads by `from`, `until` and `sender`:
-    /// `count` of them at most. Without terms, the newest of that sender.
+    /// `count` of them at most. Without terms, the newest of that sender;
+    /// with neither, `Invalid`.
     /// A recalled message isn't found. At most [`TERMS`] terms, each of
     /// [`TERM_CHARS`] characters at most.
     async fn search(

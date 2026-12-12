@@ -275,18 +275,6 @@ impl Raw {
     }
 }
 
-/// Returns up to `limit` rows strictly before `before`, ordered oldest-first
-/// (used to build context for the intent classifier).
-pub async fn recent(
-    conn: &mut Conn,
-    conversation: ConversationId,
-    before: MessageId,
-    limit: i64,
-) -> sqlx::Result<Vec<Row>> {
-    let ids = stretch(conn, conversation, (None, Some(before)), None, true, limit).await?;
-    picked(conn, conversation, &ids).await
-}
-
 /// Returns up to `limit` rows of `conversation` after the row `id`, oldest
 /// first: every row, as one that follows the ledger reads them, those the
 /// chat never saw and what the commands ordered among them.
