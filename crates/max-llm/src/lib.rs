@@ -66,11 +66,6 @@ impl Pictures {
     pub fn add_file(&mut self, sha256: Sha256, media: Media) {
         self.files.insert(sha256, media);
     }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty() && self.files.is_empty()
-    }
 }
 
 /// Converts an `avouch::Output` into a [`ModelOutput`], tagging items with

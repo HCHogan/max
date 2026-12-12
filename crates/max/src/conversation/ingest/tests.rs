@@ -23,7 +23,7 @@ async fn mentions_quotes_and_commands(pool: SqlitePool) {
     let first = inbound(&mut conn, &place, hello, at(0), offset())
         .await
         .unwrap();
-    assert_eq!(first.direct, Some(Direct::MentionsMe));
+    assert!(first.message.addressed);
     assert!(first.command.is_none());
     let row = ledger::row(&mut conn, place.conversation, first.message.id)
         .await
@@ -62,7 +62,7 @@ async fn mentions_quotes_and_commands(pool: SqlitePool) {
             }],
         }
     );
-    assert_eq!(second.direct, Some(Direct::RepliesToMe));
+    assert!(second.message.addressed);
     // Not a command in a group without an explicit `@` mention (other bots share `/`).
     assert!(second.command.is_none());
 
@@ -76,7 +76,7 @@ async fn mentions_quotes_and_commands(pool: SqlitePool) {
     let third = inbound(&mut conn, &place, again, at(3), offset())
         .await
         .unwrap();
-    assert_eq!(third.direct, None);
+    assert!(!third.message.addressed);
     let Content::Message { reply_to, .. } = &third.message.content else {
         panic!("{:?}", third.message.content);
     };

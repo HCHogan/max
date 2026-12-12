@@ -41,8 +41,6 @@ pub struct Chosen {
     pub provider: String,
     /// Protocol and API model ID.
     pub tag: ModelTag,
-    /// Context window size in tokens.
-    pub window: u32,
     pub max_output: Option<u32>,
     /// Request options (including reasoning effort and caching settings).
     pub options: Options,
@@ -336,7 +334,6 @@ impl Models {
                 protocol: provider.protocol.into(),
                 model: reference.model.clone(),
             },
-            window: settings.context_window,
             max_output: settings.max_output,
             options: Options {
                 effort: effort.map(str::to_owned),

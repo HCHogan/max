@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
@@ -55,7 +55,7 @@ pub struct Captioner {
     pub db: Db,
     /// Vision-capable model used for captioning.
     pub chosen: Chosen,
-    /// Media loader used to read image bytes for model requests.
+    /// Reads a picture's bytes for the captioning call.
     pub pictures: Arc<Pictures>,
 }
 
@@ -213,10 +213,11 @@ impl Captioner {
             max_output: chosen.max_output,
             roster: BTreeSet::default(),
         };
-        let pictures = self.pictures.read(&request, &Mutex::default()).await;
-        if pictures.is_empty() {
+        let Some(media) = self.pictures.read(picture.image).await else {
             bail!("the picture can't be read");
-        }
+        };
+        let mut pictures = max_llm::Pictures::default();
+        pictures.add_row(picture.image, media);
         let purpose = usage::Purpose::Caption;
         let said = chosen
             .complete(&self.db, purpose, None, &request, &pictures, CALL)

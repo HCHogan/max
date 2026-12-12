@@ -27,7 +27,9 @@ use chrono::Utc;
 use futures_util::{Stream, StreamExt};
 use image::ImageFormat;
 use max_core::ids::ConversationId;
+use max_core::item::Image;
 use max_core::limits::{PICTURE_BYTES, SENT_FILE_BYTES, VIDEO_BYTES};
+use max_core::message::MediaKind;
 use max_db::Db;
 use max_db::media::{self, Blob};
 use serde_json::json;
@@ -291,7 +293,13 @@ async fn for_model(
         db: media.db.clone(),
         store: Arc::clone(store),
     };
-    let Some(copy) = pictures.row(message, ordinal).await else {
+    // What kind the row says it is isn't asked: a handle names both.
+    let image = Image {
+        kind: MediaKind::Image,
+        message,
+        ordinal,
+    };
+    let Some(copy) = pictures.read(image).await else {
         return Err(chat_file::not_stored(handle));
     };
     let answer = Response::builder()

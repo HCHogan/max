@@ -12,7 +12,6 @@ use std::sync::Arc;
 use chrono::FixedOffset;
 
 use max_core::ids::{ConversationId, EndpointId, MessageId};
-use max_core::limits::Setting;
 use max_core::message::{Draft, Platform, PlatformLimits};
 use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc::UnboundedSender;
@@ -217,17 +216,6 @@ pub enum Act {
         via: String,
         unit: Option<String>,
     },
-}
-
-/// Effective value and default for a per-conversation limit setting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Configured {
-    /// Setting identifier.
-    pub setting: Setting,
-    /// Active effective value.
-    pub value: u64,
-    /// Default value when no override is configured.
-    pub default: u64,
 }
 
 /// Oneshot channel reporting the committed [`MessageId`] or delivery refusal.

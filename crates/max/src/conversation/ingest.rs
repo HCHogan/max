@@ -13,7 +13,7 @@ use max_core::message::{
     Content, Draft, DraftNode, MediaKind, MediaMeta, MediaRef, MentionTarget, Message, Node, Order,
     Sender,
 };
-use max_core::render::{self, Mark, Render};
+use max_core::render::{self, Render};
 use max_db::Conn;
 use max_db::ledger::{self, NewMessage};
 use max_db::media::{self, Stored};
@@ -24,29 +24,6 @@ use super::Place;
 use crate::command::{self, Command};
 use crate::inbound::{InEvent, InNode, Inbound, Person, Quote};
 
-/// Reason an inbound message directly addresses Max.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Direct {
-    /// Explicitly `@`-mentions Max.
-    MentionsMe,
-    /// Replies to one of Max's messages.
-    RepliesToMe,
-    /// Any message in a direct (1:1) chat.
-    Private,
-}
-
-impl Direct {
-    /// Returns the prompt render mark for this direct address kind.
-    #[must_use]
-    pub fn mark(self) -> Mark {
-        match self {
-            Self::MentionsMe => Mark::MentionsYou,
-            Self::RepliesToMe => Mark::RepliesToYou,
-            Self::Private => Mark::None,
-        }
-    }
-}
-
 /// Committed inbound message together with routing metadata for the actor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Committed {
@@ -54,8 +31,6 @@ pub struct Committed {
     /// Resolved sender account and principal.
     pub sender: Account,
     pub command: Option<Command>,
-    /// How the message directly addresses Max, if at all.
-    pub direct: Option<Direct>,
 }
 
 /// Maximum number of recent rows scanned when resolving a quote by fallback
@@ -103,16 +78,10 @@ pub async fn inbound(
             .is_some_and(|row| row.message.sender.identity == place.me.identity),
         None => false,
     };
-    let direct = if place.kind == ConversationKind::Direct {
-        Some(Direct::Private)
-    } else if mentions_me {
-        Some(Direct::MentionsMe)
-    } else if replies_to_me {
-        Some(Direct::RepliesToMe)
-    } else {
-        None
-    };
-    let addressed = direct.is_some();
+    // What the platform says of the message, for whoever reads the row: it
+    // is in a direct chat, mentions Max's account or replies to a message
+    // of its.
+    let addressed = place.kind == ConversationKind::Direct || mentions_me || replies_to_me;
     let content = Content::Message { reply_to, nodes };
     let sender_snapshot = Sender {
         identity: sender.identity,
@@ -157,7 +126,6 @@ pub async fn inbound(
         }),
         sender,
         command,
-        direct,
     })
 }
 

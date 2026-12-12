@@ -1,7 +1,7 @@
-//! Per-conversation limit overrides managed via `/config` or the `config` tool.
+//! Per-conversation limit overrides, set with `/config`.
 //!
-//! Last write wins over both previous overrides and config-file defaults.
-//! See `docs/design/operations.md`.
+//! An override wins over the config file's default (`[limits]`). See
+//! `docs/design/operations.md`.
 
 use std::fmt::Write;
 use std::time::Duration;
@@ -12,64 +12,27 @@ use tracing::info;
 
 use super::Conversation;
 use crate::command::{Choice, Config};
-use crate::conversation::Configured;
 
 impl Conversation {
-    /// Returns the per-call wall-clock timeout applied to tool invocations.
+    /// How long one act a program of the VM asks for over the bus may take.
     pub(super) fn call_time(&self) -> Duration {
-        let set = self.settings.overrides.get(Setting::CallTimeSecs);
-        Duration::from_secs(set.unwrap_or(self.shared.limits.call_time_secs))
+        Duration::from_secs(self.value(Setting::CallTimeSecs))
     }
 
-    pub(super) async fn value(&self, setting: Setting) -> Result<u64> {
-        match self.settings.overrides.get(setting) {
-            Some(value) => Ok(value),
-            None => Ok(self.default_of(setting)),
-        }
-    }
-
-    /// Returns the un-overridden default value for `setting`, the config
-    /// file's.
-    fn default_of(&self, setting: Setting) -> u64 {
-        self.shared.limits.default_of(setting)
-    }
-
-    /// Returns all settings with their effective values and defaults.
-    pub(super) async fn configured(&self) -> Result<Vec<Configured>> {
-        let mut all = Vec::new();
-        for setting in Setting::ALL {
-            all.push(Configured {
-                setting,
-                value: self.value(setting).await?,
-                default: self.default_of(setting),
-            });
-        }
-        Ok(all)
-    }
-
-    /// Applies and persists limit `changes` (`None` resets to default), logging
-    /// `by` as the caller. Callers are responsible for range validation.
-    pub(super) async fn configure(
-        &mut self,
-        changes: &[(Setting, Option<u64>)],
-        by: &str,
-    ) -> Result<()> {
-        for &(setting, value) in changes {
-            self.settings.overrides.set(setting, value);
-            info!(conversation = %self.place.conversation, %setting, ?value, by, "configured");
-        }
-        self.save_settings().await
+    /// The value of `setting` in force: the conversation's override, or the
+    /// config file's default.
+    fn value(&self, setting: Setting) -> u64 {
+        let set = self.settings.overrides.get(setting);
+        set.unwrap_or_else(|| self.shared.limits.default_of(setting))
     }
 
     /// Handles `/config`, `/config <name>`, and `/config <name> <value|default>`.
     pub(super) async fn config(&mut self, config: Config, by: &str) -> Result<String> {
         let (name, value) = match config {
             Config::All => {
-                let lines: Vec<String> = self
-                    .configured()
-                    .await?
-                    .iter()
-                    .map(|configured| self.config_line(configured))
+                let lines: Vec<String> = Setting::ALL
+                    .into_iter()
+                    .map(|setting| self.config_line(setting))
                     .collect();
                 return Ok(lines.join("\n"));
             }
@@ -84,9 +47,7 @@ impl Conversation {
             ));
         };
         let Some(value) = value else {
-            let configured = self.configured().await?;
-            let one = configured.iter().find(|one| one.setting == setting);
-            return Ok(one.map(|one| self.config_line(one)).unwrap_or_default());
+            return Ok(self.config_line(setting));
         };
         let range = setting.range();
         let value = match value {
@@ -102,8 +63,11 @@ impl Conversation {
                 }
             },
         };
-        self.configure(&[(setting, value)], by).await?;
-        let now = self.value(setting).await?;
+        // Checked against the range above; `None` resets to the default.
+        self.settings.overrides.set(setting, value);
+        info!(conversation = %self.place.conversation, %setting, ?value, by, "configured");
+        self.save_settings().await?;
+        let now = self.value(setting);
         let effect = match setting {
             Setting::CallTimeSecs => "applies to next tool call",
         };
@@ -113,15 +77,12 @@ impl Conversation {
         }
     }
 
-    /// Formats a single setting line, appending its default if overridden.
-    fn config_line(&self, configured: &Configured) -> String {
-        let Configured {
-            setting,
-            value,
-            default,
-        } = configured;
-        let mut line = format!("{:<18}{value}", setting.as_str());
-        if self.settings.overrides.get(*setting).is_some() {
+    /// Formats the line of `setting`: its value in force, and its default
+    /// if it is overridden.
+    fn config_line(&self, setting: Setting) -> String {
+        let mut line = format!("{:<18}{}", setting.as_str(), self.value(setting));
+        if self.settings.overrides.get(setting).is_some() {
+            let default = self.shared.limits.default_of(setting);
             let _ = write!(line, " (default {default})");
         }
         line
