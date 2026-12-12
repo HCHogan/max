@@ -307,10 +307,12 @@ impl Shared {
                 Err(error) => error,
             };
             warn!(message = %id, %error, "QQ didn't take a message");
-            // Fall back to plain text only if QQ definitively rejected Markdown.
-            body = match (qq.body, unsent(&error, error.to_string())) {
-                (Body::Markdown(text), Unsent::Refused(_)) => Body::Text(text),
-                (_, unsent) => return Err(unsent),
+            // Plain text is tried only where QQ's refusal may be of the
+            // Markdown: a second send that meets the same refusal takes
+            // another place in the rate's window for nothing.
+            body = match qq.body {
+                Body::Markdown(text) if of_the_body(&error) => Body::Text(text),
+                _ => return Err(unsent(&error, error.to_string())),
             };
         }
     }
@@ -445,6 +447,22 @@ impl Shared {
 
 /// Classifies an API error as [`Unsent::Unknown`] if the request may have
 /// reached QQ, or [`Unsent::Refused`] otherwise, saying `text` of it.
+/// QQ refuses proactive messages to a chat that turned them off.
+const PROACTIVE_OFF: i64 = 40_034_105;
+
+/// Whether QQ's refusal may be of what the message holds: it answered, with
+/// a client error that isn't about who asks, how often, or the chat.
+fn of_the_body(error: &api::Error) -> bool {
+    match error {
+        api::Error::Api { status, code, .. } => {
+            (400..500).contains(status)
+                && ![401, 403, 429].contains(status)
+                && *code != PROACTIVE_OFF
+        }
+        _ => false,
+    }
+}
+
 fn unsent(error: &api::Error, text: String) -> Unsent {
     if error.may_have_arrived() {
         Unsent::Unknown(text)

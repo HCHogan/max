@@ -352,7 +352,11 @@ pub(crate) async fn run(
 impl From<Error> for Unsent {
     fn from(error: Error) -> Self {
         match error {
-            Error::Lost(_) => Self::Unknown(error.to_string()),
+            // A 5xx is Discord failing, not refusing: it may have taken the
+            // request before it failed.
+            Error::Lost(_) | Error::Refused { status: 500.., .. } => {
+                Self::Unknown(error.to_string())
+            }
             Error::Refused { .. } | Error::Unsent(_) => Self::Refused(error.to_string()),
         }
     }
@@ -520,7 +524,8 @@ impl Shared {
                         return Ok(Err(Unsent::from(error)));
                     }
                     // Record the parts that succeeded so replies, reactions, and
-                    // recalls still resolve to this row; log the partial failure.
+                    // recalls still resolve to this row. Its sender is told it
+                    // was sent: the row is in the chat, and is the turn's own.
                     warn!(message = %message.id, sent = sent.len(), total, "a row went out in part");
                     break;
                 }

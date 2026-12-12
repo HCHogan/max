@@ -9,14 +9,15 @@
 
 pub(crate) mod interactive;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::Utc;
 use color_eyre::eyre::Result;
-use max_core::ids::{ConversationId, IdentityId, MessageId};
+use max_core::command::{self, Rank};
+use max_core::ids::{ConversationId, IdentityId, MessageId, PrincipalId};
 use max_core::limits::Setting;
-use max_core::message::{Node, Platform, Role};
+use max_core::message::{ConversationKind, Node, Platform, Role};
 use max_db::Db;
 use max_db::ledger::{self, AskCard};
 use max_db::links::{self, Peer};
@@ -71,6 +72,8 @@ pub(crate) struct Commands {
     pub application: Id<ApplicationMarker>,
     /// Configured model references (`provider/model`) offered by `/model`.
     pub models: Vec<String>,
+    /// The bot's owners, who have every command's rank.
+    pub owners: BTreeSet<PrincipalId>,
     pub db: Db,
     /// Bot's Discord identity ID, used to look up bound channel endpoints.
     pub me: IdentityId,
@@ -428,6 +431,11 @@ impl Commands {
         let Some(card) = &interaction.message else {
             return Ok(());
         };
+        // A card is for whoever may run its command: one who may not leaves
+        // it as it is, for one who may.
+        if let Some(needs) = self.lacks(interaction, command, place).await? {
+            return self.tell(interaction, &command::denied(needs)).await;
+        }
         if !take(&self.picking, card.id) {
             return self.tell(interaction, "Already chosen.").await;
         }
@@ -442,6 +450,33 @@ impl Commands {
         info!(command, "a command chosen on its card");
         let _ = table.send(entered);
         Ok(())
+    }
+
+    /// The rank `command` needs, when the one who clicked lacks it. It is
+    /// what the command's reader will find of the row, found here first
+    /// because a card is used up by its click.
+    async fn lacks(
+        &self,
+        interaction: &Interaction,
+        command: &str,
+        place: &ResolvedPlace,
+    ) -> Result<Option<Rank>> {
+        let Ok(asked) = command.parse::<command::Command>() else {
+            return Ok(None);
+        };
+        let Some(clicked) = by(interaction, place.chat, place.owner) else {
+            return Ok(None);
+        };
+        let kind = match place.owner {
+            Some(_) => ConversationKind::Group,
+            None => ConversationKind::Direct,
+        };
+        let mut conn = self.db.read().await?;
+        let id = &clicked.sender.native_user_id;
+        let known = platform::known(&mut conn, Platform::Discord, id).await?;
+        let owner = known.is_some_and(|account| self.owners.contains(&account.principal));
+        let needs = asked.rank();
+        Ok((command::rank(owner, kind, clicked.sender.role) < needs).then_some(needs))
     }
 
     /// Replaces action-row controls on a bot message with `rows` while

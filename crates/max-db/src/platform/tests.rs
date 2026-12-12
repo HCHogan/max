@@ -62,6 +62,12 @@ async fn a_merged_account_speaks_for_its_owner(pool: SqlitePool) -> sqlx::Result
         (member.identity, owner.principal),
     ];
     assert_eq!(people, both.into());
+    // The owner is merged in turn, and the member's account follows it.
+    let elsewhere = account(&mut conn, Platform::Discord, "3001", "hank").await?;
+    merge(&mut conn, owner.principal, elsewhere.principal).await?;
+    merge(&mut conn, elsewhere.principal, member.principal).await?;
+    let again = account(&mut conn, Platform::Qq, "MEMBER_OPENID", "hank").await?;
+    assert_eq!(again.principal, elsewhere.principal);
     Ok(())
 }
 

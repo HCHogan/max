@@ -327,6 +327,7 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
             db.clone(),
             store.clone(),
             models.references(),
+            owners.clone(),
             config.utc_offset,
         );
         let discord = discord.await.wrap_err("failed to verify Discord token")?;

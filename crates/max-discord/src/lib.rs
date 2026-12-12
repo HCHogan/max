@@ -12,6 +12,7 @@ mod markdown;
 mod send;
 mod voice;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,6 +81,7 @@ impl Discord {
         db: Db,
         store: Option<Arc<Store>>,
         models: Vec<String>,
+        owners: BTreeSet<max_core::ids::PrincipalId>,
         offset: FixedOffset,
     ) -> Result<Self> {
         let token = max::config::secret(&config.token_file)?;
@@ -119,6 +121,7 @@ impl Discord {
                 .build(),
             application,
             models,
+            owners,
             db: db.clone(),
             me: me_identity,
             answering: std::sync::Mutex::default(),

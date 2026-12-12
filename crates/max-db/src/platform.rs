@@ -67,6 +67,16 @@ pub async fn account(
     })
 }
 
+/// The account `native_user_id` has on `platform`, if it has one: one who
+/// never spoke where Max is has none.
+pub async fn known(
+    conn: &mut Conn,
+    platform: Platform,
+    native_user_id: &str,
+) -> sqlx::Result<Option<Account>> {
+    find_account(conn, platform.as_str(), native_user_id).await
+}
+
 async fn find_account(
     conn: &mut Conn,
     platform: &str,
@@ -292,13 +302,20 @@ pub async fn set_title(
 }
 
 /// Merges principal `merged` into `into`. Queries follow only one hop of
-/// `merged_into`, so `into` must not itself be merged.
+/// `merged_into`, so every merged principal names the one that isn't: the
+/// two are taken by what they are merged into already, and what was merged
+/// into `merged` moves with it.
 pub async fn merge(conn: &mut Conn, merged: PrincipalId, into: PrincipalId) -> sqlx::Result<()> {
-    if merged == into {
-        return Ok(());
-    }
     sqlx::query!(
-        "update principals set merged_into = $2 where id = $1 and merged_into is null",
+        "update principals set merged_into = one.kept
+         from (
+             select coalesce(kept.merged_into, kept.id) as kept,
+                    coalesce(gone.merged_into, gone.id) as gone
+             from principals kept, principals gone
+             where kept.id = $2 and gone.id = $1
+         ) one
+         where one.kept <> one.gone
+           and (principals.id = one.gone or principals.merged_into = one.gone)",
         merged.get(),
         into.get()
     )

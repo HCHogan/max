@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "update principals set merged_into = one.kept\n         from (\n             select coalesce(kept.merged_into, kept.id) as kept,\n                    coalesce(gone.merged_into, gone.id) as gone\n             from principals kept, principals gone\n             where kept.id = $2 and gone.id = $1\n         ) one\n         where one.kept <> one.gone\n           and (principals.id = one.gone or principals.merged_into = one.gone)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "9acfc71c209fa1ead76fc5b94ce342565456629d16a12bfbd47000476c4763cd"
+}
