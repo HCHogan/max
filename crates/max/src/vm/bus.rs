@@ -1337,7 +1337,7 @@ mod tests {
         assert_eq!(lines.len(), 3, "a day's line, and the rows': {read}");
         assert!(lines[1].contains(&format!("#{first}")) && lines[1].ends_with("早上吃了包子"));
         assert!(lines[2].contains("小明") && lines[2].ends_with("午饭吃面"));
-        assert_eq!(read["next"]["from"], format!("#{last}"));
+        assert_eq!(read["next"]["from"], last.to_string());
         assert_eq!(read["people"].as_array().unwrap().len(), 2, "{read}");
         let read = history(serde_json::json!({ "who": "小红" })).await;
         let text = read["text"].as_str().unwrap();

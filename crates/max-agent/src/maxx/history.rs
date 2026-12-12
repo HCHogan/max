@@ -385,13 +385,13 @@ fn next_args(args: &Args, next: &Next) -> Map<String, Value> {
     }
     match next {
         Next::After(last) => {
-            more.insert("from".into(), json!(format!("#{}", last + 1)));
+            more.insert("from".into(), json!((last + 1).to_string()));
             if let Some(to) = &args.to {
                 more.insert("to".into(), json!(to));
             }
         }
         Next::Before(first) => {
-            more.insert("to".into(), json!(format!("#{first}")));
+            more.insert("to".into(), json!(first.to_string()));
         }
     }
     if let Some(limit) = args.limit {
