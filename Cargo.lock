@@ -1391,6 +1391,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "max-agent"
+version = "1.2.0"
+
+[[package]]
 name = "max-cli"
 version = "1.2.0"
 dependencies = [

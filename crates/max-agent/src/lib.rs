@@ -1,0 +1,10 @@
+//! A sandbox's default agent, which runs in its VM: Max's turns, the
+//! classifier that wakes Max when the chat may want it, and `maxx`, the
+//! commands of the model's shell and of the VM's programs.
+//!
+//! It knows the host only by the HTTP API at `MAX_URL`, in `max-wire`'s
+//! terms: it follows the sandbox's events, keeps them in its own SQLite
+//! database under `/work/.max`, and sends what a turn says as any program
+//! of the sandbox would.
+
+pub mod split;
