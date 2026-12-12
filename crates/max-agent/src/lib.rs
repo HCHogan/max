@@ -1,15 +1,14 @@
 //! The agent that runs Max's turns, and the classifier that wakes him, as
 //! programs of a conversation's VM.
 //!
-//! It is what the agent inside `max` is, on the other side of the wire: it
-//! follows the conversation's ledger on max's bus, opens a turn there when a
-//! row wakes Max, calls the model through max's `/llm`, says what the model
-//! says through the bus, runs the model's tools in the VM it is in, and
-//! finishes the turn with its run's record. It has no key: max is the one
-//! that writes the chat, and the one that reaches a provider. What only
-//! the agent knows of is its own to keep, in a database of the
-//! conversation's directory: the wakes the conversation's programs ask it
-//! for, at a socket of the VM's own. The classifier is another follower
+//! The agent follows the conversation's ledger on max's bus, begins a turn
+//! when a row wakes Max, calls the model through max's `/llm`, says what
+//! the model says through the bus, and runs the model's tools in the VM it
+//! is in. It has no key: max is the one that writes the chat, and the one
+//! that reaches a provider. What only the agent knows of is its own to
+//! keep, in a database of the conversation's directory: its turns with
+//! their records, and the wakes the conversation's programs ask it for, at
+//! a socket of the VM's own. The classifier is another follower
 //! of the same ledger: it asks a small model about the chat's rows that
 //! don't address Max, and wakes him there, as any program may. See
 //! `docs/design/vm-and-jobs.md` and `docs/design/runtime.md`.
@@ -114,11 +113,14 @@ pub async fn run(config: Config, stop: CancellationToken) {
     };
     let config = Arc::new(config);
     let mut cursor = None;
+    // The row after which a time with max last broke off, if a row's
+    // reading did.
+    let mut stuck = None;
     let mut waits = Waits::new();
     loop {
         config.watchdog.beat();
         let began = Instant::now();
-        let time = turns(&config, &mut cursor, &stop, &db, &mut asks);
+        let time = turns(&config, (&mut cursor, &mut stuck), &stop, &db, &mut asks);
         let Err(error) = time.await else { return };
         if !waits.again(began, &error, &stop).await {
             return;
@@ -161,11 +163,13 @@ impl Waits {
     /// that began at `began` and ended with `error`. False if the program
     /// was stopped meanwhile.
     async fn again(&mut self, began: Instant, error: &Report, stop: &CancellationToken) -> bool {
-        warn!(
-            error = format!("{error:#}"),
-            wait = ?self.wait,
-            "max is lost: coming again"
-        );
+        let gone = bus::is_gone(error);
+        let error = format!("{error:#}");
+        if gone {
+            warn!(error, wait = ?self.wait, "max is lost: coming again");
+        } else {
+            warn!(error, wait = ?self.wait, "the program failed at its own work: beginning again");
+        }
         if began.elapsed() >= SETTLED {
             self.wait = FIRST;
         }
@@ -227,7 +231,7 @@ async fn come(
 /// One time with max for the agent.
 async fn turns(
     config: &Arc<Config>,
-    cursor: &mut Option<i64>,
+    (cursor, stuck): (&mut Option<i64>, &mut Option<i64>),
     stop: &CancellationToken,
     db: &Db,
     asks: &mut Receiver<Asked>,
@@ -246,10 +250,24 @@ async fn turns(
     // What the agent before this one left unfinished ends first.
     agent.recover().await?;
     let served = agent.serve(&mut events, asks, stop).await;
-    if served.is_err() {
+    let Err(error) = &served else {
+        *cursor = Some(agent.cursor());
+        return served;
+    };
+    if bus::is_gone(error) {
         agent.let_go().await;
+        // The row whose reading broke off is read again, once: if it
+        // breaks off there a second time, it is the row and not max.
+        let through = agent.through();
+        let again = *stuck != Some(through);
+        *stuck = again.then_some(through);
+        *cursor = Some(if again { through } else { agent.cursor() });
+    } else {
+        // Coming again mends nothing of the agent's own: whoever waits is
+        // told, and the row isn't read again.
+        agent.failed(error).await;
+        *cursor = Some(agent.cursor());
     }
-    *cursor = Some(agent.cursor());
     served
 }
 

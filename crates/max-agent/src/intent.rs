@@ -4,9 +4,9 @@
 //! It is a program of the conversation's VM beside the agent, and no part
 //! of it. It reads the rows everyone who follows the ledger reads, asks a
 //! small model about the chat's messages that neither address Max nor are
-//! his, and wakes him as any program does: with a row only he reads, named
-//! [`SOURCE`], that says which rows it is for. What it asks the model about
-//! some rows is max's to render, as max projects what a turn reads.
+//! his, and wakes him as any program does: with a wake the agent keeps,
+//! named [`SOURCE`], that says which rows it is for. What it asks the model
+//! about some rows is rendered as a turn's context is (`project.rs`).
 //! `/proactive` is its own command, and its setting its own to keep, in a
 //! file of the conversation's directory; `/stop` and `/start` reach it as
 //! the rows they order. See `docs/design/runtime.md`.

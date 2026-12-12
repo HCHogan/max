@@ -6,11 +6,11 @@
 //! agent's other calls share one. When max goes away both end, and the
 //! agent comes again (see `lib.rs`).
 
-use std::fmt::Debug;
+use std::fmt::{Debug, Display};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 
-use color_eyre::eyre::{Report, Result, WrapErr, eyre};
+use color_eyre::eyre::{Report, Result, WrapErr};
 use futures_util::StreamExt;
 use max_core::ids::MessageId;
 use max_core::message::{Draft, DraftNode};
@@ -33,16 +33,36 @@ pub(crate) async fn connect(path: &Path) -> Result<Conn> {
 /// agent's time with this max: what is left is the answer, or why max
 /// refused.
 pub(crate) fn sent<T, E>(reply: zlink::Result<Result<T, E>>) -> Result<Result<T, E>> {
-    reply.wrap_err(BROKE)
+    reply.map_err(broke)
 }
 
-/// What the agent's time with this max ends with when a call's connection
-/// fails.
-const BROKE: &str = "a call to max's bus broke off";
+/// What ends a program's time with a max: its bus broke off, it refused a
+/// call the program can't go on without, or the ledger's stream ended.
+/// The program comes to max again and reads on. Any other failure is of
+/// the program's own work, which coming again doesn't mend.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct Gone(String);
+
+/// The failure of a time with max that ended for `why`.
+pub(crate) fn gone(why: impl Display) -> Report {
+    Report::new(Gone(why.to_string()))
+}
+
+/// Whether `error` is of max being gone, and not of the program's own
+/// work.
+pub(crate) fn is_gone(error: &Report) -> bool {
+    error.chain().any(|cause| cause.is::<Gone>())
+}
+
+/// The failure of a call whose connection broke.
+fn broke(error: zlink::Error) -> Report {
+    gone(format_args!("a call to max's bus broke off: {error}"))
+}
 
 /// A refusal the agent can't go on from.
 pub(crate) fn refused(why: impl Debug) -> Report {
-    eyre!("max refused a call: {why:?}")
+    gone(format_args!("max refused a call: {why:?}"))
 }
 
 /// What became of a draft's reactions: the rows of those max took, and
@@ -114,7 +134,7 @@ pub(crate) async fn say(calls: &mut Conn, draft: Draft, seen: i64) -> Result<Vec
     let (reactions, draft) = draft.reactions();
     let words = reactions.is_empty() || !draft.nodes.is_empty();
     let reacted = react(calls, reactions, None, Some(seen)).await;
-    let (rows, _) = reacted.wrap_err(BROKE)?;
+    let (rows, _) = reacted.map_err(broke)?;
     let mut rows: Vec<i64> = rows.into_iter().map(|sent| sent.id).collect();
     if words {
         match sent(calls.say(&Opaque(draft), Some(seen)).await)? {

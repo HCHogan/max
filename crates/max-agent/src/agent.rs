@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use color_eyre::eyre::{Result, bail};
+use color_eyre::eyre::Result;
 use max_core::ids::{CallId, IdentityId, MessageId, TurnId};
 use max_core::item::{ModelOutput, Timing, ToolOutput};
 use max_core::message::Draft;
@@ -105,6 +105,11 @@ pub(crate) struct Agent {
     _follows: JoinSet<()>,
     /// The id of the last row read.
     cursor: i64,
+    /// The id of the last row whose reading came to its end.
+    through: i64,
+    /// The row being read, if someone waits for what it asks: a row that
+    /// wakes Max, or a command.
+    in_hand: Option<MessageId>,
     /// The agent's own mailbox, for the tasks of a turn.
     mailbox: UnboundedSender<Did>,
     /// Whether the conversation is stopped (`/stop`): nothing wakes Max then.
@@ -201,6 +206,8 @@ impl Agent {
             calls,
             rows,
             cursor: after,
+            through: after,
+            in_hand: None,
             mailbox,
             stopping: None,
             seen: Some(after).filter(|&id| id > 0).map(MessageId::new),
@@ -214,6 +221,12 @@ impl Agent {
     /// The id of the last row read.
     pub(crate) fn cursor(&self) -> i64 {
         self.cursor
+    }
+
+    /// The id of the last row whose reading came to its end: a row after
+    /// it was taken and what it asked for broke off.
+    pub(crate) fn through(&self) -> i64 {
+        self.through
     }
 
     /// Runs the agent until `stop` is cancelled and no turn is open.
@@ -245,7 +258,7 @@ impl Agent {
                 Some(did) = events.recv() => self.handle(did).await?,
                 row = self.rows.recv() => match row {
                     Some(row) => self.take(row).await?,
-                    None => bail!("the ledger's stream ended"),
+                    None => return Err(bus::gone("the ledger's stream ended")),
                 },
                 Some(asked) = asks.recv() => self.asked(asked).await?,
                 () = stop.cancelled(), if self.stopping.is_none() => {
@@ -266,13 +279,13 @@ impl Agent {
         }
     }
 
-    /// Asks max what the agent goes by that the ledger doesn't say, as
-    /// whether the conversation is stopped. max saves a setting before it
-    /// answers the command that set it.
+    /// Asks max anew what it says of the conversation, for the turn that
+    /// begins: its links and the host's APIs may have changed. Whether the
+    /// conversation is stopped isn't taken from it: the ledger's orders
+    /// say that at the place the agent has read to, and max says it for
+    /// the ledger's end.
     async fn settle(&mut self) -> Result<()> {
-        let about = bus::sent(self.calls.info().await)?.map_err(bus::refused)?;
-        self.stopped = about.stopped;
-        self.about = about;
+        self.about = bus::sent(self.calls.info().await)?.map_err(bus::refused)?;
         Ok(())
     }
 

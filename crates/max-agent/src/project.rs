@@ -167,10 +167,11 @@ async fn back(
         // is in it or before it.
         let last = first.is_none_or(|first| page.rows.len() < PAGE as usize || first <= after);
         // The wakes that came after one of the page's rows; in the last
-        // page, those from before its rows too.
-        let came = db
-            .wakes(after_wake, first.filter(|_| !last), before)
-            .await?;
+        // page, those from before its rows too, back to where the tail
+        // begins. The wake the tail begins after may be far behind that
+        // row, where a tail was cut at rows with no wake among them.
+        let from = first.filter(|_| !last).unwrap_or(after);
+        let came = db.wakes(after_wake, Some(from), before).await?;
         if let Some(first) = first {
             before = first;
             oldest = Some(first);

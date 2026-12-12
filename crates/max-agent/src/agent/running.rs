@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use color_eyre::eyre::{Result, WrapErr};
+use color_eyre::eyre::{Report, Result, WrapErr};
+use max_core::command;
 use max_core::ids::{MessageId, TurnId};
 use max_core::item::ModelOutput;
 use max_core::limits::MEMORY_FILE_BYTES;
@@ -15,7 +16,7 @@ use max_core::notice::{Notice, failure, unanswered};
 use max_core::project::MEMORY_FILE;
 use max_core::prompt;
 use max_core::render::FAILED;
-use max_core::run::{FailReason, Fill, Input, Outcome, Run, RunSpec, Step, Wake};
+use max_core::run::{FailReason, Fill, Input, Outcome, Reason, Run, RunSpec, Step, Wake};
 use max_llm::Endpoint;
 use tokio::io::AsyncReadExt;
 use tokio::task::JoinSet;
@@ -33,13 +34,6 @@ use crate::{bus, model, tokens, tools};
 /// What says to max's `/llm` that a model call is a turn's, which it is
 /// counted as.
 const PURPOSE: (&str, &str) = ("x-max-purpose", "turn");
-
-/// A turn as it begins: its number, and the last row its base has.
-#[derive(Clone, Copy, Debug)]
-struct Started {
-    turn: i64,
-    from: i64,
-}
 
 /// How much longer than max the agent waits for a model's next chunk, so
 /// that max is the one to give up and say why.
@@ -72,14 +66,22 @@ impl Agent {
         }
     }
 
-    /// Opens a turn on `wake` and starts a core in it, unless max opens
-    /// none: the conversation is stopped, max is stopping, or a turn is open
-    /// that the agent doesn't know of. `asked` is the wake itself where a
-    /// program asked for it: it is kept as the turn's, at the end of its
-    /// base, or as nobody's if no turn opens.
+    /// Begins a turn on `wake` and starts a core in it, unless none
+    /// begins: the conversation is stopped, the agent is stopping, or the
+    /// chat has no row yet. `asked` is the wake itself where a program
+    /// asked for it: it is kept as the turn's, at the end of its base, or
+    /// as nobody's if no turn begins.
     pub(super) async fn start_core(&mut self, wake: Wake, asked: Option<Waking<'_>>) -> Result<()> {
-        if self.stopped || self.stopping.is_some() {
+        if self.stopped {
             return Ok(());
+        }
+        // An agent that is stopping begins no turn, and leaves the row
+        // that would have begun one to the agent that starts next.
+        if self.stopping.is_some() {
+            return match asked {
+                Some(_) => Ok(()),
+                None => Err(bus::gone("the agent is stopping")),
+            };
         }
         let conversation = self.about.conversation;
         let settings = Settings::load(&self.config.work).await;
@@ -108,20 +110,17 @@ impl Agent {
             }
             return Ok(());
         }
-        let started = Started {
-            turn: self.db.next_turn().await?,
-            from: head,
-        };
-        let turn = TurnId::new(started.turn);
-        let from = MessageId::new(started.from);
+        let number = self.db.next_turn().await?;
+        let turn = TurnId::new(number);
+        let from = MessageId::new(head);
         // Where the base ends among the agent's wakes, and where what woke
         // the turn begins: later turns cut their tails there.
         let before = self.db.last_wake().await?;
         let woke = match asked {
             Some(asked) => {
                 let kept = Waking {
-                    after: started.from,
-                    turn: started.turn,
+                    after: head,
+                    turn: number,
                     ..asked
                 };
                 Some(self.db.wake(kept).await?)
@@ -132,15 +131,15 @@ impl Agent {
         let first = rows.map(|row| (row.get(), 0));
         let first = first.chain(woke.iter().map(Woke::place)).min();
         let began = Began {
-            turn: started.turn,
+            turn: number,
             at: Utc::now(),
             trigger: &wakes,
-            from: (started.from, before),
+            from: (head, before),
             woken: first,
         };
         self.db.began(began).await?;
         let woke: Vec<i64> = woke.iter().map(|woke| woke.id).collect();
-        // The turn's base ends at the ledger's head as max opened the turn;
+        // The turn's base ends at the ledger's head as the turn began;
         // the rows after it are shown as they are read.
         let now = Utc::now();
         let about = &self.about;
@@ -305,6 +304,7 @@ impl Agent {
             End::Failed(FailReason::Model { error }) => {
                 Some(failure("model request failed", &error))
             }
+            End::Failed(FailReason::Agent { error }) => Some(failure("Max failed", &error)),
             End::Failed(FailReason::ContextExhausted) => {
                 let Fill { tokens, limit } = fill;
                 Some(format!(
@@ -345,9 +345,40 @@ impl Agent {
         }
     }
 
+    /// Says that the agent failed at work of its own, with `error`, to
+    /// whoever waits for it, as far as that still can be done: the turn at
+    /// work ends as failed, which tells whom it left unanswered, and
+    /// otherwise whoever sent the row in hand is told. An idle turn ends
+    /// as one does.
+    pub(crate) async fn failed(&mut self, error: &Report) {
+        let error = format!("{error:#}");
+        let at_work = |active: &Active| !active.run.is_idle();
+        if self.core.as_ref().is_some_and(at_work) {
+            let reason = FailReason::Agent {
+                error: error.clone(),
+            };
+            if self.end(End::Failed(reason)).await.is_ok() {
+                return;
+            }
+            self.core = None;
+        } else {
+            self.let_go().await;
+        }
+        if let Some(to) = self.in_hand.take() {
+            let text = command::fenced("text", &failure("Max failed", &error));
+            if let Err(error) = bus::tell(&mut self.calls, Some(to), &text).await {
+                warn!(
+                    error = format!("{error:#}"),
+                    "nobody was told of the failure"
+                );
+            }
+        }
+    }
+
     /// Ends the turns that began and never ended, as lost: the agent that
     /// ran them went, or max did while they ran. Whoever one left without
-    /// an answer is told, if nothing was said in it.
+    /// an answer is told, if nothing was said in it and the row that woke
+    /// it isn't read again, which begins a turn anew.
     pub(crate) async fn recover(&mut self) -> Result<()> {
         for left in self.db.left().await? {
             warn!(turn = left.turn, "a turn never ended: it is lost");
@@ -355,7 +386,14 @@ impl Agent {
                 .db
                 .finished(left.turn, &Outcome::Lost, None, Utc::now());
             lost.await?;
-            if !left.said {
+            let direct = |wake: &&Wake| wake.reason == Reason::Direct;
+            let rows = left
+                .trigger
+                .iter()
+                .filter(direct)
+                .flat_map(|wake| &wake.ids);
+            let again = rows.into_iter().any(|row| row.get() > self.through);
+            if !left.said && !again {
                 let why = failure("interrupted", "Max restarted");
                 self.report_unanswered(&left.trigger, &why).await?;
             }

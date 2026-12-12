@@ -2,7 +2,7 @@
 //! persona and idle window, where the context it projects begins, and the
 //! classifier's setting, in files of the conversation's directory.
 //!
-//! The agent has no database. The file is in `/work`, so anything in the
+//! The file is in `/work`, so anything in the
 //! VM can write it, Max included: who may change a setting by a command is
 //! checked by the agent, and that is a convention, as everything in the VM
 //! is the conversation's. What bounds a conversation is what max's `/llm`

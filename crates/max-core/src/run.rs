@@ -101,6 +101,12 @@ pub enum FailReason {
     /// Transcript and pending inputs exceeded the context budget, or the base
     /// context alone left no remaining headroom.
     ContextExhausted,
+    /// The agent failed at work of its own while the turn ran, as at
+    /// keeping its records.
+    Agent {
+        /// Formatted error chain.
+        error: String,
+    },
 }
 
 /// Terminal outcome of a turn.

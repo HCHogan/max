@@ -353,6 +353,21 @@ impl Db {
         Ok(())
     }
 
+    /// Adds `wake` to the wakes of the open turn `turn`, which it joined
+    /// after the turn began.
+    pub(crate) async fn joined(&self, turn: i64, wake: &Wake) -> Result<()> {
+        let wake = serde_json::to_string(wake).wrap_err("a turn's wake")?;
+        sqlx::query(
+            "update turns set trigger = json_insert(trigger, '$[#]', json(?)) where id = ?",
+        )
+        .bind(wake)
+        .bind(turn)
+        .execute(&self.0)
+        .await
+        .wrap_err("keeping a wake that joined a turn")?;
+        Ok(())
+    }
+
     /// The number of the next turn: one more than the last.
     pub(crate) async fn next_turn(&self) -> Result<i64> {
         let last = sqlx::query("select coalesce(max(id), 0) + 1 from turns")
@@ -391,7 +406,7 @@ impl Db {
     pub(crate) async fn began(&self, began: Began<'_>) -> Result<()> {
         let trigger = serde_json::to_string(began.trigger).wrap_err("a turn's wakes")?;
         sqlx::query(
-            "insert or replace into turns
+            "insert into turns
              (id, from_row, from_wake, woken_row, woken_wake, started_at, trigger)
              values (?, ?, ?, ?, ?, ?, ?)",
         )
@@ -425,6 +440,7 @@ impl Db {
             Outcome::Failed { reason } => match reason {
                 FailReason::Model { error } => ("failed", Some("model"), Some(error.as_str())),
                 FailReason::ContextExhausted => ("failed", Some("context_exhausted"), None),
+                FailReason::Agent { error } => ("failed", Some("agent"), Some(error.as_str())),
             },
             Outcome::Lost => ("lost", None, None),
         };

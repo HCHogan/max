@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use chrono::Utc;
-use color_eyre::eyre::{Result, bail};
+use color_eyre::eyre::Result;
 use max_core::ids::{IdentityId, MessageId};
 use max_core::message::{Content, Order};
 use max_core::run::{Input, Reason, Wake};
@@ -32,6 +32,7 @@ use super::{Agent, End, RECENT};
 /// rather than wait at a turn that then never goes on.
 const CAUGHT_UP: Duration = Duration::from_secs(30);
 use crate::asked::Asked;
+use crate::bus;
 use crate::db::Waking;
 use crate::project::{self, Reading};
 
@@ -44,12 +45,15 @@ impl Agent {
             return Ok(());
         }
         let head = self.head().await?;
-        while self.cursor < head {
+        // A turn that began among these rows is read to where its base
+        // ends, which is past the head asked for here.
+        let to = |agent: &Self| head.max(agent.core.as_ref().map_or(0, |active| active.from.get()));
+        while self.cursor < to(self) {
             // The rows up to the head are committed: they are on their way.
             let row = match timeout(CAUGHT_UP, self.rows.recv()).await {
                 Ok(Some(row)) => row,
-                Ok(None) => bail!("the ledger's stream ended"),
-                Err(_) => bail!("the ledger's stream stays behind its head"),
+                Ok(None) => return Err(bus::gone("the ledger's stream ended")),
+                Err(_) => return Err(bus::gone("the ledger's stream stays behind its head")),
             };
             self.take(row).await?;
         }
@@ -64,7 +68,13 @@ impl Agent {
         if self.recent.len() > RECENT {
             self.recent.pop_front();
         }
+        // Whoever the row leaves waiting, if what it asks for fails.
+        let theirs = message.sender.identity.get() != self.about.me;
+        let asks = theirs && (row.command || self.wake_of(&row).is_some());
+        self.in_hand = asks.then_some(message.id);
         self.read(&row).await?;
+        self.in_hand = None;
+        self.through = self.cursor;
         // The agent that comes after this one reads on from here.
         self.db.read_to(self.cursor).await
     }
@@ -115,10 +125,8 @@ impl Agent {
             }
             // The core's base has the row, and what wakes still does.
             if message.id <= active.from {
-                if let Some(wake) = wake
-                    && let Err(rejected) = active.run.input(Input::Wake(wake))
-                {
-                    warn!(turn = %active.turn, %rejected, "a wake didn't fit the core");
+                if let Some(wake) = wake {
+                    self.wake(wake).await?;
                 }
                 return Ok(());
             }
@@ -150,14 +158,18 @@ impl Agent {
 
     /// Wakes Max: the running core takes the wake in, or a core starts on it.
     async fn wake(&mut self, wake: Wake) -> Result<()> {
-        match self.core.as_mut() {
-            Some(active) => {
-                if let Err(rejected) = active.run.input(Input::Wake(wake)) {
-                    warn!(turn = %active.turn, %rejected, "a wake didn't fit the core");
-                }
+        let Some(active) = self.core.as_mut() else {
+            return self.start_core(wake, None).await;
+        };
+        let turn = active.turn;
+        match active.run.input(Input::Wake(wake.clone())) {
+            // A turn that is lost tells whoever it left unanswered: one
+            // who joined it too.
+            Ok(()) => self.db.joined(turn.get(), &wake).await,
+            Err(rejected) => {
+                warn!(%turn, %rejected, "a wake didn't fit the core");
                 Ok(())
             }
-            None => self.start_core(wake, None).await,
         }
     }
 
