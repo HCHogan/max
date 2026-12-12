@@ -368,8 +368,46 @@ pub async fn speaker(
 
 pub use max_core::project::Known;
 
-/// Fetches [`Known`] roster entries for `people` in `endpoint`, ordered by
-/// principal ID.
+/// Resolves each of `identities` that `conversation` has seen to its
+/// post-merge [`PrincipalId`]: one that sent a row there, or Max's own
+/// account in it. An account of another conversation's is left out, so a
+/// conversation learns of nobody it never saw.
+pub async fn principals_in(
+    conn: &mut Conn,
+    conversation: ConversationId,
+    identities: &[IdentityId],
+) -> sqlx::Result<BTreeMap<IdentityId, PrincipalId>> {
+    let ids: Vec<i64> = identities.iter().map(|identity| identity.get()).collect();
+    let rows = sqlx::query!(
+        r#"
+        select i.id, coalesce(p.merged_into, p.id) as "principal!"
+        from identities i join principals p on p.id = i.principal_id
+        where i.id in (select value from json_each($1))
+          and exists (
+              select 1 from endpoints e
+              where e.conversation_id = $2
+                and (e.self_identity_id = i.id or exists (
+                    select 1 from messages m
+                    where m.endpoint_id = e.id and m.sender_identity_id = i.id
+                ))
+          )
+        "#,
+        Json(&ids),
+        conversation.get()
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (IdentityId::new(row.id), PrincipalId::new(row.principal)))
+        .collect())
+}
+
+/// Fetches [`Known`] roster entries for those of `people` that the
+/// conversation of `endpoint` has seen, ordered by principal ID: a person
+/// who sent a row there by one of their accounts, or Max. The name and
+/// role are their latest in `endpoint`, or the name they were first known
+/// by where they spoke only in another endpoint of the conversation.
 pub async fn roster(
     conn: &mut Conn,
     endpoint: EndpointId,
@@ -391,6 +429,19 @@ pub async fn roster(
             where coalesce(owner.merged_into, owner.id) = p.id
         )
         where p.id in (select value from json_each($2))
+          and exists (
+              select 1
+              from identities i
+              join principals owner on owner.id = i.principal_id
+              join endpoints e on e.conversation_id = (
+                  select conversation_id from endpoints where id = $1
+              )
+              where coalesce(owner.merged_into, owner.id) = p.id
+                and (e.self_identity_id = i.id or exists (
+                    select 1 from messages m
+                    where m.endpoint_id = e.id and m.sender_identity_id = i.id
+                ))
+          )
         order by p.id
         "#,
         endpoint.get(),

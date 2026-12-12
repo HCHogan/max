@@ -64,3 +64,47 @@ async fn a_merged_account_speaks_for_its_owner(pool: SqlitePool) -> sqlx::Result
     assert_eq!(people, both.into());
     Ok(())
 }
+
+#[sqlx::test]
+async fn a_conversation_knows_only_who_it_saw(pool: SqlitePool) -> sqlx::Result<()> {
+    use crate::testing::{commit, group, said, sender};
+    let mut conn = pool.acquire().await?;
+    let here = group(&mut conn, "group:30001").await?;
+    let there = group(&mut conn, "group:30002").await?;
+    let xiaohong = account(&mut conn, Platform::Qq, "10002", "小红").await?;
+    let hello = said("在吗");
+    commit(
+        &mut conn,
+        &there,
+        &sender(xiaohong, "小红", None),
+        &hello,
+        1,
+    )
+    .await?;
+    commit(
+        &mut conn,
+        &here,
+        &sender(here.xiaoming, "小明", None),
+        &hello,
+        2,
+    )
+    .await?;
+    // Max's own account is known before it said anything.
+    let asked = [here.max.identity, here.xiaoming.identity, xiaohong.identity];
+    let people = principals_in(&mut conn, here.endpoint.conversation, &asked).await?;
+    let seen: Vec<IdentityId> = people.into_keys().collect();
+    assert_eq!(seen, [here.max.identity, here.xiaoming.identity]);
+    let asked = [here.xiaoming.principal, xiaohong.principal];
+    let names = async |conn: &mut Conn, endpoint| {
+        let known = roster(conn, endpoint, &asked).await?;
+        Ok::<_, sqlx::Error>(
+            known
+                .into_iter()
+                .map(|known| known.name)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(names(&mut conn, here.endpoint.id).await?, ["小明"]);
+    assert_eq!(names(&mut conn, there.endpoint.id).await?, ["小红"]);
+    Ok(())
+}

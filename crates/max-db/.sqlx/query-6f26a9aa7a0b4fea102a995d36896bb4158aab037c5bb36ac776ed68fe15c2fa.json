@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select i.id, coalesce(p.merged_into, p.id) as \"principal!\"\n        from identities i join principals p on p.id = i.principal_id\n        where i.id in (select value from json_each($1))\n          and exists (\n              select 1 from endpoints e\n              where e.conversation_id = $2\n                and (e.self_identity_id = i.id or exists (\n                    select 1 from messages m\n                    where m.endpoint_id = e.id and m.sender_identity_id = i.id\n                ))\n          )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "identities",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "principal!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "6f26a9aa7a0b4fea102a995d36896bb4158aab037c5bb36ac776ed68fe15c2fa"
+}

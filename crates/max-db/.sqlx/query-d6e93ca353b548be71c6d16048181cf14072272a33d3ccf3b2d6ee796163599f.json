@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        select p.id, coalesce(latest.sender_name, p.display_name) as \"name!: String\",\n               latest.sender_role as \"role?: String\"\n        from principals p\n        left join messages latest on latest.id = (\n            select max((\n                select max(id) from messages\n                where endpoint_id = $1 and sender_identity_id = i.id\n            ))\n            from identities i\n            join principals owner on owner.id = i.principal_id\n            where coalesce(owner.merged_into, owner.id) = p.id\n        )\n        where p.id in (select value from json_each($2))\n          and exists (\n              select 1\n              from identities i\n              join principals owner on owner.id = i.principal_id\n              join endpoints e on e.conversation_id = (\n                  select conversation_id from endpoints where id = $1\n              )\n              where coalesce(owner.merged_into, owner.id) = p.id\n                and (e.self_identity_id = i.id or exists (\n                    select 1 from messages m\n                    where m.endpoint_id = e.id and m.sender_identity_id = i.id\n                ))\n          )\n        order by p.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "principals",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "role?: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "sender_role"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "d6e93ca353b548be71c6d16048181cf14072272a33d3ccf3b2d6ee796163599f"
+}

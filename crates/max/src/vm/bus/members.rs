@@ -51,7 +51,7 @@ where
         let read = async {
             let mut conn = follow.shared.services.db.read().await?;
             let identities: Vec<IdentityId> = identities.into_iter().map(IdentityId::new).collect();
-            let people = platform::principals(&mut conn, &identities).await?;
+            let people = platform::principals_in(&mut conn, conversation, &identities).await?;
             let principals: Vec<PrincipalId> =
                 principals.into_iter().map(PrincipalId::new).collect();
             let known = platform::roster(&mut conn, follow.place.endpoint, &principals).await?;
