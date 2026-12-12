@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into events (sandbox_id, source_id, at, kind, sender_id, sender_name,\n            sender_role, sender_owner, addressed, target_id, text, mentions, attachments,\n            native_id, raw)\n        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n        on conflict (source_id, native_id) where native_id is not null do nothing\n        returning id as \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 15
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "de24be50746178bdb0061ed05ecc3346f6e3bcee99b399a318f4534edb6484ea"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "select id as \"id!\" from events where source_id = ? and native_id = ? limit 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "49b3823a63264ddac4fc6a468a8c7fd1fb172b140a7cf45eec199249710c9bc2"
+}

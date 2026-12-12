@@ -1,0 +1,194 @@
+{
+  "db_name": "SQLite",
+  "query": "select id as \"id!\", source_id, at, kind, sender_id, sender_name, sender_role,\n            sender_owner as \"sender_owner: bool\", addressed as \"addressed: bool\", target_id,\n            text, mentions, attachments, native_id, raw\n        from events\n        where sandbox_id = ?1 and id > ?2 and id < ?3 and (?4 is null or source_id = ?4)\n        order by id desc limit ?5",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "source_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "name": "at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "at"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "sender_id",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "sender_id"
+          }
+        }
+      },
+      {
+        "name": "sender_name",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "sender_name"
+          }
+        }
+      },
+      {
+        "name": "sender_role",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "sender_role"
+          }
+        }
+      },
+      {
+        "name": "sender_owner: bool",
+        "ordinal": 7,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "sender_owner"
+          }
+        }
+      },
+      {
+        "name": "addressed: bool",
+        "ordinal": 8,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "addressed"
+          }
+        }
+      },
+      {
+        "name": "target_id",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "target_id"
+          }
+        }
+      },
+      {
+        "name": "text",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "text"
+          }
+        }
+      },
+      {
+        "name": "mentions",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "mentions"
+          }
+        }
+      },
+      {
+        "name": "attachments",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "attachments"
+          }
+        }
+      },
+      {
+        "name": "native_id",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "native_id"
+          }
+        }
+      },
+      {
+        "name": "raw",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "raw"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "664c4da761344150faadc29b9a8655157f7c77fba94eafaf30f178f846ea3c97"
+}

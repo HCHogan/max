@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into gateway_sessions (platform, session_id, seq, resume_url, saved_at)\n        values (?, ?, ?, ?, ?)\n        on conflict (platform) do update set session_id = excluded.session_id,\n            seq = excluded.seq, resume_url = excluded.resume_url, saved_at = excluded.saved_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "04ed1feae1efecfbf5319c173114a31acac59f58125fe821b4a8e2c5f0a248be"
+}

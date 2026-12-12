@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "select name from principals where id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "principals",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "41064ae33cfaf5a39ae697ba9973ece551fc76c0b9a1ab8154edcd18393c1310"
+}

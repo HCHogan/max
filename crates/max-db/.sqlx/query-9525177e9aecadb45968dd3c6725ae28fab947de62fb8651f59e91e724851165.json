@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "select sender_id, sender_name, sender_role, sender_owner as \"sender_owner: bool\"\n        from events\n        where id in (\n            select max(id) from events where sandbox_id = ?1\n                and (json_array_length(?2) = 0 or sender_id in (select value from json_each(?2)))\n            group by sender_id\n        )\n        order by sender_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "sender_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "sender_id"
+          }
+        }
+      },
+      {
+        "name": "sender_name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "sender_name"
+          }
+        }
+      },
+      {
+        "name": "sender_role",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "sender_role"
+          }
+        }
+      },
+      {
+        "name": "sender_owner: bool",
+        "ordinal": 3,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "sender_owner"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "9525177e9aecadb45968dd3c6725ae28fab947de62fb8651f59e91e724851165"
+}

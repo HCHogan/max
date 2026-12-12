@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "select m.sha256 as \"sha256!\", m.size, m.mime from sandbox_media s\n        join media m on m.sha256 = s.sha256\n        where s.sandbox_id = ? and s.sha256 >= ? and s.sha256 < ? limit 2",
+  "describe": {
+    "columns": [
+      {
+        "name": "sha256!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "name": "size",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "name": "mime",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "media",
+            "name": "mime"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "a20e1202ae995d952af4b43ffced8ffca765c05ae09e50eefe326175cbedbd55"
+}

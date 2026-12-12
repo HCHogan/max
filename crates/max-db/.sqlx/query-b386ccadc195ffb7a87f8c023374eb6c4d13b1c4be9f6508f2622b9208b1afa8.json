@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "select coalesce(max(id), 0) as \"head!: i64\" from events where sandbox_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "head!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b386ccadc195ffb7a87f8c023374eb6c4d13b1c4be9f6508f2622b9208b1afa8"
+}

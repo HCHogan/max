@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into identities (platform, native_user_id, principal_id) values (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "5fac0fd237cad28dd9af65bb83ab606fb6317e27f7f823ffcdc8188ce052d6aa"
+}

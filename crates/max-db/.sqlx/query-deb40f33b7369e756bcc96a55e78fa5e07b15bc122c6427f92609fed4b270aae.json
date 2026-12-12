@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "select id as \"id!\", enabled as \"enabled: bool\", resumed_after\n        from sandboxes order by id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandboxes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "enabled: bool",
+        "ordinal": 1,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "sandboxes",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "name": "resumed_after",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandboxes",
+            "name": "resumed_after"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "deb40f33b7369e756bcc96a55e78fa5e07b15bc122c6427f92609fed4b270aae"
+}

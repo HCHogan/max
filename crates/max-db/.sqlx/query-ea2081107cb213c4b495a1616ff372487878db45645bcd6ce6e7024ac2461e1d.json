@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into llm_usage (sandbox_id, provider, model, effort, input, cached, cache_write,\n            output, reasoning, at, first_ms, took_ms)\n        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": []
+  },
+  "hash": "ea2081107cb213c4b495a1616ff372487878db45645bcd6ce6e7024ac2461e1d"
+}

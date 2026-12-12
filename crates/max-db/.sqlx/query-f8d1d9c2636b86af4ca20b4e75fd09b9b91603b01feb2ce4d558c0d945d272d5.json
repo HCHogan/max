@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "delete from gateway_sessions where platform = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "f8d1d9c2636b86af4ca20b4e75fd09b9b91603b01feb2ce4d558c0d945d272d5"
+}

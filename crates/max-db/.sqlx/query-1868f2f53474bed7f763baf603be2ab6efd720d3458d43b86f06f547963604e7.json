@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "delete from links where from_id = ? and to_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "1868f2f53474bed7f763baf603be2ab6efd720d3458d43b86f06f547963604e7"
+}

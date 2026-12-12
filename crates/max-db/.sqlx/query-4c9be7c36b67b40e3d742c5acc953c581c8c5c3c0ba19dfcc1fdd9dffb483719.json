@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "update sandboxes set enabled = 0 where id = ? and enabled = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "4c9be7c36b67b40e3d742c5acc953c581c8c5c3c0ba19dfcc1fdd9dffb483719"
+}

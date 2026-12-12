@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into sandboxes (created_at) values (?) returning id as \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandboxes",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "187ca82ee497143701c57100d2c0d4e2eb4a29eba3433abaa4ca3e37ad14c3eb"
+}

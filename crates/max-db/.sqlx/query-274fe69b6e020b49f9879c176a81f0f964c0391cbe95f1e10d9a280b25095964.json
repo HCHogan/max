@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "update sources set title = ? where id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "274fe69b6e020b49f9879c176a81f0f964c0391cbe95f1e10d9a280b25095964"
+}

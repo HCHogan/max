@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into principals (name, created_at) values (?, ?) returning id as \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "principals",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "95fd4224ae7dfb938de767ceb0651349417a9bc4452d15d65dccb792aa69d623"
+}

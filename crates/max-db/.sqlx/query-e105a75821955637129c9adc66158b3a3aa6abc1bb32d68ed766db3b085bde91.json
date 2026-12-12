@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "select principal_id from identities where platform = ? and native_user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "principal_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "identities",
+            "name": "principal_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e105a75821955637129c9adc66158b3a3aa6abc1bb32d68ed766db3b085bde91"
+}

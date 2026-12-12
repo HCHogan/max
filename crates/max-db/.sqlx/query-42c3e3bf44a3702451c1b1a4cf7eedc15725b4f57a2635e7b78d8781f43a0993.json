@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "select l.from_id as \"from_id!\", l.to_id as \"to_id!\", (\n            select title from sources s\n            where s.sandbox_id = case when l.from_id = ?1 then l.to_id else l.from_id end\n            order by s.created_at limit 1\n        ) as title\n        from links l where l.from_id = ?1 or l.to_id = ?1 order by l.made_at",
+  "describe": {
+    "columns": [
+      {
+        "name": "from_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "links",
+            "name": "from_id"
+          }
+        }
+      },
+      {
+        "name": "to_id!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "links",
+            "name": "to_id"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "title"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null,
+      null,
+      true
+    ]
+  },
+  "hash": "42c3e3bf44a3702451c1b1a4cf7eedc15725b4f57a2635e7b78d8781f43a0993"
+}

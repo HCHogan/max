@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into sources (id, sandbox_id, platform, direct, native_id, scope, title, created_at)\n        values (?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "4c0cd4828d586e15d3f4d8c65abd99e472f7270ab0106a97bfa6e96e67529a99"
+}

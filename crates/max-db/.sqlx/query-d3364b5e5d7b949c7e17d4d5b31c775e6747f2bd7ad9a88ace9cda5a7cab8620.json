@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "update sandboxes set enabled = 1,\n                resumed_after = coalesce((select max(id) from events where sandbox_id = ?1), 0)\n            where id = ?1 and enabled = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "d3364b5e5d7b949c7e17d4d5b31c775e6747f2bd7ad9a88ace9cda5a7cab8620"
+}

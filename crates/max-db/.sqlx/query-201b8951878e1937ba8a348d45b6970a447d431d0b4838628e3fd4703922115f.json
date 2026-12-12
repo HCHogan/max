@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into links (from_id, to_id, made_at) values (?, ?, ?) on conflict do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "201b8951878e1937ba8a348d45b6970a447d431d0b4838628e3fd4703922115f"
+}

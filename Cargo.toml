@@ -19,6 +19,7 @@ serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 thiserror = "2"
 
 # Our own crates.
+max-db = { path = "crates/max-db" }
 max-wire = { path = "crates/max-wire" }
 # QQ's official bot API, in a repository of its own;
 # a new commit there is taken by changing rev here.

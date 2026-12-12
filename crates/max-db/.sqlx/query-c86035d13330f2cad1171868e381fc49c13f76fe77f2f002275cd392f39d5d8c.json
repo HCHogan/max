@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into sandbox_media (sandbox_id, sha256, created_at) values (?, ?, ?)\n        on conflict do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "c86035d13330f2cad1171868e381fc49c13f76fe77f2f002275cd392f39d5d8c"
+}

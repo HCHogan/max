@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into media (sha256, size, mime, created_at) values (?, ?, ?, ?)\n        on conflict (sha256) do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "9859ea2661986e54b050348e200f44a219154b071df2a144e5bd20dff538de6c"
+}
