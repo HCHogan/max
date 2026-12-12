@@ -134,9 +134,9 @@ pub struct Info {
     /// The chat's clock.
     pub offset: FixedOffset,
     /// The conversations whose VMs this one's Max may enter, and those
-    /// whose Max may enter this one's, as a turn is told of them.
-    pub enterable: Vec<String>,
-    pub enterers: Vec<String>,
+    /// whose Max may enter this one's.
+    pub enterable: Vec<max_db::links::Peer>,
+    pub enterers: Vec<max_db::links::Peer>,
     /// The limits the platform's adapter keeps to; none known without
     /// an adapter.
     pub limits: PlatformLimits,

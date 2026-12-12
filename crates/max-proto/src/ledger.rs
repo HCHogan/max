@@ -91,13 +91,22 @@ pub struct Info {
     /// from, so that what came before its VM was up is read.
     pub began: i64,
     /// The conversations whose VMs this one's programs may enter.
-    pub enterable: Vec<String>,
+    pub enterable: Vec<Peer>,
     /// The conversations whose programs may enter this one's VM.
-    pub enterers: Vec<String>,
+    pub enterers: Vec<Peer>,
     /// The platform the chat is on.
     pub platform: Platform,
     /// The APIs the host calls with its keys; empty if there are none.
     pub apis: Vec<Api>,
+}
+
+/// A conversation a VM link leads to or comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, introspect::Type)]
+pub struct Peer {
+    pub conversation: i64,
+    /// The chat's title as the platform gave it, if it gave one: a group's
+    /// name, which its members chose.
+    pub title: Option<String>,
 }
 
 /// The platform a chat is on, and the limits its adapter keeps to: what

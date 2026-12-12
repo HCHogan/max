@@ -71,6 +71,23 @@ pub fn tail_start(tokens: &[u32], budgets: &Budgets) -> usize {
     tokens.len()
 }
 
+/// The most characters of a chat's title in [`peer_line`].
+const TITLE_CHARS: usize = 40;
+
+/// Formats a conversation a VM link is with, such as `c#9 示波器同好会`:
+/// its handle and the start of its title on one line. A title is a
+/// group's name, which its members chose.
+#[must_use]
+pub fn peer_line(conversation: i64, title: Option<&str>) -> String {
+    let title = title.unwrap_or_default().trim();
+    if title.is_empty() {
+        return format!("c#{conversation}");
+    }
+    let plain = |c: char| if c.is_control() { ' ' } else { c };
+    let title: String = title.chars().take(TITLE_CHARS).map(plain).collect();
+    format!("c#{conversation} {title}")
+}
+
 /// Formats a roster entry such as `[mention#12] 小明（管理员）`.
 #[must_use]
 pub fn roster_line(principal: PrincipalId, name: &str, role: Option<Role>, is_max: bool) -> String {

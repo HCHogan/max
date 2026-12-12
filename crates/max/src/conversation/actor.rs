@@ -198,8 +198,8 @@ impl Conversation {
             stopped: self.settings.stopped,
             began: self.began,
             offset: services.offset,
-            enterable: enterable.iter().map(ToString::to_string).collect(),
-            enterers: enterers.iter().map(ToString::to_string).collect(),
+            enterable,
+            enterers,
             limits: platform.map(|adapter| adapter.limits()).unwrap_or_default(),
             apis: vms.map(|vms| vms.apis().to_vec()).unwrap_or_default(),
         })

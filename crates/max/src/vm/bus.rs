@@ -363,6 +363,14 @@ fn unread(conversation: ConversationId, error: &sqlx::Error) -> Refused {
     Refused::Failed
 }
 
+/// A conversation a VM link is with, as the bus sends it.
+fn linked(peer: max_db::links::Peer) -> max_proto::ledger::Peer {
+    max_proto::ledger::Peer {
+        conversation: peer.conversation.get(),
+        title: peer.title,
+    }
+}
+
 /// A row as the bus sends it.
 fn sent(row: max_db::ledger::Row) -> Row {
     Row {
@@ -631,8 +639,8 @@ where
             offset_secs: info.offset.local_minus_utc(),
             stopped: info.stopped,
             began: info.began.map_or(0, MessageId::get),
-            enterable: info.enterable,
-            enterers: info.enterers,
+            enterable: info.enterable.into_iter().map(linked).collect(),
+            enterers: info.enterers.into_iter().map(linked).collect(),
             platform: max_proto::ledger::Platform {
                 name: info.place.platform.as_str().to_owned(),
                 recall_minutes: info.limits.recall_minutes,

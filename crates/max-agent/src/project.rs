@@ -264,6 +264,11 @@ async fn people<'m>(
     Ok(known.people.iter().map(person).collect())
 }
 
+/// The line of a conversation a VM link is with.
+fn peer(peer: &max_proto::ledger::Peer) -> String {
+    project::peer_line(peer.conversation, peer.title.as_deref())
+}
+
 /// The people `principals` as the chat knows them.
 async fn roster(calls: &mut Conn, principals: &BTreeSet<PrincipalId>) -> Result<Vec<Known>> {
     if principals.is_empty() {
@@ -454,8 +459,8 @@ pub(crate) async fn base(
     let volatile = Volatile {
         now: look.now,
         roster: project::roster_lines(&known, my_principal, project::roster_line),
-        enterable: about.enterable.clone(),
-        enterers: about.enterers.clone(),
+        enterable: about.enterable.iter().map(peer).collect(),
+        enterers: about.enterers.iter().map(peer).collect(),
         memory: look.memory,
         quoted: quoted_text,
         first: first_text,
