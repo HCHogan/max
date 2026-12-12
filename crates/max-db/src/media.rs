@@ -99,6 +99,49 @@ pub async fn remember(conn: &mut Conn, blob: &Blob, at: DateTime<Utc>) -> sqlx::
     Ok(())
 }
 
+/// Records that a program of `conversation` uploaded the blob `sha256`: a
+/// message of the conversation's may name it from then on.
+pub async fn uploaded(
+    conn: &mut Conn,
+    conversation: ConversationId,
+    sha256: &Sha256,
+    at: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "insert into uploads (conversation_id, sha256, at) values ($1, $2, $3)
+         on conflict do nothing",
+        conversation.get(),
+        sha256.as_str(),
+        micros(at)
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Whether the blob `sha256` is `conversation`'s to name: one of its
+/// programs uploaded it, or a row of its ledger has it. The store is every
+/// conversation's, so a hash alone names nothing.
+pub async fn has(
+    conn: &mut Conn,
+    conversation: ConversationId,
+    sha256: &Sha256,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar!(
+        r#"select exists (
+               select 1 from uploads where conversation_id = $1 and sha256 = $2
+           ) or exists (
+               select 1 from message_media mm
+               join messages m on m.id = mm.message_id
+               where mm.sha256 = $2 and m.conversation_id = $1
+           ) as "has!: bool""#,
+        conversation.get(),
+        sha256.as_str()
+    )
+    .fetch_one(conn)
+    .await
+}
+
 /// Looks up the blob `sha256` names, if the store has it.
 pub async fn blob(conn: &mut Conn, sha256: &Sha256) -> sqlx::Result<Option<Blob>> {
     let row = sqlx::query!(

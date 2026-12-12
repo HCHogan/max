@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
-use max_core::ids::MessageId;
+use max_core::ids::{ConversationId, MessageId};
 use max_core::limits::{PICTURE_BYTES, SENT_VOICE_BYTES};
 use max_core::message::{Draft, DraftNode, Platform, Sha256};
 use max_core::render;
@@ -254,6 +254,7 @@ async fn stored(context: &Context, nodes: Vec<DraftNode>) -> Result<Vec<DraftNod
     if !nodes.iter().any(names) {
         return Ok(nodes);
     }
+    let conversation = context.place.conversation;
     let mut conn = context.services.db.read().await?;
     let mut sent = Vec::with_capacity(nodes.len());
     for node in nodes {
@@ -261,7 +262,7 @@ async fn stored(context: &Context, nodes: Vec<DraftNode>) -> Result<Vec<DraftNod
             DraftNode::Made {
                 sha256, spoiler, ..
             } => {
-                let blob = blob(&mut conn, &sha256).await?;
+                let blob = blob(&mut conn, conversation, &sha256).await?;
                 if blob.size > PICTURE_BYTES {
                     return Err(too_big("a picture", PICTURE_BYTES));
                 }
@@ -284,12 +285,12 @@ async fn stored(context: &Context, nodes: Vec<DraftNode>) -> Result<Vec<DraftNod
                 ..
             } => DraftNode::File {
                 name: send_file::named(&name)?,
-                size: blob(&mut conn, &sha256).await?.size,
+                size: blob(&mut conn, conversation, &sha256).await?.size,
                 sha256,
                 spoiler,
             },
             DraftNode::Voice { sha256, .. } => {
-                let blob = blob(&mut conn, &sha256).await?;
+                let blob = blob(&mut conn, conversation, &sha256).await?;
                 if blob.size > SENT_VOICE_BYTES {
                     return Err(too_big("a voice message", SENT_VOICE_BYTES));
                 }
@@ -305,9 +306,19 @@ async fn stored(context: &Context, nodes: Vec<DraftNode>) -> Result<Vec<DraftNod
     Ok(sent)
 }
 
-/// The bytes the host has by the hash `sha256`.
-async fn blob(conn: &mut max_db::Conn, sha256: &Sha256) -> Result<Blob, Failure> {
-    let blob = media::blob(conn, sha256).await?;
+/// The bytes the host has by the hash `sha256`, if they are the
+/// conversation's to send: what one of its programs uploaded, or a file of
+/// its own rows.
+async fn blob(
+    conn: &mut max_db::Conn,
+    conversation: ConversationId,
+    sha256: &Sha256,
+) -> Result<Blob, Failure> {
+    let ours = media::has(conn, conversation, sha256).await?;
+    let blob = match ours {
+        true => media::blob(conn, sha256).await?,
+        false => None,
+    };
     blob.ok_or_else(|| {
         let message = format!("the host has no bytes by the hash {sha256}: POST /media first");
         Failure::new("not_uploaded", message)

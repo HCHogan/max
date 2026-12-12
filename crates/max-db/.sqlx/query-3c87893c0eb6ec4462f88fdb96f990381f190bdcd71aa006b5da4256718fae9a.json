@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "select exists (\n               select 1 from uploads where conversation_id = $1 and sha256 = $2\n           ) or exists (\n               select 1 from message_media mm\n               join messages m on m.id = mm.message_id\n               where mm.sha256 = $2 and m.conversation_id = $1\n           ) as \"has!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "has!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3c87893c0eb6ec4462f88fdb96f990381f190bdcd71aa006b5da4256718fae9a"
+}

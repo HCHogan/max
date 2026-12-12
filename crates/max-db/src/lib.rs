@@ -148,6 +148,7 @@ mod tests {
                 "message_media",
                 "messages",
                 "principals",
+                "uploads",
             ]
         );
         Ok(())

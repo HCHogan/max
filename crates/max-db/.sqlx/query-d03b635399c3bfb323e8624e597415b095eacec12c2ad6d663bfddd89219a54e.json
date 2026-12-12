@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into uploads (conversation_id, sha256, at) values ($1, $2, $3)\n         on conflict do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "d03b635399c3bfb323e8624e597415b095eacec12c2ad6d663bfddd89219a54e"
+}

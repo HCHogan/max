@@ -331,7 +331,9 @@ impl Vm {
     /// as a unit of its own in the guest, with no input, and returns what
     /// it wrote to its output once it has ended: for a check of the guest
     /// (`max vm-check`). What it writes goes to files under `/work/.max`,
-    /// which max reads from the host.
+    /// which max reads from the host by their paths, following what the
+    /// guest made of them: it is for a guest that is checked, and nothing
+    /// that serves a conversation calls it.
     ///
     /// # Errors
     ///

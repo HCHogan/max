@@ -26,6 +26,7 @@ use axum::routing::{get, post};
 use chrono::Utc;
 use futures_util::{Stream, StreamExt};
 use image::ImageFormat;
+use max_core::ids::ConversationId;
 use max_core::limits::{PICTURE_BYTES, SENT_FILE_BYTES, VIDEO_BYTES};
 use max_db::Db;
 use max_db::media::{self, Blob};
@@ -74,12 +75,16 @@ pub(super) fn picture(bytes: &[u8]) -> Option<&'static str> {
 /// Stores the request's body and answers `{sha256, mime, size}`. A picture
 /// is decoded and gets its copy for the model here, so that what names the
 /// hash later finds it ready.
-async fn upload(Calling(_): Calling, State(media): State<Media>, body: Body) -> Response {
+async fn upload(
+    Calling(conversation): Calling,
+    State(media): State<Media>,
+    body: Body,
+) -> Response {
     let Some(store) = &media.store else {
         let none = Failure::new("unavailable", "files can't be sent from here");
         return refuse(StatusCode::NOT_FOUND, none);
     };
-    match kept(&media.db, store, body).await {
+    match kept(&media.db, store, conversation, body).await {
         Ok(blob) => {
             let value = json!({ "sha256": blob.sha256, "mime": blob.mime, "size": blob.size });
             answer(StatusCode::OK, &outcome(Ok(value)))
@@ -95,7 +100,12 @@ async fn upload(Calling(_): Calling, State(media): State<Media>, body: Body) -> 
     }
 }
 
-async fn kept(db: &Db, store: &Store, body: Body) -> Result<Blob, Failure> {
+async fn kept(
+    db: &Db,
+    store: &Store,
+    conversation: ConversationId,
+    body: Body,
+) -> Result<Blob, Failure> {
     let failed = |error: io::Error| {
         warn!(%error, "couldn't store an upload");
         internal()
@@ -147,8 +157,13 @@ async fn kept(db: &Db, store: &Store, body: Body) -> Result<Blob, Failure> {
             }
         }
     }
+    // The bytes are the store's, and naming them is the uploader's.
+    let now = Utc::now();
     let mut conn = db.write().await?;
-    media::remember(&mut conn, &blob, Utc::now()).await?;
+    let mut tx = max_db::begin(&mut conn).await?;
+    media::remember(&mut tx, &blob, now).await?;
+    media::uploaded(&mut tx, conversation, &blob.sha256, now).await?;
+    tx.commit().await?;
     Ok(blob)
 }
 
@@ -259,23 +274,24 @@ async fn shown(
 async fn for_model(
     media: &Media,
     store: &Arc<Store>,
-    conversation: max_core::ids::ConversationId,
+    conversation: ConversationId,
     handle: &str,
 ) -> Result<Response, Failure> {
     let (message, ordinal) =
         chat_file::parse(handle).ok_or_else(|| chat_file::bad_handle(handle))?;
+    // Whose the row is comes first: nothing is waited for or read for a
+    // message of another conversation.
+    let mut conn = media.db.read().await?;
+    let ours = max_db::ledger::row(&mut conn, conversation, message).await?;
+    drop(conn);
+    if ours.is_none() {
+        return Err(chat_file::not_stored(handle));
+    }
     let pictures = Pictures {
         db: media.db.clone(),
         store: Arc::clone(store),
     };
-    let copy = pictures.row(message, ordinal).await;
-    // Whose the row is is asked of the stored file: a picture that has a
-    // copy has one.
-    let mut conn = media.db.read().await?;
-    let stored = media::stored(&mut conn, message, ordinal).await?;
-    drop(conn);
-    let ours = stored.is_some_and(|stored| stored.conversation == conversation);
-    let Some(copy) = copy.filter(|_| ours) else {
+    let Some(copy) = pictures.row(message, ordinal).await else {
         return Err(chat_file::not_stored(handle));
     };
     let answer = Response::builder()
