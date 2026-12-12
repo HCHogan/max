@@ -48,6 +48,13 @@ const DROPPED: [HeaderName; 11] = [
     header::EXPECT,
     header::ACCEPT_ENCODING,
 ];
+/// Headers by which some servers take another method than the request's:
+/// with one, a call that an API's rules allow would be one they don't.
+const OVERRIDES: [&str; 3] = [
+    "x-http-method-override",
+    "x-http-method",
+    "x-method-override",
+];
 /// Hop-by-hop response headers stripped before returning to the VM.
 const UNANSWERED: [HeaderName; 4] = [
     header::CONNECTION,
@@ -290,6 +297,14 @@ async fn call(
     let Some((url, below)) = api.url(path, uri.query()) else {
         return refuse(StatusCode::BAD_REQUEST, &format!("{name} has no such path"));
     };
+    // A TRACE is answered with the request as its server got it, the key
+    // too, and a CONNECT is a tunnel: neither is a call of an API.
+    if method == Method::TRACE || method == Method::CONNECT {
+        return refuse(
+            StatusCode::METHOD_NOT_ALLOWED,
+            &format!("{method} isn't forwarded"),
+        );
+    }
     if !api.allows(&method, &below) {
         info!(%conversation, api = name, %method, path = %below, "refused an API call");
         return refuse(
@@ -307,6 +322,9 @@ async fn call(
     }
     let mut sent = headers;
     for dropped in &DROPPED {
+        sent.remove(dropped);
+    }
+    for dropped in OVERRIDES {
         sent.remove(dropped);
     }
     for (field, value) in &api.headers {

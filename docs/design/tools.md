@@ -52,7 +52,7 @@ External API credentials stay on the host (`crates/max/src/service/forward/api.r
 
 - **Security enforcement**:
   - Normalizes paths and verifies the resolved URL stays under `base_url`'s origin and path prefix; rejects encoded traversal sequences (`%2f`, `%5c`, `%2e`) so `allow` rules (`METHOD /path/*`, trailing `**`) cannot be bypassed.
-  - Strips incoming `Authorization`, connection headers, `Accept-Encoding`, and `Expect`; configured headers take precedence.
+  - Strips incoming `Authorization`, connection headers, `Accept-Encoding`, and `Expect`; configured headers take precedence. Refuses `TRACE`, which a server answers with the request it got, the key too, and `CONNECT`; strips the headers by which a server takes another method than the request's (`X-HTTP-Method-Override` and its kin), so a method rule holds.
   - Does not follow redirects (returns `3xx` as-is); strips response headers containing the secret; scrubs URLs from connection errors; logs conversation, API name, method, path, and status (never bodies).
   - Enforces 10s connect timeout, 60s header/chunk timeout, 64 MiB max request body, and optional global `per_hour` rate limits (in memory).
 - **GitHub integration**: Configured as two host-keyed APIs using a classic token scoped to `public_repo`: `github` (`https://api.github.com`, Bearer token) and `github-git` (`https://github.com`, Basic auth for git push/fetch ≤ 64 MiB). Optional `[github]` (`login`, `user_id`) passes `max.git` on the kernel command line to populate `/etc/gitconfig` with GitHub's noreply commit author.
