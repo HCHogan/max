@@ -38,8 +38,6 @@ pub enum Refused {
     /// The caller isn't a program of a conversation: max knows no VM it
     /// called from.
     NoConversation,
-    /// The conversation didn't answer, or stopped.
-    Unavailable,
     /// The library couldn't be read.
     Failed,
     /// What was asked for is not something the library is searched by: no

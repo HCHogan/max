@@ -170,7 +170,7 @@ impl Refusal for max_proto::web::Refused {
     fn said(self) -> Result<(String, String), Self> {
         match self {
             Self::Failed { code, message } => Ok((code, message)),
-            other => Err(other),
+            other @ Self::NoConversation => Err(other),
         }
     }
 }

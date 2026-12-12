@@ -34,8 +34,6 @@ pub enum Refused {
     /// The caller isn't a program of a conversation: max knows no VM it
     /// called from.
     NoConversation,
-    /// The conversation didn't answer, or stopped.
-    Unavailable,
     /// The search wasn't done: `code` names why (`unavailable`,
     /// `rate_limited`, `bad_query`), and `message` says it.
     Failed { code: String, message: String },
