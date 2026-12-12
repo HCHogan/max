@@ -4,7 +4,7 @@
 //! The routes and what each does are in `docs/protocol.md`. Every type here
 //! is plain data, so a program in any language can speak the same JSON.
 
-mod mention;
+pub mod mention;
 
 use std::collections::BTreeMap;
 

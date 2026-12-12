@@ -1,0 +1,38 @@
+[package]
+name = "max"
+description = "Max's host: the ledger of what the chats say, the gateways, the sandboxes' VMs and what their programs reach"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+avouch.workspace = true
+axum.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+color-eyre.workspace = true
+futures-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+listenfd.workspace = true
+max-db.workspace = true
+max-wire.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "signal", "macros", "time", "sync", "process", "fs", "net", "io-util"] }
+tokio-util = { workspace = true, features = ["io"] }
+toml.workspace = true
+tracing.workspace = true
+zlink.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

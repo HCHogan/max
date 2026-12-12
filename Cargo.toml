@@ -19,6 +19,7 @@ serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 thiserror = "2"
 
 # Our own crates.
+max = { path = "crates/max" }
 max-db = { path = "crates/max-db" }
 max-wire = { path = "crates/max-wire" }
 # QQ's official bot API, in a repository of its own;
@@ -84,7 +85,7 @@ rand = { version = "0.10", default-features = false, features = ["thread_rng"] }
 # Max's HTTP service for the VMs, on the unix socket their forwarders
 # reach: the models' and the keyed APIs' proxies, files, and the way into
 # another VM. HTTP/1 only.
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
 # A guest's ssh to another conversation's VM is an HTTP upgrade on max's
 # socket, which max then joins to that VM's sshd: hyper's upgrade, and
 # hyper-util's adapter of it to tokio's IO. Both are in the tree already,
