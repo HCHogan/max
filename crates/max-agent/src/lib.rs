@@ -12,6 +12,11 @@ pub mod host;
 pub mod intent;
 pub mod item;
 pub mod llm;
+pub mod project;
+pub mod prompt;
+pub mod render;
 pub mod run;
 pub mod split;
+#[cfg(test)]
+mod testing;
 pub mod tools;
