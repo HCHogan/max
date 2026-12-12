@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use color_eyre::eyre::{Report, Result};
 use max_core::ids::CallId;
+use max_core::intent::Intent;
 use max_core::item::{ToolCall, ToolOutput};
 use max_proto::ledger::Info;
 use max_proto::ledger::Row;
@@ -134,11 +135,15 @@ pub async fn run(config: Config, stop: CancellationToken) {
 pub async fn judge(config: Config, stop: CancellationToken) {
     let config = Arc::new(config);
     let mut cursor = None;
+    // What the classifier has judged stays with it from one max to the
+    // next: its hourly count of wakes is the process's.
+    let mut machine = Intent::new();
     let mut waits = Waits::new();
     loop {
         config.watchdog.beat();
         let began = Instant::now();
-        let Err(error) = judging(&config, &mut cursor, &stop).await else {
+        let time = judging(&config, (&mut cursor, &mut machine), &stop);
+        let Err(error) = time.await else {
             return;
         };
         if !waits.again(began, &error, &stop).await {
@@ -274,7 +279,7 @@ async fn turns(
 /// One time with max for the classifier.
 async fn judging(
     config: &Arc<Config>,
-    cursor: &mut Option<i64>,
+    (cursor, machine): (&mut Option<i64>, &mut Intent),
     stop: &CancellationToken,
 ) -> Result<()> {
     let with = come(config, cursor, false, None).await?;
@@ -285,9 +290,11 @@ async fn judging(
         after, "the classifier follows the conversation"
     );
     let config = Arc::clone(config);
-    let mut judge = Judge::new(config, with.about, catalog, with.calls, with.rows, after).await;
+    let with = (with.about, with.calls, with.rows, after);
+    let mut judge = Judge::new(config, with, catalog, std::mem::take(machine)).await;
     let served = judge.serve(stop).await;
     *cursor = Some(judge.cursor());
+    *machine = judge.leave();
     served
 }
 

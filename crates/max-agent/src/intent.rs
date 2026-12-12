@@ -14,7 +14,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use color_eyre::eyre::{Result, WrapErr, bail, eyre};
+use color_eyre::eyre::{Result, WrapErr, eyre};
 use max_core::command::{self, Command};
 use max_core::ids::{IdentityId, MessageId};
 use max_core::intent::classify;
@@ -89,13 +89,10 @@ impl Judge {
     /// `rows`.
     pub(crate) async fn new(
         config: Arc<Config>,
-        about: Info,
+        (about, calls, rows, after): (Info, Conn, UnboundedReceiver<Row>, i64),
         catalog: Catalog,
-        calls: Conn,
-        rows: UnboundedReceiver<Row>,
-        after: i64,
+        mut machine: Intent,
     ) -> Self {
-        let mut machine = Intent::new();
         if let Some(proactive) = Judging::load(&config.work).await.proactive {
             machine.set_proactive(proactive);
         }
@@ -120,6 +117,14 @@ impl Judge {
         self.cursor
     }
 
+    /// Ends the classifier's time with a max and gives what it has judged
+    /// to the next: its count of wakes. What it was asking about and what
+    /// waited is forgotten, since the tasks that would answer end here.
+    pub(crate) fn leave(mut self) -> Intent {
+        self.machine.forget();
+        self.machine
+    }
+
     /// Follows the ledger and wakes Max until `stop` is cancelled.
     ///
     /// # Errors
@@ -139,7 +144,7 @@ impl Judge {
                         self.cursor = row.id;
                         self.row(&row).await?;
                     }
-                    None => bail!("the ledger's stream ended"),
+                    None => return Err(bus::gone("the ledger's stream ended")),
                 },
                 Some((batch, verdict)) = self.answered.recv() => {
                     let decisions = self.machine.verdict(batch, verdict, Instant::now());
@@ -160,6 +165,9 @@ impl Judge {
                 Order::Stop => {
                     self.stopped = true;
                     self.machine.forget();
+                    // The call in flight and the wakes not yet answered
+                    // end too: nothing wakes Max in a stopped chat.
+                    self.asking.abort_all();
                 }
                 Order::Start => self.stopped = false,
                 Order::Kill => {}
