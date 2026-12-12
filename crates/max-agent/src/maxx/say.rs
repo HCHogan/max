@@ -101,7 +101,8 @@ impl Tool for Say {
         // The title is the first message's; the level is every one's.
         let mut title = title;
         let mut messages = Vec::new();
-        let (mut unsent, mut why) = (0, None);
+        let count = segments.len();
+        let mut failed: Option<Failure> = None;
         for segment in segments {
             let sending = Sending {
                 level: level.map(|level| level.name().to_owned()),
@@ -110,23 +111,31 @@ impl Tool for Say {
             };
             match answered(crate::bus::send(&mut bus, sending).await) {
                 Ok(sent) => messages.push(sent.id),
+                // The platform didn't take this one: the rest may still
+                // go, and the first refusal says why.
                 Err(failure) if failure.code == "not_sent" => {
-                    unsent += 1;
-                    why.get_or_insert(failure.message);
+                    failed.get_or_insert(failure);
                 }
-                Err(failure) => return Err(failure),
+                // max takes none, or is gone: the rest isn't tried.
+                Err(failure) => {
+                    failed = Some(failure);
+                    break;
+                }
             }
         }
-        let Some(why) = why else {
+        let Some(Failure { code, message }) = failed else {
             return Ok(Said { messages });
         };
         if messages.is_empty() {
-            return Err(Failure::new("not_sent", why));
+            return Err(Failure::new(code, message));
         }
+        // What went out is said with any failure: one who tries the whole
+        // again would say it twice.
         let sent: Vec<String> = messages.iter().map(|id| format!("#{id}")).collect();
-        let why = why.strip_prefix("not sent: ").unwrap_or(&why);
+        let why = message.strip_prefix("not sent: ").unwrap_or(&message);
+        let unsent = count - messages.len();
         let message = format!("sent {}; {unsent} not sent: {why}", sent.join(", "));
-        Err(Failure::new("not_sent", message))
+        Err(Failure::new(code, message))
     }
 }
 
