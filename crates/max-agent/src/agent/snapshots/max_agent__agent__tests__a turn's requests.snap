@@ -1,0 +1,71 @@
+---
+source: crates/max-agent/src/agent/tests.rs
+expression: kept
+---
+[
+  {
+    "model": "test/model",
+    "messages": [
+      {
+        "role": "system",
+        "content": "<system prompt>"
+      },
+      {
+        "role": "user",
+        "content": "--- 2026-10-28 周三 ---\n12:01 小明 (#1): 早\n12:02 小明 (#2 叫你): <@1> 在吗\n"
+      },
+      {
+        "role": "user",
+        "content": "[现在] <now>\n\n[来源]\nqq-g-1 [qq] QQ 群「测试群」，你是 <@1> maxx\n\n[上下文里的人]\n<@1> maxx（你）\n<@12> 小明（管理员）\n\n[新消息]\n12:03 小明 (#3 叫你): <@1> 算一下 6*7\n"
+      }
+    ],
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "max_tokens": 8000,
+    "tool_choice": "auto"
+  },
+  {
+    "model": "test/model",
+    "messages": [
+      {
+        "role": "system",
+        "content": "<system prompt>"
+      },
+      {
+        "role": "user",
+        "content": "--- 2026-10-28 周三 ---\n12:01 小明 (#1): 早\n12:02 小明 (#2 叫你): <@1> 在吗\n"
+      },
+      {
+        "role": "user",
+        "content": "[现在] <now>\n\n[来源]\nqq-g-1 [qq] QQ 群「测试群」，你是 <@1> maxx\n\n[上下文里的人]\n<@1> maxx（你）\n<@12> 小明（管理员）\n\n[新消息]\n12:03 小明 (#3 叫你): <@1> 算一下 6*7\n"
+      },
+      {
+        "role": "assistant",
+        "content": "我看看",
+        "tool_calls": [
+          {
+            "id": "c1",
+            "type": "function",
+            "function": {
+              "name": "shell",
+              "arguments": "{\"command\":\"echo $((6*7))\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "content": "exit status 0\n42\n"
+      }
+    ],
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "max_tokens": 8000,
+    "tool_choice": "auto"
+  }
+]

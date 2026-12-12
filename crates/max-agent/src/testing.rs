@@ -87,3 +87,6 @@ pub(crate) fn message(id: i64, at: DateTime<Utc>, text: &str) -> Event {
         raw: serde_json::Value::Null,
     }
 }
+
+/// A fake host for the agent's tests.
+pub(crate) mod fake;

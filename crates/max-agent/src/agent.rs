@@ -950,3 +950,6 @@ impl Judge {
         Ok(intent::parse(&text))
     }
 }
+
+#[cfg(test)]
+mod tests;

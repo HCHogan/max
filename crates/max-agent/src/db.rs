@@ -409,6 +409,18 @@ impl Db {
     }
 }
 
+#[cfg(test)]
+impl Db {
+    /// How each turn ended, `None` while it runs.
+    pub(crate) async fn outcomes(&self) -> Vec<Option<String>> {
+        let rows = sqlx::query("SELECT outcome FROM turns ORDER BY id")
+            .fetch_all(&self.0)
+            .await
+            .unwrap();
+        rows.iter().map(|row| row.get(0)).collect()
+    }
+}
+
 fn decode(json: &str) -> Result<Event, Error> {
     serde_json::from_str(json).map_err(|error| Error::Decode(error.into()))
 }
