@@ -218,14 +218,19 @@ impl Adapter for Qq {
             }
             let quote = message.reply_to.as_ref().and_then(quote_id);
             let text = markdown(source.direct, &message.pieces);
+            let said = !text.trim().is_empty();
             let body = match message.files.first() {
+                // Only a picture has text under it.
+                Some(file) if said && file.kind != UploadKind::Image => {
+                    return Err(Failure::unsupported(
+                        "QQ shows text only under a picture: send the text in a message of its own",
+                    ));
+                }
                 Some(file) => Body::Media {
                     file_info: self.upload(chat, file).await?,
-                    // Only a picture has text under it.
-                    caption: Some(text)
-                        .filter(|text| !text.trim().is_empty() && file.kind == UploadKind::Image),
+                    caption: said.then_some(text),
                 },
-                None if text.trim().is_empty() => return Err(Failure::bad("nothing to send")),
+                None if !said => return Err(Failure::bad("nothing to send")),
                 None => Body::Markdown(text),
             };
             let sent = self.deliver(&source.native_id, chat, body, quote).await?;

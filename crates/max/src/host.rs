@@ -158,7 +158,7 @@ async fn run(hub: &Hub, source: &Source, words: &[&str]) -> sqlx::Result<String>
             Some(to) if to == sandbox => "that is this sandbox's own code".into(),
             Some(to) => {
                 links::link(&mut conn, sandbox, to).await?;
-                format!("c#{sandbox} may now enter c#{to}: `ssh c{to}` in its VM")
+                format!("c#{sandbox} may now enter c#{to}: `ssh c{to}.max` in its VM")
             }
             None => "no such code, or it is too old".into(),
         },

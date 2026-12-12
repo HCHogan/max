@@ -44,9 +44,10 @@ pub(crate) const LARGEST: usize = 64 << 20;
 pub(crate) const CONNECT: Duration = Duration::from_secs(10);
 /// The most of an answer kept for the meter; a longer one isn't metered.
 const METERED: usize = 32 << 20;
-/// Says what a call is for: `turn` for a turn's, which a gateway that keeps
-/// a prompt cache by session is given the sandbox's session for.
-const PURPOSE: &str = "x-max-purpose";
+/// A call that names a session, as the agent's turns do, is given the
+/// sandbox's own for a gateway that keeps a prompt cache by session: one
+/// sandbox can't name another's.
+const SESSION: &str = "x-session-id";
 
 /// A model, and how it is reached.
 pub struct Upstream {
@@ -381,11 +382,8 @@ async fn call(
             Protocol::Chat | Protocol::Responses => sending.bearer_auth(key),
         };
     }
-    let turn = headers
-        .get(PURPOSE)
-        .is_some_and(|purpose| purpose == "turn");
-    if let (true, Some(sandbox)) = (turn, sandbox) {
-        sending = sending.header("x-session-id", format!("max-{sandbox}"));
+    if let (true, Some(sandbox)) = (headers.contains_key(SESSION), sandbox) {
+        sending = sending.header(SESSION, format!("max-{sandbox}"));
     }
     for (name, value) in &upstream.headers {
         sending = sending.header(name, value);
