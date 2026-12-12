@@ -8,8 +8,7 @@ use std::time::Duration;
 
 use reqwest::header::{ACCEPT, RETRY_AFTER};
 use reqwest::{Client, Response, StatusCode};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
@@ -85,7 +84,7 @@ impl fmt::Debug for Search {
 }
 
 /// Single web search result returned to tool callers.
-#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug)]
 pub struct Found {
     /// Page title.
     pub title: String,
@@ -94,7 +93,6 @@ pub struct Found {
     /// Relevant text excerpt.
     pub snippet: String,
     /// Publication date (`YYYY-MM-DD`), if known by Exa.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub published: Option<String>,
 }
 

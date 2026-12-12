@@ -1550,7 +1550,6 @@ dependencies = [
  "rand",
  "reqwest",
  "rustix",
- "schemars",
  "serde",
  "serde_json",
  "sha2",

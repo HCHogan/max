@@ -362,8 +362,7 @@ pub use max_core::render::{HOST, PROGRAM};
 
 /// Severity level for structured program notices (`maxx say --level`), rendered
 /// as a colored accent bar on Discord and a lightweight icon on QQ.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     Info,
     Ok,

@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 avouch.workspace = true
 max-core.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
