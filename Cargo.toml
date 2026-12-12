@@ -11,22 +11,15 @@ publish = false
 # Every direct dependency is declared here, once; crates refer to it with
 # `workspace = true`. Adding one is its own commit with the reason in it.
 [workspace.dependencies]
-# max-core may use only these four; see the flake's max-core-deps check.
-# The clock stays off so that the core can't read the time.
+# max-wire, the contract between max and a sandbox's programs, uses only
+# these three: anything can speak the JSON it describes.
 chrono = { version = "0.4", default-features = false, features = ["alloc", "serde"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 thiserror = "2"
 
 # Our own crates.
-max = { path = "crates/max" }
-max-agent = { path = "crates/max-agent" }
-max-core = { path = "crates/max-core" }
-max-db = { path = "crates/max-db" }
-max-llm = { path = "crates/max-llm" }
-max-proto = { path = "crates/max-proto" }
-max-qq = { path = "crates/max-qq" }
-max-discord = { path = "crates/max-discord" }
+max-wire = { path = "crates/max-wire" }
 # QQ's official bot API, in a repository of its own;
 # a new commit there is taken by changing rev here.
 qqbot = { git = "https://github.com/HCHogan/qqbot", rev = "443b3f40a211aa7bab0fbe04195ff9d91135069c" }

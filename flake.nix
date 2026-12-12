@@ -132,9 +132,7 @@
             let
               crates = [
                 "max-agent"
-                "max-core"
-                "max-llm"
-                "max-proto"
+                "max-wire"
               ];
               args = {
                 pname = "max-agent";
@@ -308,24 +306,6 @@
             audit = craneLib.cargoAudit (commonArgs // { inherit advisory-db; });
 
             machete = cargoCheck "machete" [ pkgs.cargo-machete ] "cargo machete";
-
-            # max-core may depend only on these. Its transitive dependencies
-            # don't matter: they are whatever these four need.
-            max-core-deps = cargoCheck "max-core-deps" [ ] ''
-              actual=$(cargo tree --package max-core --edges normal --depth 1 \
-                --prefix none --format '{p}' | awk 'NR > 1 { print $1 }' | sort -u)
-              expected=$(printf '%s\n' chrono serde serde_json thiserror)
-              extra=$(comm -23 <(echo "$actual") <(echo "$expected") | sed '/^$/d')
-              if [ -n "$extra" ]; then
-                echo "max-core depends on crates outside its allow list:" >&2
-                echo "$extra" >&2
-                exit 1
-              fi
-            '';
-
-            # Built on its own, max-core gets chrono without the clock that
-            # the max crate turns on, so a Utc::now in the core won't compile.
-            max-core-alone = cargoCheck "max-core-alone" [ ] "cargo check --package max-core";
 
             # The pinned fx keeps what nix/fx.sh rests on, against a fake
             # /llm; scripts/check-fx runs the same by hand.
