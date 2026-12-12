@@ -42,7 +42,6 @@ async fn every_kind_of_row_reads_back_as_written(pool: SqlitePool) -> sqlx::Resu
         Content::Message {
             reply_to: None,
             nodes: vec![Node::Emote(Emote {
-                platform: Platform::Qq,
                 id: "76".into(),
                 name: Some("赞".into()),
                 animated: false,
@@ -201,5 +200,52 @@ async fn deliveries_and_platform_ids(pool: SqlitePool) -> sqlx::Result<()> {
         Some("REFIDX_1")
     );
     assert_eq!(quote_id(&mut conn, failed).await?, None);
+    Ok(())
+}
+
+/// The rows imported from the bots before this one had nodes nothing
+/// writes now: the migration makes each the text it was read as, in its
+/// place among the row's other nodes, and the rows read back.
+#[sqlx::test]
+async fn imported_nodes_read_back_as_text(pool: SqlitePool) -> sqlx::Result<()> {
+    let mut conn = pool.acquire().await?;
+    let group = group(&mut conn, "group:30001").await?;
+    let xiaoming = sender(group.xiaoming, "小明", None);
+    let id = commit(&mut conn, &group, &xiaoming, &said("看"), 0).await?;
+    let imported = serde_json::json!([
+        { "type": "text", "text": "看" },
+        { "type": "forward", "count": 3, "native_id": "7000000000000000001" },
+        { "type": "forward", "count": null, "native_id": "7000000000000000002" },
+        { "type": "emote", "id": "76", "name": "赞", "platform": "qq_legacy" },
+        { "type": "unsupported", "source": "qq:record", "description": "record" },
+    ]);
+    sqlx::query("update messages set nodes = ? where id = ?")
+        .bind(imported.to_string())
+        .bind(id.get())
+        .execute(&mut *conn)
+        .await?;
+    let migration = crate::MIGRATOR.iter().find(|one| one.version == 5).unwrap();
+    sqlx::raw_sql(migration.sql.clone())
+        .execute(&mut *conn)
+        .await?;
+    let conversation = group.endpoint.conversation;
+    let row = row(&mut conn, conversation, id).await?.unwrap();
+    let text = |text: &str| Node::Text { text: text.into() };
+    let nodes = vec![
+        text("看"),
+        text("[forward: 3 条]"),
+        text("[forward]"),
+        Node::Emote(Emote {
+            id: "76".into(),
+            name: Some("赞".into()),
+            animated: false,
+        }),
+        text("[record]"),
+    ];
+    let content = Content::Message {
+        reply_to: None,
+        nodes,
+    };
+    assert_eq!(row.message.content, content);
     Ok(())
 }

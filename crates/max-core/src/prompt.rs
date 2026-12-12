@@ -324,7 +324,6 @@ mod tests {
         let discord = platform(Platform::Discord, limits);
         assert!(discord.contains("参数是 { components, files?, reply_to?, quiet? }"));
         assert_eq!(platform(Platform::Qq, PlatformLimits::default()), "");
-        assert_eq!(platform(Platform::Wechat, limits), "");
 
         let allow = ["POST /send".to_owned(), "GET /inbox/*".to_owned()];
         let mail = Api {

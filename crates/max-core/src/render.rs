@@ -389,11 +389,6 @@ impl<P: People> Render<'_, P> {
             Node::Emote(emote) => labelled("face", emote.name.as_deref()),
             Node::Media { meta, .. } => medium(None, meta),
             Node::Card(card) => card_line(card),
-            Node::Forward(forward) => match forward.count {
-                Some(count) => format!("[forward: {count} 条]"),
-                None => "[forward]".to_owned(),
-            },
-            Node::Unsupported(unsupported) => format!("[{}]", unsupported.description),
         }
     }
 }
@@ -521,7 +516,7 @@ mod tests {
 
     use super::*;
     use crate::ids::{ConversationId, MessageId};
-    use crate::message::{Emote, ForwardRef, MediaMeta, Platform, Role, Sender, Unsupported};
+    use crate::message::{Emote, MediaMeta, Role, Sender};
 
     fn people() -> BTreeMap<IdentityId, PrincipalId> {
         [
@@ -618,7 +613,6 @@ mod tests {
                     nodes: vec![
                         text("在"),
                         Node::Emote(Emote {
-                            platform: Platform::Qq,
                             id: "271".into(),
                             name: Some("吃瓜".into()),
                             animated: false,
@@ -638,14 +632,6 @@ mod tests {
                         title: Some("哔哩哔哩".into()),
                         subtitle: Some("简介".into()),
                         url: Some("https://b23.tv/x".into()),
-                    }),
-                    Node::Forward(ForwardRef {
-                        native_id: "f".into(),
-                        count: Some(3),
-                    }),
-                    Node::Unsupported(Unsupported {
-                        source: "record".into(),
-                        description: "语音消息".into(),
                     }),
                 ]),
             ),

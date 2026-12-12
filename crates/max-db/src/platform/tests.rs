@@ -8,7 +8,7 @@ async fn an_account_is_created_once(pool: SqlitePool) -> sqlx::Result<()> {
     let first = account(&mut conn, Platform::Qq, "10001", "小明").await?;
     let again = account(&mut conn, Platform::Qq, "10001", "小明改了名").await?;
     assert_eq!(first, again);
-    let elsewhere = account(&mut conn, Platform::QqLegacy, "10001", "小明").await?;
+    let elsewhere = account(&mut conn, Platform::Discord, "10001", "小明").await?;
     assert_ne!(first.principal, elsewhere.principal);
     let name = sqlx::query_scalar!(
         "select display_name from principals where id = $1",

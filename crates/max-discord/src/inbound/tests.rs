@@ -179,14 +179,12 @@ fn mentions_are_of_people_of_max_and_of_everyone() {
             said("#general"),
             said(" "),
             InNode::Node(Node::Emote(Emote {
-                platform: Platform::Discord,
                 id: "42".into(),
                 name: Some("pepe".into()),
                 animated: false,
             })),
             said(" "),
             InNode::Node(Node::Emote(Emote {
-                platform: Platform::Discord,
                 id: "43".into(),
                 name: Some("dance".into()),
                 animated: true,

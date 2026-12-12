@@ -20,20 +20,12 @@ use crate::ids::{ConversationId, IdentityId, MessageId, PrincipalId};
 pub enum Platform {
     /// Official QQ Bot API (users and groups identified by openids).
     Qq,
-    /// Legacy QQ via NapCat (users and groups identified by numeric IDs).
-    /// Present only in imported history; outbound sending is not supported.
-    QqLegacy,
-    /// Historical WeChat desktop client (groups and users identified by display
-    /// name). Present only in imported history; outbound sending is not supported.
-    Wechat,
     /// Discord Bot API (users, channels, and messages identified by snowflakes).
     Discord,
 }
 
 crate::names!(Platform, "platform", {
     Qq => "qq",
-    QqLegacy => "qq_legacy",
-    Wechat => "wechat",
     Discord => "discord",
 });
 
@@ -213,10 +205,6 @@ pub enum Node {
     },
     /// A rich link or share card.
     Card(Card),
-    /// A forwarded chat bundle.
-    Forward(ForwardRef),
-    /// Any platform segment not recognized by the normalizer.
-    Unsupported(Unsupported),
 }
 
 /// Target of a [`Node::Mention`].
@@ -229,12 +217,10 @@ pub enum MentionTarget {
     All,
 }
 
-/// A platform-specific emote or custom emoji.
-///
-/// Only renders natively when sent back to its originating platform.
+/// A platform-specific emote or custom emoji, of the platform the row's
+/// endpoint is on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Emote {
-    pub platform: Platform,
     /// Platform-specific emote identifier.
     pub id: String,
     /// Human-readable emote name, if provided by the platform.
@@ -371,29 +357,9 @@ pub struct Card {
     pub url: Option<String>,
 }
 
-/// Reference to a forwarded chat bundle whose inner messages are stored as
-/// separate ledger rows.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ForwardRef {
-    /// Platform identifier for the forwarded bundle.
-    pub native_id: String,
-    /// Number of contained messages, if reported by the platform.
-    pub count: Option<u32>,
-}
-
-/// Placeholder for a platform segment that the normalizer does not recognize.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Unsupported {
-    /// Platform-specific segment type (for example, a OneBot segment name).
-    pub source: String,
-    /// Required fallback label shown to readers (for example, `"语音消息"`).
-    pub description: String,
-}
-
 /// Outbound message authored by the model or a tool.
 ///
-/// Forwards, cards, and unsupported nodes are omitted because the model cannot
-/// author them.
+/// Cards are omitted because the model cannot author them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     /// Message row to quote, if replying to a specific message.
@@ -553,7 +519,6 @@ mod tests {
                         text: " 看这个".into(),
                     },
                     Node::Emote(Emote {
-                        platform: Platform::Qq,
                         id: "212".into(),
                         name: Some("托腮".into()),
                         animated: false,
@@ -574,10 +539,6 @@ mod tests {
                         title: Some("视频标题".into()),
                         subtitle: None,
                         url: Some("https://b23.tv/xxxx".into()),
-                    }),
-                    Node::Unsupported(Unsupported {
-                        source: "record".into(),
-                        description: "语音消息".into(),
                     }),
                 ],
             },

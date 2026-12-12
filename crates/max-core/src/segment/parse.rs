@@ -222,7 +222,7 @@ enum Token<'a> {
     React(MessageId, &'a str),
     /// Choice options (`[ask: A | B | C]`).
     Ask(Vec<String>),
-    /// `[silence]` or legacy `[silence:<face>]`.
+    /// `[silence]`.
     Silence,
     /// Display-only placeholder stripped from outbound text.
     Display,
@@ -234,10 +234,6 @@ enum Token<'a> {
 fn token(s: &str) -> Option<(Token<'_>, usize)> {
     if s.starts_with("[silence]") {
         return Some((Token::Silence, "[silence]".len()));
-    }
-    if let Some(rest) = s.strip_prefix("[silence:") {
-        let end = rest.find(']')?;
-        return Some((Token::Silence, "[silence:".len() + end + 1));
     }
     placeholder(s)
         .or_else(|| reaction(s))
@@ -292,12 +288,10 @@ fn ask(s: &str) -> Option<(Token<'_>, usize)> {
 }
 
 /// Matches display-only event placeholders or ID-less forms (see [`render`]).
-/// Retains `"poke"` so legacy history patterns echoed by models are stripped.
 fn display(s: &str) -> Option<usize> {
-    const EVENTS: &[&str] = &["edit", "unsend", "react", "unreact", "poke"];
+    const EVENTS: &[&str] = &["edit", "unsend", "react", "unreact"];
     const BARE: &[&str] = &[
-        "image", "sticker", "video", "audio", "file", "forward", "card", "face", "emote", "poke",
-        "reply",
+        "image", "sticker", "video", "audio", "file", "forward", "card", "face", "reply",
     ];
     let bytes = s.as_bytes();
     let body = s.strip_prefix('[')?;
@@ -434,12 +428,7 @@ mod tests {
     fn silence() {
         assert_eq!(parsed("[silence]"), None);
         assert_eq!(parsed("[reply#5]  [silence]"), None);
-        assert_eq!(parsed("[reply#5] [silence:吃瓜]"), None);
-        assert_eq!(parsed("[silence:]"), None);
-        assert_eq!(
-            say("好 [silence] 的 [silence:吃瓜]").nodes,
-            vec![text("好  的")]
-        );
+        assert_eq!(say("好 [silence] 的").nodes, vec![text("好  的")]);
     }
 
     #[test]

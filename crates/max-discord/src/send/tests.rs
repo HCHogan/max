@@ -1,3 +1,4 @@
+use max_core::message::Platform;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 

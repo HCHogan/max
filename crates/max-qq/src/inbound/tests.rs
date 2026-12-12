@@ -87,7 +87,6 @@ fn a_group_message_with_everything() {
             },
             text("这个"),
             InNode::Node(Node::Emote(Emote {
-                platform: Platform::Qq,
                 id: "306".into(),
                 name: Some("牛气冲天".into()),
                 animated: false,
@@ -185,7 +184,6 @@ fn a_merged_forward_in_maxs_form() {
             medium(MediaKind::File, "报告 终版.pdf", "https://example.com/f"),
             text("\n小红: [reply: 看这个] 好家伙"),
             InNode::Node(Node::Emote(Emote {
-                platform: Platform::Qq,
                 id: "13".into(),
                 name: Some("呲牙".into()),
                 animated: false,

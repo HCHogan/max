@@ -587,11 +587,7 @@ async fn lower(
                     kind,
                 });
             }
-            Node::Emote(_)
-            | Node::Media { .. }
-            | Node::Card(_)
-            | Node::Forward(_)
-            | Node::Unsupported(_) => {}
+            Node::Emote(_) | Node::Media { .. } | Node::Card(_) => {}
         }
     }
     Ok(Lowered {

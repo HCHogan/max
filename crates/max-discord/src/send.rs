@@ -19,7 +19,7 @@ use std::time::Duration;
 use chrono::Utc;
 use max_core::ids::{EndpointId, MessageId};
 use max_core::message::{
-    Content, Emote, MediaKind, MediaRef, MentionTarget, Message as Row, Node, Platform, Sha256,
+    Content, MediaKind, MediaRef, MentionTarget, Message as Row, Node, Sha256,
 };
 use max_db::Db;
 use max_db::ledger::{self, Sent as Delivered};
@@ -839,15 +839,6 @@ impl Shared {
                     lowered.text.push_str("@everyone");
                     lowered.everyone = true;
                 }
-                Node::Emote(Emote {
-                    platform: Platform::Discord,
-                    id,
-                    name: Some(name),
-                    animated,
-                }) => {
-                    let prefix = if *animated { "a" } else { "" };
-                    lowered.text.push_str(&format!("<{prefix}:{name}:{id}>"));
-                }
                 Node::Media {
                     media: Some(MediaRef::Blob(sha256)),
                     meta,
@@ -866,11 +857,8 @@ impl Shared {
                         spoiler: meta.spoiler,
                     });
                 }
-                Node::Emote(_)
-                | Node::Media { .. }
-                | Node::Card(_)
-                | Node::Forward(_)
-                | Node::Unsupported(_) => {}
+                // Nothing of Max's own has these: a draft can't.
+                Node::Emote(_) | Node::Media { .. } | Node::Card(_) => {}
             }
         }
         Ok(lowered)

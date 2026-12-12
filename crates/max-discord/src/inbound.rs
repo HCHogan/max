@@ -238,7 +238,6 @@ pub(crate) fn reaction(
     let emoji = match &reaction.emoji {
         EmojiReactionType::Unicode { name } => Node::Text { text: name.clone() },
         EmojiReactionType::Custom { id, name, animated } => Node::Emote(Emote {
-            platform: Platform::Discord,
             id: id.to_string(),
             name: name.clone(),
             animated: *animated,
@@ -363,7 +362,6 @@ impl View<'_> {
                 Token::Channel(id) => nodes.push(text(&format!("#{}", self.channel(id)))),
                 Token::Emoji { id, name, animated } => {
                     nodes.push(InNode::Node(Node::Emote(Emote {
-                        platform: Platform::Discord,
                         id: id.to_string(),
                         name: Some(name),
                         animated,

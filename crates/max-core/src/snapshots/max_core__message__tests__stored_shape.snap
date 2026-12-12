@@ -28,7 +28,6 @@ expression: message
       },
       {
         "type": "emote",
-        "platform": "qq",
         "id": "212",
         "name": "托腮"
       },
@@ -49,11 +48,6 @@ expression: message
         "title": "视频标题",
         "subtitle": null,
         "url": "https://b23.tv/xxxx"
-      },
-      {
-        "type": "unsupported",
-        "source": "record",
-        "description": "语音消息"
       }
     ]
   },
