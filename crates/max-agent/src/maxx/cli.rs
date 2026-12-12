@@ -6,7 +6,9 @@
 //! maxx history --help                    one tool's arguments
 //! maxx help units                        a manual, as text
 //! maxx history --who 小明 --limit 5       a call: its result as JSON
-//! maxx history 示波器                     the same, by position
+//! maxx history 示波器                     a word without a flag: a required
+//!                                        argument, or the first of a tool
+//!                                        that requires none
 //! maxx history '{"query": "示波器"}'      or as JSON; - reads it from stdin
 //! maxx say --text - <<'EOF'              a value of - is standard input
 //! maxx say -- '--help 是什么'            after --, every word is a text
@@ -318,6 +320,7 @@ fn table(tools: &[&Named]) -> Vec<String> {
 fn listing(tools: &[Named]) -> String {
     let mut lines = vec![
         "Usage: maxx <tool> --<argument> <value> ..., or maxx <tool> '{\"argument\": value}', or maxx <tool> - to read JSON from standard input.".to_owned(),
+        "A word without a flag is the tool's required argument, or the first argument of a tool that requires none: maxx webread <url>, maxx history <query>. A text of several words is quoted.".to_owned(),
         "A value of - is read from standard input: maxx say --text - <<'EOF'.".to_owned(),
         "The result is JSON, printed to standard output; a failure prints why to standard error and exits with 1. maxx <tool> --help shows a tool's arguments, and maxx help <topic> a manual.".to_owned(),
         "Tools:".to_owned(),
@@ -364,6 +367,17 @@ fn help(tool: &Named) -> String {
     } else {
         lines.push("Arguments:".to_owned());
         lines.extend(properties.iter().map(flag));
+        let bare: Vec<String> = bare(tool.input)
+            .iter()
+            .map(|name| format!("--{name}"))
+            .collect();
+        lines.push(match bare.as_slice() {
+            [one] => format!("A word without a flag is {one}."),
+            many => format!(
+                "Words without flags are {}, in that order.",
+                many.join(", ")
+            ),
+        });
     }
     let returns = shape(&Value::Object(tool.output.clone()));
     if !returns.is_empty() {
@@ -376,6 +390,18 @@ fn required(schema: &Map<String, Value>) -> Vec<&str> {
     let required = schema.get("required").and_then(Value::as_array);
     let names = required.into_iter().flatten().filter_map(Value::as_str);
     names.collect()
+}
+
+/// The arguments that words without a flag are for, in order: the required
+/// ones, or the first of a schema that requires none.
+fn bare(schema: &Map<String, Value>) -> Vec<&str> {
+    let required = required(schema);
+    if !required.is_empty() {
+        return required;
+    }
+    let properties = schema.get("properties").and_then(Value::as_object);
+    let first = properties.and_then(|properties| properties.keys().next());
+    first.map(String::as_str).into_iter().collect()
 }
 
 fn unique(items: Vec<String>) -> Vec<String> {
@@ -475,9 +501,10 @@ fn types(schema: &Value) -> Vec<&str> {
 /// The call's arguments: `--name value`, `--name=value`, a bare `--name`
 /// for true, `--no-name` for false, and `-` for a text's value to read it
 /// from standard input; a JSON object, or `-` for one on standard input;
-/// and words by position, for the required arguments first and then the
-/// rest in order. After `--` every word is by position, whatever it begins
-/// with.
+/// and words without a flag, for the arguments [`bare`] names that are
+/// still open, in order. A word more than those is refused: it would be
+/// an argument nobody named. After `--` every word is without a flag,
+/// whatever it begins with.
 async fn parse(
     words: &[String],
     schema: &Map<String, Value>,
@@ -556,16 +583,25 @@ async fn parse(
             positional.push(word);
         }
     }
-    let required = required(schema);
-    let rest = properties.keys().map(String::as_str);
-    let rest = rest.filter(|name| !required.contains(name));
-    let open = required.iter().copied().chain(rest);
+    let open = bare(schema).into_iter();
     let open: Vec<&str> = open.filter(|name| !args.contains_key(*name)).collect();
     let mut open = open.into_iter();
     for word in positional {
-        let name = open
-            .next()
-            .ok_or_else(|| Usage(format!("one argument too many: {word}")))?;
+        let Some(name) = open.next() else {
+            let named = properties.keys().filter(|name| !args.contains_key(*name));
+            let named: Vec<String> = named.map(|name| format!("--{name}")).collect();
+            let hint = if properties.is_empty() {
+                "it takes no arguments".to_owned()
+            } else if named.is_empty() {
+                "quote a text of several words".to_owned()
+            } else {
+                format!(
+                    "quote a text of several words, or name the argument it is for: {}",
+                    named.join(", ")
+                )
+            };
+            return Err(Usage(format!("one argument too many: {word} ({hint})")));
+        };
         put(&mut args, name, word, &properties[name])?;
     }
     Ok(args)
@@ -653,4 +689,64 @@ pub fn unit() -> Option<String> {
         && !name.starts_with("max-call-")
         && !name.starts_with("sshd");
     own.then(|| name.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The arguments `words` are for the tool `tool`, or why the command
+    /// line is wrong.
+    async fn parsed(tool: &str, words: &[&str]) -> Result<Value, String> {
+        let schema = &crate::maxx::find(tool).unwrap().input;
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        match parse(&words, schema, &mut Stdin::default()).await {
+            Ok(args) => Ok(Value::Object(args)),
+            Err(Usage(message)) => Err(message),
+        }
+    }
+
+    /// A word without a flag is a required argument, or the first argument
+    /// of a tool that requires none. One more is refused with the flags
+    /// that are left, and never becomes another argument's value.
+    #[tokio::test]
+    async fn words_without_a_flag_are_the_required_arguments() {
+        let query = parsed("history", &["示波器", "--limit", "5"]).await;
+        assert_eq!(query, Ok(json!({ "query": "示波器", "limit": 5 })));
+        let several = parsed("history", &["示波器", "探头"]).await;
+        assert_eq!(
+            several.unwrap_err(),
+            "one argument too many: 探头 (quote a text of several words, or name the argument it \
+             is for: --who, --from, --to, --around, --before, --after, --limit, --page, --tools, \
+             --call)"
+        );
+        // The first argument is taken already: the word is nobody's.
+        let taken = parsed("history", &["--query", "示波器", "探头"]).await;
+        assert!(
+            taken
+                .unwrap_err()
+                .starts_with("one argument too many: 探头")
+        );
+
+        let both = parsed("mute_member", &["12", "600"]).await;
+        assert_eq!(both, Ok(json!({ "member": 12, "seconds": 600 })));
+        let rest = parsed("mute_member", &["--seconds=600", "12"]).await;
+        assert_eq!(rest, Ok(json!({ "member": 12, "seconds": 600 })));
+
+        // What isn't required is named: a second path is no file's name,
+        // and a second word no wake's source.
+        let named = parsed("send_file", &["a.pdf", "--name", "b.pdf"]).await;
+        assert_eq!(named, Ok(json!({ "path": "a.pdf", "name": "b.pdf" })));
+        let files = parsed("send_file", &["a.pdf", "b.pdf"]).await;
+        let files = files.unwrap_err();
+        assert!(files.starts_with("one argument too many: b.pdf (quote a text"));
+        let words = parsed("wake", &["--", "build", "finished"]).await;
+        assert_eq!(
+            words.unwrap_err(),
+            "one argument too many: finished (quote a text of several words, or name the \
+             argument it is for: --source)"
+        );
+        let text = parsed("wake", &["build finished"]).await;
+        assert_eq!(text, Ok(json!({ "text": "build finished" })));
+    }
 }
