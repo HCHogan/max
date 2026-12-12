@@ -27,16 +27,18 @@
 QQ & Discord 网关（群聊与私聊）
   │  消息、媒体、回应、编辑、撤回
   ▼
-SQLite 账本（只追加时间线 + 轮次记录 + 派生表）
-  ├──▶ 意图判定          （@ 与回复立即唤醒；小模型过滤普通闲聊）
-  ├──▶ 上下文投影        （按轮次切分稳定前缀块以命中 Prompt Cache）
-  └──▶ max-core          （无 I/O 轮次状态机 + Lean 验证分片器）
-         ├──▶ max-llm / avouch   （Responses / Chat Completions / Messages 流式协议）
+宿主机上的 max
+  ├── SQLite 账本        （只追加的聊天时间线 + 派生表）
+  ├── 总线（Varlink）     （账本行、发送、编辑、撤回、成员、媒体、网页搜索）
+  └── HTTP 代理          （/llm 与 /api 持有密钥；/media）
          │
          │  经 vsock 的 Varlink 与 HTTP
          ▼
 按会话隔离的 NixOS microVM（cloud-hypervisor，由宿主机 systemd 托管）
-  ├── shell              （maxx CLI、脚本里的 tools.*；宿主机代理注入密钥）
+  ├── max-agent          （跑轮次：max-core 的无 I/O 状态机、按轮次切分以命中 Prompt Cache
+  │                       的上下文投影、Lean 验证分片器、max-llm / avouch）
+  ├── max-intent         （@ 与回复立即唤醒；小模型过滤普通闲聊）
+  ├── shell              （maxx CLI、脚本里的 tools.*）
   ├── 常驻无头 Chromium   （Playwright over CDP，保留登录态）
   ├── 后台 Agent         （作为临时 systemd unit 运行的 fx）
   └── 常驻服务与定时任务   （/work/.max/systemd → maxx wake / say / events）
@@ -49,9 +51,11 @@ SQLite 账本（只追加时间线 + 轮次记录 + 派生表）
 | 路径 | 说明 |
 | --- | --- |
 | `crates/max-core` | 纯轮次/意图状态机、上下文投影、提示词、回复解析与流式分片器。 |
+| `crates/max-proto` | `max` 与虚拟机之间总线的 Varlink 接口。 |
+| `crates/max-agent` | 每个虚拟机里跑的东西：跑轮次的 agent、意图判定器和 `maxx`。 |
 | `crates/max-db` | SQLite 表结构、迁移与编译期检查的 `sqlx` 查询。 |
 | `crates/max-llm` | 将 `max-core` 请求转换为 [`avouch`](https://github.com/HCHogan/avouch) 流式调用。 |
-| `crates/max` | 会话 Actor、媒体后台 Worker、microVM 生命周期、VM 访问的总线与 HTTP 服务、密钥代理。 |
+| `crates/max` | 宿主：写账本的会话 Actor、媒体后台 Worker、microVM 生命周期、VM 访问的总线与 HTTP 服务、密钥代理。 |
 | `crates/max-qq` | QQ 官方机器人适配器（基于 [`qqbot`](https://github.com/HCHogan/qqbot)）。 |
 | `crates/max-discord` | Discord 适配器（基于 `twilight`）：频道、私聊、斜杠命令、Components V2、回应与媒体。 |
 | `crates/max-cli` | `max` 可执行文件（`run`、`check-config`、`vm-check`）。 |

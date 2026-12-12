@@ -89,16 +89,16 @@ Media flows through a content-addressed store under `<media.dir>/objects/<sha256
 | --- | --- |
 | Inline `[sticker#id.idx]` / `[image#id.idx]` | Split by segmenter into its own message; permits current chat's images/stickers and any chat's stickers. |
 | `send_image` | PNG/JPEG/GIF/WebP from `/work`, ≤ **10 MiB** (`PICTURE_BYTES`), caption ≤ 4,000 chars; optional `reply_to` and `quiet`; waits for delivery. |
-| `send_file` | Non-empty file from `/work`, ≤ **200 MiB** (`SENT_FILE_BYTES`); optional `reply_to` and `quiet`; queued asynchronously (`Act::Queue`). |
-| `send_voice` | Non-empty audio from `/work`, ≤ **16 MiB** (`SENT_VOICE_BYTES`); optional `reply_to` and `quiet`; queued asynchronously (`Act::Queue`). |
+| `send_file` | Non-empty file from `/work`, ≤ **200 MiB** (`SENT_FILE_BYTES`); optional `reply_to` and `quiet`; queued asynchronously (`queued`). |
+| `send_voice` | Non-empty audio from `/work`, ≤ **16 MiB** (`SENT_VOICE_BYTES`); optional `reply_to` and `quiet`; queued asynchronously (`queued`). |
 | `file` | Brings a downloaded attachment (≤ 64 MiB) of this chat to `/work/chat/`. |
-| `find_stickers` | Trigram search over sticker captions (1–10 results, default 5; up to 8 keywords; excludes `SKIP`). |
+| `find_stickers` | Substring search over sticker captions (1–10 results, default 5; up to 8 keywords; excludes `SKIP`). |
 
 The host does not open `/work` for these tools: a file's bytes cross between guest and host over HTTP (`service/media.rs`), and the tool itself, in the guest's `maxx`, does the crossing: it uploads a file before the call of the bus that sends it, and downloads one the records hold.
 
 - **`POST /media`**: The client streams the file a `send_*` call names, after checking that it exists, is a regular file, is not empty and is within the tool's limit. The host streams the body into the content store (≤ 200 MiB), hashes it as it comes, and answers `{sha256, mime, size}`. A picture of at most 10 MiB is decoded there and gets its copy for the model, so `send_image` finds it ready. The client adds the hash to the call's arguments as `uploaded` (a list, in the order of `files`, for `send_components`), a field the tool's declared schema leaves out. A call without it is refused (`not_uploaded`).
 - **`GET /media/{handle}`**: Streams a stored file of the caller's own conversation by its handle (`file#123.0`). The `file` tool answers where the file goes in `/work/chat/` with its name and size, and the client downloads it there, replacing what was there.
-- **`GET /media/{handle}?variant=model`**: Answers with the copy of a picture of the caller's own conversation that a model is sent, for the agent in the VM. A picture whose download is still on its way is waited for as the agent inside `max` waits for it, 10s past its row's receipt; one that has no copy by then is `not_found`, and the model call goes without it.
+- **`GET /media/{handle}?variant=model`**: Answers with the copy of a picture of the caller's own conversation that a model is sent, for the agent in the VM. A picture whose download is still on its way is waited for, 10s past its row's receipt; one that has no copy by then is `not_found`, and the model call goes without it.
 - **`POST /media/shown?kind=image|video`**: Takes what a tool call left for the model, from the agent in the VM, and checks and stores it. A picture (≤ 10 MiB) is decoded, and the answer is its copy for the model with the copy's hash in `X-Max-Sha256`: that hash is the name the tool's output gives it. A video (≤ 32 MiB) has its length read from the MP4 header, and the answer is `{sha256, seconds}`; the per-call budgets (pictures, seconds of video) are the agent's to keep.
 
 The host opens no file of a guest's `/work`. What it still reads there is names and sizes: whether `/work/.max/systemd/` holds unit files, and the disk usage `/status` shows, neither of which follows a symlink.

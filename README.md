@@ -27,16 +27,18 @@ English | [简体中文](README.zh-CN.md)
 QQ & Discord Gateways (groups & DMs)
   │  inbound messages, media, reactions, edits, recalls
   ▼
-SQLite Ledger (append-only timeline + turn records + derived tables)
-  ├──▶ Intent Classifier  (@ / reply triggers immediately; small model filters chatter)
-  ├──▶ Projection         (turn-aligned stable prefix blocks for prompt caching)
-  └──▶ max-core           (sans-I/O turn state machine + Lean-verified chunker)
-         ├──▶ max-llm / avouch   (OpenAI Responses, Chat Completions, Anthropic Messages)
+max on the host
+  ├── SQLite ledger       (append-only chat timeline + derived tables)
+  ├── Bus (Varlink)       (ledger rows, sends, edits, recalls, members, media, web search)
+  └── HTTP proxies        (/llm and /api hold the keys; /media)
          │
          │  Varlink & HTTP over vsock
          ▼
 Per-Chat NixOS microVM (cloud-hypervisor, managed as host systemd units)
-  ├── shell               (maxx CLI, tools.* in scripts; host proxy holds API keys)
+  ├── max-agent           (runs the turns: max-core's sans-I/O state machine, turn-aligned
+  │                        projection for prompt caching, Lean-verified chunker, max-llm / avouch)
+  ├── max-intent          (@ / reply wake at once; a small model filters chatter)
+  ├── shell               (maxx CLI, tools.* in scripts)
   ├── Headless Chromium   (Playwright over CDP, persistent browser profile)
   ├── Background agents   (fx running as transient systemd units)
   └── Resident services   (/work/.max/systemd → maxx wake / say / events)
@@ -49,9 +51,11 @@ Read [docs/architecture.md](docs/architecture.md) for the full system architectu
 | Path | Description |
 | --- | --- |
 | `crates/max-core` | Pure turn and intent state machines, context projection, prompts, reply parser, and streaming chunker. |
+| `crates/max-proto` | The Varlink interfaces of the bus between `max` and a VM. |
+| `crates/max-agent` | What runs in each VM: the agent that runs the turns, the intent classifier, and `maxx`. |
 | `crates/max-db` | SQLite schema, migrations, and compile-time checked `sqlx` queries. |
 | `crates/max-llm` | Lowers `max-core` requests onto [`avouch`](https://github.com/HCHogan/avouch) for streaming LLM calls. |
-| `crates/max` | Conversation actors, media workers, microVM lifecycle, the bus and HTTP service the VMs reach, and API proxy. |
+| `crates/max` | The host: conversation actors that write the ledger, media workers, microVM lifecycle, the bus and HTTP service the VMs reach, and API proxy. |
 | `crates/max-qq` | Official QQ Bot API adapter (built on [`qqbot`](https://github.com/HCHogan/qqbot)). |
 | `crates/max-discord` | Discord adapter (built on `twilight`): channels, DMs, slash commands, Components V2, reactions, and media. |
 | `crates/max-cli` | The `max` binary (`run`, `check-config`, `vm-check`). |
