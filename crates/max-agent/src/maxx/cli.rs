@@ -689,10 +689,8 @@ pub fn unit() -> Option<String> {
     let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok()?;
     let line = cgroup.lines().find_map(|line| line.strip_prefix("0::"))?;
     let name = line.rsplit('/').next()?;
-    let own = name.ends_with(".service")
-        && line.contains('/')
-        && !name.starts_with("max-call-")
-        && !name.starts_with("sshd");
+    let own =
+        name.ends_with(".service") && !name.starts_with("max-call-") && !name.starts_with("sshd");
     own.then(|| name.to_owned())
 }
 

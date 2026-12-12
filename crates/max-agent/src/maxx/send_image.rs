@@ -8,11 +8,9 @@ use max_proto::chat::Chat as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::say::LONGEST;
 use super::tool::Tool;
 use super::{Context, Failure, answered};
-
-/// Maximum caption length in characters, matching `say`.
-const LONGEST_CAPTION: u32 = 4000;
 
 pub(super) struct SendImage;
 
@@ -25,7 +23,7 @@ pub(super) struct Args {
     )]
     path: String,
     #[schemars(
-        length(max = LONGEST_CAPTION),
+        length(max = LONGEST),
         description = "a caption under the picture; may be left out"
     )]
     caption: Option<String>,

@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use max_core::limits::VIDEO_SECONDS;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
@@ -16,9 +17,6 @@ use super::{Context, Failure};
 
 const NOBODY: &str =
     "nobody is there to see it: only a shell call of Max's own shows Max a picture or a video";
-/// The most seconds one piece of video shows; the agent holds a call's
-/// videos to it together.
-const MOST_SECONDS: f64 = 600.0;
 const SCALE: &str =
     "scale='min(640,iw)':'min(640,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2";
 
@@ -145,11 +143,13 @@ async fn video(context: &Context, args: Value) -> Result<Value, Failure> {
         if stop <= begin {
             return Err(bad_time("end must come after start".into()));
         }
-        if stop - begin > MOST_SECONDS {
+        // One piece is no longer than a call's videos may be together,
+        // which the agent holds them to.
+        if stop - begin > f64::from(VIDEO_SECONDS) {
             let message = format!(
                 "this is {} seconds, and at most {} minutes are shown at a time: cut a piece with start and end",
                 (stop - begin).round(),
-                MOST_SECONDS / 60.0
+                VIDEO_SECONDS / 60
             );
             return Err(Failure::new("too_long", message));
         }

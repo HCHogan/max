@@ -10,13 +10,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::say::{known, unfilled_marker};
+use super::say::{LONGEST, known, unfilled_marker};
 use super::tool::Tool;
 use super::{Context, Failure, answered};
 use crate::bus::Conn;
-
-/// Maximum text length in characters, matching `say`.
-const LONGEST: u32 = 4000;
 
 pub(super) struct EditMessage;
 

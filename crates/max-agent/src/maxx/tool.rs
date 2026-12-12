@@ -111,7 +111,7 @@ fn run<T: Tool>(context: &Context, args: Value) -> BoxFuture<'_, Result<Value, F
 
 /// A tool of the guest's own, which asks the host nothing: what
 /// `nix/local.json` says of it. The command line and the system prompt read
-/// them from there, as `nix/tools.js` does for a program.
+/// them from there; how each is run is `local.rs`'s to know.
 #[derive(Debug, Deserialize)]
 pub struct Local {
     /// The name in a program.

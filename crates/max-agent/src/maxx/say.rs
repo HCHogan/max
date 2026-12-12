@@ -18,7 +18,8 @@ use super::tool::Tool;
 use super::{Context, Failure, answered};
 use crate::bus::Conn;
 
-/// Maximum text length in characters for `say` and `wake`.
+/// Maximum length in characters of a text for the chat or for Max: what
+/// `say` says, a wake's text, an edit's text and a picture's caption.
 pub(super) const LONGEST: u32 = 4000;
 /// Maximum card title length in characters for `say`.
 const LONGEST_TITLE: u32 = 256;
