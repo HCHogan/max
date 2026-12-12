@@ -8,3 +8,10 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+avouch.workspace = true
+max-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

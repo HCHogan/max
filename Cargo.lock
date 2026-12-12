@@ -1393,6 +1393,13 @@ dependencies = [
 [[package]]
 name = "max-agent"
 version = "1.2.0"
+dependencies = [
+ "avouch",
+ "max-wire",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "max-cli"
