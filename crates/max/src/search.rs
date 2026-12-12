@@ -158,6 +158,12 @@ struct Content {
     text: String,
 }
 
+/// How long one source has for its whole answer. A source that takes a
+/// connection and says nothing would hold its caller and a place among
+/// the searches at once for good: the bus doesn't end a call whose
+/// caller left.
+const ANSWER: Duration = Duration::from_secs(30);
+
 impl Search {
     /// Creates a search client trying `free` (if provided) followed by `keys`
     /// against `keyed` in order.
@@ -168,6 +174,7 @@ impl Search {
     pub fn new(free: Option<&str>, keyed: &str, keys: Vec<String>) -> reqwest::Result<Self> {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(10))
+            .timeout(ANSWER)
             .build()?;
         let source = |name: String, how, at_once| Source {
             name,
