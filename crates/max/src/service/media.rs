@@ -11,8 +11,7 @@
 //! An agent in the VM gets what its model looks at here too: the model's
 //! copy of a picture of the chat's (`GET /media/{handle}?variant=model`),
 //! and of a picture or a video a tool call left for the model
-//! (`POST /media/shown`), which the host checks and stores as it does for the
-//! agent inside `max`.
+//! (`POST /media/shown`), which the host checks and stores.
 
 use std::io;
 use std::sync::Arc;

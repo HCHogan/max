@@ -208,9 +208,9 @@ impl Vms {
         };
         let guest = Guest::load(&config.guest)?;
         std::fs::create_dir_all(&config.dir)?;
-        // Shared Unix socket serving tools, timeline events, LLM proxies, keyed
-        // APIs, and cross-VM SSH upgrades. Peer identity is resolved from the
-        // connecting process's systemd unit.
+        // The VMs' shared HTTP socket: the models' and the keyed APIs'
+        // proxies, files, and cross-VM SSH upgrades. Peer identity is
+        // resolved from the connecting process's systemd unit.
         let listener = listen(&config.dir)?;
         let config = Arc::new(config);
         let units = Arc::clone(&config);

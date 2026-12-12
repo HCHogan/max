@@ -69,7 +69,7 @@ struct Forward {
     passed: UnboundedSender<Passed>,
 }
 
-/// Builds the `/llm` and `/llm/{*path}` proxy router for background agents,
+/// Builds the `/llm` and `/llm/{*path}` proxy router for a VM's callers,
 /// and starts the meter in `scope`: it records in `db` what each answer cost.
 ///
 /// # Panics

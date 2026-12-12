@@ -1,6 +1,9 @@
-//! Max group chat agent: services, conversation actors wrapping `max-core`
-//! state machines, and the [`adapter::Adapter`] trait implemented by chat
-//! platforms. `max-cli` is a thin CLI wrapper around this crate.
+//! Max's host: the conversation actors that write the ledger, the media
+//! workers, the VMs and what their programs reach (the bus and the HTTP
+//! service), and the [`adapter::Adapter`] trait implemented by chat
+//! platforms. Max's turns are run by the agent in each conversation's VM
+//! (`max-agent`), not here. `max-cli` is a thin CLI wrapper around this
+//! crate.
 
 /// Build version formatted as UTC date and commit hash (e.g.,
 /// `20261123.4999d8f`), injected via `MAX_VERSION` by the Nix flake, or

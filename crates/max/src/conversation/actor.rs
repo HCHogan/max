@@ -39,7 +39,7 @@ use crate::worker::Rows;
 /// Dependencies shared across all conversation actors.
 #[derive(Debug)]
 pub struct Shared {
-    /// Database and shared tool services.
+    /// The database, the chats' clock and the platforms' adapters.
     pub services: Arc<service::Services>,
     pub models: Arc<Models>,
     /// Per-platform outbound message channels.
@@ -98,8 +98,8 @@ pub struct Conversation {
     began: Option<MessageId>,
     /// When the chat was last shown that Max is typing.
     typed: Option<Instant>,
-    /// Background task scope for what the actor doesn't wait for: a VM
-    /// program's tool call, a lookup at the platform.
+    /// Background task scope for what the actor doesn't wait for: an act
+    /// a VM's program asked for over the bus, a lookup at the platform.
     side: Scope,
     mailbox: UnboundedSender<Event>,
     /// The id of the latest committed row, 0 before the first, for those who
@@ -291,8 +291,9 @@ impl Conversation {
         .await?;
         drop(conn);
         self.committed(&committed.message);
-        // What the row does to the core, the core reads in the ledger: a
-        // command is shown to it with its answer, and only executed here.
+        // What the row means for a turn, the agent reads in the ledger: a
+        // command is shown to a turn with its answer, and only executed
+        // here.
         let command = committed.command.take();
         if bound {
             self.bound().await?;

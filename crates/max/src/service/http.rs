@@ -259,7 +259,7 @@ pub(super) fn answer(status: StatusCode, body: &Value) -> Response {
     (status, json, body).into_response()
 }
 
-/// Wraps a tool result into the `{ ok, value | error }` JSON envelope.
+/// Wraps a route's result into the `{ ok, value | error }` JSON envelope.
 pub(super) fn outcome(done: Result<Value, Failure>) -> Value {
     match done {
         Ok(value) => json!({ "ok": true, "value": value }),

@@ -1,5 +1,6 @@
-//! Outbound message committing and dispatch for model turns, slash-command
-//! replies, and VM tool actions.
+//! Commits and dispatches what Max's account sends: what a VM's programs
+//! ask for over the bus, a turn's words among them, and the host's answers
+//! to its commands.
 
 use std::sync::Arc;
 
@@ -125,8 +126,8 @@ impl Conversation {
     /// Commits a draft emitted by `by` and enqueues it for outbound delivery,
     /// returning the committed row ID and timestamp if anything was sent.
     ///
-    /// A running core reads host and VM-program messages in the ledger, so it
-    /// stays in sync with chat output; its own model output is in its transcript.
+    /// The agent reads the row in the ledger as it reads any other, so an
+    /// open turn sees what the host and other programs said in the chat.
     pub(super) async fn say(
         &mut self,
         draft: Draft,

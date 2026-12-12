@@ -1,6 +1,7 @@
-//! Host-side Exa web search backend for the `web_search` tool. Tries Exa's
-//! keyless MCP endpoint first while available, then falls back through
-//! configured API keys in order. See `docs/design/tools.md`.
+//! Host-side Exa web search backend for the bus's `Web.Search`, which the
+//! guest's `web_search` tool asks. Tries Exa's keyless MCP endpoint first
+//! while available, then falls back through configured API keys in order.
+//! See `docs/design/tools.md`.
 
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
@@ -83,7 +84,7 @@ impl fmt::Debug for Search {
     }
 }
 
-/// Single web search result returned to tool callers.
+/// Single web search result.
 #[derive(Debug)]
 pub struct Found {
     /// Page title.
@@ -96,7 +97,7 @@ pub struct Found {
     pub published: Option<String>,
 }
 
-/// Search failure returned to tool callers.
+/// Why a search gave no results.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// All tried sources were rate-limited.

@@ -171,7 +171,7 @@ impl Adapter for Qq {
 }
 
 /// Encodes a QQ chat as an endpoint native ID (`group:<group_openid>` or
-/// `c2c:<user_openid>`). Legacy QQ groups use the same `group:<number>` format.
+/// `c2c:<user_openid>`).
 #[must_use]
 pub fn native_id(chat: Chat<'_>) -> String {
     match chat {

@@ -64,8 +64,8 @@
           craneLib = (crane.mkLib pkgs).overrideToolchain (_: toolchain);
           # Cargo's sources plus what the build reads besides: insta's
           # snapshots, max-db's migrations and its offline query data,
-          # max-llm's recorded responses, and the guest's scripts, which
-          # max's tests run with Node and Python.
+          # max-llm's recorded responses, and the guest's scripts, of
+          # which max-agent's tests run `nix/tools.js` with Node.
           src = pkgs.lib.cleanSourceWith {
             src = ./.;
             name = "source";
@@ -289,7 +289,9 @@
                 # is built, even one that only talks to a local server.
                 nativeBuildInputs = [
                   pkgs.cacert
-                  # Run the guest's SDK and webread.
+                  # max-agent's tests run a script's calls of tools
+                  # with Node. No test runs the rest, which `maxx` finds
+                  # on a guest's PATH.
                   pkgs.nodejs
                   (pkgs.python3.withPackages (p: [ p.trafilatura ]))
                   pkgs.poppler-utils

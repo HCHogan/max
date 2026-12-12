@@ -95,7 +95,8 @@ impl Context {
     }
 }
 
-/// Structured tool error returned to the calling program.
+/// Why an act or a request of a VM's program wasn't done, as the program
+/// is told.
 #[derive(Debug)]
 pub struct Failure {
     /// Stable machine-readable error code.
@@ -126,9 +127,9 @@ impl Failure {
     }
 
     /// Logs the internal database error cause, if present.
-    pub(crate) fn log(&self, tool: &str) {
+    pub(crate) fn log(&self, act: &str) {
         if let Some(error) = &self.cause {
-            warn!(tool, %error, "a Max tool's query failed");
+            warn!(act, %error, "an act's query failed");
         }
     }
 

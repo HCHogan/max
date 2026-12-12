@@ -1,6 +1,6 @@
 [package]
 name = "max"
-description = "The Max group chat agent: everything but the binary and the platforms"
+description = "Max's host: the ledger, the conversations' actors, the VMs and what their programs reach"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

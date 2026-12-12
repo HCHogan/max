@@ -117,22 +117,24 @@ pub enum Outcome {
     Answered,
     /// The turn finished without sending anything.
     Silent,
-    /// Stopped explicitly (`/kill`) or by process shutdown.
+    /// Ended by a command (`/kill`, `/stop`), or because the agent was
+    /// stopped while the turn ran.
     Interrupted,
     /// Aborted due to an unrecoverable error.
     Failed { reason: FailReason },
-    /// Left unfinished when the host process crashed.
+    /// Never ended: the agent that ran it went, or max did, while it ran.
     Lost,
 }
 
-/// Next action returned by [`Run::next_step`] for the conversation actor.
+/// Next action returned by [`Run::next_step`] for the agent that drives the
+/// run.
 #[derive(Debug)]
 pub enum Step {
     /// Dispatch a fully constructed model request.
     CallModel(Request),
     /// Execute a batch of validated tool calls.
     RunTools(Vec<Call>),
-    /// Nothing due right now; the actor decides whether to wait or end the turn.
+    /// Nothing due right now; the agent decides whether to wait or end the turn.
     Idle,
 }
 
@@ -287,7 +289,7 @@ impl Run {
         matches!(self.phase, Phase::Calling | Phase::Running(_))
     }
 
-    /// Advances the state machine and returns the next action for the actor.
+    /// Advances the state machine and returns the next action for the agent.
     pub fn next_step(&mut self) -> Step {
         match std::mem::replace(&mut self.phase, Phase::Waiting) {
             Phase::ToolsDue(calls) => {

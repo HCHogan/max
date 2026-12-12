@@ -1,6 +1,7 @@
 //! Configured LLM providers, clients, and model selections built from `[llm]`.
-//! The conversation actor resolves a [`Chosen`] model when a core starts and
-//! reuses it for the duration of the turn.
+//! Max calls a model itself only for a caption ([`Chosen`]); a turn's and
+//! the classifier's calls come from a VM and are passed on to an
+//! [`Upstream`] by `/llm`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -33,8 +34,8 @@ impl fmt::Debug for Models {
     }
 }
 
-/// Resolved model configuration and client for a call max makes itself (a
-/// caption), and what max knows of a model it makes no call to.
+/// Resolved model configuration and client for a call max makes itself: a
+/// caption.
 #[derive(Clone)]
 pub struct Chosen {
     /// Provider name from configuration.
@@ -147,7 +148,7 @@ impl Upstreams {
 }
 
 impl Chosen {
-    /// Returns the `provider/model` identifier accepted by `/model`.
+    /// Returns the model's `provider/model` identifier.
     #[must_use]
     pub fn reference(&self) -> String {
         format!("{}/{}", self.provider, self.tag.model)
@@ -311,7 +312,8 @@ impl Models {
         self.llm.providers.get(provider)?.models.get(model)?.price
     }
 
-    /// Returns all configured `provider/model` identifiers for `/model list`.
+    /// Returns all configured `provider/model` identifiers, which a
+    /// platform offers as the choices of `/model`.
     #[must_use]
     pub fn references(&self) -> Vec<String> {
         self.llm

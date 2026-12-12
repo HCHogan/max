@@ -1,7 +1,7 @@
 //! Context projection for a newly started core.
 //!
-//! The conversation actor loads ledger rows, renders them with this module, and
-//! supplies the result as the core's immutable base context.
+//! The agent reads the ledger's rows over the bus, renders them with this
+//! module, and supplies the result as the core's immutable base context.
 //!
 //! Blocks are ordered from least to most volatile to maximize prompt cache
 //! prefix sharing: system prompt, raw message tail, then the volatile block

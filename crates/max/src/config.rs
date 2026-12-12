@@ -43,7 +43,8 @@ pub struct Config {
     /// adapter in `max-cli`.
     #[serde(default)]
     pub platforms: BTreeMap<String, toml::Table>,
-    /// MicroVM configuration; when `None`, tools report that VMs are disabled.
+    /// MicroVM configuration; when `None`, no VM runs and so no agent: the
+    /// chats are recorded and only the host's commands are answered.
     pub vm: Option<Vm>,
     /// Media storage configuration; when `None`, media are not downloaded and
     /// the model sees only platform metadata.
@@ -462,8 +463,8 @@ pub struct Llm {
     /// disables captioning.
     pub caption: Option<Selection>,
     /// Default model for VM background agents (`fx`, proxied through the host
-    /// service). When `None`, background agents and VM model proxying are
-    /// disabled.
+    /// service). When `None`, `fx` has no model of max's; `/llm` still passes
+    /// on the calls that name a configured model, as a turn's do.
     pub job: Option<Selection>,
     /// Configured providers keyed by the `provider` prefix in `provider/model`.
     pub providers: BTreeMap<String, Provider>,
@@ -540,7 +541,8 @@ pub struct Provider {
     /// Per-chunk and time-to-first-byte timeout in seconds (no total call timeout).
     #[serde(default = "stream_idle_timeout")]
     pub stream_idle_timeout_secs: u64,
-    /// Core idle timeout in seconds, aligned with the provider's prompt cache TTL.
+    /// How long an idle turn on the provider's models stays open, in
+    /// seconds; aligned with the provider's prompt cache TTL.
     #[serde(default = "idle_window")]
     pub idle_window_secs: u64,
     /// Insert explicit prompt cache breakpoints for Chat-protocol servers that

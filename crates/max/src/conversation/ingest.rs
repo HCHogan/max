@@ -380,7 +380,8 @@ max_core::names!(Level, "level", {
 /// Originating source of a row written under Max's account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum By {
-    /// Model turn output segment or built-in tool output.
+    /// Max's own words or reaction, a model's in a turn (`Chat.Say`, or
+    /// `Chat.React` without a tool).
     Max,
     /// Tool invoked from the conversation's VM (either a turn's program or a
     /// resident guest unit), with optional tool name, quiet flag, guest unit
@@ -393,8 +394,9 @@ pub enum By {
         title: Option<String>,
         components: Option<Vec<serde_json::Value>>,
     },
-    /// Host process output (command replies or unanswered-trigger error notices),
-    /// kept distinct from Max's own model prose.
+    /// The system's line, kept distinct from Max's own prose: the host's
+    /// answer to a command, or a program's answer to one and its word that
+    /// a turn failed (`Chat.Tell`).
     Host,
 }
 

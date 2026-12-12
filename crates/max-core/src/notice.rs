@@ -1,6 +1,5 @@
 //! What is told of a turn that failed: the error's line, and to whom it
-//! goes. Whoever runs the turn says it, the agent inside `max` or the one
-//! in the conversation's VM, so the wording is here.
+//! goes. The agent that ran the turn says it; the wording is here.
 
 use crate::ids::MessageId;
 use crate::run::{Reason, Wake};

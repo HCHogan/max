@@ -110,7 +110,7 @@ All tasks are owned by a `Scope` (`crates/max/src/scope.rs`), which pairs a `Joi
 root
 ├── intake            platform gateway listeners (QQ, Discord)
 ├── conversations     conversation table + one actor per active chat
-│     └── side        VM programs' tool calls, title lookup
+│     └── side        acts VM programs ask for over the bus, title lookup
 ├── senders           per-platform outbound delivery queues
 ├── workers           derived-data workers (media download, image captioning)
 └── services          VM supervisor, host HTTP service on max.sock, the bus

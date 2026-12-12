@@ -13,7 +13,9 @@ in
     cargo-nextest
     sqlx-cli
     sqlite
-    # max's tests run the guest's runner and webread.
+    # max-agent's tests run a script's calls of tools with Node. No test
+    # runs the rest, which `maxx` finds on a guest's PATH: the Python of
+    # the reader of pages, pdftotext and ffmpeg.
     nodejs
     (python3.withPackages (p: [ p.trafilatura ]))
     poppler-utils

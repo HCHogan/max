@@ -29,8 +29,7 @@ pub struct Row {
     pub delivery: Option<String>,
 }
 
-/// Some rows of the ledger, oldest first. A row read here has no `rank`:
-/// that is told to one who follows.
+/// Some rows of the ledger, oldest first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, introspect::Type)]
 pub struct Page {
     pub rows: Vec<Row>,

@@ -287,7 +287,8 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
     };
     let mut services = Scope::new();
     let vm_dir = config.vm.as_ref().map(|vm| vm.dir.clone());
-    // Channel for VM-originated signals (tool calls, wakes, subscriptions) to conversations.
+    // Channel for what the VMs ask of their conversations over the bus:
+    // acts in the chat, and following the ledger.
     let (signals, signals_rx) = mpsc::unbounded_channel();
     // Host-proxied external APIs and LLM upstreams exposed to guest VMs and background agents.
     let apis = Arc::new(service::api::Apis::load(&config.api)?);
@@ -311,7 +312,7 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
     let vms = match config.vm {
         Some(vm) => Some(Vms::start(vm, &mut services, signals, reached)?),
         None => {
-            info!("no VMs: the tools can't run");
+            info!("no VMs: no agent runs Max's turns");
             None
         }
     };

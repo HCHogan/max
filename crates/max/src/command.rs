@@ -1,8 +1,9 @@
 //! Slash commands as the host takes them: the table, its parser and the
 //! ranks are `max-core`'s (`max_core::command`), which the programs of a
 //! conversation share. Here is what needs the host: a command in what a
-//! platform delivered. The rank of whoever sent one is told by the ledger's
-//! followers (`Follow::rank`).
+//! platform delivered. Whoever answers a command checks the rank of its
+//! sender: the actor for the host's commands, the agent and the classifier
+//! for theirs (they ask `Members.Get` whether the sender is an owner).
 
 pub use max_core::command::*;
 use max_db::platform::ConversationKind;

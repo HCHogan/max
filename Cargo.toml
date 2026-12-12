@@ -77,7 +77,8 @@ clap = { version = "4.6", features = ["derive"] }
 # max's configuration file, the one place settings come from.
 toml = "1.1"
 # Token estimates for everything the model is shown, so the core can size
-# requests without a tokenizer of its own. One function in max uses it.
+# requests without a tokenizer of its own. One function in max-agent uses
+# it.
 tiktoken-rs = "0.12.1"
 # Reports for errors max can only stop on, at startup and on fatal paths.
 # Errors a caller matches on are thiserror types instead.
@@ -86,9 +87,9 @@ color-eyre = "0.6.5"
 # The codes of /bind and /link, and the names of units and of files while
 # they are written.
 rand = { version = "0.10", default-features = false, features = ["thread_rng"] }
-# Max's MCP service, which programs in a VM call Max's tools through:
-# JSON-RPC posted over HTTP on a unix socket per VM, stateless, JSON
-# replies; the protocol is ours, a page of it. Also the VM's other routes.
+# Max's HTTP service for the VMs, on the unix socket their forwarders
+# reach: the models' and the keyed APIs' proxies, files, and the way into
+# another VM. HTTP/1 only.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 # A guest's ssh to another conversation's VM is an HTTP upgrade on max's
 # socket, which max then joins to that VM's sshd: hyper's upgrade, and
@@ -108,12 +109,12 @@ sha2 = "0.11"
 # the original is large. Only the four formats QQ sends; no rayon, so it
 # keeps to the blocking thread it is given.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-# Opening a file in a group's /work on the host one component at a time
-# with openat and O_NOFOLLOW: the guest writes /work, symlinks included,
-# and must not make max read anything outside it. And asking a connection
-# from a VM's forwarder, before anything of it is read, whether its other
-# end has hung up (poll). 1.1 is in the tree already, through insta's
-# tempfile.
+# Listing the unit files in a group's /work on the host, each component
+# of the path opened with openat and O_NOFOLLOW: the guest writes /work,
+# symlinks included, and must not make max read anything outside it. And
+# asking a connection from a VM's forwarder, before anything of it is
+# read, whether its other end has hung up (poll). 1.1 is in the tree
+# already, through insta's tempfile.
 rustix = { version = "1.1", features = ["event", "fs"] }
 # Varlink, the protocol systemd's own services speak: max asks the host's
 # systemd which unit a caller is in and whether a VM's unit runs, at its

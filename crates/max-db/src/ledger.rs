@@ -293,8 +293,8 @@ impl Raw {
 }
 
 /// Returns up to `limit` rows of `conversation` after the row `id`, oldest
-/// first: every row, as one that follows the ledger reads them, those the
-/// chat never saw and what the commands ordered among them.
+/// first: every row, as one that follows the ledger reads them, what the
+/// commands ordered among them.
 pub async fn after(
     conn: &mut Conn,
     conversation: ConversationId,

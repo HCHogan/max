@@ -63,8 +63,8 @@ const UNANSWERED: [HeaderName; 4] = [
     header::CONTENT_LENGTH,
 ];
 
-/// Loaded host-keyed API configurations and their pre-formatted system prompt
-/// summary.
+/// Loaded host-keyed API configurations, and what a conversation's programs
+/// are told of them (`Ledger.Info`).
 #[derive(Default)]
 pub struct Apis {
     table: BTreeMap<String, Api>,

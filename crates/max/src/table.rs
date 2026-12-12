@@ -7,8 +7,9 @@
 //! A direct chat becomes a conversation at the first message of an account
 //! that may open one (`Shared::direct`); another account's is dropped. Unbound
 //! group chats are ignored except for `@Max /bind <code>`, which binds the
-//! group as a new conversation. VM-originated signals (e.g., `maxx wake`) also route through
-//! the table and spawn the target conversation actor if not already running.
+//! group as a new conversation. What a VM asks of its conversation over the
+//! bus (an act in the chat, following the ledger) also routes through the
+//! table and spawns the target conversation actor if not already running.
 
 use std::collections::HashMap;
 use std::pin::pin;
@@ -63,7 +64,7 @@ impl Table {
     }
 
     /// Runs the routing loop until all inbound senders drop, then signals every
-    /// actor to stop and waits up to `grace` for their cores to terminate.
+    /// actor to stop and waits up to `grace` for them to end.
     pub async fn run(
         mut self,
         mut inbound: UnboundedReceiver<Inbound>,
@@ -257,7 +258,7 @@ impl Table {
             let _ = actor.send(event);
             return Ok(());
         }
-        // Ensure tool calls that cannot reach an actor still receive a structured error.
+        // What cannot reach an actor is still answered, with a failure.
         match self.started(conversation).await {
             Ok(Some(mailbox)) => {
                 let _ = mailbox.send(event);
