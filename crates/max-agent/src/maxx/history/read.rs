@@ -1,9 +1,10 @@
 //! `history` without `query`: the rows around one message, or one message
 //! whole; a stretch of the chat in order; and one tool call whole. Each in
-//! pages of so many tokens. The wakes the agent kept show among the rows
-//! they came between, as a turn's context has them.
+//! pages that a shell call shows whole. The wakes the agent kept show among
+//! the rows they came between, as a turn's context has them.
 
 use chrono::{DateTime, Utc};
+use max_core::limits::SHOWN_BYTES;
 use max_core::render::{Render, moment};
 use max_proto::ledger::{Ledger as _, Row};
 use schemars::JsonSchema;
@@ -11,10 +12,9 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::search::unread;
-use super::{Chat, Filters, own_mark, shown_line};
+use super::{Chat, Filters, own_mark};
 use crate::db::{Db, Place, Woke};
 use crate::maxx::{Failure, answered};
-use crate::{project, tokens};
 
 /// Default number of context rows on each side of `around`.
 pub(super) const AROUND: u8 = 10;
@@ -23,6 +23,11 @@ pub(super) const MOST_AROUND: u8 = 50;
 /// Default and maximum row counts returned per timeline range read.
 pub(super) const DEFAULT: usize = 50;
 pub(super) const MOST: usize = 100;
+/// The bytes a page keeps for `next`, which only its read knows.
+const NEXT_BYTES: usize = 512;
+/// The least bytes a page's text has, however many people it lists: a
+/// line's excerpt fits in them.
+const LEAST_BYTES: usize = SHOWN_BYTES / 2;
 
 /// A page of what was read, and where to go on.
 #[derive(Serialize, JsonSchema)]
@@ -38,6 +43,37 @@ pub(in crate::maxx) struct Page {
     /// `history`'s arguments that read on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<Map<String, Value>>,
+}
+
+impl Page {
+    /// Whether it is the last of its read's pages.
+    pub(super) fn last(&self) -> bool {
+        self.page == self.pages
+    }
+}
+
+/// The most bytes the text of a page with `people` is printed in: with
+/// them the page, as the command line prints it, is no more than a shell
+/// call shows of a command's output ([`SHOWN_BYTES`]), which cuts the
+/// middle out of what is longer.
+fn room(people: &[String]) -> usize {
+    let rest = Page {
+        text: String::new(),
+        page: usize::MAX,
+        pages: usize::MAX,
+        people: people.to_vec(),
+        next: None,
+    };
+    let rest = serde_json::to_string_pretty(&rest).map_or(0, |rest| rest.len());
+    SHOWN_BYTES
+        .saturating_sub(rest + NEXT_BYTES)
+        .max(LEAST_BYTES)
+}
+
+/// The bytes `text` is printed in: as a JSON string has it, without the
+/// quotes.
+fn printed(text: &str) -> usize {
+    serde_json::to_string(text).map_or(text.len(), |quoted| quoted.len() - 2)
 }
 
 /// Paginated text output and speaker/mention roster lines from a read query.
@@ -163,7 +199,7 @@ pub(super) async fn call(
         call.output
     );
     let read = Read {
-        pages: pages(&text, chat.page_tokens),
+        pages: pages(&text, room(&[])),
         people: Vec::new(),
     };
     paged(read, page)
@@ -185,9 +221,10 @@ async fn row(chat: &mut Chat, id: i64) -> Result<Read, Failure> {
         offset: chat.offset,
     };
     let line = render.line(&row.message.0, own_mark(row));
+    let people = chat.roster(&people).await?;
     Ok(Read {
-        pages: pages(&line, chat.page_tokens),
-        people: chat.roster(&people).await?,
+        pages: pages(&line, room(&people)),
+        people,
     })
 }
 
@@ -226,10 +263,12 @@ async fn woken(chat: &Chat, rows: &[Row]) -> Result<Vec<Woke>, Failure> {
 }
 
 /// The lines of `rows` under their days, and of `wakes` each after the row
-/// it came after, each line an excerpt if it is long, with whole lines
-/// packed into pages.
+/// it came after, with whole lines packed into pages. A line too long for
+/// a page is an excerpt, which says how the whole is read.
 async fn lines(chat: &mut Chat, rows: &[Row], wakes: &[Woke]) -> Result<Read, Failure> {
     let people = chat.people(rows).await?;
+    let roster = chat.roster(&people).await?;
+    let most = room(&roster);
     let render = Render {
         people: &people,
         offset: chat.offset,
@@ -237,49 +276,62 @@ async fn lines(chat: &mut Chat, rows: &[Row], wakes: &[Woke]) -> Result<Read, Fa
     let mut lines: Vec<(Place, DateTime<Utc>, String)> = rows
         .iter()
         .map(|row| {
-            let message = &row.message.0;
-            let line = shown_line(&render, message, own_mark(row), chat.page_tokens);
+            let (message, mark) = (&row.message.0, own_mark(row));
+            let line = render.line(message, mark);
+            let line = if printed(&line) > most {
+                render.excerpt(message, mark)
+            } else {
+                line
+            };
             ((row.id, 0), message.at, line)
         })
         .collect();
     lines.extend(wakes.iter().map(|woke| {
-        let line = project::wake_line(&render, woke, chat.page_tokens).0;
+        let line = |whole| render.wake(woke.at, &woke.source, &woke.text, whole);
+        let whole = line(true);
+        let line = if printed(&whole) > most {
+            line(false)
+        } else {
+            whole
+        };
         (woke.place(), woke.at, line)
     }));
     lines.sort_by_key(|(place, ..)| *place);
     let lines = lines.into_iter().map(|(_, at, line)| (at, line));
     Ok(Read {
-        pages: packed(&render.joined(lines, None), chat.page_tokens),
-        people: chat.roster(&people).await?,
+        pages: packed(&render.joined(lines, None), most),
+        people: roster,
     })
 }
 
-/// Splits `text` into roughly equal character chunks, each within `most` tokens.
-fn pages(text: &str, most: u32) -> Vec<String> {
+/// Splits `text` into roughly equal character chunks, each printed in
+/// `most` bytes at most.
+fn pages(text: &str, most: usize) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
         return vec![String::new()];
     }
     let most = most.max(1);
-    let mut count = tokens::count(text).div_ceil(most).max(1) as usize;
+    let mut count = printed(text).div_ceil(most).max(1);
     loop {
         let size = chars.len().div_ceil(count);
         let pages: Vec<String> = chars.chunks(size).map(String::from_iter).collect();
-        if size == 1 || pages.iter().all(|page| tokens::count(page) <= most) {
+        if size == 1 || pages.iter().all(|page| printed(page) <= most) {
             return pages;
         }
         count += count.div_ceil(10);
     }
 }
 
-/// Packs whole lines of `text` into pages of at most `most` tokens (unless a
-/// single line exceeds `most`).
-fn packed(text: &str, most: u32) -> Vec<String> {
+/// Packs whole lines of `text` into pages printed in `most` bytes at most
+/// (unless a single line is over `most`).
+fn packed(text: &str, most: usize) -> Vec<String> {
     let mut pages = Vec::new();
     let mut page = String::new();
     let mut size = 0;
     for line in text.lines() {
-        let cost = tokens::count(line) + 1;
+        // With the newline, which is printed as two bytes.
+        let cost = printed(line) + 2;
         if !page.is_empty() && size + cost > most {
             pages.push(trimmed(std::mem::take(&mut page)));
             size = 0;
@@ -295,4 +347,45 @@ fn packed(text: &str, most: u32) -> Vec<String> {
 fn trimmed(mut page: String) -> String {
     page.truncate(page.trim_end().len());
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every page of a read, and of one long message, is printed in what a
+    /// shell call shows whole, with its people and where to read on.
+    #[test]
+    fn a_page_is_no_more_than_a_shell_call_shows() {
+        let people: Vec<String> = (0..40).map(|n| format!("[mention#{n}] 小明{n}")).collect();
+        let most = room(&people);
+        let fits = |texts: Vec<String>| {
+            let read = Read {
+                pages: texts,
+                people: people.clone(),
+            };
+            let count = read.pages.len();
+            assert!(count > 1);
+            for number in 1..=count {
+                let read = Read {
+                    pages: read.pages.clone(),
+                    people: read.people.clone(),
+                };
+                let mut page = paged(read, Some(number)).unwrap();
+                let next = serde_json::json!({ "who": "明", "from": "#123456", "limit": 100 });
+                page.next = next.as_object().cloned();
+                let printed = serde_json::to_string_pretty(&page).unwrap();
+                assert!(printed.len() < SHOWN_BYTES, "{}", printed.len());
+            }
+        };
+        let line = "[12:00 小明 #123]: 他说\"示波器\"的探头\\坏了";
+        let lines = vec![line; 2000].join("\n");
+        let stretch = packed(&lines, most);
+        assert_eq!(stretch.join("\n"), lines, "whole lines, none lost");
+        fits(stretch);
+        let message = "示波器\n".repeat(20_000);
+        let whole = pages(&message, most);
+        assert_eq!(whole.concat(), message);
+        fits(whole);
+    }
 }

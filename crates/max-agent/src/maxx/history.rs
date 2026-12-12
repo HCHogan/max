@@ -18,9 +18,8 @@ use chrono::{
     DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Offset as _, TimeZone, Utc,
 };
 use max_core::ids::{IdentityId, PrincipalId};
-use max_core::message::Message;
-use max_core::project::{self, Budgets, Known};
-use max_core::render::{Mark, Render};
+use max_core::project::{self, Known};
+use max_core::render::Mark;
 use max_proto::ledger::{Info, Ledger as _, Row, TERM_CHARS, TERMS as MOST_TERMS};
 use max_proto::members::Members as _;
 use schemars::JsonSchema;
@@ -109,16 +108,14 @@ enum Bound {
     Day(DateTime<Utc>, DateTime<Utc>),
 }
 
-/// The chat as a call of `history` reads it: the bus, what the host says
-/// of the chat, and the most tokens a row's line takes.
+/// The chat as a call of `history` reads it: the bus, and what the host
+/// says of the chat.
 struct Chat {
     bus: Conn,
     /// The conversation's directory, where the agent keeps its turns.
     work: PathBuf,
     info: Info,
     offset: FixedOffset,
-    /// The token budget of a page, and the most a row's line takes of it.
-    page_tokens: u32,
 }
 
 impl Chat {
@@ -127,9 +124,6 @@ impl Chat {
         let info = answered(bus.info().await)?;
         Ok(Self {
             offset: FixedOffset::east_opt(info.offset_secs).unwrap_or_else(|| Utc.fix()),
-            // Which model reads it isn't known here: what a line takes in
-            // any model's context.
-            page_tokens: Budgets::for_window(u32::MAX).single,
             bus,
             work: context.work.clone(),
             info,
@@ -185,16 +179,6 @@ fn own_mark(row: &Row) -> Mark {
     project::own_mark(&row.message.0, delivery)
 }
 
-/// A row's line, as an excerpt if it is over `single` tokens.
-fn shown_line<P: max_core::render::People>(
-    render: &Render<'_, P>,
-    message: &Message,
-    mark: Mark,
-    single: u32,
-) -> String {
-    project::counted_line(render, message, mark, single, crate::tokens::count).0
-}
-
 impl Tool for History {
     const NAME: &'static str = "history";
     const DESCRIPTION: &'static str = "Looks through this conversation's chat records, with the descriptions of pictures and stickers: by content, speaker or time, or around one message. With query it returns the passages that match; without, the messages themselves in order of time. With tools: true it looks through the tool calls of this conversation's turns instead: those that match query, or the latest.";
@@ -207,7 +191,7 @@ impl Tool for History {
             "Searches or reads this chat's records (including image/sticker captions, pre-/clear history, and the max-wake/VM lines that woke you, shown where they came).\n  \
             Filters: who (name substring); from/to (YYYY-MM-DD inclusive, YYYY-MM-DD HH:MM, or #id where from is inclusive and to exclusive).\n  \
             Search (with query): up to {MOST_TERMS} space-separated case-insensitive substrings (keep Chinese terms 2–3 chars); limit {}..={}; excludes recalled messages; a max-wake/VM line that matches has its source as ref. Pass read back to read around a match.\n  \
-            Read (without query; needs who, from or to): chronological lines, limit {}..={} (forward from `from`, else latest up to `to`); paged via page/pages; pass next back to continue. people lists [mention#N] for speakers/mentions.\n  \
+            Read (without query; needs who, from or to): chronological lines, limit {}..={} (forward from `from`, else latest up to `to`); a long read comes in pages (page of pages): ask for the others with page; the last page has next, which continues the read when passed back. people lists [mention#N] for speakers/mentions.\n  \
             around: message #id with before/after context (default {AROUND}, max {MOST_AROUND}; 0/0 reads one message in full); cannot combine with other filters.\n  \
             tools: true searches/lists your past tool calls (no who; ref t#N.n; pass read back with optional page to inspect a call in full).",
             search::DEFAULT,
@@ -271,7 +255,11 @@ async fn history(context: &Context, args: Args) -> Result<Found, Failure> {
             let newest = args.from.is_none();
             let (read, next) = read::stretch(&mut chat, &filters, newest, limit).await?;
             let mut read = read::paged(read, args.page)?;
-            read.next = next.map(|next| next_args(&args, &next));
+            // Where the read goes on is the last page's: one who followed
+            // it from an earlier page would skip the pages between.
+            if read.last() {
+                read.next = next.map(|next| next_args(&args, &next));
+            }
             Ok(Found::Read(read))
         }
     }
