@@ -248,18 +248,43 @@ async fn rows(chat: &mut Chat, id: i64, before: u8, after: u8) -> Result<Read, F
     lines(chat, &rows, &wakes).await
 }
 
-/// The wakes the agent kept that came after one of `rows`, which are a
-/// stretch of the chat with no row left out: none where the agent has
-/// kept nothing yet.
-async fn woken(chat: &Chat, rows: &[Row]) -> Result<Vec<Woke>, Failure> {
+/// The wakes the agent kept that show among `rows`, which are a stretch of
+/// the chat with no row left out: those that came after one of them and
+/// before the chat's next row, as a turn's context has them, and those
+/// from before the stretch where the chat has no row before it. A wake
+/// may have come after a row no read shows, what a command ordered, so it
+/// is the rows on either side of the stretch that bound its wakes, and
+/// each wake shows in one stretch. None where the agent has kept nothing
+/// yet.
+async fn woken(chat: &mut Chat, rows: &[Row]) -> Result<Vec<Woke>, Failure> {
     let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
         return Ok(Vec::new());
     };
     let Some(kept) = Db::read(&chat.work).await.map_err(unread)? else {
         return Ok(Vec::new());
     };
-    let wakes = kept.wakes(0, Some(first.id), last.id + 1);
-    wakes.await.map_err(unread)
+    let earlier = chat.bus.rows(None, Some(first.id), None, true, 1);
+    let earlier = answered(earlier.await)?.rows;
+    let next = Some(last.id.saturating_add(1));
+    let later = chat.bus.rows(next, None, None, false, 1);
+    let later = answered(later.await)?.rows;
+    let from = (!earlier.is_empty()).then_some(first.id);
+    let before = later.first().map_or(i64::MAX, |row| row.id);
+    kept.wakes(0, from, before).await.map_err(unread)
+}
+
+/// The row to read around for the wakes that came after the row `after`:
+/// the chat's last row at `after` or before it, which [`woken`] shows them
+/// with, or the chat's first row where there is none; `after` itself in a
+/// chat without rows.
+pub(super) async fn shown_with(chat: &mut Chat, after: i64) -> Result<i64, Failure> {
+    let last = chat.bus.rows(None, after.checked_add(1), None, true, 1);
+    if let Some(row) = answered(last.await)?.rows.first() {
+        return Ok(row.id);
+    }
+    let first = chat.bus.rows(None, None, None, false, 1);
+    let first = answered(first.await)?.rows;
+    Ok(first.first().map_or(after, |row| row.id))
 }
 
 /// The lines of `rows` under their days, and of `wakes` each after the row

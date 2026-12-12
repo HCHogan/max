@@ -12,6 +12,7 @@ use max_proto::ledger::Ledger as _;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use super::read::shown_with;
 use super::{Chat, Filters};
 use crate::db::{Call, Calls, Db};
 use crate::maxx::{Failure, answered, fold, keywords};
@@ -109,13 +110,23 @@ pub(super) async fn found(
         });
     }
     // A wake is nobody's of the chat: a search of one speaker's rows has
-    // none. It is read where it came, around the row before it.
+    // none. It is read where it came, around the chat's row before it:
+    // the row it came after may be one no read shows.
     if sender.is_none()
         && let Some(kept) = Db::read(&chat.work).await.map_err(unread)?
     {
         let bounds = (filters.from, filters.until);
         let woken = kept.woken(&terms, bounds, limit).await.map_err(unread)?;
+        let mut shown: HashMap<i64, i64> = HashMap::new();
         for (woke, has) in woken {
+            let around = match shown.get(&woke.after) {
+                Some(&around) => around,
+                None => {
+                    let around = shown_with(chat, woke.after).await?;
+                    shown.insert(woke.after, around);
+                    around
+                }
+            };
             let had: Vec<&str> = has.iter().map(|&term| terms[term].as_str()).collect();
             hits.push(Hit {
                 handle: wake_name(&woke.source),
@@ -123,7 +134,7 @@ pub(super) async fn found(
                 tool: None,
                 person: None,
                 text: snippet(&woke.text, &had),
-                read: Read::Around { around: woke.after },
+                read: Read::Around { around },
                 score: has.len() as f32 / terms.len() as f32,
                 at: woke.at,
                 key: woke.text,
