@@ -57,7 +57,7 @@ impl Tool for Rows {
         format!(
             "Reads this chat's records as data, for a program that makes its own text of them; to read them yourself, use history. rows are in order of time: with after, the first limit rows after that message, and so on from the last of them; without, the newest limit rows, before before if it is given. limit is {DEFAULT} by default and at most {MOST}. head is the last row there is.\n  \
             A row is {{id, conversation, at, sender: {{identity, name, role}}, content, addressed, raw, command, delivery}}: at is UTC; addressed is true for a message that addressed you (in a private chat, with an @ of you, or as a reply to you); raw.said_by is program or host for a row of your account that you didn't say, with raw.tool the tool that said a program's; command is true for a /command and its answer; delivery is sent, failed or unknown for what your account sent, once that is known.\n  \
-            content is {{type: \"message\", reply_to, nodes}}, {{type: \"edit\", target, nodes}}, the new content of an earlier row, or {{type: \"unsend\", target}}. A node is {{type: \"text\", text}}; {{type: \"mention\", target: {{identity}} or \"all\", display}}; {{type: \"media\", media, meta: {{kind, mime, size, name, description}}}}, whose handle is kind#id.n, n counting the row's media from 0; {{type: \"emote\", platform, id, name}}; {{type: \"card\", tag, title, subtitle, url}}; {{type: \"forward\", native_id, count}}; or {{type: \"unsupported\", source, description}}.\n  \
+            content is {{type: \"message\", reply_to, nodes}}; {{type: \"edit\", target, nodes}}, the new content of an earlier row; {{type: \"unsend\", target}}; {{type: \"react\", target, nodes, removed}}, a reaction put on an earlier row, or taken off it if removed; or {{type: \"use\", target, control, values}}, someone's use of a button or a menu of an earlier row, control its custom_id. A node is {{type: \"text\", text}}; {{type: \"mention\", target: {{identity}} or \"all\", display}}; {{type: \"media\", media, meta: {{kind, mime, size, name, description}}}}, whose handle is kind#id.n, n counting the row's media from 0; {{type: \"emote\", platform, id, name}}; {{type: \"card\", tag, title, subtitle, url}}; {{type: \"forward\", native_id, count}}; or {{type: \"unsupported\", source, description}}.\n  \
             people has, for each identity among the senders and the mentioned, the person's number: what [mention#…] takes."
         )
     }
@@ -115,6 +115,7 @@ impl Tool for Rows {
 /// What [`data`] writes, for the tool's schema: a row's own fields. What
 /// its content is, the guide says. A test holds the two together.
 #[derive(JsonSchema)]
+#[cfg_attr(test, derive(Deserialize))]
 #[expect(dead_code, reason = "a schema, never a value")]
 struct Shape {
     id: i64,
@@ -122,13 +123,14 @@ struct Shape {
     sender: Sender,
     at: String,
     content: Map<String, Value>,
-    turn: Option<i64>,
+    addressed: bool,
     raw: Option<Map<String, Value>>,
     command: bool,
     delivery: Option<String>,
 }
 
 #[derive(JsonSchema)]
+#[cfg_attr(test, derive(Deserialize))]
 #[expect(dead_code, reason = "a schema, never a value")]
 struct Sender {
     identity: i64,
@@ -177,4 +179,53 @@ pub(super) fn known(
         .into_iter()
         .filter_map(|identity| Some((identity.to_string(), people.get(&identity)?.get())))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::DateTime;
+    use max_core::ids::{ConversationId, MessageId};
+    use max_core::message::{self, Role};
+    use max_proto::Opaque;
+
+    use super::*;
+
+    /// The shape `rows` declares is what a row is written as: the same
+    /// fields, each of the type declared.
+    #[test]
+    fn a_row_is_written_as_it_is_declared() {
+        let message = Message {
+            id: MessageId::new(7),
+            conversation: ConversationId::new(1),
+            sender: message::Sender {
+                identity: IdentityId::new(3),
+                name: "小明".into(),
+                role: Some(Role::Member),
+            },
+            at: DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            content: Content::Message {
+                reply_to: None,
+                nodes: vec![Node::Text { text: "早".into() }],
+            },
+            addressed: true,
+            raw: json!({ "said_by": "program" }),
+        };
+        let row = Row {
+            id: 7,
+            message: Opaque(message),
+            command: false,
+            delivery: Some("sent".into()),
+        };
+        let written = data(&row);
+        serde_json::from_value::<Shape>(written.clone()).unwrap();
+        let declared = &crate::maxx::find("rows").unwrap().output["properties"]["rows"]["items"];
+        let fields = |value: &Value| -> BTreeSet<String> {
+            value.as_object().unwrap().keys().cloned().collect()
+        };
+        assert_eq!(fields(&written), fields(&declared["properties"]));
+        assert_eq!(
+            fields(&written["sender"]),
+            fields(&declared["properties"]["sender"]["properties"])
+        );
+    }
 }
