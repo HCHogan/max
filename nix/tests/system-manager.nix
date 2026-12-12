@@ -144,7 +144,7 @@ in
           raise Exception("vm-check failed")
       shown = vm.succeed("journalctl -u maxx-vm-check.service -o cat")
       assert "exit status 0" in shown and "Linux max" in shown, shown
-      assert '"history":"unavailable"' in shown, shown
+      assert '"history":"not_found"' in shown, shown
       assert '"tree":"检查\\n' in shown and '"kept":"还在"' in shown, shown
       assert "后台命令结束的通知：[max-job-" in shown, shown
       assert "vm-check 的 agent 说完了" in shown, shown

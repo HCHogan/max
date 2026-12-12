@@ -131,8 +131,8 @@ pkgs.testers.runNixOSTest {
     shown = machine.succeed("journalctl -u maxx-vm-check.service -o cat")
     assert "exit status 0" in shown and "Linux max" in shown, shown
     # The program's call of a tool came to max's bus and back: the check
-    # has no chat, whose records max can't read it.
-    assert '"history":"unavailable"' in shown, shown
+    # has no chat, so max's ledger has no row to read it.
+    assert '"history":"not_found"' in shown, shown
     # The page's accessibility tree, with refs.
     assert '"tree":"检查\\n' in shown and 'button \\"搜索\\" [ref=e4]' in shown, shown
     # The next program finds its tab as it left it.
@@ -149,7 +149,7 @@ pkgs.testers.runNixOSTest {
     assert "/work/.max/check.txt wasn't shown: it isn't a PNG, JPEG, GIF or WebP that decodes" in shown, shown
     # maxx asks max from a command, as the program did, and lists the
     # tools.
-    assert " (unavailable)\nmaxx 退出码 1\n1\n" in shown, shown
+    assert " (not_found)\nmaxx 退出码 1\n1\n" in shown, shown
     # What /status asks of a guest: its NixOS and its memory, and how its
     # systemd has the unit of Max's.
     assert "客户机：NixOS 2" in shown and "unit：boot-note.service loaded exited" in shown, shown

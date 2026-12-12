@@ -451,7 +451,7 @@ const AGENT_SAYS: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\
 const BASHRC: &str = "echo 'echo 这一行不该出现; exit 7' > /work/.bashrc";
 
 /// Exercises `maxx` from a shell command: verifies error propagation on a
-/// `history` call, which max refuses the check, where there is no chat, and
+/// `history` call, which finds no row since the check has no chat, and
 /// checks the tool listing output.
 const MAXX: &str = r#"maxx history --around 1; echo "maxx 退出码 $?"
 maxx | grep -c '^  history  '"#;
