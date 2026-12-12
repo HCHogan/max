@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "update principals set name = ?1 where id = ?2 and name <> ?1 and ?1 <> ''",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0374ccab2b7be26ca33767dfe9e6f967d4a09daad263b28bd6ff2fd078580ffe"
+}

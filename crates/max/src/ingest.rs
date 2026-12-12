@@ -250,7 +250,7 @@ async fn write(hub: Arc<Hub>, mut waiting: UnboundedReceiver<Queued>) {
             .await
         {
             Ok(recorded) => {
-                if recorded.new {
+                if recorded.is_some_and(|recorded| recorded.new) {
                     host::heard(&hub, &queued.source, &queued.inbound).await;
                 }
                 done(queued.ticket);

@@ -10,7 +10,7 @@ use chrono::FixedOffset;
 use max_db::events::{self, NewEvent, Recorded};
 use max_db::sandboxes::{self, Source};
 use max_db::{Conn, Db};
-use max_wire::{Attachment, EventId, Platform, PrincipalId, Sender};
+use max_wire::{Attachment, EventId, Kind, Platform, PrincipalId, Sender};
 use tokio::sync::watch;
 
 use crate::config::Price;
@@ -50,7 +50,9 @@ impl std::fmt::Debug for Hub {
 }
 
 impl Hub {
-    /// Records `inbound`, in `source`, with its files as fetched.
+    /// Records `inbound`, in `source`, with its files as fetched; not an
+    /// edit, recall or reaction of a message the ledger doesn't have. A
+    /// recall told without who did it is put down to the message's sender.
     ///
     /// # Errors
     ///
@@ -60,10 +62,26 @@ impl Hub {
         source: &Source,
         inbound: &Inbound,
         attachments: &[Attachment],
-    ) -> sqlx::Result<Recorded> {
+    ) -> sqlx::Result<Option<Recorded>> {
         let mut conn = self.db.write().await?;
         let platform = source.platform;
-        let sender = self.sender(&mut conn, platform, &inbound.sender).await?;
+        let target = match &inbound.target {
+            Some(native) => events::by_native(&mut conn, &source.id, native).await?,
+            None => None,
+        };
+        if target.is_none() && inbound.kind != Kind::Message {
+            return Ok(None);
+        }
+        let of_target = match target {
+            Some(target) if inbound.sender.native_id.is_empty() => {
+                events::get(&mut conn, source.sandbox, target).await?
+            }
+            _ => None,
+        };
+        let sender = match of_target {
+            Some(event) => event.sender,
+            None => self.sender(&mut conn, platform, &inbound.sender).await?,
+        };
         let mut text = String::new();
         let mut mentions = BTreeMap::new();
         for piece in &inbound.said {
@@ -78,10 +96,6 @@ impl Hub {
                 Said::All => text.push_str("<@all>"),
             }
         }
-        let target = match &inbound.target {
-            Some(native) => events::by_native(&mut conn, &source.id, native).await?,
-            None => None,
-        };
         let event = NewEvent {
             sandbox: source.sandbox,
             source: &source.id,
@@ -97,7 +111,7 @@ impl Hub {
             quote_id: inbound.quote_id.as_deref(),
             raw: &inbound.raw,
         };
-        self.write(&mut conn, &event).await
+        self.write(&mut conn, &event).await.map(Some)
     }
 
     /// Writes `event` and tells the streams of it.

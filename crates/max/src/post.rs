@@ -221,7 +221,7 @@ pub async fn native(hub: &Hub, source: &Source, call: NativeCall) -> Result<Resp
     let adapter = adapter(hub, source)?;
     let answer = adapter.native(source, call).await?;
     let recorded = match &answer.sent {
-        Some(sent) => Some(hub.record(source, sent, &[]).await?),
+        Some(sent) => hub.record(source, sent, &[]).await?,
         None => None,
     };
     let mut response = (answer.status, answer.headers, answer.body).into_response();

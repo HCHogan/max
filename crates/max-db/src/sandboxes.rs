@@ -218,11 +218,11 @@ pub async fn principal_of(
     .fetch_optional(&mut *tx)
     .await?;
     let principal = if let Some(principal) = known {
+        // A platform that doesn't say who someone is called leaves the name.
         sqlx::query!(
-            "update principals set name = ? where id = ? and name <> ?",
+            "update principals set name = ?1 where id = ?2 and name <> ?1 and ?1 <> ''",
             name,
-            principal,
-            name
+            principal
         )
         .execute(&mut *tx)
         .await?;
