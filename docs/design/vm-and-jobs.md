@@ -68,7 +68,7 @@ All guest work runs as systemd units inside the VM (`nix/max-jobs.sh`, `nix/max-
 ### Transient Calls and Background Commands (`max-jobs.slice`)
 
 - **Foreground calls (`maxx jobs run`)**: Used by `shell` (non-background). Spawns `max-call-<16 hex>` with `--expand-environment=no`, the agent's `RuntimeMaxSec` (120s default, 600s max), and `/run/max/jobs/<unit>/` for call state and `shown` media. Full output is saved under `/work/.max/out/` only when it exceeds `SHOWN_BYTES` (16 KiB). The caller holds the call's stdin: when it closes (the agent letting go of a killed turn's call, or the agent's own end) the guest stops the unit immediately.
-- **Background commands (`maxx jobs start`)**: Spawns `max-job-<16 hex>` with `6h` default timeout (up to `24h`, no concurrency cap) and returns the unit name and output path immediately. On exit, `ExecStopPost=` runs `maxx jobs ended` and triggers `max-notify@<unit>.service` (retrying on failure), which calls `maxx wake` with exit status, duration, output tail (≤ 3,000 chars), and output file path. Explicit stops (`systemctl stop` or `/kill`) suppress the wake notice.
+- **Background commands (`maxx jobs start`)**: Spawns `max-job-<16 hex>` with `6h` default timeout (up to `24h`, no concurrency cap) and returns the unit name and output path immediately. On exit, `ExecStopPost=` runs `maxx jobs ended` and triggers `max-notify@<unit>.service` (retrying on failure), which calls `maxx wake` with exit status, duration, output tail (≤ 3,000 chars), and output file path, as the source of the job's own unit (`max-job-<16 hex>.service`), not the notifier's. Explicit stops (`systemctl stop` or `/kill`) suppress the wake notice.
 
 ### Background Coding Agents (`fx`)
 

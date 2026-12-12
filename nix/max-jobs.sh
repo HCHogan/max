@@ -306,8 +306,10 @@ notify() {
   local file=$jobs/$1.json
   # Told already.
   [ -f "$file" ] || return 0
-  # Fails while max is away: systemd tries again.
-  maxx wake - < "$file" > /dev/null
+  # From the job's own unit, as a wake the job made itself would be: this
+  # process is in the notifier's. Fails while max is away: systemd tries
+  # again.
+  maxx wake --source "$1.service" - < "$file" > /dev/null
   rm -f "$file"
 }
 
