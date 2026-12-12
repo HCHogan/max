@@ -1,67 +1,65 @@
 # maxx
 
 [![CI](https://github.com/HCHogan/max/actions/workflows/ci.yml/badge.svg)](https://github.com/HCHogan/max/actions/workflows/ci.yml)
-[![Lean 4 Verify](https://github.com/HCHogan/max/actions/workflows/verify.yml/badge.svg)](https://github.com/HCHogan/max/actions/workflows/verify.yml)
 [![Rust](https://img.shields.io/badge/Rust-2024-000000.svg?logo=rust)](rust-toolchain.toml)
 [![NixOS](https://img.shields.io/badge/VMs-NixOS%20%2F%20cloud--hypervisor-5277C3.svg?logo=nixos&logoColor=white)](nix/guest.nix)
 [![License: MIT](https://img.shields.io/badge/License-MIT-000000.svg)](LICENSE)
 
 English | [简体中文](README.zh-CN.md)
 
-**maxx** is a self-hosted, multi-platform chat agent written in Rust for QQ and Discord. Each conversation runs with an append-only SQLite ledger, a sans-I/O agent core, and its own isolated NixOS microVM.
+**maxx** is a self-hosted group-chat agent for QQ and Discord, written in Rust. The host, `max`, is a chat hypervisor: it keeps an append-only SQLite ledger of every chat, runs the platform gateways, and gives each sandbox its own NixOS microVM. The agent runs inside the VM and reaches the host over a small HTTP protocol.
 
 *(The earlier Haskell implementation is archived at tag [`haskell-base`](https://github.com/HCHogan/max/tree/haskell-base).)*
 
 ## Key Features
 
-- **Per-chat NixOS microVMs**: Every group or DM gets a dedicated `cloud-hypervisor` microVM with persistent `/work`, root access inside the guest, `nix`, and a resident headless Chromium instance (Playwright over CDP). API keys never enter the guest; a host proxy injects credentials on outbound requests.
-- **One fixed model tool (`shell`)**: Platform and host capabilities (`history`, `web_search`, `webread`, `show`, `video`, sending media/voice/components, moderation) are commands of `maxx` inside the VM, and `tools.*` in a script. Keeping the model's tool schema constant prevents prompt-cache invalidation and lets the model batch operations in code.
-- **Cache-first context projection**: SQLite stores the append-only chat timeline; `/work/.max/memory.md` holds long-term notes. After an idle window (default 5 minutes), a turn ends and its tool transcript is dropped. The next turn projects a turn-aligned, prefix-stable context from the ledger so provider prompt caches stay warm without mid-turn compaction.
-- **Sans-I/O core with Lean 4 verification**: `max-core` is a synchronous state machine restricted in CI to four crates (`serde`, `serde_json`, `thiserror`, and `chrono` without `clock`). Its streaming reply chunker ([`chunk.rs`](crates/max-core/src/segment/chunk.rs)) is extracted with Aeneas and verified in Lean 4 for stream equivalence, UTF-8 validity, balanced code fences, content preservation, and panic-free termination.
-- **QQ and Discord adapters**: Supports groups, DMs, replies, reactions, edits/deletions, embeds/cards, stickers, images, voice messages, and video inspection (transcoded inside the VM).
-- **Background agents and resident services**: Long-running work runs as systemd units inside the chat's VM — either `fx` coding agents launched as background commands or persistent `.service`/`.timer` units under `/work/.max/systemd/`. They survive host restarts and report back via `maxx wake` or `maxx say`.
+- **The agent lives in the VM**: the host has no prompts, turns or model choices. Each sandbox's VM runs the default agent, `max-agent`, or any program placed at `/work/.max/agent`. The agent follows the chat as an NDJSON event stream and acts through plain HTTP ([docs/protocol.md](docs/protocol.md)).
+- **Per-sandbox NixOS microVMs**: each sandbox (one or more chats bound together) gets a `cloud-hypervisor` microVM with a persistent `/work`, root access, `nix`, and a resident headless Chromium (Playwright over CDP). VMs are host systemd units and outlive host restarts.
+- **Keys stay on the host**: models (`/llm`), keyed third-party APIs (`/api`) and web search are proxied by the host, which adds the credentials and meters model usage from the streams that pass.
+- **One model tool (`shell`)**: everything else (chat history, sending files, reactions, platform-native calls, the browser, web search, background agents) is a `maxx` command or a `tools.*` call in a script. The tool schema never changes, so the prompt cache stays warm.
+- **Cache-first context**: the agent keeps its own copy of the events and projects each turn's context in turn-aligned, stride-cut blocks, so consecutive turns share their prefix. `/work/.max/memory.md` holds long-term notes, and a turn ends after an idle window (default 5 minutes).
+- **QQ and Discord**: groups and DMs, replies, reactions, edits and recalls, images, voice and files, Discord components and threads through a confined native-API passthrough.
+- **Background agents and resident programs**: long work runs as guest systemd units: `fx` coding agents as background commands, or `.service`/`.timer` units under `/work/.max/systemd/` that follow the chat with `maxx events` and report with `maxx wake` or `maxx send`.
 
 ## Architecture
 
 ```text
-QQ & Discord Gateways (groups & DMs)
-  │  inbound messages, media, reactions, edits, recalls
+QQ & Discord gateways
+  │  messages, files, reactions, edits, recalls
   ▼
-max on the host
-  ├── SQLite ledger       (append-only chat timeline + derived tables)
-  ├── Bus (Varlink)       (ledger rows, sends, edits, recalls, members, media, web search)
-  └── HTTP proxies        (/llm and /api hold the keys; /media)
+max (host)
+  ├── ingest              fetch files, bind chats to sandboxes, order per sandbox
+  ├── SQLite ledger       append-only events, files, links, usage
+  ├── /host commands      bind, link, stop/start, status, usage
+  ├── VM owner            boot, attach, sweep (host systemd units)
+  └── HTTP on max.sock    /events, /sources/…/messages, /media, /llm, /api, /web/search, /connect
          │
-         │  Varlink & HTTP over vsock
+         │  HTTP over vsock (127.0.0.1:7777 in the guest)
          ▼
-Per-Chat NixOS microVM (cloud-hypervisor, managed as host systemd units)
-  ├── max-agent           (runs the turns: max-core's sans-I/O state machine, turn-aligned
-  │                        projection for prompt caching, Lean-verified chunker, max-llm / avouch)
-  ├── max-intent          (@ / reply wake at once; a small model filters chatter)
-  ├── shell               (maxx CLI, tools.* in scripts)
-  ├── Headless Chromium   (Playwright over CDP, persistent browser profile)
-  ├── Background agents   (fx running as transient systemd units)
-  └── Resident services   (/work/.max/systemd → maxx wake / say / events)
+Per-sandbox NixOS microVM (cloud-hypervisor)
+  ├── max-agent           follows /events, wakes on mentions and the classifier,
+  │                       runs turns, streams replies (or /work/.max/agent)
+  ├── shell               maxx CLI, tools.* in scripts
+  ├── headless Chromium   Playwright over CDP, persistent profile
+  ├── background jobs     fx and long commands as transient units
+  └── resident units      /work/.max/systemd
 ```
 
-Read [docs/architecture.md](docs/architecture.md) for the full system architecture, lifecycle walkthrough, concurrency model, and design trade-offs.
+Read [docs/architecture.md](docs/architecture.md) for the full system architecture, request lifecycle, concurrency model and trade-offs, and [docs/protocol.md](docs/protocol.md) for the guest–host contract.
 
 ## Repository Layout
 
 | Path | Description |
 | --- | --- |
-| `crates/max-core` | Pure turn and intent state machines, context projection, prompts, reply parser, and streaming chunker. |
-| `crates/max-proto` | The Varlink interfaces of the bus between `max` and a VM. |
-| `crates/max-agent` | What runs in each VM: the agent that runs the turns, the intent classifier, and `maxx`. |
+| `crates/max-wire` | The protocol's JSON types and the `<@N>` mention syntax, shared by host and guest. |
 | `crates/max-db` | SQLite schema, migrations, and compile-time checked `sqlx` queries. |
-| `crates/max-llm` | Lowers `max-core` requests onto [`avouch`](https://github.com/HCHogan/avouch) for streaming LLM calls. |
-| `crates/max` | The host: conversation actors that write the ledger, media workers, microVM lifecycle, the bus and HTTP service the VMs reach, and API proxy. |
+| `crates/max` | The host: ingest, file store, HTTP routes, `/host` commands, VM lifecycle, and the `/llm`, `/api` and web-search proxies. |
 | `crates/max-qq` | Official QQ Bot API adapter (built on [`qqbot`](https://github.com/HCHogan/qqbot)). |
-| `crates/max-discord` | Discord adapter (built on `twilight`): channels, DMs, slash commands, Components V2, reactions, and media. |
-| `crates/max-cli` | The `max` binary (`run`, `check-config`, `vm-check`). |
-| `verify/` | Aeneas extraction and Lean 4 proofs for `max-core`'s streaming chunker ([verify/README.md](verify/README.md)). |
-| `nix/` | NixOS microVM guest image (`guest.nix`, `maxx`, the JS SDK, Chromium) and host module (`module.nix`). |
-| `docs/` | Architecture and subsystem design documentation ([docs/README.md](docs/README.md)). |
+| `crates/max-discord` | Discord adapter (built on `twilight`). |
+| `crates/max-cli` | The `max` binary (`run`, `check-config`, `vm-check`, `migrate-v1`). |
+| `crates/max-agent` | What runs in each VM: the default agent and its classifier, the LLM client on [`avouch`](https://github.com/HCHogan/avouch), and `maxx`. |
+| `nix/` | The guest image (`guest.nix`, `maxx`, the JS SDK, Chromium, jobs) and the host module (`module.nix`). |
+| `docs/` | Architecture, protocol and subsystem design ([docs/README.md](docs/README.md)). |
 
 ## Local Development
 
@@ -78,12 +76,12 @@ Run the standard CI checks before committing:
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo nextest run
-nix flake check --impure             # also runs deny, audit, machete, max-core-deps, fx
+nix flake check --impure             # also runs deny, audit, machete, fx, and the NixOS checks on Linux
 ```
 
-- **SQL changes**: After editing queries or migrations in `crates/max-db`, run `scripts/prepare-queries` (resets the dev DB) and commit `crates/max-db/.sqlx`. The dev database is `.devenv/state/max.db`, made by the dev shell when missing.
-- **Chunker changes**: After editing `crates/max-core/src/segment/chunk.rs`, run `verify/extract` and `lake build` inside `verify/`.
-- **Deployment**: `nix/module.nix` ships as both a NixOS module and a [`system-manager`](https://github.com/numtide/system-manager) module for Debian/Ubuntu hosts. See [docs/design/operations.md](docs/design/operations.md).
+- **SQL changes**: after editing queries or migrations in `crates/max-db`, run `scripts/prepare-queries` (resets the dev DB) and commit `crates/max-db/.sqlx`. The dev database is `.devenv/state/max.db`, made by the dev shell when missing.
+- **Guest changes**: any change to the guest image (`nix/` guest files, `crates/max-agent`, `crates/max-wire`) restarts every VM on deploy; see [AGENTS.md](AGENTS.md).
+- **Deployment**: `nix/module.nix` ships as both a NixOS module and a [`system-manager`](https://github.com/numtide/system-manager) module for other distributions. See [docs/design/operations.md](docs/design/operations.md).
 
 ## License
 

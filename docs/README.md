@@ -1,16 +1,16 @@
 # Documentation
 
-Start with [architecture.md](architecture.md) for the end-to-end system overview, crate boundaries, concurrency model, and core design trade-offs.
+Start with [architecture.md](architecture.md) for the end-to-end overview: the host and the guest, crate boundaries, concurrency, invariants, and the main trade-offs. [protocol.md](protocol.md) is the HTTP contract between a VM and the host, and what a replacement agent builds on.
 
 ## Subsystem Design
 
-Each document covers one area in depth, including its protocols, failure handling, and design rationale:
+Each document covers one area in depth, including its failure handling and design rationale:
 
-- [design/runtime.md](design/runtime.md) — Turn state machine (`max-core`), conversation actor, intent classification, scopes, cancellation, and timeouts.
-- [design/storage-and-context.md](design/storage-and-context.md) — SQLite ledger schema, identity and permissions, context projection, prompt caching, memory, and history search.
-- [design/vm-and-jobs.md](design/vm-and-jobs.md) — Per-chat NixOS microVMs, host–guest networking, cross-chat VM links, background agents (`fx`), and resident systemd units.
-- [design/tools.md](design/tools.md) — The model's one tool (`shell`), `maxx` CLI and the JS SDK, host-keyed API proxy, Chromium, and web search.
-- [design/platforms.md](design/platforms.md) — Platform adapter contract, QQ and Discord specifics, interactive components, and media ingestion/captioning.
-- [design/operations.md](design/operations.md) — Configuration reference, NixOS / `system-manager` deployment, chat slash commands, and `max vm-check`.
+- [design/runtime.md](design/runtime.md): the host's tasks and ingest, the default agent's loop, wakes, turns and commands, scopes, cancellation, and the timeout inventory.
+- [design/storage-and-context.md](design/storage-and-context.md): the SQLite ledger and file store, identity and binding, the agent's database, context projection and prompt caching, memory and history.
+- [design/vm-and-jobs.md](design/vm-and-jobs.md): per-sandbox NixOS microVMs, `max.sock`, links between sandboxes, the guest's units and the agent's fallback, calls, background commands, `fx`, and resident units.
+- [design/tools.md](design/tools.md): the model's one tool (`shell`), `maxx` and `tools.js`, Chromium, web search, and the keyed API proxy.
+- [design/platforms.md](design/platforms.md): the adapter contract, QQ and Discord, mentions, native calls, and file fetching.
+- [design/operations.md](design/operations.md): configuration, deployment with NixOS or `system-manager`, `/host` commands, `vm-check` and `migrate-v1`, testing, and pins.
 
 Documentation conventions live in [AGENTS.md](../AGENTS.md#documentation).

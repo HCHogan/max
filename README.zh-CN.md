@@ -1,67 +1,65 @@
 # maxx
 
 [![CI](https://github.com/HCHogan/max/actions/workflows/ci.yml/badge.svg)](https://github.com/HCHogan/max/actions/workflows/ci.yml)
-[![Lean 4 Verify](https://github.com/HCHogan/max/actions/workflows/verify.yml/badge.svg)](https://github.com/HCHogan/max/actions/workflows/verify.yml)
 [![Rust](https://img.shields.io/badge/Rust-2024-000000.svg?logo=rust)](rust-toolchain.toml)
 [![NixOS](https://img.shields.io/badge/VMs-NixOS%20%2F%20cloud--hypervisor-5277C3.svg?logo=nixos&logoColor=white)](nix/guest.nix)
 [![License: MIT](https://img.shields.io/badge/License-MIT-000000.svg)](LICENSE)
 
 [English](README.md) | 简体中文
 
-**maxx** 是一个使用 Rust 编写的自托管多平台聊天 Agent，支持 QQ 与 Discord。每个会话拥有独立的只追加（append-only）SQLite 账本、无 I/O 的纯状态机核心，以及按会话隔离的 NixOS microVM。
+**maxx** 是一个使用 Rust 编写的自托管群聊 Agent，支持 QQ 与 Discord。宿主 `max` 是一个“聊天虚拟机管理器”：它为每个聊天维护只追加（append-only）的 SQLite 账本，运行各平台网关，并为每个沙箱分配一台独立的 NixOS microVM。Agent 运行在虚拟机内，通过一套精简的 HTTP 协议访问宿主。
 
 *（早期的 Haskell 版本归档在 [`haskell-base`](https://github.com/HCHogan/max/tree/haskell-base) tag。）*
 
 ## 核心特性
 
-- **按会话隔离的 NixOS microVM**：每个群聊或私聊运行一台独立的 `cloud-hypervisor` microVM，挂载持久化 `/work`，内部具备 root 权限、`nix` 与常驻无头 Chromium（Playwright over CDP）。所有 API Key 均留在宿主机代理中，不进入虚拟机。
-- **模型只有一个固定工具（`shell`）**：其余能力（历史检索、网页搜索、读网页、看图/看视频、发文件/语音/组件、群管理等）都是虚拟机内 `maxx` 的命令，脚本里是 `tools.*`。工具列表永不变动，避免破坏 Prompt Cache，并允许模型在代码里批量并发调用。
-- **缓存优先的上下文投影**：SQLite 保存完整聊天账本，`/work/.max/memory.md` 保存长期记忆。会话空闲超时（默认 5 分钟）后当前轮次结束、丢弃工具调用轨迹；下一轮直接从账本按轮次边界重新投影前缀稳定的上下文，无需轮内压缩即可保持高缓存命中率。
-- **无 I/O 核心与 Lean 4 形式化验证**：`max-core` 为纯同步状态机，CI 强制其仅依赖 4 个 crate（`serde`、`serde_json`、`thiserror` 及关闭时钟的 `chrono`）。流式回复分片器（[`chunk.rs`](crates/max-core/src/segment/chunk.rs)）经 Aeneas 提取并在 Lean 4 中证明了流式等价性、UTF-8 合法性、代码块闭合、内容不丢失与无 panic 终止。
-- **QQ 与 Discord 适配**：支持群聊与私聊、引用回复、表情回应、编辑与撤回、卡片/组件、表情包、图片、语音，以及在虚拟机内转码后直接观看视频。
-- **后台 Agent 与常驻服务**：耗时任务不阻塞聊天——可通过后台命令启动 `fx` 编码 Agent，或在 `/work/.max/systemd/` 放置常驻 `.service`/`.timer` 单元。虚拟机与其中的服务跨宿主机重启存活，通过 `maxx wake` 或 `maxx say` 回传结果。
+- **Agent 运行在虚拟机里**：宿主不含提示词、轮次或模型选择。每个沙箱的虚拟机运行默认 agent `max-agent`，或放在 `/work/.max/agent` 的任意程序。Agent 以 NDJSON 事件流跟随聊天，通过普通 HTTP 执行操作（[docs/protocol.md](docs/protocol.md)）。
+- **按沙箱隔离的 NixOS microVM**：每个沙箱（绑定在一起的一个或多个聊天）拥有一台 `cloud-hypervisor` microVM，挂载持久化 `/work`，内部有 root 权限、`nix` 与常驻无头 Chromium（Playwright over CDP）。虚拟机是宿主的 systemd unit，宿主重启时不受影响。
+- **密钥只在宿主**：模型（`/llm`）、带密钥的第三方 API（`/api`）与网页搜索都由宿主代理，宿主负责注入凭据，并从经过的流中统计模型用量。
+- **模型只有一个工具（`shell`）**：其余能力（聊天记录、发文件、回应、平台原生调用、浏览器、网页搜索、后台 agent）都是 `maxx` 命令或脚本里的 `tools.*` 调用。工具定义永不变动，Prompt Cache 保持命中。
+- **缓存优先的上下文**：agent 保存一份事件副本，按轮次边界、整段步长切分投影每轮的上下文，使相邻轮次共享前缀。`/work/.max/memory.md` 保存长期笔记；空闲超时（默认 5 分钟）后一轮结束。
+- **QQ 与 Discord**：群聊与私聊、回复、回应、编辑与撤回、图片、语音与文件；Discord 的组件与子区通过受限的原生 API 透传实现。
+- **后台 agent 与常驻程序**：耗时任务作为虚拟机内的 systemd unit 运行：`fx` 编程 agent 以后台命令运行，或在 `/work/.max/systemd/` 下放置 `.service`/`.timer`，用 `maxx events` 跟随聊天，用 `maxx wake` 或 `maxx send` 汇报。
 
-## 架构概览
+## 架构
 
 ```text
-QQ & Discord 网关（群聊与私聊）
-  │  消息、媒体、回应、编辑、撤回
+QQ & Discord 网关
+  │  消息、文件、回应、编辑、撤回
   ▼
-宿主机上的 max
-  ├── SQLite 账本        （只追加的聊天时间线 + 派生表）
-  ├── 总线（Varlink）     （账本行、发送、编辑、撤回、成员、媒体、网页搜索）
-  └── HTTP 代理          （/llm 与 /api 持有密钥；/media）
+max（宿主）
+  ├── ingest              下载文件、把聊天绑定到沙箱、按沙箱保序
+  ├── SQLite 账本          只追加的事件、文件、链接、用量
+  ├── /host 命令           bind、link、stop/start、status、usage
+  ├── VM 管理              启动、接管、巡检（宿主 systemd unit）
+  └── max.sock 上的 HTTP   /events、/sources/…/messages、/media、/llm、/api、/web/search、/connect
          │
-         │  经 vsock 的 Varlink 与 HTTP
+         │  经 vsock 的 HTTP（虚拟机内为 127.0.0.1:7777）
          ▼
-按会话隔离的 NixOS microVM（cloud-hypervisor，由宿主机 systemd 托管）
-  ├── max-agent          （跑轮次：max-core 的无 I/O 状态机、按轮次切分以命中 Prompt Cache
-  │                       的上下文投影、Lean 验证分片器、max-llm / avouch）
-  ├── max-intent         （@ 与回复立即唤醒；小模型过滤普通闲聊）
-  ├── shell              （maxx CLI、脚本里的 tools.*）
-  ├── 常驻无头 Chromium   （Playwright over CDP，保留登录态）
-  ├── 后台 Agent         （作为临时 systemd unit 运行的 fx）
-  └── 常驻服务与定时任务   （/work/.max/systemd → maxx wake / say / events）
+按沙箱隔离的 NixOS microVM（cloud-hypervisor）
+  ├── max-agent           跟随 /events，被 @ 或判定器唤醒，
+  │                       跑轮次、流式发送回复（或 /work/.max/agent）
+  ├── shell               maxx CLI、脚本中的 tools.*
+  ├── 无头 Chromium        Playwright over CDP，持久化配置
+  ├── 后台任务             fx 与长命令，作为临时 unit 运行
+  └── 常驻 unit            /work/.max/systemd
 ```
 
-完整架构设计、端到端请求流、并发模型与核心权衡见 [docs/architecture.md](docs/architecture.md)（英文）。
+完整的系统架构、请求生命周期、并发模型与权衡见 [docs/architecture.md](docs/architecture.md)；宿主与虚拟机之间的协议见 [docs/protocol.md](docs/protocol.md)。
 
 ## 仓库结构
 
 | 路径 | 说明 |
 | --- | --- |
-| `crates/max-core` | 纯轮次/意图状态机、上下文投影、提示词、回复解析与流式分片器。 |
-| `crates/max-proto` | `max` 与虚拟机之间总线的 Varlink 接口。 |
-| `crates/max-agent` | 每个虚拟机里跑的东西：跑轮次的 agent、意图判定器和 `maxx`。 |
+| `crates/max-wire` | 协议的 JSON 类型与 `<@N>` 提及语法，宿主与虚拟机共用。 |
 | `crates/max-db` | SQLite 表结构、迁移与编译期检查的 `sqlx` 查询。 |
-| `crates/max-llm` | 将 `max-core` 请求转换为 [`avouch`](https://github.com/HCHogan/avouch) 流式调用。 |
-| `crates/max` | 宿主：写账本的会话 Actor、媒体后台 Worker、microVM 生命周期、VM 访问的总线与 HTTP 服务、密钥代理。 |
+| `crates/max` | 宿主：ingest、文件存储、HTTP 路由、`/host` 命令、虚拟机生命周期，以及 `/llm`、`/api` 与网页搜索代理。 |
 | `crates/max-qq` | QQ 官方机器人适配器（基于 [`qqbot`](https://github.com/HCHogan/qqbot)）。 |
-| `crates/max-discord` | Discord 适配器（基于 `twilight`）：频道、私聊、斜杠命令、Components V2、回应与媒体。 |
-| `crates/max-cli` | `max` 可执行文件（`run`、`check-config`、`vm-check`）。 |
-| `verify/` | 针对 `max-core` 流式分片器的 Aeneas 翻译与 Lean 4 证明（[verify/README.md](verify/README.md)）。 |
-| `nix/` | NixOS microVM 镜像（`guest.nix`、`maxx`、JS SDK、Chromium）与宿主机模块（`module.nix`）。 |
-| `docs/` | 架构与子系统设计文档（[docs/README.md](docs/README.md)）。 |
+| `crates/max-discord` | Discord 适配器（基于 `twilight`）。 |
+| `crates/max-cli` | `max` 可执行文件（`run`、`check-config`、`vm-check`、`migrate-v1`）。 |
+| `crates/max-agent` | 每台虚拟机里运行的东西：默认 agent 与判定器、基于 [`avouch`](https://github.com/HCHogan/avouch) 的 LLM 客户端，以及 `maxx`。 |
+| `nix/` | 虚拟机镜像（`guest.nix`、`maxx`、JS SDK、Chromium、任务）与宿主模块（`module.nix`）。 |
+| `docs/` | 架构、协议与子系统设计文档（[docs/README.md](docs/README.md)）。 |
 
 ## 本地开发
 
@@ -78,12 +76,12 @@ cargo nextest run
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo nextest run
-nix flake check --impure             # 同时运行 deny、audit、machete、max-core-deps、fx
+nix flake check --impure             # 同时运行 deny、audit、machete、fx，Linux 上还有 NixOS 检查
 ```
 
 - **修改 SQL / 迁移**：更新 `crates/max-db` 后运行 `scripts/prepare-queries`（会重置本地开发库）并提交 `crates/max-db/.sqlx`。本地开发库是 `.devenv/state/max.db`，不存在时 dev shell 会自动创建。
-- **修改分片器**：改动 `crates/max-core/src/segment/chunk.rs` 后，在 `verify/` 下执行 `./extract` 与 `lake build`。
-- **生产部署**：`nix/module.nix` 同时支持 NixOS 与 Debian/Ubuntu 宿主机上的 [`system-manager`](https://github.com/numtide/system-manager)，详见 [docs/design/operations.md](docs/design/operations.md)。
+- **修改虚拟机镜像**：任何影响镜像的改动（`nix/` 下的 guest 文件、`crates/max-agent`、`crates/max-wire`）在部署时都会重启所有虚拟机，详见 [AGENTS.md](AGENTS.md)。
+- **生产部署**：`nix/module.nix` 同时提供 NixOS 模块与面向其他发行版的 [`system-manager`](https://github.com/numtide/system-manager) 模块，详见 [docs/design/operations.md](docs/design/operations.md)。
 
 ## 许可证
 

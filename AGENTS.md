@@ -17,8 +17,10 @@ root:
 - `cargo nextest run`
 
 Do not commit if any of them fails. `nix flake check --impure` runs these
-and the rest of CI's checks: cargo-deny, cargo-audit, cargo-machete,
-max-core's dependency allow list, max-core built alone, and the package.
+and the rest of CI's checks: cargo-deny, cargo-audit, cargo-machete, the
+`fx` check, the packages, and on Linux the module's and the guest's jobs'
+NixOS tests and the evaluation of the guest and of the `system-manager`
+configuration.
 
 The dev database is a SQLite file, `.devenv/state/max.db`, which the dev
 shell makes from the migrations when it isn't there; no server runs.
@@ -35,14 +37,16 @@ the guest's jobs, below.
 ## The guest's jobs
 
 After changing `nix/max-jobs.sh`, `nix/max-units.sh`, `nix/fx.nix`,
-`nix/maxx.nix`, `nix/local.json` or `nix/jobs.nix`, build
+`nix/fx.sh`, `nix/maxx.nix`, `nix/tools.js` or `nix/jobs.nix`, build
 `.#checks.<system>.jobs` for a Linux system (`aarch64-linux` on a Mac
 with a Linux builder): a NixOS test of what Max runs in a VM as units,
-with no VM inside it. What the agent makes of a call's line is in
-`crates/max-agent/src/tools.rs`; the two meet only in `max vm-check`,
-which runs its calls by the guest's `max-call`, and the nested test,
-`.#nestedChecks.x86_64-linux.vm`, which needs nested KVM and runs on
-tank.
+with no VM inside it, the notices kept in the agent's database included.
+What the agent makes of a call's line is in
+`crates/max-agent/src/shell.rs`; the two meet in that test and in the
+nested test, `.#nestedChecks.x86_64-linux.vm`, which needs nested KVM.
+After changing `nix/guest.nix`, `nix/agent.nix` or `nix/connect.js`,
+run the nested test: it boots the guest, its agent and the agent's
+fallback, and a link between two VMs.
 
 ## A guest and its image
 
@@ -52,9 +56,11 @@ that run, with the background commands and agents in them, and each boots
 the new image right after, a few at a time (see
 [docs/design/vm-and-jobs.md](docs/design/vm-and-jobs.md#boot-attach-resets-and-deploy-restarts)).
 So both ends of what a guest and max say to each
-other change together: the arguments of what max runs with `maxx`, the
-line a call prints, the routes a guest calls. Any
-change to a guest file is such a deploy, a comment's too.
+other change together: the routes and JSON of
+[docs/protocol.md](docs/protocol.md) (`crates/max-wire`), the agent's
+crate, which the image carries, and the line a call prints. Any
+change to a guest file or to `crates/max-agent` or `crates/max-wire` is
+such a deploy, a comment's too.
 
 What the host gives a VM at its boot isn't the image's: the link its
 calls come by (see
@@ -62,7 +68,7 @@ calls come by (see
 the unit's launcher in `nix/module.nix`, the command line. A change to those
 reaches a VM at its next boot; when it can't wait, the deploy stops the
 VMs, `systemctl stop 'maxx-vm@*'`. The tests of how max tells whose VM a
-call is from are in `crates/max/src/service/http.rs` and the nested test.
+call is from are in `crates/max/src/http.rs` and the nested test.
 
 ## Queries
 
@@ -72,13 +78,6 @@ no database. After changing a query or a migration, run
 `scripts/prepare-queries` (it resets the dev database) and commit
 `crates/max-db/.sqlx`. To build against `.sqlx` instead, set
 `SQLX_OFFLINE=true`.
-
-## The chunker's proofs
-
-`crates/max-core/src/segment/chunk.rs` is written in the part of Rust that
-Aeneas translates, and `verify/` proves things of the translation. After
-changing it, run `verify/extract` and commit `verify/MaxCore/`, then
-`lake build` in `verify/`; see `verify/README.md`. CI checks both.
 
 ## Public repository
 
@@ -110,7 +109,7 @@ same one; bump it in a commit of its own. No nightly: every nightly feature
 the design might want has a stable alternative.
 
 - Async drop: not wanted; see [Resource termination rules](docs/design/runtime.md#resource-termination-rules).
-- `async fn` in traits: stable. Where `dyn` is needed (the tool registry),
+- `async fn` in traits: stable. Where `dyn` is needed (the platform adapters),
   the method returns `Pin<Box<dyn Future + Send>>`; no
   `impl_trait_in_assoc_type`.
 - `gen` and `try` blocks: not needed.
@@ -142,31 +141,35 @@ the design might want has a stable alternative.
 
 - All tests run with cargo-nextest.
 - Tests keep to the critical path: what a mistake in wouldn't show by
-  itself and would cost the most. That is the core's and intent's state
-  machines, what the segmenter sends to the chat, what a request shows the
-  model, the protocols against recorded responses, the ledger's rows
-  read back as written, one pass through the actor for each way a turn
-  starts and ends, a script's call of a tool by `maxx`, and the checks that
-  keep a guest in its `/work`, an API call under its base and a call with
-  its own VM. The rest has none: a tool's own rules, the commands' wording,
-  the workers, the VM service, the configuration's parsing. A change brings
-  a test when it is of the first kind, not as a matter of course; see
+  itself and would cost the most. That is the agent's turn and
+  classifier state machines, what the splitter sends to the chat, what a
+  request shows the model, the LLM codec against recorded streams, the
+  ledger's rows read back as written, the host's routes and ingest (a
+  send in the chat and the ledger as one event, the event stream, the
+  order and resume point a slow file keeps, host commands recorded), the
+  adapters against recorded gateway payloads, one pass through the agent
+  for each way a turn starts and ends, and the checks that keep a call
+  with its own VM, a file with the sandboxes it was granted to, an API
+  call under its base and a fetch on public addresses. The rest has none:
+  a command's own rules, the commands' wording, the VM service beyond what
+  it asks systemd, the configuration's parsing. A change brings a test
+  when it is of the first kind, not as a matter of course; see
   [Critical-path testing](docs/design/operations.md#critical-path-testing).
-- The core and intent are tested without tokio or a fake provider. The
-  actor is tested with the VM's agent and classifier before it, as a VM
-  has them: the bus at a socket, `/llm` at a port and a scripted provider
-  behind it (`crates/max/src/testing.rs`), with a real database and a
-  sender that only records, in real time; timeouts and graces elsewhere
-  with tokio's `start_paused`.
+- The agent's state machines (`run`, `intent`, `split`, `project`) are
+  tested without tokio or a fake provider. The agent's loop is tested
+  against a fake host (`crates/max-agent/src/testing/fake.rs`): `/info`,
+  `/events` as NDJSON, sends, and `/llm/chat/completions` answering with
+  scripted streams, with a real agent database, in real time. The host's
+  routes are tested against a platform that only records
+  (`crates/max/src/tests.rs`), with a real ledger. Timeouts and graces
+  elsewhere use tokio's `start_paused`.
 - Database tests use `#[sqlx::test]`, a temporary SQLite file each, under
   the crate's `target/sqlx`.
-- Prompt rendering uses insta snapshots; what a turn's request shows the
-  model is read from the requests the scripted provider gets.
-- A script's calls of tools run with Node locally and the `maxx` of the
-  agent's crate, with no VM and no max; what a tool asks the bus is run
-  against max in `crates/max/src/vm/bus.rs`.
-- The platform layer uses recorded QQ gateway events as fixtures, with fake
-  openids and AppIDs only.
+- The system prompt and the rendered timeline use insta snapshots; what a
+  turn's request shows the model is read from the requests the scripted
+  provider gets.
+- The platform layer uses recorded QQ and Discord gateway payloads as
+  fixtures, with fake openids, channel ids and AppIDs only.
 
 ## Documentation
 
@@ -177,6 +180,9 @@ mirror [README.zh-CN.md](README.zh-CN.md) at the repo root) and lives in
 - **`docs/architecture.md`** is the single end-to-end overview: system
   diagram, request lifecycle, crate boundaries, concurrency/shutdown
   model, core invariants, and top-level architectural trade-offs.
+- **`docs/protocol.md`** is the guest–host HTTP contract: every route, its
+  JSON, the errors, and the guest's conventions. Change it with
+  `crates/max-wire` and the routes.
 - **`docs/design/*.md`** holds six self-contained subsystem documents
   (`runtime.md`, `storage-and-context.md`, `vm-and-jobs.md`, `tools.md`,
   `platforms.md`, `operations.md`). When changing how a subsystem works,
@@ -195,6 +201,5 @@ mirror [README.zh-CN.md](README.zh-CN.md) at the repo root) and lives in
   does and why, without literary prose or filler. Preserve `# Errors` and
   `# Panics` sections on fallible/panicking public APIs. Do not modify
   applied SQL migrations (sqlx checks checksums), and avoid unnecessary
-  comment edits in `crates/max-core/src/segment/chunk.rs` (triggers Lean
-  re-extraction) or guest files under `nix/` (triggers VM image restarts
-  on deploy).
+  comment edits in guest files under `nix/`, `crates/max-agent` or
+  `crates/max-wire` (each triggers VM image restarts on deploy).

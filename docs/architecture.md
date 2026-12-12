@@ -1,174 +1,118 @@
 # Architecture
 
-**maxx** is a self-hosted chat agent for QQ and Discord. Each bound group chat or DM has an append-only message timeline in SQLite, a dedicated conversation actor in the host daemon, and an isolated NixOS microVM for code execution, browsing, background agents, and long-running services.
+Max is a group-chat agent for QQ and Discord, split into two parts:
 
-This document describes the system end to end: how data flows, how crates and tasks are structured, what invariants hold across failures, and why the major architectural choices are what they are. Subsystem details live in [design/](README.md#subsystem-design).
+- **The host, `max`**, is a chat hypervisor with no AI in it. It keeps the ledger of everything the chats say, runs the platform gateways, runs one NixOS microVM per sandbox, and serves each VM over HTTP: its chats' events, acts in those chats, its files, and the models and APIs it can call with the host's keys.
+- **The guest** is the VM. Its agent, the default one or any program at `/work/.max/agent`, follows the events, decides when to speak, runs the model, and acts through the host.
+
+The contract between the two is [protocol.md](protocol.md). The subsystems are in [design/](README.md#subsystem-design).
 
 ## System Overview
 
+A **sandbox** is the unit of isolation and permission: one VM, one `/work`, one agent. A **source** is a chat on a platform (a QQ group or DM, a Discord channel or DM). A sandbox has one or more sources, bound to it with `/host bind`. Everything given to a sandbox is given to everyone in its chats.
+
 ```mermaid
 flowchart LR
-    subgraph Platforms
-        QQ[QQ Gateway & REST]
-        DC[Discord Gateway & REST]
+    QQ[QQ gateway] --> Ingest
+    DC[Discord gateway] --> Ingest
+    subgraph Host["max (host)"]
+        Ingest["ingest: fetch files,<br/>bind, order per sandbox"] --> Ledger[(SQLite ledger)]
+        Ingest --> Cmd["/host commands"]
+        Ledger --> Hub["hub: head watch"]
+        Hub --> HTTP["HTTP on max.sock<br/>events, acts, media,<br/>/llm, /api, /web, /connect"]
+        HTTP --> Post["post: platform first,<br/>then record"] --> Ledger
+        VMs["VM owner: boot, attach,<br/>sweep, stop"]
     end
-
-    subgraph Host["max daemon (host)"]
-        AD[Platform Adapters\nmax-qq / max-discord]
-        TB[Conversation Table]
-        AC[Conversation Actor\none per active chat]
-        LLM[max-llm / avouch]
-        WK[Derived-Data Workers\ndownload / caption]
-        SVC[VM Service & Host Proxy\nHTTP and Varlink bus\nover Unix sockets]
+    HTTP -- "vsock 7777" --- Guest
+    VMs -- "maxx-vm@id via systemd,<br/>guest systemd via vsock 7778" --- Guest
+    subgraph Guest["sandbox VM (NixOS, cloud-hypervisor)"]
+        Agent["max-agent<br/>(or /work/.max/agent)"]
+        Jobs["shell calls, background<br/>commands, fx, resident units"]
+        Agent --> Jobs
     end
-
-    DB[(SQLite\nledger)]
-    PROV[LLM Providers\nResponses / Chat / Messages]
-    EXT[External APIs\nGitHub, Exa, ...]
-
-    subgraph Guest["Per-Chat NixOS microVM (systemd unit)"]
-        AGENT[max-agent / max-intent\nmax-core state machines]
-        RUN[shell / maxx CLI]
-        CHR[Headless Chromium]
-        JOBS[fx agents & resident units]
-    end
-
-    QQ <--> AD
-    DC <--> AD
-    AD -->|Inbound| TB --> AC
-    AC <--> DB
-    AC -->|notify| WK <--> DB
-    WK --> LLM <--> PROV
-    AC -->|Outgoing| AD
-    AGENT <-->|bus over vsock:\nrows, sends| SVC
-    AGENT -->|/llm over vsock| SVC
-    AGENT --> RUN
-    RUN --> CHR
-    RUN --> JOBS
-    RUN & JOBS -->|HTTP over vsock| SVC
-    SVC <--> AC
-    SVC --> PROV
-    SVC --> EXT
+    HTTP -- "keys added" --> LLM[model providers]
+    HTTP -- "keys added" --> APIs[keyed APIs, Exa]
 ```
 
 ### End-to-End Request Lifecycle
 
-1. **Ingest**: A platform adapter normalizes an inbound gateway event (message, reaction, edit, recall, or component click) into an `Inbound` event and sends it to the conversation table. Unbound groups are ignored except for `@maxx /bind <code>`.
-2. **Commit**: The conversation actor is the single writer for its conversation. It writes the event to the append-only `messages` ledger, tells the derived-data workers of it, and moves the head that those who follow the ledger wait on. The conversation's agent, a program of its VM that runs Max's turns, is one of those followers, over the bus.
-3. **Wake decision**: Slash commands are executed directly by the actor and never enter the agent loop. For ordinary messages, direct triggers (DMs, `@` mentions, replies to Max) are rows marked as wakes, which the agent starts a turn on as it reads them. Group chatter is batched and judged by a small classifier model (capped per hour) when `/proactive` is on: the classifier is a program of the VM too, follows the ledger and wakes Max by asking his agent, which keeps the wake: it is no row of the ledger, and `max` knows nothing of it. Programs inside the VM wake Max the same way via `maxx wake`.
-4. **Context projection**: The agent begins a turn, at most one per conversation, asking `max` only where the ledger ends, and projects a fixed base context from the ledger's rows, which the bus gives it, and the wakes it kept itself: system prompt (persona, rules, the list of `maxx`'s commands, configured API docs), the one tool's schema, turn-aligned raw chat tail, and a volatile block (clock, participant roster, `/work/.max/memory.md`, quotes, recent images, and the wake trigger).
-5. **Agent loop (`max-core`)**: The agent drives `Run`, a synchronous state machine. Each `Step::CallModel` goes to the host's `/llm`, which adds the provider's key, and streams tokens through `max-llm` / `avouch` and the Lean-verified streaming chunker; completed reply segments are said through the actor, which commits them to the ledger and queues them to the platform's outbound sender while the model is still streaming. Each `Step::RunTools` runs `shell` calls, each a unit of the VM the agent is in.
-6. **Host callbacks**: Programs, background `fx` agents, and resident systemd units inside the VM call Max's tools by `maxx`, a program of the guest's that asks `max` over the bus (`bus.sock`, Varlink) for what only the host has: the chat's rows, its people, and what is done in the chat as Max's account. Host-keyed APIs (`/api/<name>/...`), LLM upstreams (`/llm/...`) and files (`/media`) go over plain HTTP via a vsock-forwarded Unix socket (`max.sock`). At both sockets the host identifies the calling VM from the peer PID's systemd unit, and it routes chat actions back through the conversation actor.
-7. **Turn completion**: After the model becomes idle and stays quiet for the idle window (default 5 minutes, configurable per provider or via `/idle`), the agent ends the turn: it keeps the outcome and the run's record in its own database, and the in-memory tool transcript is dropped.
+1. A platform gateway delivers a message to its adapter, which normalises it into an `Inbound` with its files listed.
+2. Ingest finds the source's sandbox. An unbound chat is dropped unless it is an owner's or a listed account's DM (which makes a new sandbox) or carries `/host bind <code>`. Ingest then fetches the files concurrently, and the sandbox's queue writes its events in arrival order once their files are in.
+3. The ledger records the event (idempotent on the platform id), grants its files to the sandbox, and moves the hub's `head` watch. A `/host` command is answered right after.
+4. The sandbox's agent, following `GET /events`, receives the event. If the event addresses Max (or the classifier decides it is worth a word), the agent opens a turn.
+5. The turn projects a context from the agent's own copy of the events, calls the model through `POST /llm/…`, and runs `shell` calls as systemd units in the VM.
+6. As the model streams, each finished message is posted through `POST /sources/{s}/messages`. The host sends it on the platform, records it, and the agent sees its own message come back through `/events`.
 
 ## Crate Layout and Dependencies
 
-Crates are split only to enforce dependency direction, isolate heavy compile dependencies, or support standalone reuse. Business logic stays together in `max`.
-
-```mermaid
-flowchart TD
-    CLI[max-cli] --> MAX[max]
-    CLI --> QQ[max-qq]
-    CLI --> DC[max-discord]
-    QQ --> MAX
-    QQ --> QQBOT[qqbot\nexternal repo]
-    DC --> MAX
-    MAX --> DB[max-db]
-    MAX --> LLM[max-llm]
-    MAX --> PROTO[max-proto]
-    MAX --> CORE[max-core]
-    DB --> CORE
-    PROTO --> CORE
-    LLM --> CORE
-    LLM --> AVOUCH[avouch\nexternal crate]
-    AGENT[max-agent] --> CORE
-    AGENT --> LLM
-    AGENT --> PROTO
+```text
+max-cli ──► max, max-qq, max-discord, max-db, max-wire
+max-qq, max-discord ──► max, max-db, max-wire
+max ──► max-db, max-wire, avouch (metering only)
+max-db ──► max-wire
+max-agent ──► max-wire, avouch
 ```
 
-| Crate | Responsibility |
+| Crate | Role |
 | --- | --- |
-| `max-core` | Pure domain logic: message/item types, turn (`Run`) and intent (`Intent`) state machines, context projection, prompt builder, reply parser, streaming chunker, and the slash commands' table and parser. Locked in CI to 4 dependencies (`serde`, `serde_json`, `thiserror`, `chrono` without `clock`). |
-| `max-db` | SQLite schema, sqlx migrations, compile-time checked queries, and offline `.sqlx` metadata. |
-| `max-llm` | Translates `max-core` requests/outputs to and from [`avouch`](https://github.com/HCHogan/avouch) (OpenAI Responses, Chat Completions, and Anthropic Messages). |
-| `max-proto` | The Varlink interfaces `max` serves on its bus to the programs of a conversation (`io.maxx.Ledger`, `io.maxx.Chat`, `io.maxx.Members`, `io.maxx.Media`, `io.maxx.Web`): the calls' types, their errors, and the proxy a Rust client calls them by. |
-| `max-agent` | The agent and the classifier as programs of a conversation's VM (`max-agent`, `max-intent`): they follow the ledger on `max`'s bus and call models through `/llm`; the agent runs turns through the bus and tool calls in the VM it is in, and keeps what programs wake Max with in a database of the conversation's directory; the classifier wakes Max. `maxx` is Max's tools, on the command line and for a program: their schemas, what the system prompt declares of them, and what each asks the bus. `max-call` runs one tool call as the agent does, for `max vm-check` and for trying one by hand. It depends on none of `max`, `max-db` or a platform. |
-| `max` | Platform-agnostic runtime: config, conversation table, actors, media workers, VM manager, host HTTP service and Varlink bus, and slash commands. |
-| `max-qq` | Official QQ Bot API adapter on [`qqbot`](https://github.com/HCHogan/qqbot): gateway session resume, proactive rate limiting, media upload, and QQ markup. |
-| `max-discord` | Discord adapter on `twilight`: guild/DM routing, Markdown splitting, slash commands, interactive Components V2, and nonce-based delivery retries. |
-| `max-cli` | The `max` binary: CLI flags, config validation (`check-config`), server lifecycle (`run`), and end-to-end VM diagnostics (`vm-check`). |
+| `max-wire` | The protocol's JSON types (events, info, requests, errors) and the `<@N>` mention syntax. Depends only on `chrono`, `serde`, `serde_json`. |
+| `max-db` | The SQLite ledger: migrations, compile-time checked queries, one writer connection. |
+| `max` | The host: ingest, file fetching and store, the HTTP routes, host commands, the VM owner, the `/llm`, `/api` and web-search proxies, `Scope`. |
+| `max-qq`, `max-discord` | Platform adapters implementing `max::source::Adapter`. |
+| `max-cli` | The `max` binary: `run`, `check-config`, `vm-check`, `migrate-v1`. |
+| `max-agent` | What runs in a VM: the default agent (`max-agent`), its classifier, and `maxx`, the tools' CLI. Built into the guest image. |
 
-### Formal Verification (`verify/`)
-
-The streaming reply chunker (`crates/max-core/src/segment/chunk.rs`) is written in the Aeneas-translatable subset of Rust and verified in Lean 4 (`verify/MaxVerify/`). CI checks that the extracted Lean code matches Rust and proves stream equivalence, append-only output, balanced code fences, UTF-8 preservation, content preservation, and panic-free termination. See [verify/README.md](../verify/README.md).
+`max-agent` doesn't depend on `max` or `max-db`, so a change to the host doesn't change the guest image. A change to `max-agent` or `max-wire` does, and that restarts every VM on deploy (see [vm-and-jobs.md](design/vm-and-jobs.md#boot-attach-resets-and-deploy-restarts)).
 
 ## Runtime Concurrency and Shutdown
 
-All tasks are owned by a `Scope` (`crates/max/src/scope.rs`), which pairs a `JoinSet` with a `CancellationToken`. Bare `tokio::spawn` is forbidden via Clippy's `disallowed-methods`.
+On the host, every task is owned by a `Scope` (`crates/max/src/scope.rs`), a `JoinSet` with a `CancellationToken`. Clippy's `disallowed-methods` forbids bare `tokio::spawn`.
 
 ```text
-root
-├── intake            platform gateway listeners (QQ, Discord)
-├── conversations     conversation table + one actor per active chat
-│     └── side        acts VM programs ask for over the bus, title lookup
-├── senders           per-platform outbound delivery queues
-├── workers           derived-data workers (media download, image captioning)
-└── services          VM supervisor, host HTTP service on max.sock, the bus
+root scope
+├── platform gateways      one listen task per adapter
+├── ingest                 one queue task per sandbox; file fetches per message
+├── HTTP server            accept loop on max.sock; one task per connection
+├── VM owner               sweeps, boots, attaches; vsock link tunnels
+└── /llm meter             reads usage from finished streams
 ```
 
-### Derived-Data Workers
+Shutdown on SIGTERM or SIGINT closes the root scope with a 10 s grace: gateways stop and save their resume points, the accept loop stops, and tasks that don't finish in time are aborted. Then the database closes, and the runtime gets 10 s for blocking threads. The module's `TimeoutStopSec` is 30 s. VMs are separate host units (`maxx-vm@<id>`) and keep running. Calls they make while max is down wait in `maxx.socket`'s backlog for the next max.
 
-Background workers (media download and image captioning) follow shared conventions instead of a job framework:
-
-- **Single writer per derived table**: Workers never mutate `messages`; projection reads derived tables opportunistically.
-- **Database as source of truth**: Every unit of work checks the output table first and skips already-completed rows. No durable queue, lease table, or retry-count schema is maintained.
-- **Startup gap scan**: Actors push live notifications over unbounded `mpsc` channels (`worker::Rows`). Anything dropped on shutdown or crash is picked up by scanning for missing rows on the next startup.
-
-### Graceful Shutdown Order
-
-Under systemd (`KillMode=mixed`), `SIGTERM` goes only to the `max` process. `max-cli` tears down scopes in strict order within systemd's 75s `TimeoutStopSec`:
-
-1. **Stop accepting VM requests**: Close the accept loop on `max.sock`. Because systemd owns the listening sockets, new guest requests queue in the kernel until the next `max` instance starts. The bus serves on until the conversations have stopped; what is asked at its socket after that waits there too.
-2. **Stop intake (5s)**: Platform gateways disconnect and persist resume cursors.
-3. **Stop conversations (25s)**: Each actor ends once it has done what it was doing. A turn is its agent's, in the VM: the agent finds `max` gone, ends an idle turn there, and ends one that was at work as lost when it comes to the next `max`, answering unanswered direct triggers with `error: interrupted: Max restarted`.
-4. **Drain senders (15s)**: Flush already-committed outbound messages and record delivery receipts.
-5. **Close workers and services (0s)**: Drop in-flight worker tasks (transactions roll back) and host service handles. Running microVMs are separate host systemd units (`maxx-vm@*`) and remain alive across `max` restarts.
-6. **Shut down Tokio runtime (10s)**: Bounded `shutdown_timeout` avoids hanging on `spawn_blocking` threads.
+In the guest, the agent is a single loop over a `select!`: events from the host, pokes on its socket, the running turn, classifier batches, the idle timer, and SIGTERM. A lost connection to the host interrupts nothing: the agent waits 2 s, reads `/info` again, and follows from the last event it kept. See [runtime.md](design/runtime.md).
 
 ## Data and Execution Invariants
 
-1. **Append-only facts**: `messages` is never updated in place. Edits, reactions, recalls, and delivery receipts are recorded as separate rows or tables.
-2. **Single writer per timeline**: A conversation actor serializes all writes to its timeline; readers (projection, `history`, event streams) observe consistent positions.
-3. **Minimal core persistence**: `max-core` never touches a database during a turn. The agent writes a start marker to its own database when a turn begins and a final snapshot (base context, transcript, outcome) when it ends. A turn that began and never ended is marked `Lost` when the agent next comes.
-4. **Stable base context, append-only transcript**: Once a turn starts, its base context is immutable. Follow-up messages and tool results append to the transcript so provider prefix caches remain intact throughout the turn.
-5. **Neutral core types, raw passthrough**: Platform messages and LLM protocol payloads are normalized into typed core structs while carrying raw JSON alongside them. Lossy downgrading happens only at outbound edges.
-6. **Single source of limits**: Model-visible limits live in `max_core::limits` and are interpolated directly into system prompts and tool descriptions so documentation shown to the model cannot drift from runtime enforcement.
+1. **The ledger is append-only.** Edits, recalls and reactions are events of their own that point at their target. An event is recorded once per platform id, so a gateway echo of the host's own send, or a replay after a resume, is the same event.
+2. **Events are ordered per sandbox.** A slow file never lets a later message of the same sandbox be recorded first, and a gateway's saved resume point never passes an event that isn't written yet.
+3. **Platform first, then record.** An act is recorded only after the platform accepted it. One whose fate is unknown is reported as `delivery_unknown`, not retried blindly. Discord sends carry an idempotency nonce and are retried once.
+4. **A sandbox sees only its own.** Every route is scoped to the calling VM's sandbox, which the host learns from the connection's process. No token exists that a guest could leak.
+5. **Keys stay on the host.** Model, API and platform credentials are added by the host on the way out. A guest never holds one.
+6. **The host knows nothing of the agent.** No prompt, turn, wake, or model choice lives in the host. Replacing `/work/.max/agent` changes everything about how Max behaves without a deploy.
+7. **A sandbox's VM runs while the sandbox is enabled**, never stopped for being idle, and outlives max restarts.
 
 ## Core Architectural Trade-offs
 
-These decisions shape the whole repository. Subsystem-level trade-offs are documented alongside their designs in [docs/design/](README.md#subsystem-design).
+### The Host as a Hypervisor, the Agent in the VM
 
-### Sans-I/O Agent Loop and In-House LLM Client (`avouch`)
-- **Choice**: Both `max-core` and the LLM protocol layer (`avouch`) are written in-house as sans-I/O state machines and parsers, rather than using an agent framework or third-party SDK.
-- **Why**: Group chat turns have unusual semantics — messages arrive mid-turn, replies stream out per segment while tools run, and reasoning blobs / cache breakpoints / multimodal attachments must round-trip across OpenAI Responses, Chat Completions, and Anthropic Messages without losing provider-specific opaque fields. Keeping `max-core` pure makes the state machine fast and deterministic to test without mocks or Tokio.
-- **Cost**: Maintaining protocol lowering and SSE parsers directly, though `avouch` stays small by parsing only the fields Max uses and passing raw JSON through.
+All model logic lives in the guest, so the host is small, has no prompt to keep in step, and is restarted or deployed without touching a turn. The agent can be changed, or replaced per sandbox, without a host deploy. The cost is one extra hop for each model call and act, and an agent that must handle reconnects itself. A guest is root in its VM anyway, so moving the agent there gives it nothing it couldn't already do.
+
+### HTTP and NDJSON as the Contract
+
+The protocol is plain HTTP that any language reaches with `curl`. Events are one NDJSON stream with an integer cursor, so catching up and keeping up are the same loop. A replacement agent needs no library. Varlink, gRPC or MCP would each need a client in every program that wants to act.
 
 ### One Model Tool (`shell`)
-- **Choice**: The model always sees one tool, `shell`. All chat and host capabilities live inside the VM as commands of `maxx`, which a script calls as `tools.*`.
-- **Why**: Adding or gating dozens of JSON-schema tools bloats prompts, breaks provider prompt caches whenever capabilities change, and forces serial model round-trips for multi-step queries. In a command or a script the model batches calls, filters large outputs, and reads on-demand manuals only when needed; and what it sees of a call is what the command printed.
-- **Cost**: Every action is a command line, and the model relies on the list of commands in the system prompt.
 
-### Cache-First Projection Instead of Conversation Summaries
-- **Choice**: Context consists of a turn-aligned raw chat tail plus an agent-maintained `/work/.max/memory.md` file; older history is fetched on demand via `history`. There are no rolling summaries or mid-turn compaction.
-- **Why**: Sliding windows and recomputed summaries mutate the prompt prefix on every turn, destroying KV cache hit rates and compounding summarization errors. Splitting the raw tail at prior turn boundaries guarantees byte-identical prefixes between truncations; dropping tool transcripts once a turn goes idle stops stale build logs from inflating future turns.
-- **Cost**: Very long single turns that exceed the context window fail cleanly (`ContextExhausted`) rather than compacting in place, and long-term recall depends on Max keeping `memory.md` tidy and searching `history`.
+The default agent gives the model one tool. Everything else (the chat's history, sending files, the browser, web search, background agents) is a command of `maxx` or a JS function in the VM. A fixed tool schema keeps the prompt cache warm, and programs can batch actions. See [tools.md](design/tools.md).
 
-### Per-Chat NixOS microVMs Managed by Host systemd
-- **Choice**: Each conversation gets its own `cloud-hypervisor` microVM launched as a host systemd template unit (`maxx-vm@<id>`), communicating with `max` directly over vsock without a broker daemon.
-- **Why**: Chat groups cannot share a filesystem, browser session, or background processes. Delegating VM lifetimes to systemd lets microVMs and their resident services outlive `max` deploys while keeping the `max` process unprivileged (no root at runtime). Direct vsock HTTP with systemd socket activation (`maxx.socket`) queues guest requests seamlessly across `max` restarts.
-- **Cost**: Requires Linux with KVM and pre-configured TAP slots on the host, plus a slot and the memory of an idle VM for every conversation, since a VM is always on.
+### Cache-First Projection Instead of Summaries
+
+A turn's context is projected from the agent's copy of the events, aligned to where earlier turns cut, so consecutive turns share a long prefix. A turn ends after an idle window and its tool transcript is dropped. Nothing is summarised. See [storage-and-context.md](design/storage-and-context.md#context-projection-and-prompt-cache-stability).
+
+### Per-Sandbox NixOS microVMs Managed by systemd
+
+VM lifecycles are host systemd units started through polkit. Jobs and resident programs are guest systemd units. max keeps no record of what runs, so a restart of max loses nothing. The cost is a fixed number of TAP slots and a VM restart whenever the guest image changes.
 
 ### Plain Failure for Rare Edge Cases
-- **Choice**: Turns interrupted by a deploy or hitting the context limit are not checkpointed, resumed, or handed off to a fresh turn — they fail plainly with a one-line error, and the user can re-ask.
-- **Why**: Deploy interruptions and context exhaustion are rare in group chats. Avoiding resumable turn snapshots eliminates schema complexity, duplicate side-effect risks, and permission re-validation paths.
-- **Cost**: A user whose turn overlaps a restart of `max` or of the VM has to send their request again.
+
+A turn that fails says `error: …` in the chat. A send that may have been lost is reported, not resumed. An agent that keeps crashing hands the chat to a fallback that posts its logs. Recovery machinery for rare failures costs more than it saves.
