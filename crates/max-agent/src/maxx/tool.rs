@@ -272,8 +272,9 @@ fn object(schema: &Map<String, Value>) -> String {
     format!("{{ {} }}", fields.join("; "))
 }
 
-/// Validates string length and numeric range constraints in `schema` against
-/// `value`; structural and type validation is handled by `serde`.
+/// Validates string length, numeric range and array length constraints in
+/// `schema` against `value`; structural and type validation is handled by
+/// `serde`.
 fn bounded(schema: &Map<String, Value>, value: &Value, path: &str) -> Result<(), String> {
     if let Some(Value::Array(variants)) = schema.get("anyOf") {
         let mut variants = variants.iter().filter_map(Value::as_object);
@@ -335,6 +336,21 @@ fn bounded(schema: &Map<String, Value>, value: &Value, path: &str) -> Result<(),
             }
         }
         Value::Array(items) => {
+            let length = items.len() as u64;
+            let (least, most) = (bound("minItems"), bound("maxItems"));
+            if let Some(least) = least.and_then(Value::as_u64)
+                && length < least
+            {
+                return Err(match least {
+                    1 => format!("{path} is empty"),
+                    _ => format!("{path} has at least {least} items"),
+                });
+            }
+            if let Some(most) = most.and_then(Value::as_u64)
+                && length > most
+            {
+                return Err(format!("{path} has at most {most} items"));
+            }
             if let Some(schema) = schema.get("items").and_then(Value::as_object) {
                 for (index, item) in items.iter().enumerate() {
                     bounded(schema, item, &format!("{path}[{index}]"))?;
