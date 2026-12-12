@@ -1395,9 +1395,13 @@ name = "max-agent"
 version = "1.2.0"
 dependencies = [
  "avouch",
+ "chrono",
+ "futures-util",
  "max-wire",
+ "reqwest",
  "serde",
  "serde_json",
+ "sqlx",
  "thiserror",
  "tokio",
 ]

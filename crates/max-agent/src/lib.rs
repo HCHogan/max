@@ -7,6 +7,8 @@
 //! database under `/work/.max`, and sends what a turn says as any program
 //! of the sandbox would.
 
+pub mod db;
+pub mod host;
 pub mod intent;
 pub mod item;
 pub mod llm;
