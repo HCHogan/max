@@ -162,7 +162,7 @@ async fn meter(db: Db, mut answers: UnboundedReceiver<Passed>, stop: Cancellatio
 }
 
 /// Records one answer's cost, if it says: an answer that broke off before
-/// its provider counted it, or isn't a stream, has none.
+/// its provider counted it has none.
 async fn record(db: &Db, passed: Passed) {
     let Passed {
         conversation,
@@ -283,6 +283,12 @@ async fn call(
     let Ok(Fields(mut fields)) = serde_json::from_slice::<Fields<'_>>(&body) else {
         return refuse(StatusCode::BAD_REQUEST, "the request isn't a JSON object");
     };
+    // What an answer cost is read from its stream as it passes: a call
+    // answered in one piece would be spent and not counted.
+    if field::<bool>(&fields, "stream") != Some(true) {
+        let message = "only streamed calls are passed on: send \"stream\": true";
+        return refuse(StatusCode::BAD_REQUEST, message);
+    }
     let named: Option<String> = field(&fields, "model");
     let Some(upstream) = models.named(named.as_deref()) else {
         return refuse(StatusCode::NOT_FOUND, NONE);
@@ -337,6 +343,9 @@ async fn call(
     let answer = match timeout(idle, sending.send()).await {
         Ok(Ok(answer)) => answer,
         Ok(Err(error)) => {
+            // The error's URL is the provider's, which is the host's
+            // configuration and no guest's to read.
+            let error = error.without_url();
             return refuse(
                 StatusCode::BAD_GATEWAY,
                 &format!("can't reach the model: {error}"),
