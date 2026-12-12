@@ -70,7 +70,7 @@ struct Show {
 /// A picture for the model: a file under `/work`. Whether it decodes, and
 /// whether there is room for it, the agent says in the call's result.
 async fn show(context: &Context, args: Value) -> Result<Value, Failure> {
-    let Show { path } = given(args, "show takes {path}, a picture under /work")?;
+    let Show { path } = given(args, "it takes {path}, a picture under /work")?;
     let call = turn_call()?;
     match tokio::fs::metadata(context.local(&path)).await {
         Ok(about) if about.is_file() => {}
@@ -101,7 +101,7 @@ struct Video {
 /// Shows the model the video at `path` from `start` to `end`: a copy the
 /// guest's ffmpeg makes of it, a frame a second and no wider than 640.
 async fn video(context: &Context, args: Value) -> Result<Value, Failure> {
-    let takes = "video takes {path}, such as /work/chat/a.mp4, with start and end";
+    let takes = "it takes {path}, such as /work/chat/a.mp4, with start and end";
     let Video { path, start, end } = given(args, takes)?;
     let call = turn_call()?;
     let bad_time = |message: String| Failure::new("bad_time", message);
@@ -291,7 +291,7 @@ struct Webread {
 /// The guest's `webread`, which says a page as JSON when asked to
 /// (`webread.py`): from the PATH, as ffmpeg is.
 async fn webread(args: Value) -> Result<Value, Failure> {
-    let takes = "webread takes {url}, with offset and max, which are whole numbers of characters";
+    let takes = "it takes {url}, with offset and max, which are whole numbers of characters";
     let Webread { url, offset, max } = given(args, takes)?;
     let program = std::env::var("MAXX_WEBREAD").unwrap_or_else(|_| "webread".to_owned());
     let mut command = Command::new(program);

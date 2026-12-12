@@ -74,7 +74,9 @@ impl Context {
 }
 
 /// Why a call wasn't done: `code` for a program, `message` for whoever
-/// reads its output.
+/// reads its output. The message doesn't name the tool: whatever shows it
+/// says which tool failed, the command line (`cli.rs`) and a program's
+/// `ToolError` (`nix/tools.js`) before the message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub code: String,
@@ -230,9 +232,9 @@ pub async fn call(name: &str, context: &Context, args: Value) -> Result<Value, F
     tool.call(context, args).await
 }
 
-/// The keywords of `query` for `tool`: split at spaces, folded, each once,
-/// and no more or longer than the host's searches take.
-pub(crate) fn keywords(tool: &str, query: &str) -> Result<Vec<String>, Failure> {
+/// The keywords of `query`: split at spaces, folded, each once, and no
+/// more or longer than the host's searches take.
+pub(crate) fn keywords(query: &str) -> Result<Vec<String>, Failure> {
     use max_proto::ledger::{TERM_CHARS, TERMS};
     let wrong = |message: String| Failure::new("bad_arguments", message);
     let mut terms: Vec<String> = Vec::new();
@@ -248,7 +250,7 @@ pub(crate) fn keywords(tool: &str, query: &str) -> Result<Vec<String>, Failure> 
         }
     }
     if terms.is_empty() {
-        return Err(wrong(format!("{tool}: query is empty")));
+        return Err(wrong("query is empty".to_owned()));
     }
     if terms.len() > TERMS {
         return Err(wrong(format!("at most {TERMS} keywords")));

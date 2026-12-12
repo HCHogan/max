@@ -66,7 +66,7 @@ pub(super) async fn found(
     filters: &Filters,
     limit: Option<usize>,
 ) -> Result<Vec<Hit>, Failure> {
-    let terms = keywords("history", query)?;
+    let terms = keywords(query)?;
     let limit = limit.unwrap_or(DEFAULT).min(MOST);
     let asked: Vec<&str> = terms.iter().map(String::as_str).collect();
     // Three times as many, since a content repeated down the chat is one.
@@ -153,7 +153,7 @@ pub(super) async fn calls(
     limit: Option<usize>,
 ) -> Result<Vec<Hit>, Failure> {
     let terms = match query {
-        Some(query) => keywords("history", query)?,
+        Some(query) => keywords(query)?,
         None => Vec::new(),
     };
     let limit = limit.unwrap_or(DEFAULT).min(MOST);

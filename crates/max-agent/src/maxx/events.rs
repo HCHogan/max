@@ -83,7 +83,7 @@ pub(super) fn help(description: &str) -> String {
 /// reads them is gone.
 pub(super) async fn follow(context: &Context, args: Value) -> Result<(), Failure> {
     let Args { after, full } = serde_json::from_value(args).map_err(|error| {
-        let message = format!("events takes after, a message's number, and full: {error}");
+        let message = format!("it takes after, a message's number, and full: {error}");
         Failure::new("bad_arguments", message)
     })?;
     // The first time says why it can't be followed; after that it is

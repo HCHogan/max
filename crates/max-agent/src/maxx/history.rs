@@ -253,7 +253,7 @@ async fn history(context: &Context, args: Args) -> Result<Found, Failure> {
             let results = search::found(&mut chat, query, &filters, args.limit).await?;
             Ok(Found::Search { results })
         }
-        None if !filtered => wrong("history needs at least one of query, who, from, to and around"),
+        None if !filtered => wrong("give at least one of query, who, from, to and around"),
         None => {
             let limit = args.limit.unwrap_or(read::DEFAULT);
             let newest = args.from.is_none();

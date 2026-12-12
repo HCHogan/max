@@ -49,7 +49,7 @@ impl Tool for FindStickers {
     }
 
     async fn run(context: &Context, Args { query, limit }: Args) -> Result<Found, Failure> {
-        let terms = keywords(Self::NAME, &query)?;
+        let terms = keywords(&query)?;
         let terms: Vec<&str> = terms.iter().map(String::as_str).collect();
         let mut bus = context.bus().await?;
         let found = bus.stickers(&terms, limit.unwrap_or(DEFAULT)).await;

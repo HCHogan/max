@@ -69,8 +69,7 @@ impl Spec {
     /// Returns `bad_arguments` for arguments out of bounds or of the wrong
     /// shape, or the tool's own [`Failure`].
     pub async fn call(&self, context: &Context, args: Value) -> Result<Value, Failure> {
-        bounded(&self.input, &args, "")
-            .map_err(|wrong| Failure::new("bad_arguments", format!("{}: {wrong}", self.name)))?;
+        bounded(&self.input, &args, "").map_err(|wrong| Failure::new("bad_arguments", wrong))?;
         (self.run)(context, args).await
     }
 }
@@ -99,12 +98,12 @@ pub(super) fn spec<T: Tool>() -> Spec {
 fn run<T: Tool>(context: &Context, args: Value) -> BoxFuture<'_, Result<Value, Failure>> {
     Box::pin(async move {
         let args: T::Args = serde_json::from_value(args).map_err(|error| {
-            let message = format!("{}'s arguments are wrong: {error}", T::NAME);
+            let message = format!("the arguments are wrong: {error}");
             Failure::new("bad_arguments", message)
         })?;
         let output = T::run(context, args).await?;
         serde_json::to_value(output).map_err(|error| {
-            let message = format!("{}'s result isn't JSON: {error}", T::NAME);
+            let message = format!("the result isn't JSON: {error}");
             Failure::new("internal", message)
         })
     })
