@@ -190,14 +190,14 @@ impl Tool for History {
         format!(
             "Searches or reads this chat's records (including image/sticker captions, pre-/clear history, and the max-wake/VM lines that woke you, shown where they came).\n  \
             Filters: who (name substring); from/to (YYYY-MM-DD inclusive, YYYY-MM-DD HH:MM, or #id where from is inclusive and to exclusive).\n  \
-            Search (with query): up to {MOST_TERMS} space-separated case-insensitive substrings (keep Chinese terms 2–3 chars); limit {}..={}; excludes recalled messages; a max-wake/VM line that matches has its source as ref. Pass read back to read around a match.\n  \
-            Read (without query; needs who, from or to): chronological lines, limit {}..={} (forward from `from`, else latest up to `to`); a long read comes in pages (page of pages): ask for the others with page; the last page has next, which continues the read when passed back. people lists [mention#N] for speakers/mentions.\n  \
+            Search (with query): up to {MOST_TERMS} space-separated case-insensitive substrings (keep Chinese terms 2–3 chars); limit 1..={} (default {}); excludes recalled messages; a max-wake/VM line that matches has its source as ref. Pass read back to read around a match.\n  \
+            Read (without query; needs who, from or to): chronological lines, forward from `from`, else the latest up to `to`; limit 1..={} (default {}); a long read comes in pages (page of pages): ask for the others with page; the last page has next, which continues the read when passed back. people lists [mention#N] for speakers/mentions.\n  \
             around: message #id with before/after context (default {AROUND}, max {MOST_AROUND}; 0/0 reads one message in full); cannot combine with other filters.\n  \
             tools: true searches/lists your past tool calls (no who; ref t#N.n; pass read back with optional page to inspect a call in full).",
-            search::DEFAULT,
             search::MOST,
-            read::DEFAULT,
+            search::DEFAULT,
             read::MOST,
+            read::DEFAULT,
         )
     }
 

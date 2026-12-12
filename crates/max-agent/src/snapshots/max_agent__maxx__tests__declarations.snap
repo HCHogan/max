@@ -4,8 +4,8 @@ expression: "super::declarations()"
 ---
 /** Searches or reads this chat's records (including image/sticker captions, pre-/clear history, and the max-wake/VM lines that woke you, shown where they came).
   Filters: who (name substring); from/to (YYYY-MM-DD inclusive, YYYY-MM-DD HH:MM, or #id where from is inclusive and to exclusive).
-  Search (with query): up to 8 space-separated case-insensitive substrings (keep Chinese terms 2–3 chars); limit 10..=30; excludes recalled messages; a max-wake/VM line that matches has its source as ref. Pass read back to read around a match.
-  Read (without query; needs who, from or to): chronological lines, limit 50..=100 (forward from `from`, else latest up to `to`); a long read comes in pages (page of pages): ask for the others with page; the last page has next, which continues the read when passed back. people lists [mention#N] for speakers/mentions.
+  Search (with query): up to 8 space-separated case-insensitive substrings (keep Chinese terms 2–3 chars); limit 1..=30 (default 10); excludes recalled messages; a max-wake/VM line that matches has its source as ref. Pass read back to read around a match.
+  Read (without query; needs who, from or to): chronological lines, forward from `from`, else the latest up to `to`; limit 1..=100 (default 50); a long read comes in pages (page of pages): ask for the others with page; the last page has next, which continues the read when passed back. people lists [mention#N] for speakers/mentions.
   around: message #id with before/after context (default 10, max 50; 0/0 reads one message in full); cannot combine with other filters.
   tools: true searches/lists your past tool calls (no who; ref t#N.n; pass read back with optional page to inspect a call in full). */
 maxx history { query?: string; who?: string; from?: string; to?: string; around?: number; before?: number; after?: number; limit?: number; page?: number; tools?: boolean; call?: string } → { results: { ref: string; time: string; tool?: string; person?: number; text: string; read: { around: number } | { call: string } }[] } | { text: string; page: number; pages: number; people?: string[]; next?: object }
