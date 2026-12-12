@@ -9,7 +9,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use max_wire::{Event, EventId};
+use max_wire::{Event, EventId, MediaKind};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS turns (
     transcript TEXT
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS media (sha256 TEXT PRIMARY KEY, kind TEXT NOT NULL);
 ";
 
 /// A wake a program, the classifier or a job asked for: a line of the
@@ -133,7 +134,50 @@ impl Db {
         .bind(json)
         .execute(&self.0)
         .await?;
+        for attachment in &event.attachments {
+            if let Some(sha256) = &attachment.sha256 {
+                self.add_media(sha256, attachment.kind).await?;
+            }
+        }
         Ok(())
+    }
+
+    /// Keeps what kind of file `sha256` is, for a message that sends it.
+    ///
+    /// # Errors
+    ///
+    /// When the database fails.
+    pub async fn add_media(&self, sha256: &str, kind: MediaKind) -> Result<(), Error> {
+        let kind = serde_json::to_value(kind).map_err(|error| Error::Encode(error.into()))?;
+        sqlx::query("INSERT OR IGNORE INTO media (sha256, kind) VALUES (?, ?)")
+            .bind(sha256)
+            .bind(kind.as_str())
+            .execute(&self.0)
+            .await?;
+        Ok(())
+    }
+
+    /// The file whose SHA-256 begins with `prefix`, if one does: all of
+    /// its SHA-256 and its kind.
+    ///
+    /// # Errors
+    ///
+    /// When the database fails.
+    pub async fn media(&self, prefix: &str) -> Result<Option<(String, MediaKind)>, Error> {
+        if !prefix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Ok(None);
+        }
+        let row = sqlx::query("SELECT sha256, kind FROM media WHERE sha256 LIKE ? || '%' LIMIT 1")
+            .bind(prefix)
+            .fetch_optional(&self.0)
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let kind: String = row.try_get(1)?;
+        let kind = serde_json::from_value(serde_json::Value::String(kind))
+            .map_err(|error| Error::Decode(error.into()))?;
+        Ok(Some((row.try_get(0)?, kind)))
     }
 
     /// The newest event kept, 0 if none is.

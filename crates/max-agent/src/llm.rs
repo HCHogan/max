@@ -13,7 +13,6 @@ use max_wire::{Model, Protocol};
 pub use avouch::Error;
 
 use crate::item::{Item, ModelOutput, Usage};
-use crate::tools::TOOLS;
 
 /// What a call is made with, besides its items.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -69,7 +68,8 @@ impl Client {
         avouch::http::Client::new(endpoint).map(Self)
     }
 
-    /// Calls `model` with `items` and gives the answer as it streams.
+    /// Calls `model` with `items` and `tools` and gives the answer as it
+    /// streams.
     ///
     /// # Errors
     ///
@@ -80,10 +80,11 @@ impl Client {
         protocol: Protocol,
         items: &[Arc<Item>],
         options: &Options,
+        tools: &[avouch::Tool],
     ) -> Result<Call, Error> {
         let items: Vec<avouch::Item> = items.iter().map(|item| item.item.clone()).collect();
         let breakpoints = breakpoints(protocol, &items, options);
-        let request = request(model, &items, &breakpoints, options);
+        let request = request(model, &items, tools, &breakpoints, options);
         let call = self.0.call(codec(protocol), &request).await?;
         Ok(Call(call))
     }
@@ -94,13 +95,14 @@ impl Client {
 pub fn request<'a>(
     model: &'a str,
     items: &'a [avouch::Item],
+    tools: &'a [avouch::Tool],
     breakpoints: &'a [Breakpoint],
     options: &Options,
 ) -> avouch::Request<'a> {
     avouch::Request {
         model,
         items,
-        tools: &*TOOLS,
+        tools,
         breakpoints,
         options: avouch::Options {
             effort: options.effort.clone(),

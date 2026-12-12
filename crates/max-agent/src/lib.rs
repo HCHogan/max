@@ -7,6 +7,7 @@
 //! database under `/work/.max`, and sends what a turn says as any program
 //! of the sandbox would.
 
+pub mod agent;
 pub mod db;
 pub mod host;
 pub mod intent;
@@ -19,6 +20,7 @@ pub mod render;
 pub mod run;
 pub mod settings;
 pub mod shell;
+pub mod speak;
 pub mod split;
 #[cfg(test)]
 mod testing;
