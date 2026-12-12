@@ -68,7 +68,9 @@ fn restore_breaks(line: &str) -> String {
     trimmed.join("\n")
 }
 
-/// Strips a copied timeline header (`[HH:MM <name> #<id>]: `) from line start.
+/// Strips a copied timeline header from line start: a row's
+/// (`[HH:MM <name> #<id>]: `) or a wake's, which has a fixed name and no id
+/// (`[HH:MM max-wake (<source>)]: `).
 fn without_header(line: &str) -> &str {
     // Also match a bare trailing `]:` when a media chunk split immediately after it.
     let Some(close) = line
@@ -84,7 +86,11 @@ fn without_header(line: &str) -> &str {
         && header[3] == b':'
         && header[4..6].iter().all(u8::is_ascii_digit)
         && header[6] == b' ';
-    if clock && line[..close].contains(" #") {
+    let wake = || {
+        let name = &line[7..close];
+        name == "VM" || name == "出错" || name == "max-wake" || name.starts_with("max-wake (")
+    };
+    if clock && (line[..close].contains(" #") || wake()) {
         line[close + "]:".len()..].trim_start_matches(' ')
     } else {
         line
@@ -433,6 +439,17 @@ mod tests {
         assert_eq!(
             say("好 [silence] 的 [silence:吃瓜]").nodes,
             vec![text("好  的")]
+        );
+    }
+
+    #[test]
+    fn an_echoed_header_goes() {
+        assert_eq!(say("[12:01 Max #7]: 好").nodes, vec![text("好")]);
+        assert_eq!(say("[12:01 max-wake (intent)]: 好").nodes, vec![text("好")]);
+        assert_eq!(say("[12:01 VM]: 好").nodes, vec![text("好")]);
+        assert_eq!(
+            say("[12:01 开会]: 记一下").nodes,
+            vec![text("[12:01 开会]: 记一下")]
         );
     }
 

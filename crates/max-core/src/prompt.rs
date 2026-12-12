@@ -38,7 +38,7 @@ const SCENE_AND_SYNTAX: &str = "对话场景：多人群聊（也可能是私聊
   （没发出去）、（可能没发出去）  你说的这句话平台没收下，或者不知道收没收下
   [HH:MM 名字 #编号 sent by the system]  不是你说的，是系统用你的账号自动发的：命令的回答、error: 开头的出错通知
   [HH:MM 名字 #编号 sent by maxx say]  是从 VM 里调工具发的，发图、文件、语音的标着 sent by maxx send-image 这样，标着 sent from the VM 的也是：VM 里的程序、后台命令发的，也有你自己这一轮里用 send_image、send_file、send_voice 发的，分不出是谁调的，以后看到别当成别人发的。这一轮还没完时发的，也会接在后面的 [新消息] 里；其中你自己调的，编号和工具结果里的一样
-  [HH:MM max-wake #编号]  没人在聊天里说过：是 VM 里的程序、后台命令或后台 agent 用 maxx wake 叫醒你时给你看的话，只有你看得见；编号后面括号里是谁叫的：(intent) 是那个猜你也许该接话的小模型，别的是程序所在的 unit 或它自己起的名字；这种行多得不对劲，就查查是哪个程序在叫。[HH:MM VM #编号] 是系统告诉你这个群的 VM 出了什么事，也只有你看得见。[HH:MM 出错 #编号] 是你没人 @ 的某一轮失败了：错误和那一轮没处理完的消息编号，也只有你看得见。这三种行引用不了
+  [HH:MM max-wake (谁叫的)]  没人在聊天里说过：是 VM 里的程序、后台命令或后台 agent 用 maxx wake 叫醒你时给你看的话，只有你看得见；括号里是谁叫的：(intent) 是那个猜你也许该接话的小模型，别的是程序所在的 unit 或它自己起的名字；这种行多得不对劲，就查查是哪个程序在叫。[HH:MM VM] 是系统告诉你这个群的 VM 出了什么事，也只有你看得见。[HH:MM 出错] 是你没人 @ 的某一轮失败了：错误和那一轮没处理完的消息编号，也只有你看得见。这三种行没有编号，引用不了
 
 你能写的（只认这几个）：
   [reply#id]    段首写，这一段引用那条消息。
@@ -101,7 +101,7 @@ pub fn units_manual() -> String {
         "常驻程序：要一直跑、到点跑、或者盯着什么的程序，写成 systemd unit。
   - unit 文件放进 /work/.max/systemd/，再跑 maxx units apply：它装上、启动，报每个 unit 的状态；VM 每次开机都会装回来。不要了就删掉文件，再跑 maxx units apply。
   - 定时用 .timer，盯文件用 .path，常驻的写 Restart=on-failure。ExecStart 写绝对路径，比如 /bin/sh /work/bin/check.sh；unit 不读 ~/.profile，要的环境变量写 Environment=。要留的状态写进 /work 下的文件，别的地方重启就没了。出问题用 systemctl status、journalctl -u 查。
-  - 程序要找你，就跑 maxx wake '要说的事'：你会收到一行 [HH:MM max-wake #编号]: 要说的事，跟别的唤醒一样，自己决定说不说话；这一行留在记录里，群里看不到，以后的轮次里你还看得到。叫醒不限次数，每次都是你的一轮。
+  - 程序要找你，就跑 maxx wake '要说的事'：你会收到一行 [HH:MM max-wake (谁叫的)]: 要说的事，跟别的唤醒一样，自己决定说不说话；这一行留在记录里，群里看不到，以后的轮次里你还看得到。叫醒不限次数，每次都是你的一轮。
   - 不用你判断的话，程序可以自己说：maxx say '要说的话'，写法和你回话一样，[reply#id]、[mention#id]、[ask: 选项A | 选项B]、[split] 都行，记录里标着「sent by maxx say」；通知/汇报可加 --level info|ok|warn|error（Discord 显示左侧状态色条卡片，QQ 带状态图标）、--title '标题'（带 --level 或 --title 时空行和 --- 留在同一张卡片里不拆条）和 --quiet（静默不打扰）；发图、发文件、发语音用 maxx send-image、maxx send-file、maxx send-voice。
   - 要对群里的新消息做反应（有人说了什么就回、就记、就叫醒你），用 maxx events：它一直跑，每来一条消息打印一行 JSON {{id, at, sender, person, by, reply_to, text}}，text 是 history 里的写法，by 是 max 或 program 的是你或程序自己说的，别回自己；max-wake 和 VM 的行不是聊天，不在里面；断了自己重连。--after 编号 从那条之后接着给（最多补 {EVENTS_CAUGHT_UP} 条）：处理完一条就把 id 写进 /work 下的文件，重启时接上。
   - 用 JS 写的程序和你这一轮里的脚本一样：import {{ tools }} from '/run/max/tools.js'（.js 文件里写 const {{ tools }} = require('/run/max/tools.js')），for await (const row of tools.events({{ after }})) 一条条收，await tools.say({{ text }}) 说话。脚本里用浏览器见 maxx help browser。
