@@ -18,7 +18,7 @@ use crate::ids::{IdentityId, MessageId, PrincipalId};
 use crate::item::{Image, Item, ItemKind};
 use crate::limits::MEMORY_TOKENS;
 use crate::message::{Content, Delivery, MediaKind, MentionTarget, Message, Node, Role};
-use crate::render::{self, Mark, People, Render, Via, mentions, moment};
+use crate::render::{self, Mark, People, Render, mentions, moment};
 use crate::run::Context;
 
 /// Token budgets derived from the model's context window.
@@ -270,7 +270,7 @@ pub fn own_mark(message: &Message, delivery: Option<Delivery>) -> Mark {
     }
     let text = |key| message.raw.get(key).and_then(serde_json::Value::as_str);
     match text(render::SAID_BY) {
-        Some(render::PROGRAM) => Mark::Program(text(render::TOOL).and_then(Via::named)),
+        Some(render::PROGRAM) => Mark::Program,
         Some(render::HOST) => Mark::Host,
         _ => Mark::None,
     }

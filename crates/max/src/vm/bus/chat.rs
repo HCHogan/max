@@ -93,11 +93,13 @@ where
         target: i64,
         draft: Option<Opaque<Draft>>,
         components: Option<Vec<Opaque<Value>>>,
+        via: String,
         unit: Option<String>,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<(), Refused> {
         let call = Call::Edit {
             target,
+            via,
             draft: draft.map(|draft| draft.0),
             components: components.map(|all| all.into_iter().map(|one| one.0).collect()),
         };

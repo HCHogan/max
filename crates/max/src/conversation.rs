@@ -14,7 +14,6 @@ use chrono::FixedOffset;
 use max_core::ids::{ConversationId, EndpointId, MessageId};
 use max_core::limits::Setting;
 use max_core::message::{Draft, Platform, PlatformLimits};
-use max_core::render::Via;
 use max_db::platform::{Account, ConversationKind};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
@@ -185,7 +184,7 @@ pub enum Act {
     /// quiet/level/title/component presentation hints.
     Send {
         draft: Draft,
-        via: Via,
+        via: String,
         options: SendOptions,
         unit: Option<String>,
         queued: bool,
@@ -206,7 +205,7 @@ pub enum Act {
     React {
         target: MessageId,
         emoji: String,
-        via: Option<Via>,
+        via: Option<String>,
         unit: Option<String>,
     },
     /// Edit an earlier message sent by Max's account with `draft`, or with
@@ -215,6 +214,7 @@ pub enum Act {
         target: MessageId,
         draft: Draft,
         components: Option<Vec<serde_json::Value>>,
+        via: String,
         unit: Option<String>,
     },
 }
@@ -311,7 +311,7 @@ impl Poster {
     pub fn send(
         &self,
         draft: Draft,
-        via: Via,
+        via: String,
         options: SendOptions,
         queued: bool,
     ) -> Result<Sending, Refused> {
@@ -346,7 +346,7 @@ impl Poster {
         &self,
         target: MessageId,
         emoji: String,
-        via: Option<Via>,
+        via: Option<String>,
     ) -> Result<MessageId, Refused> {
         self.act(Act::React {
             target,
@@ -370,11 +370,13 @@ impl Poster {
         target: MessageId,
         draft: Draft,
         components: Option<Vec<serde_json::Value>>,
+        via: String,
     ) -> Result<MessageId, Refused> {
         self.act(Act::Edit {
             target,
             draft,
             components,
+            via,
             unit: self.unit.clone(),
         })?
         .sent()

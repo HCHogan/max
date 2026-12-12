@@ -21,7 +21,6 @@ use max_core::ids::{EndpointId, MessageId};
 use max_core::message::{
     Content, Emote, MediaKind, MediaRef, MentionTarget, Message as Row, Node, Platform, Sha256,
 };
-use max_core::render::Via;
 use max_db::Db;
 use max_db::ledger::{self, Sent as Delivered};
 use max_db::platform;
@@ -630,7 +629,7 @@ impl Shared {
         let by = ingest::by(&row.message);
         let updates = match &by {
             By::Program {
-                via: Some(Via::SendComponents),
+                components: Some(_),
                 unit,
                 ..
             } => {

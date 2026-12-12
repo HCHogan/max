@@ -67,7 +67,7 @@ impl Tool for EditMessage {
         let components: Option<Vec<Opaque<Value>>> =
             components.map(|components| components.into_iter().map(Opaque).collect());
         let unit = context.unit.as_deref();
-        let edited = bus.edit(id, draft.as_ref(), components.as_deref(), unit);
+        let edited = bus.edit(id, draft.as_ref(), components.as_deref(), Self::NAME, unit);
         answered(edited.await)?;
         Ok(Edited { edited: id })
     }

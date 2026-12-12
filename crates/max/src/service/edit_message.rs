@@ -7,7 +7,7 @@
 
 use max_core::ids::MessageId;
 use max_core::message::{Draft, DraftNode};
-use max_core::render::{self, Via};
+use max_core::render;
 use serde_json::Value;
 
 use super::recall_message::{Change, changed};
@@ -22,8 +22,8 @@ use crate::conversation::ingest;
 pub(super) async fn change(
     context: &Context,
     id: i64,
-    draft: Option<Draft>,
-    components: Option<Vec<Value>>,
+    (draft, components): (Option<Draft>, Option<Vec<Value>>),
+    via: String,
 ) -> Result<(), Failure> {
     let place = &context.place;
     let adapter = context.services.platforms.get(&place.platform);
@@ -47,7 +47,7 @@ pub(super) async fn change(
     let sent_as_components = matches!(
         ingest::by(&row.message),
         ingest::By::Program {
-            via: Some(Via::SendComponents),
+            components: Some(_),
             ..
         }
     );
@@ -64,11 +64,11 @@ pub(super) async fn change(
                 "give text or components, as the message was sent",
             ));
         }
-        (Some(_), None) => return refused("it was sent with send_components: give components"),
+        (Some(_), None) => return refused("it was sent with components: give components"),
         (None, Some(_)) => return refused("it is a message of text: give text"),
     };
     poster
-        .edit(target, draft, components)
+        .edit(target, draft, components, via)
         .await
         .map_err(|error| Failure::new("not_edited", format!("not edited: {error}")))?;
     Ok(())

@@ -9,7 +9,6 @@
 use std::time::Duration;
 
 use max_core::message::{Content, Draft, DraftNode, Node, Order};
-use max_core::render::Via;
 use max_core::run::{FailReason, Outcome};
 use sqlx::SqlitePool;
 use tokio::sync::oneshot;
@@ -361,6 +360,7 @@ async fn what_a_program_edits_reaches_the_running_core(pool: SqlitePool) {
             }],
         },
         components: None,
+        via: "edit_message".into(),
         unit: Some("app.service".into()),
     };
     let (edited, _) = post(edit(said.id));
@@ -415,7 +415,7 @@ async fn what_a_program_says_reaches_the_running_core(pool: SqlitePool) {
         .poster()
         .send(
             draft,
-            Via::Say,
+            "say".into(),
             crate::conversation::SendOptions::default(),
             false,
         )
@@ -1020,7 +1020,7 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
     );
     let (say, sent) = post(Act::Send {
         draft,
-        via: Via::Say,
+        via: "say".into(),
         options: crate::conversation::SendOptions::default(),
         unit: None,
         queued: false,

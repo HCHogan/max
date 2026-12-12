@@ -13,7 +13,7 @@ use max_core::message::{
     Content, Draft, DraftNode, MediaKind, MediaMeta, MediaRef, MentionTarget, Message, Node, Order,
     Sender,
 };
-use max_core::render::{self, Mark, Render, Via};
+use max_core::render::{self, Mark, Render};
 use max_db::Conn;
 use max_db::ledger::{self, NewMessage};
 use max_db::media::{self, Stored};
@@ -420,7 +420,7 @@ pub enum By {
     /// resident guest unit), with optional tool name, quiet flag, guest unit
     /// attribution, structured notice `level`/`title`, and Discord components.
     Program {
-        via: Option<Via>,
+        via: Option<String>,
         quiet: bool,
         unit: Option<String>,
         level: Option<Level>,
@@ -439,7 +439,7 @@ pub fn by(message: &Message) -> By {
     let text = |key| raw.get(key).and_then(serde_json::Value::as_str);
     match text(ledger::SAID_BY) {
         Some(PROGRAM) => By::Program {
-            via: text(ledger::TOOL).and_then(Via::named),
+            via: text(ledger::TOOL).map(str::to_owned),
             quiet: raw.get(ledger::QUIET) == Some(&serde_json::Value::Bool(true)),
             unit: text(ledger::UNIT).map(str::to_owned),
             level: text(ledger::LEVEL).and_then(|level| level.parse().ok()),
@@ -586,7 +586,7 @@ fn raw(by: By) -> serde_json::Value {
         } => {
             let mut raw = serde_json::json!({ ledger::SAID_BY: PROGRAM });
             if let Some(via) = via {
-                raw[ledger::TOOL] = via.name().into();
+                raw[ledger::TOOL] = via.into();
             }
             if quiet {
                 raw[ledger::QUIET] = true.into();

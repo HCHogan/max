@@ -82,9 +82,9 @@ pub enum Mark {
     NotSent,
     /// Outbound message interrupted by a crash before platform confirmation.
     MaybeNotSent,
-    /// Message sent via a VM tool (either a background unit or a turn tool);
-    /// records the specific tool when present in `raw`.
-    Program(Option<Via>),
+    /// Message sent via a VM tool (either a background unit or a turn
+    /// tool); which tool, and from which unit, its `raw` says.
+    Program,
     /// Message sent by the host under Max's account (command reply or error notice).
     Host,
 }
@@ -173,57 +173,16 @@ pub fn asking(content: String, options: Option<&[String]>) -> String {
     }
 }
 
-/// VM tool that produced a program-authored ledger row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Via {
-    Say,
-    SendImage,
-    SendFile,
-    SendVoice,
-    SendComponents,
-    EditMessage,
-}
+/// The most characters of a tool's name.
+const TOOL_CHARS: usize = 32;
 
-impl Via {
-    const ALL: [Self; 6] = [
-        Self::Say,
-        Self::SendImage,
-        Self::SendFile,
-        Self::SendVoice,
-        Self::SendComponents,
-        Self::EditMessage,
-    ];
-
-    /// Canonical tool name stored in the row's `raw` payload.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Say => "say",
-            Self::SendImage => "send_image",
-            Self::SendFile => "send_file",
-            Self::SendVoice => "send_voice",
-            Self::SendComponents => "send_components",
-            Self::EditMessage => "edit_message",
-        }
-    }
-
-    /// Parses a [`Via`] variant from its stored tool name.
-    #[must_use]
-    pub fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|via| via.name() == name)
-    }
-
-    /// Header annotation suffix matching the corresponding `maxx` CLI subcommand.
-    fn note(self) -> &'static str {
-        match self {
-            Self::Say => " sent by maxx say",
-            Self::SendImage => " sent by maxx send-image",
-            Self::SendFile => " sent by maxx send-file",
-            Self::SendVoice => " sent by maxx send-voice",
-            Self::SendComponents => " sent by maxx send-components",
-            Self::EditMessage => " sent by maxx edit-message",
-        }
-    }
+/// Whether `name` can be recorded as the tool a program's row is from
+/// (`raw`'s [`TOOL`]): a short name of lowercase letters, digits and `_`,
+/// as the VM's tools are named. Which tools there are is the VM's to know.
+#[must_use]
+pub fn tool(name: &str) -> bool {
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+    !name.is_empty() && name.len() <= TOOL_CHARS && name.chars().all(plain)
 }
 
 /// Formats ledger messages into the model-facing timeline representation.
@@ -318,17 +277,21 @@ impl<P: People> Render<'_, P> {
         // Internal notices are not chat messages, so replace the sender name
         // with a fixed source tag.
         let name = message.sender.name.replace(['\n', '\r'], " ");
+        let raw = |key| message.raw.get(key).and_then(serde_json::Value::as_str);
         let note = match mark {
-            Mark::MentionsYou => " @你",
-            Mark::RepliesToYou => " 回复你",
-            Mark::Program(Some(via)) => via.note(),
-            // Older ledger rows did not record the specific tool name.
-            Mark::Program(None) => " sent from the VM",
-            Mark::Host => " sent by the system",
-            _ => "",
+            Mark::MentionsYou => " @你".to_owned(),
+            Mark::RepliesToYou => " 回复你".to_owned(),
+            // As the command line spells the tool: `maxx send-image`.
+            Mark::Program => match raw(TOOL).filter(|name| tool(name)) {
+                Some(name) => format!(" sent by maxx {}", name.replace('_', "-")),
+                // Older ledger rows did not record the specific tool name.
+                None => " sent from the VM".to_owned(),
+            },
+            Mark::Host => " sent by the system".to_owned(),
+            _ => String::new(),
         };
         let unit = match mark {
-            Mark::Program(_) => message.raw.get(UNIT).and_then(|unit| unit.as_str()),
+            Mark::Program => raw(UNIT),
             _ => None,
         };
         let unit = unit.map(|unit| format!(" ({})", unit.replace(['\n', '\r'], " ")));

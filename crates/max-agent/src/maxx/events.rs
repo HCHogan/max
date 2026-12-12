@@ -208,7 +208,7 @@ async fn line(
         people: &people,
         offset,
     };
-    let by = if matches!(project::own_mark(message, None), Mark::Program(_)) {
+    let by = if matches!(project::own_mark(message, None), Mark::Program) {
         Some("program")
     } else if message.sender.identity == me {
         Some("max")

@@ -349,8 +349,8 @@ async fn a_long_reply_goes_in_parts_and_is_deleted_whole(pool: SqlitePool) {
 #[sqlx::test(migrator = "max_db::MIGRATOR")]
 async fn an_edit_changes_the_parts_in_place(pool: SqlitePool) {
     let s = Setup::new(pool).await;
-    let program = |via, unit: &str| ingest::By::Program {
-        via: Some(via),
+    let program = |via: &str, unit: &str| ingest::By::Program {
+        via: Some(via.into()),
         quiet: false,
         unit: Some(unit.into()),
         level: None,
@@ -363,7 +363,7 @@ async fn an_edit_changes_the_parts_in_place(pool: SqlitePool) {
         &mut conn,
         &s.place,
         said(&format!("{long}\n{long}")),
-        program(Via::Say, "nightly.service"),
+        program("say", "nightly.service"),
         Utc::now(),
         offset(),
     )
@@ -377,7 +377,7 @@ async fn an_edit_changes_the_parts_in_place(pool: SqlitePool) {
         let id = message.id;
         async move {
             let mut conn = s.pool.acquire().await.unwrap();
-            let by = program(Via::EditMessage, "app.service");
+            let by = program("edit_message", "app.service");
             ingest::edited(
                 &mut conn,
                 &s.place,
@@ -513,7 +513,7 @@ async fn structured_program_notice_goes_out_as_a_card(pool: SqlitePool) {
         ],
     };
     let by = ingest::By::Program {
-        via: Some(max_core::render::Via::Say),
+        via: Some("say".into()),
         quiet: true,
         unit: Some("backup.service".into()),
         level: Some(ingest::Level::Ok),
@@ -623,7 +623,7 @@ async fn components_v2_sets_flag_lets_mentions_ping_and_omits_content_and_embeds
         ],
     };
     let by = ingest::By::Program {
-        via: Some(max_core::render::Via::SendComponents),
+        via: Some("send_components".into()),
         quiet: true,
         unit: Some("digest.service".into()),
         level: None,

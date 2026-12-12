@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use max_core::ids::MessageId;
 use max_core::limits::{PICTURE_BYTES, SENT_VOICE_BYTES};
 use max_core::message::{Draft, DraftNode, Platform, Sha256};
-use max_core::render::Via;
+use max_core::render;
 use max_db::media::{self, Blob};
 use max_proto::chat::Sending;
 use serde_json::Value;
@@ -38,6 +38,7 @@ pub enum Call {
         target: i64,
         draft: Option<Draft>,
         components: Option<Vec<Value>>,
+        via: String,
     },
     /// `io.maxx.Chat.Recall`.
     Recall { target: i64 },
@@ -95,8 +96,10 @@ pub(super) async fn run(context: &Context, call: Call) -> Result<Done, Failure> 
             target,
             draft,
             components,
+            via,
         } => {
-            let changed = edit_message::change(context, target, draft, components);
+            let via = sender(&via)?;
+            let changed = edit_message::change(context, target, (draft, components), via);
             changed.await.map(|()| Done::Changed)
         }
         Call::Recall { target } => {
@@ -123,10 +126,14 @@ pub(super) async fn run(context: &Context, call: Call) -> Result<Done, Failure> 
     }
 }
 
-/// The tool `via` names, of those that send.
-fn sender(via: &str) -> Result<Via, Failure> {
-    let via = Via::named(via).filter(|via| *via != Via::EditMessage);
-    via.ok_or_else(|| Failure::new("bad_arguments", "via names no tool that sends"))
+/// The tool's name `via` as a row records it. Which tools there are is the
+/// caller's to know: the host keeps the name and reads nothing from it.
+fn sender(via: &str) -> Result<String, Failure> {
+    if render::tool(via) {
+        return Ok(via.to_owned());
+    }
+    let message = "via is a tool's name: lowercase letters, digits and _, 32 at most";
+    Err(Failure::new("bad_arguments", message))
 }
 
 /// The conversation's poster, for a call that came from its VM.

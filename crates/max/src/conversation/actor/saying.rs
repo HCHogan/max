@@ -7,7 +7,6 @@ use chrono::{DateTime, Utc};
 use color_eyre::eyre::Result;
 use max_core::ids::MessageId;
 use max_core::message::{Draft, Message};
-use max_core::render::Via;
 use tracing::warn;
 
 use super::{Conversation, Outgoing};
@@ -106,10 +105,11 @@ impl Conversation {
                 target,
                 draft,
                 components,
+                via,
                 unit,
             } => {
                 let by = By::Program {
-                    via: Some(Via::EditMessage),
+                    via: Some(via),
                     quiet: false,
                     unit,
                     level: None,

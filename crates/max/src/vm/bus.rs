@@ -1541,7 +1541,8 @@ mod tests {
             "{refused:?}"
         );
 
-        let refused = client.send(&sending("history")).await.unwrap();
+        // A tool's name is the caller's to choose, and only a name.
+        let refused = client.send(&sending("rm -rf /")).await.unwrap();
         let Err(Refused::Failed { code, .. }) = refused else {
             panic!("{refused:?}");
         };

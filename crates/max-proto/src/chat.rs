@@ -41,8 +41,10 @@ pub struct Sending {
     /// Whether the call is answered when the row is committed, and not when
     /// the platform has taken the message: for what takes long to upload.
     pub queued: bool,
-    /// The tool of the caller's the message is from, as the row records it
-    /// (`say`, `send_image`, `send_file`, `send_voice`, `send_components`).
+    /// The tool of the caller's the message is from, as the row records
+    /// it: a short name of lowercase letters, digits and `_`, which is the
+    /// caller's to choose (`say`, `send_image`). max keeps it and reads
+    /// nothing from it.
     pub via: String,
     /// The guest's unit the caller is in, as the row records it; none for
     /// what a turn's own call sends.
@@ -100,13 +102,14 @@ pub trait Chat {
 
     /// Changes the message `target`, one of Max's account's, where the
     /// platform lets it: to `draft`, which has only words and mentions, or
-    /// to `components` for one that was sent with components. `unit` is the
-    /// caller's, as in [`Sending`].
+    /// to `components` for one that was sent with components. `via` and
+    /// `unit` are the caller's, as in [`Sending`].
     async fn edit(
         &mut self,
         target: i64,
         draft: Option<&Opaque<Draft>>,
         components: Option<&[Opaque<serde_json::Value>]>,
+        via: &str,
         unit: Option<&str>,
     ) -> zlink::Result<Result<(), Refused>>;
 
