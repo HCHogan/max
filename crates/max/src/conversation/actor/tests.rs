@@ -843,6 +843,12 @@ async fn reactions_are_rows_that_start_nothing(pool: SqlitePool) {
         }
     );
     assert_eq!(h.said().await.1, "去");
+    // The turn knows its reaction's row for its own, as it knows its words.
+    h.script.push(Answer::says("八点"));
+    h.send(at_max(2, " 几点"));
+    assert_eq!(h.said().await.1, "八点");
+    let tail = h.request_tail(1);
+    assert!(!tail.contains("🙌"), "{tail}");
     let shown = h.request_text(0);
     assert!(shown.contains(" 小红 #2]: [react#1: 👍]"), "{shown}");
     assert!(shown.contains(" 小红 #3]: [unreact#1: 👍]"), "{shown}");

@@ -340,14 +340,16 @@ impl Agent {
                 let turn = active.turn;
                 active.voice.says(segment.source);
                 let said = self.say(segment.draft).await?;
-                if let Some(row) = said
+                if !said.is_empty()
                     && let Some(active) = self.core.as_mut()
                 {
                     active.spoke = true;
                     active.last_at = Some(Utc::now());
                     // The first thing said in the turn is kept: a turn
                     // that never ends is told of only if it said nothing.
-                    if active.said.insert(row) && active.said.len() == 1 {
+                    let first = active.said.is_empty();
+                    active.said.extend(said);
+                    if first {
                         self.db.spoke(turn.get()).await?;
                     }
                 }
@@ -390,17 +392,11 @@ impl Agent {
         }
     }
 
-    /// Says `draft` as Max's own words and returns the row it became, or
-    /// nothing if nothing was said: the draft was empty, or a `/kill` or
-    /// a `/stop` came that the agent hasn't read yet.
-    async fn say(&mut self, draft: Draft) -> Result<Option<i64>> {
-        match bus::sent(bus::say(&mut self.calls, draft, self.cursor).await)? {
-            Ok(sent) => Ok(Some(sent.id)),
-            Err(refused) => {
-                debug!(?refused, "nothing was said");
-                Ok(None)
-            }
-        }
+    /// Says `draft` as Max's own words and returns the rows it became, a
+    /// reaction's too, or none if nothing was said: the draft was empty,
+    /// or a `/kill` or a `/stop` came that the agent hasn't read yet.
+    async fn say(&mut self, draft: Draft) -> Result<Vec<i64>> {
+        bus::say(&mut self.calls, draft, self.cursor).await
     }
 
     /// Removes `task` from the active core's live task set, returning `true` if

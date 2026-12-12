@@ -33,17 +33,21 @@ pub(crate) async fn connect(path: &Path) -> Result<Conn> {
 /// agent's time with this max: what is left is the answer, or why max
 /// refused.
 pub(crate) fn sent<T, E>(reply: zlink::Result<Result<T, E>>) -> Result<Result<T, E>> {
-    reply.wrap_err("a call to max's bus broke off")
+    reply.wrap_err(BROKE)
 }
+
+/// What the agent's time with this max ends with when a call's connection
+/// fails.
+const BROKE: &str = "a call to max's bus broke off";
 
 /// A refusal the agent can't go on from.
 pub(crate) fn refused(why: impl Debug) -> Report {
     eyre!("max refused a call: {why:?}")
 }
 
-/// What became of a draft's reactions: the first one's row, and why the
-/// first that max refused was.
-type Reacted = (Option<Sent>, Option<Refused>);
+/// What became of a draft's reactions: the rows of those max took, and
+/// why the first that it refused was.
+type Reacted = (Vec<Sent>, Option<Refused>);
 
 /// Reacts with each of `reactions` by `Chat.React`, as the program `from`
 /// or as Max himself. A reaction max refuses doesn't keep the others
@@ -54,25 +58,23 @@ async fn react(
     from: Option<&Origin>,
     seen: Option<i64>,
 ) -> zlink::Result<Reacted> {
-    let (mut first, mut refused) = (None, None);
+    let (mut rows, mut refused) = (Vec::new(), None);
     for (target, emoji) in reactions {
         match calls.react(target.get(), &emoji, from, seen).await? {
-            Ok(sent) => {
-                first.get_or_insert(sent);
-            }
+            Ok(sent) => rows.push(sent),
             Err(why) => {
                 debug!(?why, %target, "a reaction was refused");
                 refused.get_or_insert(why);
             }
         }
     }
-    Ok((first, refused))
+    Ok((rows, refused))
 }
 
 /// The answer for a draft that was only reactions: the first one's row,
 /// or why nothing was done.
-fn reacted((first, refused): Reacted) -> Option<Result<Sent, Refused>> {
-    first.map(Ok).or(refused.map(Err))
+fn reacted((rows, refused): Reacted) -> Option<Result<Sent, Refused>> {
+    rows.into_iter().next().map(Ok).or(refused.map(Err))
 }
 
 /// Sends a program's `message` as the bus takes one: each reaction of its
@@ -105,22 +107,22 @@ pub(crate) async fn send(
 
 /// Sends `draft` as Max's own words, a model's that had read the ledger
 /// up to `seen`: its reactions by `Chat.React` and what is left, if
-/// anything, by `Chat.Say`. The answer is as [`send`]'s.
-pub(crate) async fn say(
-    calls: &mut Conn,
-    draft: Draft,
-    seen: i64,
-) -> zlink::Result<Result<Sent, Refused>> {
+/// anything, by `Chat.Say`. The answer is every row it became, a
+/// reaction's too, so that the turn knows them all for its own: none when
+/// max refused it all.
+pub(crate) async fn say(calls: &mut Conn, draft: Draft, seen: i64) -> Result<Vec<i64>> {
     let (reactions, draft) = draft.reactions();
-    let draft = Opaque(draft);
-    if reactions.is_empty() {
-        return calls.say(&draft, Some(seen)).await;
+    let words = reactions.is_empty() || !draft.nodes.is_empty();
+    let reacted = react(calls, reactions, None, Some(seen)).await;
+    let (rows, _) = reacted.wrap_err(BROKE)?;
+    let mut rows: Vec<i64> = rows.into_iter().map(|sent| sent.id).collect();
+    if words {
+        match sent(calls.say(&Opaque(draft), Some(seen)).await)? {
+            Ok(sent) => rows.push(sent.id),
+            Err(refused) => debug!(?refused, "nothing was said"),
+        }
     }
-    let done = react(calls, reactions, None, Some(seen)).await?;
-    match reacted(done) {
-        Some(answer) if draft.0.nodes.is_empty() => Ok(answer),
-        _ => calls.say(&draft, Some(seen)).await,
-    }
+    Ok(rows)
 }
 
 /// Sends `text` to the chat as the system's line and not Max's words, in
