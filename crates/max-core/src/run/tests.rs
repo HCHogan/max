@@ -224,12 +224,12 @@ fn the_record_is_what_the_model_saw_and_said() {
     run.tool_result(CallId::new("a"), result(5)).unwrap();
     run.input(messages(2, 5)).unwrap();
     let request = call_model(&mut run);
-    let record = run.record();
-    let shown: Vec<&Arc<Item>> = record.base.items.iter().chain(record.transcript).collect();
+    let record = run.clone().into_record();
+    let shown: Vec<&Arc<Item>> = record.base.items.iter().chain(&record.transcript).collect();
     assert_eq!(shown, request.items.iter().collect::<Vec<_>>());
     // The model output appears once in the transcript.
     run.model_output(says("好")).unwrap();
-    let json = serde_json::to_value(run.record()).unwrap();
+    let json = serde_json::to_value(run.into_record()).unwrap();
     assert_eq!(json["transcript"].as_array().unwrap().len(), 4);
     assert_eq!(json["spec"]["window"], 400_000);
 }

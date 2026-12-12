@@ -12,11 +12,15 @@ use std::time::Duration;
 
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use max_core::item::ModelTag;
-use max_llm::{Options, Ttl};
+use max_llm::{Endpoint, Options, Ttl};
 use max_proto::llm::{About, Model};
 use serde::Deserialize;
 
 use crate::Config;
+
+/// How much longer than max a program waits for a model's next chunk, so
+/// that max is the one to give up and say why.
+const MARGIN: Duration = Duration::from_secs(30);
 
 /// What the agent and the classifier run on where a conversation set
 /// nothing: a file of the image, the same in every VM.
@@ -219,6 +223,23 @@ impl Catalog {
 }
 
 impl Chosen {
+    /// The client for calls of the model through max's `/llm` at `host`.
+    /// `purpose` is what max counts the calls as, which a header says:
+    /// `turn` for a turn's, `intent` for the classifier's.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the client can't be made.
+    pub(crate) fn client(&self, host: &str, purpose: &str) -> Result<max_llm::Client> {
+        let client = max_llm::Client::new(Endpoint {
+            base_url: format!("{host}/llm"),
+            api_key: None,
+            headers: vec![("x-max-purpose".to_owned(), purpose.to_owned())],
+            idle_timeout: self.stream_idle + MARGIN,
+        });
+        client.wrap_err("making the model client")
+    }
+
     /// Names the calls' session, by which a provider that keeps a prompt
     /// cache by session keeps one for the conversation.
     pub(crate) fn in_conversation(mut self, conversation: i64) -> Self {

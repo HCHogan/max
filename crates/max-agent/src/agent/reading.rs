@@ -199,9 +199,7 @@ impl Agent {
             at: Utc::now(),
             source: &source,
             text: &text,
-            rows: &rows,
             after: self.cursor,
-            turn: 0,
         };
         let wake = Wake {
             ids,
@@ -215,13 +213,7 @@ impl Agent {
             Some(active) => {
                 // The core's base has the rows up to `from`, read or not.
                 let after = self.cursor.max(active.from.get());
-                let turn = active.turn.get();
-                let woke = self.db.wake(Waking {
-                    after,
-                    turn,
-                    ..waking
-                });
-                let woke = woke.await?;
+                let woke = self.db.wake(Waking { after, ..waking }).await?;
                 let window = active.chosen.window;
                 let shown = project::woke(&self.about, window, active.last_at, &woke);
                 active.last_at = Some(woke.at);

@@ -72,16 +72,14 @@ async fn a_turn_and_its_wakes_read_back_as_kept() -> Result<()> {
     assert!(Db::read(&work).await?.is_none());
     let db = Db::open(&work).await?;
 
-    let waking = |after, turn| Waking {
+    let waking = |after| Waking {
         at: at(1),
         source: "ci.service",
         text: "CI 挂了",
-        rows: &[],
         after,
-        turn,
     };
-    let first = db.wake(waking(7, 1)).await?;
-    let later = db.wake(waking(5, 0)).await?;
+    let first = db.wake(waking(7)).await?;
+    let later = db.wake(waking(5)).await?;
     assert_eq!((first.place(), later.place()), ((7, 1), (7, 2)));
     assert_eq!(db.last_wake().await?, 2);
     // The wakes of a tail that ends before the row 8, after the first.

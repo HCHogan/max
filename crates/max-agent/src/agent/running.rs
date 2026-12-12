@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use color_eyre::eyre::{Report, Result, WrapErr};
+use color_eyre::eyre::{Report, Result};
 use max_core::command;
 use max_core::ids::{MessageId, TurnId};
 use max_core::item::ModelOutput;
@@ -17,7 +17,6 @@ use max_core::project::MEMORY_FILE;
 use max_core::prompt;
 use max_core::render::FAILED;
 use max_core::run::{FailReason, Fill, Input, Outcome, Reason, Run, RunSpec, Step, Wake};
-use max_llm::Endpoint;
 use tokio::io::AsyncReadExt;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -31,13 +30,8 @@ use crate::project::{self, Look};
 use crate::settings::Settings;
 use crate::{bus, model, tokens, tools};
 
-/// What says to max's `/llm` that a model call is a turn's, which it is
-/// counted as.
-const PURPOSE: (&str, &str) = ("x-max-purpose", "turn");
-
-/// How much longer than max the agent waits for a model's next chunk, so
-/// that max is the one to give up and say why.
-const MARGIN: Duration = Duration::from_secs(30);
+/// What max's `/llm` counts a turn's model calls as.
+const PURPOSE: &str = "turn";
 
 impl Agent {
     /// Reads the conversation's memory file, as it is shown: empty if there
@@ -69,8 +63,8 @@ impl Agent {
     /// Begins a turn on `wake` and starts a core in it, unless none
     /// begins: the conversation is stopped, the agent is stopping, or the
     /// chat has no row yet. `asked` is the wake itself where a program
-    /// asked for it: it is kept as the turn's, at the end of its base, or
-    /// as nobody's if no turn begins.
+    /// asked for it: it is kept at the end of the turn's base, or where
+    /// the agent has read to if no turn begins.
     pub(super) async fn start_core(&mut self, wake: Wake, asked: Option<Waking<'_>>) -> Result<()> {
         if self.stopped {
             return Ok(());
@@ -120,7 +114,6 @@ impl Agent {
             Some(asked) => {
                 let kept = Waking {
                     after: head,
-                    turn: number,
                     ..asked
                 };
                 Some(self.db.wake(kept).await?)
@@ -158,13 +151,7 @@ impl Agent {
             window: chosen.window,
             max_output: chosen.max_output,
         };
-        let client = max_llm::Client::new(Endpoint {
-            base_url: format!("{}/llm", self.config.host),
-            api_key: None,
-            headers: vec![(PURPOSE.0.to_owned(), PURPOSE.1.to_owned())],
-            idle_timeout: chosen.stream_idle + MARGIN,
-        });
-        let client = client.wrap_err("making the turn's model client")?;
+        let client = chosen.client(&self.config.host, PURPOSE)?;
         let base: u32 = context.items.iter().map(|item| item.tokens).sum();
         info!(conversation, %turn, model = chosen.reference, base, "a core starts");
         self.core = Some(Active {
@@ -412,15 +399,11 @@ impl Agent {
         match unanswered(unhandled, why) {
             Some(Notice::Reply { to, text }) => bus::tell(&mut self.calls, Some(to), &text).await,
             Some(Notice::Kept { text }) => {
-                let left = unhandled.iter().flat_map(|wake| &wake.ids);
-                let rows: Vec<i64> = left.map(|id| id.get()).collect();
                 let kept = Waking {
                     at: Utc::now(),
                     source: FAILED,
                     text: &text,
-                    rows: &rows,
                     after: self.cursor,
-                    turn: 0,
                 };
                 self.db.wake(kept).await?;
                 Ok(())

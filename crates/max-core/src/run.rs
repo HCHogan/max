@@ -2,7 +2,7 @@
 //!
 //! Every transition is synchronous and pure: no async, spawning, clocks, or
 //! network I/O. The core tracks the immutable base context plus the growing
-//! turn transcript, which is also persisted directly as [`RunRecord`].
+//! turn transcript; a run that has ended leaves both as its [`Record`].
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -164,22 +164,10 @@ pub enum Rejected {
     UnknownCall,
 }
 
-/// Borrowed snapshot of a turn persisted to the database.
+/// A turn's snapshot, as its run leaves it to whoever persists it.
 ///
 /// Each model request in the turn consisted of `base` plus the prefix of
 /// `transcript` up to that call's output.
-#[derive(Debug, Serialize)]
-pub struct RunRecord<'a> {
-    /// Turn specification.
-    pub spec: &'a RunSpec,
-    /// Immutable base context.
-    pub base: &'a Context,
-    /// Transcript items produced during the turn.
-    pub transcript: &'a [Arc<Item>],
-}
-
-/// A turn's snapshot on its own, as its run leaves it to whoever persists
-/// it: what [`RunRecord`] borrows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     /// Turn specification.
@@ -188,18 +176,6 @@ pub struct Record {
     pub base: Context,
     /// Transcript items produced during the turn.
     pub transcript: Vec<Arc<Item>>,
-}
-
-impl Record {
-    /// The snapshot, borrowed.
-    #[must_use]
-    pub fn borrowed(&self) -> RunRecord<'_> {
-        RunRecord {
-            spec: &self.spec,
-            base: &self.base,
-            transcript: &self.transcript,
-        }
-    }
 }
 
 /// Fixed token estimate for core-synthesized error/cancellation tool results
@@ -579,16 +555,6 @@ impl Run {
             spec: self.spec,
             base: self.base,
             transcript: self.transcript,
-        }
-    }
-
-    /// Returns a borrowed [`RunRecord`] snapshot for persistence.
-    #[must_use]
-    pub fn record(&self) -> RunRecord<'_> {
-        RunRecord {
-            spec: &self.spec,
-            base: &self.base,
-            transcript: &self.transcript,
         }
     }
 

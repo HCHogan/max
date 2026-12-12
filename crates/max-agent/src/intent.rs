@@ -14,7 +14,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use color_eyre::eyre::{Result, WrapErr, eyre};
+use color_eyre::eyre::{Result, eyre};
 use max_core::command::{self, Command};
 use max_core::ids::{IdentityId, MessageId};
 use max_core::intent::classify;
@@ -22,7 +22,6 @@ use max_core::intent::{BatchId, Decision, Intent, SOURCE, Verdict};
 use max_core::item::{Item, ItemKind};
 use max_core::message::{Content, Message, Order};
 use max_core::run::Request;
-use max_llm::Endpoint;
 use max_proto::ledger::Info;
 use max_proto::ledger::Row;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -40,16 +39,14 @@ use crate::{Config, causes, project};
 /// A classifier's answer about a batch, `None` when it had none.
 type Answered = (BatchId, Option<Verdict>);
 
-/// The header that marks a model call as the classifier's, for max's count.
-const PURPOSE: (&str, &str) = ("x-max-purpose", "intent");
+/// What max's `/llm` counts the classifier's model calls as.
+const PURPOSE: &str = "intent";
 /// Output token budget for the one-line JSON verdict plus brief reasoning
 /// tokens (`deepseek-v4.1-flash` at low effort uses up to ~280 reasoning tokens
 /// and frequently truncated at 300).
 const MAX_OUTPUT: u32 = 1000;
 /// Timeout for a single classifier model request.
 const CALL: Duration = Duration::from_secs(60);
-/// How much longer than max the classifier waits for a model's next chunk.
-const MARGIN: Duration = Duration::from_secs(30);
 
 /// The classifier of one conversation, for one time with max.
 pub(crate) struct Judge {
@@ -323,13 +320,7 @@ async fn asked(job: &Job) -> Result<Option<Verdict>> {
         max_output: Some(MAX_OUTPUT),
         roster: Default::default(),
     };
-    let client = max_llm::Client::new(Endpoint {
-        base_url: format!("{}/llm", job.config.host),
-        api_key: None,
-        headers: vec![(PURPOSE.0.to_owned(), PURPOSE.1.to_owned())],
-        idle_timeout: chosen.stream_idle + MARGIN,
-    });
-    let client = client.wrap_err("making the classifier's model client")?;
+    let client = chosen.client(&job.config.host, PURPOSE)?;
     let pictures = max_llm::Pictures::default();
     let answer = async {
         let mut call = client.call(&request, &chosen.options, &pictures).await?;

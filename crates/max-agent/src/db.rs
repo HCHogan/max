@@ -88,6 +88,12 @@ const STEPS: &[&str] = &[
         cursor integer not null
     ) strict;
 ",
+    "
+    -- A wake is kept for its line and its place: which rows it was for and
+    -- which turn took it are read by nothing.
+    alter table wakes drop column rows;
+    alter table wakes drop column turn;
+",
 ];
 
 /// How many of the latest turns keep their runs' records. A record is a
@@ -117,11 +123,8 @@ pub(crate) struct Waking<'a> {
     pub(crate) at: DateTime<Utc>,
     pub(crate) source: &'a str,
     pub(crate) text: &'a str,
-    pub(crate) rows: &'a [i64],
     /// The last row before it, as its reader has the ledger.
     pub(crate) after: i64,
-    /// The turn that takes it, 0 for none.
-    pub(crate) turn: i64,
 }
 
 /// A turn as it begins.
@@ -243,18 +246,15 @@ impl Db {
     /// Keeps a wake and returns it. It is never before a wake that was
     /// kept earlier: its `after` is at least the last one's.
     pub(crate) async fn wake(&self, waking: Waking<'_>) -> Result<Woke> {
-        let rows = serde_json::to_string(waking.rows).wrap_err("a wake's rows")?;
         let kept = sqlx::query(
-            "insert into wakes (at, source, text, rows, after, turn)
-             values (?, ?, ?, ?, max(?, (select coalesce(max(after), 0) from wakes)), ?)
+            "insert into wakes (at, source, text, after)
+             values (?, ?, ?, max(?, (select coalesce(max(after), 0) from wakes)))
              returning id, after",
         )
         .bind(waking.at.timestamp_micros())
         .bind(waking.source)
         .bind(waking.text)
-        .bind(rows)
         .bind(waking.after)
-        .bind(waking.turn)
         .fetch_one(&self.0)
         .await
         .wrap_err("keeping a wake")?;
