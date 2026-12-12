@@ -4,9 +4,9 @@
 //! With `query` it searches, without it reads a stretch in order or around
 //! one message, and with `tools: true` or `call` it looks through the tool
 //! calls of past turns. The rows come over the bus; their lines are
-//! rendered here, as the agent renders a turn's context. Dates, times and
-//! `#id` bounds become rows' ids first, so that a search and a read are
-//! over the same range. See `docs/design/storage-and-context.md`.
+//! rendered here, as the agent renders a turn's context. The dates and
+//! times of `from` and `to` become rows' ids first, so that a search and a
+//! read are over the same range. See `docs/design/storage-and-context.md`.
 
 mod read;
 mod search;
@@ -47,9 +47,13 @@ pub(super) struct Args {
         description = "a few characters of the speaker's name"
     )]
     who: Option<String>,
-    #[schemars(description = "YYYY-MM-DD, YYYY-MM-DD HH:MM or #number: from here on")]
+    #[schemars(
+        description = "YYYY-MM-DD, YYYY-MM-DD HH:MM or a message's number (124): from here on"
+    )]
     from: Option<String>,
-    #[schemars(description = "YYYY-MM-DD, YYYY-MM-DD HH:MM or #number: up to here")]
+    #[schemars(
+        description = "YYYY-MM-DD, YYYY-MM-DD HH:MM or a message's number (124): up to here"
+    )]
     to: Option<String>,
     #[schemars(description = "read around this message: 123 for #123")]
     around: Option<i64>,
@@ -189,7 +193,7 @@ impl Tool for History {
     fn guide() -> String {
         format!(
             "Searches or reads this chat's records (including image/sticker captions, pre-/clear history, and the max-wake/VM lines that woke you, shown where they came).\n  \
-            Filters: who (name substring); from/to (YYYY-MM-DD inclusive, YYYY-MM-DD HH:MM, or #id where from is inclusive and to exclusive).\n  \
+            Filters: who (name substring); from/to (YYYY-MM-DD inclusive, YYYY-MM-DD HH:MM, or a message's number such as 124, where from is inclusive and to exclusive).\n  \
             Search (with query): up to {MOST_TERMS} space-separated case-insensitive substrings (keep Chinese terms 2–3 chars); limit 1..={} (default {}); excludes recalled messages; a max-wake/VM line that matches has its source as ref. Pass read back to read around a match.\n  \
             Read (without query; needs who, from or to): chronological lines, forward from `from`, else the latest up to `to`; limit 1..={} (default {}); a long read comes in pages (page of pages): ask for the others with page; the last page has next, which continues the read when passed back. people lists [mention#N] for speakers/mentions.\n  \
             around: message #id with before/after context (default {AROUND}, max {MOST_AROUND}; 0/0 reads one message in full); cannot combine with other filters.\n  \
@@ -335,18 +339,23 @@ fn call_ref(text: &str) -> Result<(i64, i64), Failure> {
     ))
 }
 
-/// Parses `#<id>`, `YYYY-MM-DD HH:MM`, or `YYYY-MM-DD` (in `offset`) into a [`Bound`].
+/// Parses a message's number, `YYYY-MM-DD HH:MM`, or `YYYY-MM-DD` (in
+/// `offset`) into a [`Bound`]. A number is written bare or as the records
+/// write it, `#124`: a shell reads an unquoted `#124` as a comment, and a
+/// date always has a `-`.
 fn bound(text: &str, offset: FixedOffset) -> Result<Bound, Failure> {
     let text = text.trim();
     let wrong = || {
         Failure::new(
             "bad_arguments",
             format!(
-                "from and to are written YYYY-MM-DD, YYYY-MM-DD HH:MM or #number, not {text:?}"
+                "from and to are written YYYY-MM-DD, YYYY-MM-DD HH:MM or as a message's number (124), not {text:?}"
             ),
         )
     };
-    if let Some(id) = text.strip_prefix('#') {
+    let id = text.strip_prefix('#');
+    if id.is_some() || (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())) {
+        let id = id.unwrap_or(text);
         return id.parse().map(Bound::Row).map_err(|_| wrong());
     }
     let local = |at: NaiveDateTime| {
