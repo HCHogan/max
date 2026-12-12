@@ -17,8 +17,13 @@ workspace = true
 chrono.workspace = true
 clap.workspace = true
 color-eyre.workspace = true
+max.workspace = true
 max-db.workspace = true
+max-discord.workspace = true
+max-qq.workspace = true
 max-wire.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal", "macros", "time", "sync"] }
+toml.workspace = true
+tracing-subscriber.workspace = true
