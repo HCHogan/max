@@ -109,7 +109,7 @@ pub async fn run(context: &Context, argv: &[String]) -> Ran {
     let done = called(context, &argv).await;
     if outcome {
         let line = match done {
-            Ok(Done::Value(value)) => json!({ "ok": true, "value": value }),
+            Ok(Done::Value(value) | Done::Manual(value)) => json!({ "ok": true, "value": value }),
             Ok(Done::Text(text)) => json!({ "ok": true, "value": text }),
             Err(Undone::Failed(_, failure)) => failed(&failure.code, &failure.message),
             Err(Undone::Usage(Usage(message))) => failed("bad_arguments", &message),
@@ -121,6 +121,11 @@ pub async fn run(context: &Context, argv: &[String]) -> Ran {
     }
     match done {
         Ok(Done::Text(text) | Done::Value(Value::String(text))) => Ran { text, code: 0 },
+        // A manual is read, not parsed: its text as it is.
+        Ok(Done::Manual(value)) => Ran {
+            text: value["text"].as_str().unwrap_or_default().to_owned(),
+            code: 0,
+        },
         Ok(Done::Value(value)) => Ran {
             text: serde_json::to_string_pretty(&value).unwrap_or_default(),
             code: 0,
@@ -152,10 +157,13 @@ fn failed(code: &str, message: &str) -> Value {
     json!({ "ok": false, "error": { "code": code, "message": message } })
 }
 
-/// What a command line gave: a call's value, or text to read.
+/// What a command line gave: a call's value, text to read, or the value
+/// of `help`, which the command line prints as its text and a program gets
+/// as it is declared, `{text}`.
 enum Done {
     Value(Value),
     Text(String),
+    Manual(Value),
 }
 
 enum Undone {
@@ -266,13 +274,10 @@ async fn called(context: &Context, argv: &[String]) -> Result<Done, Undone> {
         None => super::call(tool.name, context, args).await,
     };
     let value = value.map_err(|failure| Undone::Failed(tool.named(), failure))?;
-    // A manual is read, not parsed: its text as it is.
-    if tool.name == "help"
-        && let Some(text) = value.get("text").and_then(Value::as_str)
-    {
-        return Ok(Done::Text(text.to_owned()));
-    }
-    Ok(Done::Value(value))
+    Ok(match tool.name {
+        "help" => Done::Manual(value),
+        _ => Done::Value(value),
+    })
 }
 
 /// `#123` and `--after=#123` without the `#`.
