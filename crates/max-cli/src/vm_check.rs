@@ -117,7 +117,7 @@ async fn checked(config: Config, vm: config::Vm, command: String) -> Result<Vec<
         owners: std::collections::BTreeSet::new(),
     };
     let vms = Vms::start(vm, &mut services, signals, reached)?;
-    let called = called(&config, &store, db);
+    let called = called(&config, db);
     hearing(&mut services, heard, called);
     let mut check = Check { vms, asked };
     let outs = check.steps(command).await;
@@ -151,13 +151,11 @@ async fn provider(services: &mut Scope) -> Result<(String, Arc<AtomicUsize>)> {
 
 /// Builds a synthetic [`service::Context`] for conversation ID 0 (which has
 /// no database rows) so guest service calls can execute without a live chat.
-fn called(config: &Config, store: &Arc<Store>, db: Db) -> service::Context {
+fn called(config: &Config, db: Db) -> service::Context {
     service::Context {
         services: Arc::new(service::Services {
             db,
             offset: config.utc_offset,
-            search: None,
-            store: Some(Arc::clone(store)),
             platforms: max::adapter::Adapters::new(),
         }),
         place: Arc::new(Place {

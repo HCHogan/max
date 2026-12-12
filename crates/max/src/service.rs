@@ -29,21 +29,15 @@ use tracing::warn;
 
 use crate::adapter::Adapters;
 use crate::conversation::{Place, Poster};
-use crate::media::store::Store;
-use crate::search::Search;
 
-/// Shared host dependencies constructed once at startup. Optional services are
-/// `None` when not configured.
+/// Shared host dependencies constructed once at startup.
 #[derive(Clone)]
 pub struct Services {
     /// The database.
     pub db: Db,
-    /// Local timezone offset used when formatting timestamps for tools.
+    /// The chats' clock: the offset a row's text is rendered with, and
+    /// what `Ledger.Info` gives a conversation's programs.
     pub offset: FixedOffset,
-    /// Web search client backing `web_search`.
-    pub search: Option<Arc<Search>>,
-    /// Content-addressed media store for sent images, files, and voice notes.
-    pub store: Option<Arc<Store>>,
     /// Registered chat platform adapters.
     pub platforms: Adapters,
 }
@@ -53,8 +47,6 @@ impl fmt::Debug for Services {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Services")
             .field("offset", &self.offset)
-            .field("search", &self.search)
-            .field("store", &self.store)
             .field("platforms", &self.platforms.keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
@@ -84,8 +76,6 @@ impl Services {
         Self {
             db,
             offset: crate::conversation::testing::offset(),
-            search: None,
-            store: None,
             platforms: Adapters::new(),
         }
     }

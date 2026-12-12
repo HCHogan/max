@@ -4,9 +4,9 @@
 //! request to `/connect/<id>`. Max verifies a conversation link from the
 //! caller to the target, boots the target VM if needed, and proxies bytes
 //! bidirectionally between the upgraded HTTP connection and the target's
-//! `sshd`. Each tunnel holds a [`Vm`] lease on the target until either side
-//! closes or Max shuts down; removing the link does not sever existing
-//! connections. See `docs/design/vm-and-jobs.md`.
+//! `sshd`. A tunnel lasts until either side closes or Max shuts down;
+//! removing the link does not sever existing connections. See
+//! `docs/design/vm-and-jobs.md`.
 
 use axum::Router;
 use axum::body::Body;
@@ -24,7 +24,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::{Vm, Vms};
+use super::Vms;
 use crate::service::Calling;
 
 #[derive(Clone)]
@@ -89,7 +89,6 @@ async fn connect(
     let join = Join {
         upgrade: hyper::upgrade::on(&mut request),
         sshd,
-        vm,
     };
     if enter.joins.send(join).is_err() {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "Max is stopping");
@@ -122,26 +121,19 @@ fn refuse(status: StatusCode, why: &str) -> Response {
     (status, [(header::CONTENT_TYPE, "text/plain")], body).into_response()
 }
 
-/// Pending upgraded connection to proxy to the target VM's `sshd`. Holds the
-/// target [`Vm`] lease until the tunnel closes.
+/// Pending upgraded connection to proxy to the target VM's `sshd`.
 pub(super) struct Join {
     upgrade: OnUpgrade,
     sshd: UnixStream,
-    vm: Vm,
 }
 
 impl Join {
     async fn run(self) {
-        let Self {
-            upgrade,
-            mut sshd,
-            vm,
-        } = self;
+        let Self { upgrade, mut sshd } = self;
         if let Ok(upgraded) = upgrade.await {
             let mut guest = TokioIo::new(upgraded);
             let _ = tokio::io::copy_bidirectional(&mut guest, &mut sshd).await;
         }
-        drop(vm);
     }
 }
 

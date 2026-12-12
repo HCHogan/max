@@ -336,8 +336,6 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
     let tools = Arc::new(service::Services {
         db: db.clone(),
         offset: config.utc_offset,
-        search,
-        store,
         platforms: platforms.clone(),
     });
     let mut outbound = HashMap::new();
