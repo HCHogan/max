@@ -2,8 +2,8 @@
 //! `Send`, `Say`, `Tell`, `Edit`, `Recall` and `React`, and
 //! `io.maxx.Members`' `Mute`.
 //!
-//! A call comes to the conversation's actor as a tool's does and is run
-//! with the same context, under the same refusals and the same limit of
+//! A call comes to the conversation's actor with what its Varlink call
+//! gave, and is run beside it with the conversation's context and limit of
 //! time. An act takes what it is given as it is: a draft that is already
 //! cut into one message, a file by the hash of bytes the host has. What
 //! the platform and the records don't allow is refused here; how a text
@@ -11,145 +11,107 @@
 
 use std::collections::HashSet;
 
+use chrono::{DateTime, Utc};
 use max_core::ids::MessageId;
 use max_core::limits::{PICTURE_BYTES, SENT_VOICE_BYTES};
 use max_core::message::{Draft, DraftNode, Platform, Sha256};
 use max_core::render::Via;
 use max_db::media::{self, Blob};
-use max_proto::chat::{Sending, Sent};
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use max_proto::chat::Sending;
 use serde_json::Value;
 
 use super::send_components::{self, MAX_FILES};
-use super::{
-    Context, Failure, arguments, edit_message, internal, mute_member, recall_message, send_file,
-};
-use crate::conversation::{Poster, Refused, SayOptions};
+use super::{Context, Failure, edit_message, mute_member, recall_message, send_file};
+use crate::conversation::{Poster, Refused, SendOptions};
 
-/// `io.maxx.Chat.Send`.
-pub(crate) const SEND: &str = "chat.send";
-/// `io.maxx.Chat.Say`.
-pub(crate) const SAY: &str = "chat.say";
-/// `io.maxx.Chat.Tell`.
-pub(crate) const TELL: &str = "chat.tell";
-/// `io.maxx.Chat.Edit`.
-pub(crate) const EDIT: &str = "chat.edit";
-/// `io.maxx.Chat.Recall`.
-pub(crate) const RECALL: &str = "chat.recall";
-/// `io.maxx.Chat.React`.
-pub(crate) const REACT: &str = "chat.react";
-
-/// What `Say` takes.
-#[derive(Deserialize)]
-struct Say {
-    draft: Draft,
-    seen: Option<i64>,
+/// An act the bus asks a conversation for, with what its call gave.
+#[derive(Debug)]
+pub enum Call {
+    /// `io.maxx.Chat.Send`.
+    Send(Sending),
+    /// `io.maxx.Chat.Say`.
+    Say { draft: Draft, seen: Option<i64> },
+    /// `io.maxx.Chat.Tell`.
+    Tell { draft: Draft },
+    /// `io.maxx.Chat.Edit`.
+    Edit {
+        target: i64,
+        draft: Option<Draft>,
+        components: Option<Vec<Value>>,
+    },
+    /// `io.maxx.Chat.Recall`.
+    Recall { target: i64 },
+    /// `io.maxx.Chat.React`.
+    React {
+        target: i64,
+        emoji: String,
+        via: Option<String>,
+        seen: Option<i64>,
+    },
+    /// `io.maxx.Members.Mute`.
+    Mute { member: i64, seconds: i64 },
 }
 
-/// What `Tell` takes.
-#[derive(Deserialize)]
-struct Tell {
-    draft: Draft,
-}
-
-/// What `Edit` takes, besides the caller's unit.
-#[derive(Deserialize)]
-struct Edit {
-    target: i64,
-    draft: Option<Draft>,
-    components: Option<Vec<Value>>,
-}
-
-/// `io.maxx.Members.Mute`.
-pub(crate) const MUTE: &str = "members.mute";
-
-/// What `Mute` takes.
-#[derive(Deserialize)]
-struct Mute {
-    member: i64,
-    seconds: i64,
-}
-
-/// What `Recall` takes.
-#[derive(Deserialize)]
-struct Recall {
-    target: i64,
-}
-
-/// What `React` takes, besides the caller's unit.
-#[derive(Deserialize)]
-struct React {
-    target: i64,
-    emoji: String,
-    via: Option<String>,
-    seen: Option<i64>,
-}
-
-/// Does the act `name` with `args`; `None` if no act is named so.
-pub(super) async fn run(
-    name: &str,
-    context: &Context,
-    args: Value,
-) -> Option<Result<Value, Failure>> {
-    fn given<T: DeserializeOwned>(name: &str, args: Value) -> Result<T, Failure> {
-        arguments(name, args)
+impl Call {
+    /// The act's name, for the log.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Send(_) => "chat.send",
+            Self::Say { .. } => "chat.say",
+            Self::Tell { .. } => "chat.tell",
+            Self::Edit { .. } => "chat.edit",
+            Self::Recall { .. } => "chat.recall",
+            Self::React { .. } => "chat.react",
+            Self::Mute { .. } => "members.mute",
+        }
     }
-    let done = match name {
-        SEND => match given(name, args) {
-            Ok(sending) => send(context, sending)
-                .await
-                .and_then(|sent| serde_json::to_value(sent).map_err(|_| internal())),
-            Err(wrong) => Err(wrong),
-        },
-        SAY => match given(name, args) {
-            Ok(said) => say(context, said)
-                .await
-                .and_then(|sent| serde_json::to_value(sent).map_err(|_| internal())),
-            Err(wrong) => Err(wrong),
-        },
-        TELL => match given(name, args) {
-            Ok(told) => tell(context, told)
-                .await
-                .and_then(|sent| serde_json::to_value(sent).map_err(|_| internal())),
-            Err(wrong) => Err(wrong),
-        },
-        EDIT => match given(name, args) {
-            Ok(Edit {
-                target,
-                draft,
-                components,
-            }) => edit_message::change(context, target, draft, components)
-                .await
-                .map(|()| Value::Null),
-            Err(wrong) => Err(wrong),
-        },
-        RECALL => match given(name, args) {
-            Ok(Recall { target }) => recall_message::recall(context, target)
-                .await
-                .map(|()| Value::Null),
-            Err(wrong) => Err(wrong),
-        },
-        REACT => match given(name, args) {
-            Ok(reaction) => react(context, reaction)
-                .await
-                .and_then(|sent| serde_json::to_value(sent).map_err(|_| internal())),
-            Err(wrong) => Err(wrong),
-        },
-        MUTE => match given(name, args) {
-            Ok(Mute { member, seconds }) if seconds >= 0 => {
-                let until = mute_member::muted(context, member, seconds).await;
-                until.map(|until| {
-                    let until_secs = until.map(|until| until.timestamp());
-                    serde_json::json!({ "until_secs": until_secs })
-                })
-            }
-            Ok(_) => Err(Failure::new("bad_arguments", "seconds is 0 or more")),
-            Err(wrong) => Err(wrong),
-        },
-        _ => return None,
-    };
-    Some(done)
+}
+
+/// What an act came to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Done {
+    /// The row it made.
+    Sent(MessageId),
+    /// It changed what was there, and made nothing to name.
+    Changed,
+    /// When the mute it set ends; none when it lifted one.
+    Muted(Option<DateTime<Utc>>),
+}
+
+/// Does the act `call`.
+pub(super) async fn run(context: &Context, call: Call) -> Result<Done, Failure> {
+    match call {
+        Call::Send(sending) => send(context, sending).await.map(Done::Sent),
+        Call::Say { draft, seen } => say(context, draft, seen).await.map(Done::Sent),
+        Call::Tell { draft } => tell(context, draft).await.map(Done::Sent),
+        Call::Edit {
+            target,
+            draft,
+            components,
+        } => {
+            let changed = edit_message::change(context, target, draft, components);
+            changed.await.map(|()| Done::Changed)
+        }
+        Call::Recall { target } => {
+            let recalled = recall_message::recall(context, target);
+            recalled.await.map(|()| Done::Changed)
+        }
+        Call::React {
+            target,
+            emoji,
+            via,
+            seen,
+        } => {
+            let reacted = react(context, target, &emoji, via.as_deref(), seen);
+            reacted.await.map(Done::Sent)
+        }
+        Call::Mute { member, seconds } if seconds >= 0 => {
+            let muted = mute_member::muted(context, member, seconds);
+            muted.await.map(Done::Muted)
+        }
+        Call::Mute { .. } => Err(Failure::new("bad_arguments", "seconds is 0 or more")),
+    }
 }
 
 /// The tool `via` names, of those that send.
@@ -190,22 +152,25 @@ fn not_sent(error: Refused) -> Failure {
 }
 
 /// Reacts to a message of the chat, and answers with the reaction's row.
-async fn react(context: &Context, reaction: React) -> Result<Sent, Failure> {
-    let emoji = reaction.emoji.trim();
+async fn react(
+    context: &Context,
+    target: i64,
+    emoji: &str,
+    via: Option<&str>,
+    seen: Option<i64>,
+) -> Result<MessageId, Failure> {
+    let emoji = emoji.trim();
     if emoji.is_empty() {
         return Err(Failure::new("bad_arguments", "emoji is empty"));
     }
-    let seen = reaction.seen.map(MessageId::new);
-    let poster = poster(context)?.clone().fenced(seen);
-    let via = reaction.via.as_deref().map(sender).transpose()?;
-    let target = MessageId::new(reaction.target);
-    let reacted = poster.react(target, emoji.to_owned(), via).await;
-    let id = reacted.map_err(not_sent)?;
-    Ok(Sent { id: id.get() })
+    let poster = poster(context)?.clone().fenced(seen.map(MessageId::new));
+    let via = via.map(sender).transpose()?;
+    let reacted = poster.react(MessageId::new(target), emoji.to_owned(), via);
+    reacted.await.map_err(not_sent)
 }
 
 /// Sends a program's message to the chat, and answers with its row.
-async fn send(context: &Context, sending: Sending) -> Result<Sent, Failure> {
+async fn send(context: &Context, sending: Sending) -> Result<MessageId, Failure> {
     let wrong = |message: &str| Failure::new("bad_arguments", message);
     let poster = poster(context)?;
     let via = sender(&sending.via)?;
@@ -231,33 +196,30 @@ async fn send(context: &Context, sending: Sending) -> Result<Sent, Failure> {
         }
         None => (Draft { reply_to, nodes }, None),
     };
-    let options = SayOptions {
+    let options = SendOptions {
         quiet: sending.quiet,
         level,
         title,
         components,
     };
-    let sending = poster.say(draft, via, options, sending.queued);
-    let id = sending.map_err(not_sent)?.sent().await.map_err(not_sent)?;
-    Ok(Sent { id: id.get() })
+    let sending = poster.send(draft, via, options, sending.queued);
+    sending.map_err(not_sent)?.sent().await.map_err(not_sent)
 }
 
 /// Sends Max's own words to the chat, a row of his as a model said it,
 /// and answers with the row.
-async fn say(context: &Context, said: Say) -> Result<Sent, Failure> {
+async fn say(context: &Context, draft: Draft, seen: Option<i64>) -> Result<MessageId, Failure> {
     let poster = poster(context)?.clone();
-    let poster = poster.fenced(said.seen.map(MessageId::new));
-    let draft = checked(context, said.draft).await?;
-    let id = poster.speak(draft).await.map_err(not_sent)?;
-    Ok(Sent { id: id.get() })
+    let poster = poster.fenced(seen.map(MessageId::new));
+    let draft = checked(context, draft).await?;
+    poster.say(draft).await.map_err(not_sent)
 }
 
 /// Sends the system's line to the chat, and answers with its row. It has
 /// no fence: a command is answered whatever came after it.
-async fn tell(context: &Context, told: Tell) -> Result<Sent, Failure> {
-    let draft = checked(context, told.draft).await?;
-    let id = poster(context)?.answer(draft).await.map_err(not_sent)?;
-    Ok(Sent { id: id.get() })
+async fn tell(context: &Context, draft: Draft) -> Result<MessageId, Failure> {
+    let draft = checked(context, draft).await?;
+    poster(context)?.tell(draft).await.map_err(not_sent)
 }
 
 /// The nodes as they are sent: a picture, a file or a voice message is of

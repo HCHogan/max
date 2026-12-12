@@ -4,15 +4,15 @@
 use max_core::message::Draft;
 use max_proto::Opaque;
 use max_proto::chat::{Origin, Refused, Sending, Sent};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
 use zlink::interface;
 
-use super::{Caller, Undone, act};
+use super::{Caller, Undone, act, row};
 use crate::conversation::Signal;
-use crate::service::acts;
+use crate::service::acts::Call;
 
 /// `io.maxx.Chat`, for whichever conversation calls.
 pub(super) struct Chat {
@@ -56,16 +56,12 @@ where
         seen: Option<i64>,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<Sent, Refused> {
-        let args = json!({ "draft": draft, "seen": seen });
-        let acted = act(
-            &self.signals,
-            &self.caller,
-            &mut peer,
-            acts::SAY,
-            args,
-            None,
-        );
-        Ok(acted.await?)
+        let call = Call::Say {
+            draft: draft.0,
+            seen,
+        };
+        let acted = act(&self.signals, &self.caller, &mut peer, call, None);
+        Ok(row(acted.await?)?)
     }
 
     /// Sends `draft` to the caller's chat as the system's line.
@@ -74,16 +70,9 @@ where
         draft: Opaque<Draft>,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<Sent, Refused> {
-        let args = json!({ "draft": draft });
-        let acted = act(
-            &self.signals,
-            &self.caller,
-            &mut peer,
-            acts::TELL,
-            args,
-            None,
-        );
-        Ok(acted.await?)
+        let call = Call::Tell { draft: draft.0 };
+        let acted = act(&self.signals, &self.caller, &mut peer, call, None);
+        Ok(row(acted.await?)?)
     }
 
     /// Sends `message` to the caller's chat as Max's account.
@@ -93,16 +82,9 @@ where
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<Sent, Refused> {
         let unit = message.unit.clone();
-        let args = serde_json::to_value(message).map_err(|_| Refused::Unavailable)?;
-        let acted = act(
-            &self.signals,
-            &self.caller,
-            &mut peer,
-            acts::SEND,
-            args,
-            unit,
-        );
-        Ok(acted.await?)
+        let call = Call::Send(message);
+        let acted = act(&self.signals, &self.caller, &mut peer, call, unit);
+        Ok(row(acted.await?)?)
     }
 
     /// Changes the message `target` of the caller's chat.
@@ -114,16 +96,13 @@ where
         unit: Option<String>,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<(), Refused> {
-        let args = json!({ "target": target, "draft": draft, "components": components });
-        let acted = act(
-            &self.signals,
-            &self.caller,
-            &mut peer,
-            acts::EDIT,
-            args,
-            unit,
-        );
-        Ok(acted.await?)
+        let call = Call::Edit {
+            target,
+            draft: draft.map(|draft| draft.0),
+            components: components.map(|all| all.into_iter().map(|one| one.0).collect()),
+        };
+        act(&self.signals, &self.caller, &mut peer, call, unit).await?;
+        Ok(())
     }
 
     /// Recalls the message `target` of the caller's chat.
@@ -132,16 +111,9 @@ where
         target: i64,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<(), Refused> {
-        let args = json!({ "target": target });
-        let acted = act(
-            &self.signals,
-            &self.caller,
-            &mut peer,
-            acts::RECALL,
-            args,
-            None,
-        );
-        Ok(acted.await?)
+        let call = Call::Recall { target };
+        act(&self.signals, &self.caller, &mut peer, call, None).await?;
+        Ok(())
     }
 
     /// Reacts to the message `target` of the caller's chat with `emoji`.
@@ -157,15 +129,13 @@ where
             Some(Origin { via, unit }) => (Some(via), unit),
             None => (None, None),
         };
-        let args = json!({ "target": target, "emoji": emoji, "via": via, "seen": seen });
-        let acted = act(
-            &self.signals,
-            &self.caller,
-            &mut peer,
-            acts::REACT,
-            args,
-            unit,
-        );
-        Ok(acted.await?)
+        let call = Call::React {
+            target,
+            emoji,
+            via,
+            seen,
+        };
+        let acted = act(&self.signals, &self.caller, &mut peer, call, unit);
+        Ok(row(acted.await?)?)
     }
 }

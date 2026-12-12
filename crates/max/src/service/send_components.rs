@@ -45,7 +45,8 @@ pub(super) async fn summary(
     if !mentioned.is_empty() {
         let endpoint = context.place.endpoint;
         let mut conn = context.services.db.read().await?;
-        for known in platform::roster(&mut conn, endpoint, &mentioned).await? {
+        let conversation = context.place.conversation;
+        for known in platform::roster(&mut conn, conversation, &mentioned).await? {
             let shown = match platform::speaker(&mut conn, endpoint, known.principal).await? {
                 Some(speaker) => format!("<@{}>", speaker.native_user_id),
                 None => format!("@{}", known.name),

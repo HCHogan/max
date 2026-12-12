@@ -231,19 +231,10 @@ impl Table {
         let (conversation, event) = match signal {
             Signal::Call {
                 conversation,
-                act,
-                args,
+                call,
                 unit,
                 reply,
-            } => (
-                conversation,
-                Event::Call {
-                    act,
-                    args,
-                    unit,
-                    reply,
-                },
-            ),
+            } => (conversation, Event::Call { call, unit, reply }),
             Signal::Follow {
                 conversation,
                 reply,

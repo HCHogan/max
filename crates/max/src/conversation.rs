@@ -1,5 +1,5 @@
-//! Conversation actor: sole writer of a conversation's timeline and driver
-//! of its core run loop. See `docs/design/runtime.md`.
+//! Conversation actor: sole writer of a conversation's timeline. See
+//! `docs/design/runtime.md`.
 
 mod actor;
 pub mod follow;
@@ -23,7 +23,7 @@ pub use actor::{Conversation, Outgoing, Shared};
 pub use follow::Follow;
 
 use crate::inbound::Inbound;
-use crate::service;
+use crate::service::{self, acts};
 
 /// Events delivered to a conversation actor's mailbox in processing order.
 #[derive(Debug)]
@@ -32,21 +32,17 @@ pub enum Event {
     Inbound(Inbound),
     /// The `/bind <code>` message that bound this group, routed from the conversation table.
     Bound(Inbound),
-    /// Out-of-band action not originating from model text (for example, a tool image or recall).
+    /// What an act does in the chat as Max's account, once it is checked:
+    /// a message, a reaction, an edit or a recall to commit and send.
     Post(Post),
-    /// Synchronous request from a tool awaiting a reply from the actor.
-    Request(Request),
     /// An act in the chat that a program inside the conversation's VM asks
     /// for over the bus (`service::acts`).
     Call {
-        /// The act's name.
-        act: String,
-        /// JSON arguments for the act.
-        args: serde_json::Value,
+        call: acts::Call,
         /// Guest unit name attributed to emitted rows, or `None` for a turn's own call.
         unit: Option<String>,
         /// Channel for returning what the act came to.
-        reply: oneshot::Sender<Result<serde_json::Value, service::Failure>>,
+        reply: Answer,
     },
     /// A request to follow the conversation's ledger.
     Follow(oneshot::Sender<Follow>),
@@ -56,7 +52,7 @@ pub enum Event {
     /// An agent in the conversation's VM is working on an answer: the chat
     /// is shown that Max is typing.
     Typing,
-    /// Graceful shutdown signal: finish or abort the active core within the grace period, then exit.
+    /// Shutdown signal: the actor exits.
     Stop,
 }
 
@@ -69,14 +65,11 @@ pub enum Signal {
     Call {
         /// Conversation owning the calling VM.
         conversation: ConversationId,
-        /// The act's name.
-        act: String,
-        /// JSON arguments for the act.
-        args: serde_json::Value,
+        call: acts::Call,
         /// Guest unit name attributed to emitted rows, or `None` for a turn's own call.
         unit: Option<String>,
         /// Channel for returning what the act came to.
-        reply: oneshot::Sender<Result<serde_json::Value, service::Failure>>,
+        reply: Answer,
     },
     /// A request to follow a conversation's ledger, from a program inside its VM.
     Follow {
@@ -99,7 +92,10 @@ pub enum Signal {
     },
 }
 
-/// Reason a tool request or post was rejected by the conversation actor.
+/// Where what an act came to is returned.
+pub type Answer = oneshot::Sender<Result<acts::Done, service::Failure>>;
+
+/// Reason a post was rejected by the conversation actor.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
     /// The actor has already exited (due to an error or shutdown).
@@ -123,29 +119,6 @@ pub enum Refused {
     /// Platform delivery failed or the delivery receipt was lost.
     #[error("{0}")]
     Unsent(String),
-}
-
-/// Oneshot channel for returning a [`Request`] result or refusal.
-pub type Reply<T> = oneshot::Sender<Result<T, Refused>>;
-
-/// Synchronous requests that tools send to a conversation actor.
-#[derive(Debug)]
-pub enum Request {
-    /// Check whether a tool may perform a direct platform action outside the
-    /// actor (such as muting); allowed unless `/stop` is active.
-    Act {
-        /// Reply channel receiving permission or a refusal.
-        reply: Reply<()>,
-    },
-}
-
-impl Request {
-    /// Replies to the caller with the given refusal reason.
-    pub fn refuse(self, why: Refused) {
-        match self {
-            Self::Act { reply } => drop(reply.send(Err(why))),
-        }
-    }
 }
 
 /// What the host knows of a chat and of Max's account in it: what
@@ -172,11 +145,11 @@ pub struct Info {
     pub apis: Vec<max_proto::ledger::Api>,
 }
 
-/// Out-of-band message or action requested by a VM tool.
+/// A message or action in the chat as Max's account, asked for over the bus.
 ///
-/// Committed by the actor and dispatched through the outbound sender like a
-/// model segment, but not attached to any turn. Rows record the originating
-/// tool (`via`) and optional guest unit name. See `docs/design/runtime.md`.
+/// Committed by the actor and dispatched through the outbound sender. A
+/// program's rows record the tool it came by (`via`) and its guest unit's
+/// name. See `docs/design/runtime.md`.
 #[derive(Debug)]
 pub struct Post {
     /// Action to commit and perform.
@@ -189,9 +162,9 @@ pub struct Post {
     pub seen: Option<MessageId>,
 }
 
-/// Presentation options for [`Poster::say`].
+/// Presentation options for [`Poster::send`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SayOptions {
+pub struct SendOptions {
     /// Suppress push notifications where the platform supports it (Discord).
     pub quiet: bool,
     /// Optional status level (`info`, `ok`, `warn`, `error`).
@@ -202,27 +175,28 @@ pub struct SayOptions {
     pub components: Option<Vec<serde_json::Value>>,
 }
 
-/// Outbound action performed on behalf of a tool using Max's account.
+/// Outbound action performed with Max's account. The first three are the
+/// bus's `Send`, `Say` and `Tell`.
 #[derive(Debug)]
 pub enum Act {
     /// Commit and send a program's draft, resolving the receipt after
     /// platform delivery, or for a `queued` one as soon as the row is
     /// committed (what takes long to upload). `options` carries
     /// quiet/level/title/component presentation hints.
-    Say {
+    Send {
         draft: Draft,
         via: Via,
-        options: SayOptions,
+        options: SendOptions,
         unit: Option<String>,
         queued: bool,
     },
     /// Commit and send Max's own words, a model's in a turn, resolving the
     /// receipt as soon as the row is committed.
-    Speak { draft: Draft },
+    Say { draft: Draft },
     /// Commit and send the system's line, a program's answer to a command
     /// or its word that a turn failed, resolving the receipt as soon as
     /// the row is committed. It is said under `/stop` too.
-    Answer { draft: Draft },
+    Tell { draft: Draft },
     /// Recall an earlier message from this conversation's timeline.
     Unsend(MessageId),
     /// React to an earlier message of this conversation with `emoji`: for
@@ -275,7 +249,8 @@ impl Sending {
     }
 }
 
-/// Handle allowing tools to send posts and requests to a conversation actor.
+/// Handle by which an act posts what it does in the chat to a conversation's
+/// actor.
 #[derive(Clone, Debug)]
 pub struct Poster {
     mailbox: UnboundedSender<Event>,
@@ -311,8 +286,8 @@ impl Poster {
     ///
     /// Returns [`Refused`] if the actor is gone or stopped, if the draft is
     /// empty, or if a `/kill` came after what the caller had read.
-    pub async fn speak(&self, draft: Draft) -> Result<MessageId, Refused> {
-        self.act(Act::Speak { draft })?.sent().await
+    pub async fn say(&self, draft: Draft) -> Result<MessageId, Refused> {
+        self.act(Act::Say { draft })?.sent().await
     }
 
     /// Submits `draft` as the system's line, said as the host's own
@@ -322,8 +297,8 @@ impl Poster {
     /// # Errors
     ///
     /// Returns [`Refused`] if the actor is gone or the draft is empty.
-    pub async fn answer(&self, draft: Draft) -> Result<MessageId, Refused> {
-        self.act(Act::Answer { draft })?.sent().await
+    pub async fn tell(&self, draft: Draft) -> Result<MessageId, Refused> {
+        self.act(Act::Tell { draft })?.sent().await
     }
 
     /// Submits `draft` attributed to tool `via` and returns a [`Sending`]
@@ -333,14 +308,14 @@ impl Poster {
     /// # Errors
     ///
     /// Returns [`Refused::Gone`] if the conversation actor has stopped.
-    pub fn say(
+    pub fn send(
         &self,
         draft: Draft,
         via: Via,
-        options: SayOptions,
+        options: SendOptions,
         queued: bool,
     ) -> Result<Sending, Refused> {
-        self.act(Act::Say {
+        self.act(Act::Send {
             draft,
             via,
             options,
@@ -404,28 +379,6 @@ impl Poster {
         })?
         .sent()
         .await
-    }
-
-    /// Checks whether a tool may perform a direct platform action outside the
-    /// actor; rejected when `/stop` is active.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refused`] if the actor is gone or the conversation is stopped.
-    pub async fn act_alone(&self) -> Result<(), Refused> {
-        self.request(|reply| Request::Act { reply }).await
-    }
-
-    /// Sends a [`Request`] constructed by `make` and awaits its reply.
-    async fn request<T>(&self, make: impl FnOnce(Reply<T>) -> Request) -> Result<T, Refused> {
-        let (reply, answer) = oneshot::channel();
-        self.send(make(reply))?;
-        answer.await.map_err(|_| Refused::Abandoned)?
-    }
-
-    fn send(&self, request: Request) -> Result<(), Refused> {
-        let sent = self.mailbox.send(Event::Request(request));
-        sent.map_err(|_| Refused::Gone)
     }
 
     fn act(&self, act: Act) -> Result<Sending, Refused> {

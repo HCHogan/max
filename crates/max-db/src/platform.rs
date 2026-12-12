@@ -403,14 +403,14 @@ pub async fn principals_in(
         .collect())
 }
 
-/// Fetches [`Known`] roster entries for those of `people` that the
-/// conversation of `endpoint` has seen, ordered by principal ID: a person
-/// who sent a row there by one of their accounts, or Max. The name and
-/// role are their latest in `endpoint`, or the name they were first known
-/// by where they spoke only in another endpoint of the conversation.
+/// Fetches [`Known`] roster entries for those of `people` that
+/// `conversation` has seen, ordered by principal ID: a person who sent a
+/// row there by one of their accounts, or Max. The name and role are those
+/// of their latest row there, or the name they were first known by for
+/// Max's account before it said anything.
 pub async fn roster(
     conn: &mut Conn,
-    endpoint: EndpointId,
+    conversation: ConversationId,
     people: &[PrincipalId],
 ) -> sqlx::Result<Vec<Known>> {
     let ids: Vec<i64> = people.iter().map(|principal| principal.get()).collect();
@@ -422,10 +422,11 @@ pub async fn roster(
         left join messages latest on latest.id = (
             select max((
                 select max(id) from messages
-                where endpoint_id = $1 and sender_identity_id = i.id
+                where endpoint_id = e.id and sender_identity_id = i.id
             ))
             from identities i
             join principals owner on owner.id = i.principal_id
+            join endpoints e on e.conversation_id = $1
             where coalesce(owner.merged_into, owner.id) = p.id
         )
         where p.id in (select value from json_each($2))
@@ -433,9 +434,7 @@ pub async fn roster(
               select 1
               from identities i
               join principals owner on owner.id = i.principal_id
-              join endpoints e on e.conversation_id = (
-                  select conversation_id from endpoints where id = $1
-              )
+              join endpoints e on e.conversation_id = $1
               where coalesce(owner.merged_into, owner.id) = p.id
                 and (e.self_identity_id = i.id or exists (
                     select 1 from messages m
@@ -444,7 +443,7 @@ pub async fn roster(
           )
         order by p.id
         "#,
-        endpoint.get(),
+        conversation.get(),
         Json(&ids)
     )
     .fetch_all(conn)

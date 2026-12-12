@@ -15,14 +15,14 @@ use crate::conversation::ingest::{self, By};
 use crate::conversation::{Act, Post, Receipt, Refused};
 
 impl Conversation {
-    /// Executes an out-of-band [`Post`] requested by a VM tool (from either a
-    /// turn's program or a background unit), enforcing stop/shutdown rules.
+    /// Does what the [`Post`] of an act asks (a turn's or a background
+    /// unit's), under the rules of `/stop` and `/kill`.
     pub(super) async fn post(&mut self, post: Post) -> Result<()> {
         let Post { act, receipt, seen } = post;
         // A command is answered under `/stop` too, whoever answers it, and
         // a turn that failed is told of.
         let act = match act {
-            Act::Answer { draft } => {
+            Act::Tell { draft } => {
                 let said = self.say(draft, By::Host, None).await?;
                 if let Some(receipt) = receipt {
                     let row = said.map(|(id, _)| id);
@@ -47,14 +47,14 @@ impl Conversation {
             return Ok(());
         }
         match act {
-            Act::Speak { draft } => {
+            Act::Say { draft } => {
                 let said = self.say(draft, By::Max, None).await?;
                 if let Some(receipt) = receipt {
                     let row = said.map(|(id, _)| id);
                     let _ = receipt.send(row.ok_or(Refused::NothingToSay));
                 }
             }
-            Act::Say {
+            Act::Send {
                 draft,
                 via,
                 options,
@@ -79,7 +79,7 @@ impl Conversation {
                     self.say(draft, by, receipt).await?;
                 }
             }
-            Act::Answer { .. } => unreachable!("said above"),
+            Act::Tell { .. } => unreachable!("said above"),
             Act::Unsend(target) => {
                 self.unsend(target, receipt).await?;
             }

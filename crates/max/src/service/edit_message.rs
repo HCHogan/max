@@ -60,7 +60,7 @@ pub(super) async fn change(
         }
         (Some(_), Some(_)) | (None, None) => {
             return Err(Failure::new(
-                "bad_args",
+                "bad_arguments",
                 "give text or components, as the message was sent",
             ));
         }

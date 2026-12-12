@@ -8,48 +8,36 @@
 //! a reader is. Catching up and keeping up are the same loop.
 //! See `docs/design/vm-and-jobs.md`.
 
-use std::fmt;
-use std::sync::Arc;
-
+use max_core::ids::ConversationId;
+use max_db::Db;
 use max_db::ledger::{self, Row};
 use tokio::sync::watch;
-
-use super::{Place, Shared};
 
 /// Rows read from the database at once.
 const PAGE: i64 = 100;
 
 /// A place in a conversation's ledger, and the rows after it as they come.
+#[derive(Debug)]
 pub struct Follow {
-    /// Conversation endpoint metadata.
-    pub place: Arc<Place>,
-    /// What the conversation's actor shares: the database the rows are
-    /// read from, and the bot's owners.
-    pub shared: Arc<Shared>,
+    /// The conversation whose rows these are.
+    pub conversation: ConversationId,
+    /// The database the rows are read from.
+    db: Db,
     /// The id of the conversation's last committed row, 0 before the first.
     head: watch::Receiver<i64>,
     /// The id of the last row given out, or the one to start after.
     cursor: i64,
 }
 
-impl fmt::Debug for Follow {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Follow")
-            .field("conversation", &self.place.conversation)
-            .field("cursor", &self.cursor)
-            .finish_non_exhaustive()
-    }
-}
-
 impl Follow {
-    /// Follows the ledger of the conversation at `place` from its head as
-    /// `head` has it now.
+    /// Follows the ledger of `conversation` in `db` from its head as `head`
+    /// has it now.
     #[must_use]
-    pub fn new(place: Arc<Place>, shared: Arc<Shared>, head: watch::Receiver<i64>) -> Self {
+    pub fn new(conversation: ConversationId, db: Db, head: watch::Receiver<i64>) -> Self {
         let cursor = *head.borrow();
         Self {
-            place,
-            shared,
+            conversation,
+            db,
             head,
             cursor,
         }
@@ -84,9 +72,8 @@ impl Follow {
     /// Returns an error if the rows can't be read.
     pub async fn next(&mut self) -> sqlx::Result<Option<Vec<Row>>> {
         loop {
-            let conversation = self.place.conversation;
-            let mut conn = self.shared.services.db.read().await?;
-            let rows = ledger::after(&mut conn, conversation, self.cursor, PAGE).await?;
+            let mut conn = self.db.read().await?;
+            let rows = ledger::after(&mut conn, self.conversation, self.cursor, PAGE).await?;
             drop(conn);
             if let Some(last) = rows.last() {
                 self.cursor = last.message.id.get();

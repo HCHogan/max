@@ -295,7 +295,7 @@ async fn someone(
         platform::account(conn, place.platform, &person.native_user_id, &person.name).await?;
     people.insert(account.identity, account.principal);
     if person.name.is_empty() {
-        let known = platform::roster(conn, place.endpoint, &[account.principal]).await?;
+        let known = platform::roster(conn, place.conversation, &[account.principal]).await?;
         if let Some(known) = known.into_iter().next() {
             person.name = known.name;
             person.role = known.role;
@@ -881,7 +881,7 @@ async fn mentioned(
         people.insert(speaker.identity, principal);
         return Ok(mention(speaker.identity, speaker.name));
     }
-    let known = platform::roster(conn, place.endpoint, &[principal]).await?;
+    let known = platform::roster(conn, place.conversation, &[principal]).await?;
     let name = known.first().map_or("某人", |known| known.name.as_str());
     Ok(Node::Text {
         text: format!("@{name}"),

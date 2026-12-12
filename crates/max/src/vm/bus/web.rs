@@ -1,19 +1,20 @@
 //! `io.maxx.Web` on the bus: the web search max does with its keys.
 
+use std::sync::Arc;
+
 use max_proto::web::{PAGES, Page, Pages, Refused};
-use tokio::sync::mpsc::UnboundedSender;
 use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
 use zlink::interface;
 
 use super::Caller;
-use crate::conversation::Signal;
-use crate::search::Error;
+use crate::search::{Error, Search};
 
 /// `io.maxx.Web`, for whichever conversation calls.
 pub(super) struct Web {
-    pub(super) signals: UnboundedSender<Signal>,
     pub(super) caller: Caller,
+    /// Web search, where it is configured.
+    pub(super) search: Option<Arc<Search>>,
 }
 
 #[interface("io.maxx.Web")]
@@ -29,15 +30,13 @@ where
         count: u32,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<Pages, Refused> {
-        let conversation = self.caller.of(&mut peer).await;
-        let conversation = conversation.ok_or(Refused::NoConversation)?;
+        let caller = self.caller.of(&mut peer).await;
+        caller.ok_or(Refused::NoConversation)?;
         let failed = |code: &str, message: String| Refused::Failed {
             code: code.to_owned(),
             message,
         };
-        let follow = super::follow(&self.signals, conversation).await;
-        let follow = follow.ok_or(Refused::Unavailable)?;
-        let Some(search) = &follow.shared.services.search else {
+        let Some(search) = &self.search else {
             let message = "web search isn't configured here".to_owned();
             return Err(failed("unavailable", message));
         };

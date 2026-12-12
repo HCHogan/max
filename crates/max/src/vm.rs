@@ -13,6 +13,7 @@ mod owner;
 mod systemd;
 mod vsock;
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ use std::time::SystemTime;
 
 use color_eyre::eyre::{Result, WrapErr};
 use futures_util::FutureExt;
-use max_core::ids::ConversationId;
+use max_core::ids::{ConversationId, PrincipalId};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use tokio::net::UnixListener;
 use tokio::sync::mpsc::{self, UnboundedSender};
@@ -36,6 +37,7 @@ use crate::conversation::Signal;
 use crate::llm::Upstreams;
 use crate::media::store::Store;
 use crate::scope::Scope;
+use crate::search::Search;
 use crate::service;
 use crate::service::api::Apis;
 use max_db::Db;
@@ -169,6 +171,10 @@ pub struct Reached {
     pub apis: Arc<Apis>,
     /// Keeps the files guest tools send and fetch.
     pub store: Option<Arc<Store>>,
+    /// Web search, where it is configured.
+    pub search: Option<Arc<Search>>,
+    /// The bot's owners, as `Members.Get` tells of them.
+    pub owners: BTreeSet<PrincipalId>,
 }
 
 impl Vms {
@@ -192,7 +198,14 @@ impl Vms {
             agents,
             apis,
             store,
+            search,
+            owners,
         } = reached;
+        let reads = bus::Reads {
+            db: db.clone(),
+            search,
+            owners: Arc::new(owners),
+        };
         let guest = Guest::load(&config.guest)?;
         std::fs::create_dir_all(&config.dir)?;
         // Shared Unix socket serving tools, timeline events, LLM proxies, keyed
@@ -244,7 +257,7 @@ impl Vms {
         // stops is finished over the bus, by the agent it is closed under,
         // while the conversations wind up.
         let ends = CancellationToken::new();
-        let bus = bus::start(&config.dir, signals, callers, ends.clone())?;
+        let bus = bus::start(&config.dir, signals, callers, reads, ends.clone())?;
         scope.spawn(move |stop| async move {
             let ends = ends.drop_guard();
             stop.cancelled().await;

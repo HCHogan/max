@@ -13,17 +13,17 @@
 //! chat, by the agent that runs Max's turns as by any other program. See
 //! `docs/design/vm-and-jobs.md`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use color_eyre::eyre::{Result, WrapErr};
-use max_core::ids::{ConversationId, MessageId};
+use max_core::ids::{ConversationId, MessageId, PrincipalId};
 use max_core::limits::CONNECTIONS_AT_ONCE;
 use max_core::message::ConversationKind;
-use max_db::recall;
+use max_db::{Db, recall};
 use max_proto::Opaque;
 use max_proto::ledger::{At, Head, Hit, Hits, Info, PAGE, Page, Refused, Row, TERM_CHARS, TERMS};
 use tokio::sync::mpsc::UnboundedSender;
@@ -40,7 +40,8 @@ use self::media::Media;
 use self::members::Members;
 use self::web::Web;
 use crate::conversation::{Follow, Signal};
-use crate::service::{Whose, hung_up};
+use crate::search::Search;
+use crate::service::{Whose, acts, hung_up};
 
 mod chat;
 mod media;
@@ -155,10 +156,23 @@ impl Listener for Placed {
     }
 }
 
+/// What the bus's calls read by themselves, without a conversation's
+/// actor: a conversation's rows are the database's, and the rest is the
+/// same for every conversation.
+#[derive(Clone, Debug)]
+pub(crate) struct Reads {
+    pub(crate) db: Db,
+    /// Web search, where it is configured.
+    pub(crate) search: Option<Arc<Search>>,
+    /// The bot's owners.
+    pub(crate) owners: Arc<BTreeSet<PrincipalId>>,
+}
+
 /// `io.maxx.Ledger`, for whichever conversation calls.
 struct Ledger {
     signals: UnboundedSender<Signal>,
     caller: Caller,
+    reads: Reads,
     follows: Follows,
 }
 
@@ -250,41 +264,43 @@ fn named_unit(unit: &str) -> Option<String> {
     (!kept.is_empty()).then_some(kept)
 }
 
-/// Has the conversation of the caller at `peer` do the act `name`
-/// (`service::acts`) with `args`, as a call of the guest's unit `unit`, in
-/// its actor, and answers with what it came to.
-pub(super) async fn act<Sock, T>(
+/// Has the conversation of the caller at `peer` do the act `call`
+/// (`service::acts`), as a call of the guest's unit `unit`, in its actor,
+/// and answers with what it came to.
+pub(super) async fn act<Sock>(
     signals: &UnboundedSender<Signal>,
     caller: &Caller,
     peer: &mut PeerInfo<'_, Sock>,
-    name: &str,
-    args: serde_json::Value,
+    call: acts::Call,
     unit: Option<String>,
-) -> Result<T, Undone>
+) -> Result<acts::Done, Undone>
 where
     Sock: zlink::connection::Socket,
     Sock::ReadHalf: FetchPeerCredentials,
-    T: serde::de::DeserializeOwned,
 {
     let conversation = caller.of(peer).await.ok_or(Undone::NoConversation)?;
     let (reply, answer) = oneshot::channel();
     let signal = Signal::Call {
         conversation,
-        act: name.to_owned(),
-        args,
+        call,
         unit: unit.as_deref().and_then(named_unit),
         reply,
     };
     signals.send(signal).map_err(|_| Undone::Unavailable)?;
     let done = answer.await.map_err(|_| Undone::Unavailable)?;
-    let value = done.map_err(|failure| Undone::Failed {
+    done.map_err(|failure| Undone::Failed {
         code: failure.code.to_owned(),
         message: failure.message,
-    })?;
-    serde_json::from_value(value).map_err(|error| {
-        warn!(%conversation, name, %error, "an act's answer isn't what its call gives");
-        Undone::Unavailable
     })
+}
+
+/// The row an act that sends made; an act that answered with anything else
+/// isn't the one that was asked for.
+fn row(done: acts::Done) -> Result<max_proto::chat::Sent, Undone> {
+    match done {
+        acts::Done::Sent(id) => Ok(max_proto::chat::Sent { id: id.get() }),
+        acts::Done::Changed | acts::Done::Muted(_) => Err(Undone::Unavailable),
+    }
 }
 
 /// How long the conversation's actor has to give a place in its ledger.
@@ -312,10 +328,19 @@ impl Ledger {
         Sock: zlink::connection::Socket,
         Sock::ReadHalf: FetchPeerCredentials,
     {
-        let conversation = self.caller.of(peer).await.ok_or(Refused::NoConversation)?;
+        let conversation = self.of(peer).await?;
         follow(&self.signals, conversation)
             .await
             .ok_or(Refused::Unavailable)
+    }
+
+    /// The caller's conversation.
+    async fn of<Sock>(&self, peer: &mut PeerInfo<'_, Sock>) -> Result<ConversationId, Refused>
+    where
+        Sock: zlink::connection::Socket,
+        Sock::ReadHalf: FetchPeerCredentials,
+    {
+        self.caller.of(peer).await.ok_or(Refused::NoConversation)
     }
 }
 
@@ -333,8 +358,7 @@ fn named(sender: Option<&str>) -> Result<Option<String>, Refused> {
 }
 
 /// Says that what a program asked of the ledger couldn't be read.
-fn unread(follow: &Follow, error: &sqlx::Error) -> Refused {
-    let conversation = follow.place.conversation;
+fn unread(conversation: ConversationId, error: &sqlx::Error) -> Refused {
     warn!(%conversation, %error, "couldn't read what a program asked of the ledger");
     Refused::Failed
 }
@@ -351,13 +375,15 @@ fn sent(row: max_db::ledger::Row) -> Row {
 
 /// Some rows as one call answers with them, or `Failed` if they couldn't
 /// be read.
-fn page(follow: &Follow, read: sqlx::Result<Vec<max_db::ledger::Row>>) -> Result<Page, Refused> {
+fn page(
+    conversation: ConversationId,
+    read: sqlx::Result<Vec<max_db::ledger::Row>>,
+) -> Result<Page, Refused> {
     match read {
         Ok(rows) => Ok(Page {
             rows: rows.into_iter().map(sent).collect(),
         }),
         Err(error) => {
-            let conversation = follow.place.conversation;
             warn!(%conversation, %error, "couldn't read the rows a program asked for");
             Err(Refused::Failed)
         }
@@ -390,7 +416,7 @@ impl Rows {
                 Ok(Some(rows)) => Ok(rows),
                 Ok(None) => Err(Refused::Unavailable),
                 Err(error) => {
-                    let conversation = self.follow.place.conversation;
+                    let conversation = self.follow.conversation;
                     warn!(%conversation, %error, "couldn't read the rows one follows");
                     Err(Refused::Failed)
                 }
@@ -429,7 +455,7 @@ where
     ) -> impl futures_util::Stream<Item = Result<Reply<Row>, Refused>> + Unpin + use<Sock> {
         let started = async {
             let mut follow = self.follow(&mut peer).await?;
-            let conversation = follow.place.conversation;
+            let conversation = follow.conversation;
             let place = Following::take(&self.follows, conversation).ok_or(Refused::TooMany)?;
             if let Some(after) = after {
                 follow.after(after.max(0));
@@ -469,14 +495,13 @@ where
         count: u32,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<Page, Refused> {
-        let follow = self.follow(&mut peer).await?;
+        let conversation = self.of(&mut peer).await?;
         let read = async {
-            let mut conn = follow.shared.services.db.read().await?;
-            let conversation = follow.place.conversation;
+            let mut conn = self.reads.db.read().await?;
             let (before, count) = (MessageId::new(id), i64::from(count.min(PAGE)));
             max_db::ledger::recent(&mut conn, conversation, before, count).await
         };
-        page(&follow, read.await)
+        page(conversation, read.await)
     }
 
     /// Those of the rows `ids` the caller's conversation has.
@@ -485,10 +510,9 @@ where
         ids: Vec<i64>,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<Page, Refused> {
-        let follow = self.follow(&mut peer).await?;
+        let conversation = self.of(&mut peer).await?;
         let read = async {
-            let mut conn = follow.shared.services.db.read().await?;
-            let conversation = follow.place.conversation;
+            let mut conn = self.reads.db.read().await?;
             let ids: Vec<MessageId> = ids
                 .into_iter()
                 .take(PAGE as usize)
@@ -496,7 +520,7 @@ where
                 .collect();
             max_db::ledger::picked(&mut conn, conversation, &ids).await
         };
-        page(&follow, read.await)
+        page(conversation, read.await)
     }
 
     /// Rows of the caller's conversation between `from` and `until`, of a
@@ -510,11 +534,10 @@ where
         count: u32,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<Page, Refused> {
-        let follow = self.follow(&mut peer).await?;
+        let conversation = self.of(&mut peer).await?;
         let sender = named(sender.as_deref())?;
         let read = async {
-            let mut conn = follow.shared.services.db.read().await?;
-            let conversation = follow.place.conversation;
+            let mut conn = self.reads.db.read().await?;
             let between = (from.map(MessageId::new), until.map(MessageId::new));
             let count = i64::from(count.min(PAGE));
             let sender = sender.as_deref();
@@ -523,7 +546,7 @@ where
                     .await?;
             max_db::ledger::picked(&mut conn, conversation, &ids).await
         };
-        page(&follow, read.await)
+        page(conversation, read.await)
     }
 
     /// The first row of the caller's conversation received at `secs` or
@@ -533,13 +556,13 @@ where
         secs: i64,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<At, Refused> {
-        let follow = self.follow(&mut peer).await?;
+        let conversation = self.of(&mut peer).await?;
         let at = chrono::DateTime::from_timestamp(secs, 0).ok_or(Refused::Invalid)?;
         let read = async {
-            let mut conn = follow.shared.services.db.read().await?;
-            max_db::ledger::first_since(&mut conn, follow.place.conversation, at).await
+            let mut conn = self.reads.db.read().await?;
+            max_db::ledger::first_since(&mut conn, conversation, at).await
         };
-        let id = read.await.map_err(|error| unread(&follow, &error))?;
+        let id = read.await.map_err(|error| unread(conversation, &error))?;
         Ok(At {
             id: id.map(MessageId::get),
         })
@@ -556,7 +579,7 @@ where
         count: u32,
         #[zlink(peer_info)] mut peer: PeerInfo<'_, Sock>,
     ) -> Result<Hits, Refused> {
-        let follow = self.follow(&mut peer).await?;
+        let conversation = self.of(&mut peer).await?;
         let sender = named(sender.as_deref())?;
         let terms: Vec<String> = terms
             .iter()
@@ -570,9 +593,9 @@ where
             return Err(Refused::Unavailable);
         };
         let read = async {
-            let mut conn = follow.shared.services.db.read().await?;
+            let mut conn = self.reads.db.read().await?;
             let query = recall::Query {
-                conversation: follow.place.conversation,
+                conversation,
                 terms: &terms,
                 from: from.map(MessageId::new),
                 until: until.map(MessageId::new),
@@ -581,7 +604,7 @@ where
             };
             recall::messages(&mut conn, &query).await
         };
-        let found = read.await.map_err(|error| unread(&follow, &error))?;
+        let found = read.await.map_err(|error| unread(conversation, &error))?;
         let hit = |(id, has): (MessageId, Vec<usize>)| Hit {
             id: id.get(),
             // A term's place is under `TERMS`.
@@ -651,6 +674,7 @@ pub(crate) fn start(
     dir: &Path,
     signals: UnboundedSender<Signal>,
     whose: Whose,
+    reads: Reads,
     stop: CancellationToken,
 ) -> Result<oneshot::Receiver<()>> {
     let socket = dir.join(SOCKET);
@@ -677,7 +701,8 @@ pub(crate) fn start(
         match runtime {
             Ok(runtime) => {
                 let most = CONNECTIONS_AT_ONCE;
-                runtime.block_on(serve(listener.into(), signals, whose, stop, most));
+                let asked = (signals, whose, reads);
+                runtime.block_on(serve(listener.into(), asked, stop, most));
             }
             Err(error) => warn!(%error, "the bus has no runtime to serve on"),
         }
@@ -694,8 +719,7 @@ pub(crate) fn start(
 /// no more than `most` connections at once.
 async fn serve(
     listener: OwnedFd,
-    signals: UnboundedSender<Signal>,
-    whose: Whose,
+    (signals, whose, reads): (UnboundedSender<Signal>, Whose, Reads),
     stop: CancellationToken,
     most: usize,
 ) {
@@ -727,18 +751,20 @@ async fn serve(
         let members = Members {
             signals: signals.clone(),
             caller: caller.clone(),
+            reads: reads.clone(),
         };
         let media = Media {
-            signals: signals.clone(),
             caller: caller.clone(),
+            db: reads.db.clone(),
         };
         let web = Web {
-            signals: signals.clone(),
             caller: caller.clone(),
+            search: reads.search.clone(),
         };
         let ledger = Ledger {
             signals: signals.clone(),
             caller,
+            reads: reads.clone(),
             follows: Arc::clone(&follows),
         };
         Bus {
@@ -789,6 +815,15 @@ mod tests {
 
     const PATIENCE: Duration = Duration::from_secs(5);
 
+    /// What the bus reads by itself, of the database at `pool`.
+    async fn reads(pool: &SqlitePool) -> Reads {
+        Reads {
+            db: Db::from_pool(pool).await,
+            search: None,
+            owners: Arc::default(),
+        }
+    }
+
     /// A conversation's actor, and the bus before it at a socket in a
     /// directory of its own, where every caller is the conversation's.
     struct Served {
@@ -832,17 +867,8 @@ mod tests {
                         Signal::Info { reply, .. } => Event::Info(reply),
                         Signal::Typing { .. } => Event::Typing,
                         Signal::Call {
-                            act,
-                            args,
-                            unit,
-                            reply,
-                            ..
-                        } => Event::Call {
-                            act,
-                            args,
-                            unit,
-                            reply,
-                        },
+                            call, unit, reply, ..
+                        } => Event::Call { call, unit, reply },
                     };
                     let _ = actor.send(event);
                 }
@@ -852,7 +878,12 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("max-bus-{}", rand::random::<u64>()));
             std::fs::create_dir(&dir).unwrap();
             let stop = CancellationToken::new();
-            let done = start(&dir, signals, whose, stop.clone()).unwrap();
+            let reads = Reads {
+                db: shared.services.db.clone(),
+                search: None,
+                owners: Arc::new(shared.owners.clone()),
+            };
+            let done = start(&dir, signals, whose, reads, stop.clone()).unwrap();
             Self {
                 mailbox,
                 place,
@@ -886,8 +917,8 @@ mod tests {
     /// The connections are served side by side: a call that waits for its
     /// conversation's actor holds up its own connection and no other. Whose
     /// VM a connection is from is asked for once.
-    #[tokio::test]
-    async fn a_call_that_waits_holds_up_only_its_connection() {
+    #[sqlx::test]
+    async fn a_call_that_waits_holds_up_only_its_connection(pool: SqlitePool) {
         let (signals, mut asked) = mpsc::unbounded_channel();
         let lookups = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&lookups);
@@ -898,7 +929,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("max-bus-{}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
         let stop = CancellationToken::new();
-        let done = start(&dir, signals, whose, stop.clone()).unwrap();
+        let reads = reads(&pool).await;
+        let done = start(&dir, signals, whose, reads, stop.clone()).unwrap();
         let mut slow = zlink::tokio::unix::connect(dir.join(SOCKET)).await.unwrap();
         let mut quick = zlink::tokio::unix::connect(dir.join(SOCKET)).await.unwrap();
 
@@ -929,8 +961,8 @@ mod tests {
 
     /// A process has so many connections at once and no more: a further
     /// one is closed as it comes, and one that closes leaves its place.
-    #[tokio::test]
-    async fn a_process_with_all_its_connections_gets_no_more() {
+    #[sqlx::test]
+    async fn a_process_with_all_its_connections_gets_no_more(pool: SqlitePool) {
         let (signals, mut asked) = mpsc::unbounded_channel();
         let whose: Whose = Arc::new(|_| async { Some(ConversationId::new(7)) }.boxed());
         let dir = std::env::temp_dir().join(format!("max-bus-{}", rand::random::<u64>()));
@@ -939,7 +971,8 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
         let stop = CancellationToken::new();
-        let serving = serve(listener.into(), signals, whose, stop.clone(), 2);
+        let asked_of = (signals, whose, reads(&pool).await);
+        let serving = serve(listener.into(), asked_of, stop.clone(), 2);
         // A connection that was given a place answers a call; one that
         // wasn't is closed.
         let mut served = async || {
@@ -974,8 +1007,8 @@ mod tests {
 
     /// What was asked at the socket while nobody served it, as while max
     /// restarts, is begun when its caller still waits, and not when it left.
-    #[tokio::test]
-    async fn a_call_whose_caller_left_while_it_waited_isnt_begun() {
+    #[sqlx::test]
+    async fn a_call_whose_caller_left_while_it_waited_isnt_begun(pool: SqlitePool) {
         use std::io::Write;
 
         let (signals, mut asked) = mpsc::unbounded_channel();
@@ -993,7 +1026,8 @@ mod tests {
         waits.write_all(call).unwrap();
 
         let stop = CancellationToken::new();
-        let serving = serve(listener.into(), signals, whose, stop.clone(), 4);
+        let asked_of = (signals, whose, reads(&pool).await);
+        let serving = serve(listener.into(), asked_of, stop.clone(), 4);
         let checks = async {
             assert!(matches!(asked.recv().await, Some(Signal::Typing { .. })));
             // One that comes after both: the first's call would have been

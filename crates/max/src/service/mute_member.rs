@@ -19,12 +19,6 @@ pub(super) async fn muted(
     member: i64,
     seconds: i64,
 ) -> Result<Option<DateTime<Utc>>, Failure> {
-    // Ask the conversation actor before calling the adapter directly so
-    // `/stop` can block autonomous moderation actions.
-    if let Some(conversation) = context.poster.as_ref() {
-        let allowed = conversation.act_alone().await;
-        allowed.map_err(|why| Failure::new("refused", why.to_string()))?;
-    }
     let place = &context.place;
     let Some(adapter) = context.services.platforms.get(&place.platform) else {
         return Err(Failure::new("unavailable", "nobody can be muted from here"));

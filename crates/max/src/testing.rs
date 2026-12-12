@@ -143,17 +143,8 @@ impl Guest {
                     Signal::Info { reply, .. } => Event::Info(reply),
                     Signal::Typing { .. } => Event::Typing,
                     Signal::Call {
-                        act,
-                        args,
-                        unit,
-                        reply,
-                        ..
-                    } => Event::Call {
-                        act,
-                        args,
-                        unit,
-                        reply,
-                    },
+                        call, unit, reply, ..
+                    } => Event::Call { call, unit, reply },
                 };
                 let _ = actor.send(event);
             }
@@ -163,7 +154,12 @@ impl Guest {
         let dir = std::env::temp_dir().join(format!("max-guest-{}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
         let stop = CancellationToken::new();
-        let stopped = bus::start(&dir, signals, whose, stop.clone()).unwrap();
+        let reads = bus::Reads {
+            db: shared.services.db.clone(),
+            search: None,
+            owners: Arc::new(shared.owners.clone()),
+        };
+        let stopped = bus::start(&dir, signals, whose, reads, stop.clone()).unwrap();
 
         // The provider, and `/llm` before it.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -217,9 +217,8 @@ impl Conversation {
 
     /// A place in this conversation's ledger, at its head.
     fn follow(&self) -> Follow {
-        let place = Arc::clone(&self.place);
-        let shared = Arc::clone(&self.shared);
-        Follow::new(place, shared, self.heads.subscribe())
+        let db = self.shared.services.db.clone();
+        Follow::new(self.place.conversation, db, self.heads.subscribe())
     }
 
     async fn handle(&mut self, event: Event) -> Result<()> {
@@ -227,13 +226,7 @@ impl Conversation {
             Event::Inbound(inbound) => self.inbound(inbound, false).await,
             Event::Bound(inbound) => self.inbound(inbound, true).await,
             Event::Post(post) => self.post(post).await,
-            Event::Request(request) => self.request(request).await,
-            Event::Call {
-                act,
-                args,
-                unit,
-                reply,
-            } => self.program_call(act, args, unit, reply).await,
+            Event::Call { call, unit, reply } => self.program_call(call, unit, reply),
             Event::Follow(reply) => {
                 let _ = reply.send(self.follow());
                 Ok(())
@@ -320,7 +313,6 @@ impl Conversation {
 mod commands;
 mod links;
 mod program;
-mod requests;
 mod saying;
 mod settings;
 #[cfg(test)]

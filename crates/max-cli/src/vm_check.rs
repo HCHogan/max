@@ -113,6 +113,8 @@ async fn checked(config: Config, vm: config::Vm, command: String) -> Result<Vec<
         agents,
         apis: Arc::default(),
         store: Some(Arc::clone(&store)),
+        search: None,
+        owners: std::collections::BTreeSet::new(),
     };
     let vms = Vms::start(vm, &mut services, signals, reached)?;
     let called = called(&config, &store, db);
@@ -185,10 +187,8 @@ fn hearing(
     services.spawn(move |_| async move {
         while let Some(signal) = heard.recv().await {
             match signal {
-                Signal::Call {
-                    act, args, reply, ..
-                } => {
-                    let _ = reply.send(service::call(&act, &called, args).await);
+                Signal::Call { call, reply, .. } => {
+                    let _ = reply.send(service::call(&called, call).await);
                 }
                 // What the guest's agent asks as it starts.
                 Signal::Info { reply, .. } => {

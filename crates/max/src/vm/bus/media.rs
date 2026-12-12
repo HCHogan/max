@@ -1,21 +1,19 @@
 //! `io.maxx.Media` on the bus: the host's library of stickers.
 
-use max_db::{recall, stickers};
+use max_db::{Db, recall, stickers};
 use max_proto::ledger::{TERM_CHARS, TERMS};
 use max_proto::media::{Refused, STICKERS, Sticker, Stickers};
-use tokio::sync::mpsc::UnboundedSender;
 use tracing::warn;
 use zlink::connection::PeerInfo;
 use zlink::connection::socket::FetchPeerCredentials;
 use zlink::interface;
 
 use super::Caller;
-use crate::conversation::Signal;
 
 /// `io.maxx.Media`, for whichever conversation calls.
 pub(super) struct Media {
-    pub(super) signals: UnboundedSender<Signal>,
     pub(super) caller: Caller,
+    pub(super) db: Db,
 }
 
 #[interface("io.maxx.Media")]
@@ -40,11 +38,9 @@ where
         if terms.is_empty() || terms.len() > TERMS || terms.iter().any(long) {
             return Err(Refused::Invalid);
         }
-        let follow = super::follow(&self.signals, conversation).await;
-        let follow = follow.ok_or(Refused::Unavailable)?;
         let count = u8::try_from(count.min(STICKERS)).unwrap_or(u8::MAX);
         let read = async {
-            let mut conn = follow.shared.services.db.read().await?;
+            let mut conn = self.db.read().await?;
             stickers::matching(&mut conn, &terms, count).await
         };
         let found = read.await.map_err(|error| {

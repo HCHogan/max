@@ -95,8 +95,8 @@ async fn a_conversation_knows_only_who_it_saw(pool: SqlitePool) -> sqlx::Result<
     let seen: Vec<IdentityId> = people.into_keys().collect();
     assert_eq!(seen, [here.max.identity, here.xiaoming.identity]);
     let asked = [here.xiaoming.principal, xiaohong.principal];
-    let names = async |conn: &mut Conn, endpoint| {
-        let known = roster(conn, endpoint, &asked).await?;
+    let names = async |conn: &mut Conn, conversation| {
+        let known = roster(conn, conversation, &asked).await?;
         Ok::<_, sqlx::Error>(
             known
                 .into_iter()
@@ -104,7 +104,13 @@ async fn a_conversation_knows_only_who_it_saw(pool: SqlitePool) -> sqlx::Result<
                 .collect::<Vec<_>>(),
         )
     };
-    assert_eq!(names(&mut conn, here.endpoint.id).await?, ["小明"]);
-    assert_eq!(names(&mut conn, there.endpoint.id).await?, ["小红"]);
+    assert_eq!(
+        names(&mut conn, here.endpoint.conversation).await?,
+        ["小明"]
+    );
+    assert_eq!(
+        names(&mut conn, there.endpoint.conversation).await?,
+        ["小红"]
+    );
     Ok(())
 }

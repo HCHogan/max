@@ -3,7 +3,7 @@
 //! reaches the models and APIs (`forward`) and gives and takes files
 //! (`media`). See `docs/design/tools.md`.
 
-pub(crate) mod acts;
+pub mod acts;
 mod chat_file;
 mod edit_message;
 mod forward;
@@ -25,8 +25,6 @@ use std::time::Duration;
 
 use chrono::FixedOffset;
 use max_db::Db;
-use serde::de::DeserializeOwned;
-use serde_json::Value;
 use tracing::warn;
 
 use crate::adapter::Adapters;
@@ -165,21 +163,16 @@ impl From<sqlx::Error> for Failure {
 const MAYBE_DONE: &str =
     "what acts in the chat may have taken effect: look at the records before trying again";
 
-/// Does the act of the bus's named `name` ([`acts`]) with `args`, enforcing
+/// Does the act `call` of the bus's ([`acts`]), enforcing
 /// `context.call_time`.
 ///
 /// # Errors
 ///
-/// Returns the act's [`Failure`], `unknown_act` if `name` names none, or
-/// `timeout` if it takes longer than `context.call_time`.
-pub async fn call(name: &str, context: &Context, args: Value) -> Result<Value, Failure> {
-    let run = async {
-        let acted = acts::run(name, context, args).await;
-        acted.unwrap_or_else(|| {
-            let message = format!("there is no act named {name}");
-            Err(Failure::new("unknown_act", message))
-        })
-    };
+/// Returns the act's [`Failure`], or `timeout` if it takes longer than
+/// `context.call_time`.
+pub async fn call(context: &Context, call: acts::Call) -> Result<acts::Done, Failure> {
+    let name = call.name();
+    let run = acts::run(context, call);
     let limit = context.call_time;
     let done = tokio::time::timeout(limit, run).await.unwrap_or_else(|_| {
         let message = format!("not done in {} seconds; {MAYBE_DONE}", limit.as_secs());
@@ -193,15 +186,6 @@ pub async fn call(name: &str, context: &Context, args: Value) -> Result<Value, F
 
 fn internal() -> Failure {
     Failure::new("internal", "something went wrong; try again later")
-}
-
-fn arguments<T: DeserializeOwned>(tool: &str, args: Value) -> Result<T, Failure> {
-    serde_json::from_value(args).map_err(|error| {
-        Failure::new(
-            "bad_arguments",
-            format!("{tool}'s arguments are wrong: {error}"),
-        )
-    })
 }
 
 /// Test helpers substituting for the VM Unix socket.

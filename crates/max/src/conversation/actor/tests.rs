@@ -413,10 +413,10 @@ async fn what_a_program_says_reaches_the_running_core(pool: SqlitePool) {
     };
     let _sent = h
         .poster()
-        .say(
+        .send(
             draft,
             Via::Say,
-            crate::conversation::SayOptions::default(),
+            crate::conversation::SendOptions::default(),
             false,
         )
         .unwrap();
@@ -634,10 +634,10 @@ async fn a_kill_fences_what_was_said_before_it_was_read(pool: SqlitePool) {
         nodes: vec![DraftNode::Text { text: said.into() }],
     };
     let before = h.poster().fenced(Some(MessageId::new(1)));
-    assert_eq!(before.speak(draft("晚了")).await, Err(Refused::Killed));
+    assert_eq!(before.say(draft("晚了")).await, Err(Refused::Killed));
     // The order's row comes after the command's.
     let after = h.poster().fenced(Some(MessageId::new(3)));
-    let said = after.speak(draft("之后的")).await.unwrap();
+    let said = after.say(draft("之后的")).await.unwrap();
     assert_eq!(h.said().await.0.id, said);
     h.stop().await;
 }
@@ -768,8 +768,7 @@ async fn a_program_says_things_marked_as_its_own(pool: SqlitePool) {
     };
     let (reply, result) = oneshot::channel();
     let call = Event::Call {
-        act: service::acts::SEND.into(),
-        args: serde_json::to_value(sending).unwrap(),
+        call: service::acts::Call::Send(sending),
         unit: Some("nightly.service".into()),
         reply,
     };
@@ -791,7 +790,7 @@ async fn a_program_says_things_marked_as_its_own(pool: SqlitePool) {
     outgoing.receipt.unwrap().send(Ok(row.id)).unwrap();
     let id = row.id.get();
     let result = tokio::time::timeout(PATIENCE, result).await.unwrap();
-    assert_eq!(result.unwrap(), Ok(serde_json::json!({ "id": id })));
+    assert_eq!(result.unwrap(), Ok(service::acts::Done::Sent(row.id)));
     let marked = "select count(*) from messages
         where raw->>'said_by' = 'program' and raw->>'unit' = 'nightly.service'";
     assert_eq!(h.count(marked).await, 1);
@@ -1019,10 +1018,10 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
         stopped.to_string(),
         "Max is stopped here (/stop), so this wasn't done"
     );
-    let (say, sent) = post(Act::Say {
+    let (say, sent) = post(Act::Send {
         draft,
         via: Via::Say,
-        options: crate::conversation::SayOptions::default(),
+        options: crate::conversation::SendOptions::default(),
         unit: None,
         queued: false,
     });
@@ -1032,8 +1031,10 @@ async fn stop_ends_the_turn_and_nothing_starts_until_start(pool: SqlitePool) {
     assert_eq!(h.wake("CI 挂了", "program", &[]).await, Err(unavailable));
     let (reply, muted) = oneshot::channel();
     let call = Event::Call {
-        act: service::acts::MUTE.into(),
-        args: serde_json::json!({ "member": 1, "seconds": 60 }),
+        call: service::acts::Call::Mute {
+            member: 1,
+            seconds: 60,
+        },
         unit: None,
         reply,
     };

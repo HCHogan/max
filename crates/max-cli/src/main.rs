@@ -305,6 +305,8 @@ async fn start(config: Config, on: Platforms) -> Result<Running> {
         agents,
         apis,
         store: store.clone(),
+        search: search.clone(),
+        owners: owners.clone(),
     };
     let vms = match config.vm {
         Some(vm) => Some(Vms::start(vm, &mut services, signals, reached)?),
