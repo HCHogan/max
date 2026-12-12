@@ -38,8 +38,8 @@ async fn a_v1_database_is_copied_with_its_ids() {
         copied,
         Copied {
             sandboxes: 2,
-            sources: 2,
-            events: 5,
+            sources: 3,
+            events: 6,
             files: 1
         }
     );
@@ -48,21 +48,28 @@ async fn a_v1_database_is_copied_with_its_ids() {
     let mut conn = db.write().await.unwrap();
     let qq = events::after(&mut conn, 5, 0, 10).await.unwrap();
     // Max's refused message, the order to kill and the reaction to the
-    // refused message are left out.
-    assert_eq!(qq.iter().map(|e| e.id).collect::<Vec<_>>(), [100, 101, 104]);
-    let hi = &qq[0];
+    // refused message are left out; what the old account heard is kept.
+    assert_eq!(
+        qq.iter().map(|e| e.id).collect::<Vec<_>>(),
+        [99, 100, 101, 104]
+    );
+    let (heard, hi) = (&qq[0], &qq[1]);
+    assert_eq!(
+        (heard.source.as_str(), heard.sender.principal),
+        ("qq-legacy-g-20002", 2)
+    );
     assert_eq!(hi.source, "qq-g-G_TEST");
     assert_eq!(hi.text, "hi <@1>");
     assert_eq!(hi.mentions, BTreeMap::from([(1, "Max".to_owned())]));
     assert_eq!(hi.attachments[0].sha256.as_deref(), Some(&*"a".repeat(64)));
     assert_eq!(hi.attachments[0].name.as_deref(), Some("a.png"));
     assert!(hi.sender.is_owner && hi.addressed);
-    let reply = &qq[1];
+    let reply = &qq[2];
     assert_eq!(reply.native_id.as_deref(), Some("M101"));
     assert_eq!(reply.target, Some(100));
     assert_eq!(reply.raw["ext_info"], json!({ "ref_idx": "REF101" }));
     assert_eq!(
-        (qq[2].kind, qq[2].target, &*qq[2].text),
+        (qq[3].kind, qq[3].target, &*qq[3].text),
         (Kind::React, Some(101), "👍")
     );
 

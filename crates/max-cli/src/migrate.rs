@@ -166,9 +166,22 @@ async fn places(
 }
 
 /// The source an old endpoint is: `group:` and `c2c:` on QQ,
-/// `channel:<guild>/<channel>` and `dm:` on Discord.
+/// `channel:<guild>/<channel>` and `dm:` on Discord. The old QQ account's
+/// chats keep their history as QQ sources whose ids say `legacy:`, which
+/// no chat of the bot's has: nothing arrives from them, and a send to one
+/// is QQ's to refuse.
 fn source(platform: &str, native: &str, sandbox: i64, title: Option<String>) -> Option<Source> {
+    let legacy;
     let (platform, direct, native_id, scope, prefix) = match platform {
+        "qq_legacy" => {
+            let (direct, number, prefix) = match native.split_once(':')? {
+                ("group", number) => (false, number, "qq-legacy-g"),
+                ("private", number) => (true, number, "qq-legacy-d"),
+                _ => return None,
+            };
+            legacy = format!("legacy:{number}");
+            (Platform::Qq, direct, legacy.as_str(), json!({}), prefix)
+        }
         "qq" => {
             if let Some(group) = native.strip_prefix("group:") {
                 (
@@ -201,7 +214,7 @@ fn source(platform: &str, native: &str, sandbox: i64, title: Option<String>) -> 
         _ => return None,
     };
     Some(Source {
-        id: format!("{prefix}-{native_id}"),
+        id: format!("{prefix}-{}", native_id.trim_start_matches("legacy:")),
         sandbox,
         platform,
         direct,

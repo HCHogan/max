@@ -79,6 +79,9 @@ create unique index events_source_id_native_id_idx on events (source_id, native_
 create index events_source_id_quote_id_idx on events (source_id, quote_id)
     where quote_id is not null;
 create index events_sandbox_id_sender_id_id_idx on events (sandbox_id, sender_id, id);
+-- What refers to an event, which SQLite looks up when an event's id
+-- changes or goes: without it, a scan of every event.
+create index events_target_id_idx on events (target_id) where target_id is not null;
 
 -- Content-addressed files, stored under the media directory by hash.
 create table media (

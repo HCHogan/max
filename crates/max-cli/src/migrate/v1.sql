@@ -166,12 +166,15 @@ insert into conversations (id, kind, title, created_at) values
 insert into conversation_settings (conversation_id, stopped, overrides, updated_at) values
     (6, 1, '{}', 12);
 insert into endpoints (id, conversation_id, platform, native_id, self_identity_id, created_at) values
-    (50, 5, 'qq', 'group:G_TEST', 10, 10), (60, 6, 'discord', 'channel:700/800', 10, 11);
+    (50, 5, 'qq', 'group:G_TEST', 10, 10), (60, 6, 'discord', 'channel:700/800', 10, 11),
+    (51, 5, 'qq_legacy', 'group:20002', 13, 9);
 insert into media (sha256, mime, size, first_seen_at) values
     ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'image/png', 5, 20);
 insert into messages (id, conversation_id, endpoint_id, sender_identity_id, sender_name, sender_role,
     native_id, sent_at, received_at, kind, event, reply_to_id, target_id, nodes, raw, text, quote_id,
     control, addressed) values
+    (99, 5, 51, 13, '小明', 'member', '7001', 1765500000000000, 1765500000000000, 'chat', null, null, null,
+        '[{"type":"text","text":"旧号说的"}]', '{}', '旧号说的', null, null, 0),
     (100, 5, 50, 11, '小明', 'member', 'M100', 1765600000000000, 1765600000000001, 'chat', null, null, null,
         '[{"type":"text","text":"hi "},{"type":"mention","target":{"identity":10},"display":"Max"},{"type":"media","media":{"blob":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"meta":{"kind":"image","mime":"image/png","size":5,"name":"a.png","description":null}}]',
         '{"message_scene":{"ext":["msg_idx=IDX100"]}}', 'hi @Max [image]', 'IDX100', null, 1),
