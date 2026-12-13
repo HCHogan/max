@@ -1,6 +1,7 @@
 //! The agent's loop: it follows the sandbox's events into its database,
-//! reads the chat's commands, decides what wakes Max, runs the turns, and
-//! sends what they say.
+//! reads the chat's commands, decides what wakes Max (with the wakes that
+//! programs and the classifier add), runs the turns, and sends what they
+//! say.
 //!
 //! An event that addresses Max wakes it only when it is past the wake
 //! cursor, the last event the agent took in, and past `resumed_after`,
@@ -23,11 +24,10 @@ use tracing::{info, warn};
 
 use crate::db::{self, Db, Line, WakeRow};
 use crate::host::{self, Events, Host};
-use crate::intent::{self, Decision, Intent, Verdict};
 use crate::item::{ModelOutput, Usage};
 use crate::llm::{self, Client};
 use crate::project::{self, Budgets, Volatile};
-use crate::render::{Render, named};
+use crate::render::Render;
 use crate::run::{Outcome, Run, Spec, Step, Wake};
 use crate::settings::{self, Command, Defaults, Settings};
 use crate::shell::{self, Ran};
@@ -81,6 +81,25 @@ pub fn socket_path() -> String {
     std::env::var("MAX_AGENT_SOCK").unwrap_or("/run/max/agent.sock".to_owned())
 }
 
+/// Adds a wake for Max after the newest event kept, and tells the agent at
+/// `socket`: it takes the wake now if it runs, and when it starts if not.
+///
+/// # Errors
+///
+/// When the database fails.
+pub async fn add_wake(
+    db: &Db,
+    socket: &std::path::Path,
+    source: &str,
+    text: &str,
+) -> Result<i64, db::Error> {
+    let id = db
+        .add_wake(db.last_event().await?, source, text, false)
+        .await?;
+    let _ = tokio::net::UnixStream::connect(socket).await;
+    Ok(id)
+}
+
 /// Why the agent stopped.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -107,10 +126,6 @@ pub enum Done {
         turn: i64,
         call: String,
         ran: Ran,
-    },
-    Verdict {
-        batch: u64,
-        verdict: Option<Verdict>,
     },
 }
 
@@ -158,7 +173,6 @@ pub struct Agent {
     saved: EventId,
     queue: Vec<Waking>,
     turn: Option<Turn>,
-    intent: Intent,
 }
 
 impl std::fmt::Debug for Agent {
@@ -203,14 +217,12 @@ pub async fn serve(config: Config) -> Result<(), Error> {
         saved: cursor,
         queue: Vec::new(),
         turn: None,
-        intent: Intent::new(),
     };
     if agent.config.fallback {
         agent.report_fallback().await;
     }
     agent.wakes_from_db().await?;
     let mut tasks: JoinSet<Done> = JoinSet::new();
-    let mut classify: JoinSet<Done> = JoinSet::new();
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
         agent.advance(&mut tasks).await?;
@@ -219,7 +231,7 @@ pub async fn serve(config: Config) -> Result<(), Error> {
         // in part, and the rest are accepts, joins, a signal and a sleep.
         tokio::select! {
             event = events.next() => match event {
-                Ok(Some(event)) => agent.event(event, &mut tasks, &mut classify).await?,
+                Ok(Some(event)) => agent.event(event, &mut tasks).await?,
                 Ok(None) | Err(_) => events = agent.reconnect().await?,
             },
             accepted = listener.accept() => {
@@ -228,12 +240,7 @@ pub async fn serve(config: Config) -> Result<(), Error> {
             }
             Some(done) = tasks.join_next() => {
                 if let Ok(done) = done {
-                    agent.done(done, &mut tasks, &mut classify).await?;
-                }
-            }
-            Some(done) = classify.join_next() => {
-                if let Ok(done) = done {
-                    agent.done(done, &mut tasks, &mut classify).await?;
+                    agent.done(done, &mut tasks).await?;
                 }
             }
             () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
@@ -278,12 +285,7 @@ impl Agent {
             .any(|source| source.me.principal == principal)
     }
 
-    async fn event(
-        &mut self,
-        event: Event,
-        tasks: &mut JoinSet<Done>,
-        classify: &mut JoinSet<Done>,
-    ) -> Result<(), Error> {
+    async fn event(&mut self, event: Event, tasks: &mut JoinSet<Done>) -> Result<(), Error> {
         self.db.add_event(&event).await?;
         if event.id <= self.cursor {
             return Ok(());
@@ -316,11 +318,6 @@ impl Agent {
                 .is_some_and(|turn| turn.addressed.contains(&event.sender.principal));
             if event.addressed || (follows && event.kind == Kind::Message) {
                 self.wake(Waking::Event(event)).await?;
-            } else if event.kind == Kind::Message
-                && Settings::load(&self.db).await?.proactive
-                && let Some(decision) = self.intent.observe(event.id)
-            {
-                self.decide(decision, classify).await?;
             }
         }
         self.save_cursor().await
@@ -367,7 +364,6 @@ impl Agent {
                 "only the chat's owner and admins, or the bot's owners, can change this".to_owned()
             }
             Command::Kill => {
-                self.intent.forget();
                 let killed = self.turn.is_some();
                 if let Some(turn) = &mut self.turn {
                     turn.run.interrupt();
@@ -381,9 +377,6 @@ impl Agent {
             }
             Command::Status => self.status().await?,
             _ => {
-                if matches!(&command, Command::Proactive(Some(value)) if value == "off") {
-                    self.intent.forget();
-                }
                 settings::apply(
                     &self.db,
                     &command,
@@ -479,70 +472,7 @@ impl Agent {
         Ok(())
     }
 
-    async fn decide(
-        &mut self,
-        decision: Decision,
-        classify: &mut JoinSet<Done>,
-    ) -> Result<(), Error> {
-        match decision {
-            Decision::Classify { id, batch } => {
-                let Some(chosen) = &self.config.defaults.intent else {
-                    self.intent.forget();
-                    return Ok(());
-                };
-                let Some(model) = self
-                    .info
-                    .models
-                    .iter()
-                    .find(|model| model.model == chosen.model)
-                else {
-                    self.intent.forget();
-                    return Ok(());
-                };
-                let judge = Judge {
-                    client: Arc::clone(&self.client),
-                    db: self.db.clone(),
-                    render: self.render.clone(),
-                    model: model.clone(),
-                    effort: chosen.effort.clone(),
-                    session: format!("sandbox-{}-intent", self.info.sandbox),
-                };
-                classify.spawn(judge.judge(id, batch));
-            }
-            Decision::Wake { note, .. } => {
-                let text = format!("[判定：{note}]");
-                let id = self
-                    .db
-                    .add_wake(self.cursor, "intent", &text, false)
-                    .await?;
-                let row = WakeRow {
-                    id,
-                    at: Utc::now(),
-                    after_event: self.cursor,
-                    source: "intent".to_owned(),
-                    text,
-                };
-                self.wake(Waking::Row(row)).await?;
-            }
-        }
-        Ok(())
-    }
-
-    async fn done(
-        &mut self,
-        done: Done,
-        tasks: &mut JoinSet<Done>,
-        classify: &mut JoinSet<Done>,
-    ) -> Result<(), Error> {
-        if let Done::Verdict { batch, verdict } = done {
-            for decision in self
-                .intent
-                .verdict(batch, verdict, std::time::Instant::now())
-            {
-                self.decide(decision, classify).await?;
-            }
-            return Ok(());
-        }
+    async fn done(&mut self, done: Done, tasks: &mut JoinSet<Done>) -> Result<(), Error> {
         let Some(turn) = &mut self.turn else {
             return Ok(());
         };
@@ -887,76 +817,6 @@ fn transcript(run: &Run) -> String {
         })
         .collect();
     serde_json::to_string(&items).unwrap_or_default()
-}
-
-/// A classifier call: the lines before a batch and the batch, and what the
-/// model says of them.
-struct Judge {
-    client: Arc<Client>,
-    db: Db,
-    render: Render,
-    model: Model,
-    effort: Option<String>,
-    session: String,
-}
-
-impl Judge {
-    async fn judge(self, batch: u64, ids: Vec<EventId>) -> Done {
-        let verdict = self.verdict(&ids).await.unwrap_or_else(|error| {
-            warn!(%error, "the classifier failed");
-            None
-        });
-        Done::Verdict { batch, verdict }
-    }
-
-    async fn verdict(
-        &self,
-        ids: &[EventId],
-    ) -> Result<Option<Verdict>, Box<dyn std::error::Error>> {
-        let Some(&first) = ids.first() else {
-            return Ok(None);
-        };
-        let mut before = self
-            .db
-            .events(
-                "SELECT json FROM events WHERE id < ? ORDER BY id DESC LIMIT 20".to_owned(),
-                &[first.to_string()],
-            )
-            .await?;
-        before.reverse();
-        let shown = |events: &[Event]| -> String {
-            let lines = events
-                .iter()
-                .map(|event| named(&self.render.event(event), &event.mentions));
-            lines.map(|line| line + "\n").collect()
-        };
-        let mut new = Vec::new();
-        for &id in ids {
-            new.extend(self.db.event(id).await?);
-        }
-        let items = [
-            Arc::new(crate::item::Item::system(intent::SYSTEM)),
-            Arc::new(crate::item::Item::user(intent::user(
-                &shown(&before),
-                &shown(&new),
-            ))),
-        ];
-        let mut call = self
-            .client
-            .call(
-                &self.model,
-                self.effort.as_deref(),
-                &self.session,
-                &items,
-                &[],
-            )
-            .await?;
-        let mut text = String::new();
-        while let Some(piece) = call.next().await? {
-            text.push_str(&piece);
-        }
-        Ok(intent::parse(&text))
-    }
 }
 
 #[cfg(test)]

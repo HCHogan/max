@@ -39,7 +39,7 @@ flowchart LR
 1. A platform gateway delivers a message to its adapter, which normalises it into an `Inbound` with its files listed.
 2. Ingest finds the source's sandbox. An unbound chat is dropped unless it is an owner's or a listed account's DM (which makes a new sandbox) or carries `/host bind <code>`. Ingest then fetches the files concurrently, and the sandbox's queue writes its events in arrival order once their files are in.
 3. The ledger records the event (idempotent on the platform id), grants its files to the sandbox, and moves the hub's `head` watch. A `/host` command is answered right after.
-4. The sandbox's agent, following `GET /events`, receives the event. If the event addresses Max (or the classifier decides it is worth a word), the agent opens a turn.
+4. The sandbox's agent, following `GET /events`, receives the event. If the event addresses Max, or the classifier (`max-intent`, which follows the events too) wakes Max because it judges the chat wants a word, the agent opens a turn.
 5. The turn projects a context from the agent's own copy of the events, calls the model through `POST /llm/…`, and runs `shell` calls as systemd units in the VM.
 6. As the model streams, each finished message is posted through `POST /sources/{s}/messages`. The host sends it on the platform, records it, and the agent sees its own message come back through `/events`.
 
@@ -60,7 +60,7 @@ max-agent ──► max-wire, avouch
 | `max` | The host: ingest, file fetching and store, the HTTP routes, host commands, the VM owner, the `/llm` and `/api` proxies, `Scope`. |
 | `max-qq`, `max-discord` | Platform adapters implementing `max::source::Adapter`. |
 | `max-cli` | The `max` binary: `run`, `check-config`, `vm-check`, `migrate-v1`. |
-| `max-agent` | What runs in a VM: the default agent (`max-agent`), its classifier, and `maxx`, the tools' CLI. Built into the guest image. |
+| `max-agent` | What runs in a VM: the default agent (`max-agent`), the classifier (`max-intent`), and `maxx`, the tools' CLI. Built into the guest image. |
 
 `max-agent` doesn't depend on `max` or `max-db`, so a change to the host doesn't change the guest image. A change to `max-agent` or `max-wire` does, and that restarts every VM on deploy (see [vm-and-jobs.md](design/vm-and-jobs.md#boot-attach-resets-and-deploy-restarts)).
 
@@ -79,7 +79,7 @@ root scope
 
 Shutdown on SIGTERM or SIGINT closes the root scope with a 10 s grace: gateways stop and save their resume points, the accept loop stops, and tasks that don't finish in time are aborted. Then the database closes, and the runtime gets 10 s for blocking threads. The module's `TimeoutStopSec` is 30 s. VMs are separate host units (`maxx-vm@<id>`) and keep running. Calls they make while max is down wait in `maxx.socket`'s backlog for the next max.
 
-In the guest, the agent is a single loop over a `select!`: events from the host, pokes on its socket, the running turn, classifier batches, the idle timer, and SIGTERM. A lost connection to the host interrupts nothing: the agent waits 2 s, reads `/info` again, and follows from the last event it kept. See [runtime.md](design/runtime.md).
+In the guest, the agent is a single loop over a `select!`: events from the host, pokes on its socket, the running turn, the idle timer, and SIGTERM. The classifier is a unit of its own that wakes Max through the agent's database and socket, as `maxx wake` does. A lost connection to the host interrupts nothing: the agent waits 2 s, reads `/info` again, and follows from the last event it kept. See [runtime.md](design/runtime.md).
 
 ## Data and Execution Invariants
 

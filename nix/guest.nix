@@ -310,6 +310,24 @@ in
     };
   };
 
+  # The classifier (max-intent, crates/max-agent/src/intent): it follows
+  # the events too, and wakes Max as `maxx wake` does when the chat may
+  # want it. The image's always, whichever agent runs.
+  systemd.services.max-intent = {
+    wantedBy = [ "multi-user.target" ];
+    after = [
+      "max-guest.service"
+      "max-host.socket"
+    ];
+    unitConfig.RequiresMountsFor = "/work";
+    serviceConfig = {
+      ExecStart = "${maxAgent}/bin/max-intent";
+      WorkingDirectory = "/work";
+      Restart = "always";
+      RestartSec = 2;
+    };
+  };
+
   # max asks the guest's systemd how the guest and its units are, and has
   # it start the fallback (/host fallback), at systemd's own Varlink
   # socket: the hybrid vsock's port 7778 leads to it. What is trusted is the way, as

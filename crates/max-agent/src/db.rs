@@ -393,6 +393,19 @@ impl Db {
         Ok(())
     }
 
+    /// Whether the newest turn runs, as far as its row says: one the agent
+    /// left when it was killed stays open until the next begins.
+    ///
+    /// # Errors
+    ///
+    /// When the database fails.
+    pub async fn turn_runs(&self) -> Result<bool, Error> {
+        let row = sqlx::query("SELECT ended IS NULL FROM turns ORDER BY id DESC LIMIT 1")
+            .fetch_optional(&self.0)
+            .await?;
+        Ok(row.map(|row| row.try_get(0)).transpose()?.unwrap_or(false))
+    }
+
     /// Where the tails of the last turns ended, for a new tail to be cut
     /// into the same blocks.
     ///

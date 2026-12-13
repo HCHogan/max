@@ -15,6 +15,7 @@ use crate::testing::{ME, at, info, message};
 
 struct Harness {
     shared: Shared,
+    host: Host,
     dir: PathBuf,
     db: Db,
     _tasks: JoinSet<()>,
@@ -62,8 +63,9 @@ async fn start(
     let mut tasks = JoinSet::new();
     let router = fake::router(Arc::clone(&shared));
     tasks.spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let host = Host::new(&format!("http://{address}"));
     let config = Config {
-        host: Host::new(&format!("http://{address}")),
+        host: host.clone(),
         db: db_path,
         work: dir.clone(),
         jobs: vec![jobs.display().to_string()],
@@ -77,6 +79,7 @@ async fn start(
     tasks.spawn(async move { serve(config).await.unwrap() });
     let harness = Harness {
         shared,
+        host,
         dir,
         db,
         _tasks: tasks,
@@ -265,6 +268,43 @@ async fn a_wake_then_kill() {
         harness.sent(),
         ["#2 Message → #1: ```text\nkilled: the turn and the VM's jobs\n```"]
     );
+    let _ = std::fs::remove_dir_all(&harness.dir);
+}
+
+/// The classifier beside the agent: a message nobody addressed to Max is
+/// judged, and a yes wakes a turn that reads the classifier's reason.
+#[tokio::test]
+async fn the_classifier_wakes_a_turn() {
+    let answers = vec![
+        says(r#"{"trigger": true, "reason": "有人在问 Rust"}"#),
+        says("Pin 是为了自引用"),
+    ];
+    let harness = start(sandbox(), Vec::new(), answers, None).await;
+    let config = crate::intent::Config {
+        host: harness.host.clone(),
+        db: harness.dir.join("agent.db").display().to_string(),
+        socket: harness.dir.join("agent.sock"),
+        model: Some(settings::IntentModel {
+            model: "test/model".into(),
+            effort: None,
+        }),
+    };
+    let mut classifier = JoinSet::new();
+    classifier.spawn(async move { crate::intent::serve(config).await.unwrap() });
+    harness.until(|host| host.followers > 1).await;
+    fake::add(
+        &harness.shared,
+        message(0, at(4, 0), "有人懂 Rust 的 Pin 吗"),
+    );
+    harness.ended(&["answered"]).await;
+    let requests = harness.requests();
+    assert_eq!(requests.len(), 2);
+    let turn = requests[1]["messages"].to_string();
+    assert!(
+        turn.contains("max-wake (intent): [判定：有人在问 Rust]"),
+        "{turn}"
+    );
+    assert_eq!(harness.sent(), ["#2 Message: Pin 是为了自引用"]);
     let _ = std::fs::remove_dir_all(&harness.dir);
 }
 

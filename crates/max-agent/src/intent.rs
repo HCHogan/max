@@ -5,12 +5,17 @@
 //! which batches them for a small model and caps how often its verdicts
 //! wake Max. A message that addresses Max wakes it by itself and never
 //! comes here. Times are the caller's; the state is in memory only.
+//! [`serve`] is the loop around it, the VM's `max-intent`.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use max_wire::EventId;
 use serde::Deserialize;
+
+mod serve;
+
+pub use serve::{Config, serve};
 
 /// The most messages of one batch.
 const BATCH: usize = 30;

@@ -37,8 +37,9 @@ max（宿主）
          │  经 vsock 的 HTTP（虚拟机内为 127.0.0.1:7777）
          ▼
 按沙箱隔离的 NixOS microVM（cloud-hypervisor）
-  ├── max-agent           跟随 /events，被 @ 或判定器唤醒，
+  ├── max-agent           跟随 /events，被 @ 或唤醒行唤醒，
   │                       跑轮次、流式发送回复（或 /work/.max/agent）
+  ├── max-intent          判定器：群里可能需要 Max 时唤醒它
   ├── shell               maxx CLI、脚本中的 tools.*
   ├── 无头 Chromium        Playwright over CDP，持久化配置
   ├── 后台任务             fx 与长命令，作为临时 unit 运行
@@ -57,7 +58,7 @@ max（宿主）
 | `crates/max-qq` | QQ 官方机器人适配器（基于 [`qqbot`](https://github.com/HCHogan/qqbot)）。 |
 | `crates/max-discord` | Discord 适配器（基于 `twilight`）。 |
 | `crates/max-cli` | `max` 可执行文件（`run`、`check-config`、`vm-check`、`migrate-v1`）。 |
-| `crates/max-agent` | 每台虚拟机里运行的东西：默认 agent 与判定器、基于 [`avouch`](https://github.com/HCHogan/avouch) 的 LLM 客户端，以及 `maxx`。 |
+| `crates/max-agent` | 每台虚拟机里运行的东西：默认 agent、判定器（`max-intent`）、基于 [`avouch`](https://github.com/HCHogan/avouch) 的 LLM 客户端，以及 `maxx`。 |
 | `nix/` | 虚拟机镜像（`guest.nix`、`maxx`、JS SDK、Chromium、任务）与宿主模块（`module.nix`）。 |
 | `docs/` | 架构、协议与子系统设计文档（[docs/README.md](docs/README.md)）。 |
 

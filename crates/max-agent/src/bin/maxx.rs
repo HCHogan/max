@@ -588,12 +588,13 @@ async fn wake(args: Wake) -> Result<Value, Failure> {
         return Err(bad("there is nothing to say"));
     }
     let source = args.source.or_else(unit).unwrap_or("program".to_owned());
-    let db = open_db().await?;
-    let id = db
-        .add_wake(db.last_event().await?, &source, &text, false)
-        .await?;
-    // The agent takes it now if it is there, and when it starts if not.
-    let _ = tokio::net::UnixStream::connect(max_agent::agent::socket_path()).await;
+    let id = max_agent::agent::add_wake(
+        &open_db().await?,
+        max_agent::agent::socket_path().as_ref(),
+        &source,
+        &text,
+    )
+    .await?;
     Ok(json!({"wake": id}))
 }
 

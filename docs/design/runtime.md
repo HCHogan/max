@@ -34,7 +34,6 @@ At start the agent opens its database, reads `/info`, binds `/run/max/agent.sock
 - **An event**: store it, and handle it further only if it is past the *wake cursor*. With no cursor, the first boot takes `info.head`, so an agent never wakes on history.
 - **A connection on the agent socket**: re-read the wakes that programs wrote into the database (`maxx wake`, background-command notices).
 - **A finished task**: a model call's output or a `shell` call's result, fed to the turn's state machine.
-- **A finished classifier call**.
 - **The idle deadline**: end the waiting turn.
 - **SIGTERM**: interrupt the turn, record it, and exit.
 
@@ -45,7 +44,7 @@ When the event stream ends, the agent waits 2 s, reads `/info` again, and follow
 An event is *live* when its id is past `info.resumed_after`. Events from before the sandbox was last started are read but wake nothing.
 
 - A live event from someone else that **addresses** Max wakes a turn, as does a follow-up message from someone who addressed Max in the open turn.
-- Any other live message, when `/proactive` is on (the default), goes to the **classifier**. The classifier batches up to 30 messages and asks the image's intent model whether the chat wants Max. A yes becomes a wake row `[判定：<reason>]`, with the reason cut to 40 characters, at most 20 an hour.
+- Any other live message, when `/proactive` is on (the default), goes to the **classifier**, `max-intent.service`. The classifier batches up to 30 messages and asks the image's intent model whether the chat wants Max. A yes becomes a wake row `[判定：<reason>]`, written as `maxx wake` writes one, with the reason cut to 40 characters, at most 20 an hour. See [The Classifier](#the-classifier-max-intent).
 - **Programs** wake Max with `maxx wake`, which writes a wake row with its source (`--source`, else the calling unit, else `program`) and pokes the socket. Background commands report their end this way.
 - A **failed turn** with no event to reply to leaves a wake row saying so, which the next turn reads.
 
@@ -54,6 +53,14 @@ The saved cursor stays before the first direct wake no turn has answered, so a w
 ### Commands
 
 `/model`, `/effort`, `/persona`, `/idle <60–7200>`, `/proactive`, `/clear`, `/kill` and `/status`, first in a message or after mentions of Max, are the agent's; `/host …` is the host's and wakes nothing. Anyone in the chat may ask what is set (`/status`, and the settings without an argument) and `/kill` a turn that runs away. Changing a setting and `/clear` are for the chat's owner and admins, the bot's owners, and the person in a direct chat; others are told so. This is a guard against slips in a busy group, not a wall: the VM is the whole chat's, so anyone can have Max change the agent's database. They change the chat's settings in the agent's database, over the image's defaults in `/etc/max/agent.json`. The answer is a fenced reply, sent only for a live command. `/kill` interrupts the turn and stops every `max-job-*` and `max-call-*` unit.
+
+### The Classifier (`max-intent`)
+
+`max-intent.service` is the image's second program, a unit beside the agent whichever agent runs. It follows `/events` from the head at its start, keeps each event in the agent's database too (so that what it shows the model doesn't wait for the agent), and reads `/proactive` there. It passes over Max's own messages, commands (`/kill` drops the batch it has), messages that address Max, and the messages of someone who addressed Max while the newest turn in the database runs: the agent wakes that turn for them itself. Its batches and hourly cap are in memory, so a restart drops the batch being judged and judges nothing from before.
+
+#### Design Rationale
+
+The classifier is a program of the sandbox that wakes Max, like a background command's notice, not a branch of the agent's loop. A replaced agent (`/work/.max/agent`) gets the classifier's wakes without carrying a classifier, a classifier that fails restarts without touching a turn, and the agent's loop has only the turn and its own inputs. The price is a second follower of `/events` and a copy of the agent's follow-up rule, read from the turn rows rather than shared in memory.
 
 ### Turns (`run.rs`)
 
