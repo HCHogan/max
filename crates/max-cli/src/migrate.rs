@@ -174,13 +174,19 @@ fn source(platform: &str, native: &str, sandbox: i64, title: Option<String>) -> 
     let legacy;
     let (platform, direct, native_id, scope, prefix) = match platform {
         "qq_legacy" => {
-            let (direct, number, prefix) = match native.split_once(':')? {
-                ("group", number) => (false, number, "qq-legacy-g"),
-                ("private", number) => (true, number, "qq-legacy-d"),
+            let (direct, letter, number) = match native.split_once(':')? {
+                ("group", number) => (false, 'g', number),
+                ("private", number) => (true, 'd', number),
                 _ => return None,
             };
-            legacy = format!("legacy:{number}");
-            (Platform::Qq, direct, legacy.as_str(), json!({}), prefix)
+            legacy = format!("legacy:{letter}:{number}");
+            (
+                Platform::Qq,
+                direct,
+                legacy.as_str(),
+                json!({}),
+                "qq-legacy",
+            )
         }
         "qq" => {
             if let Some(group) = native.strip_prefix("group:") {
@@ -214,7 +220,10 @@ fn source(platform: &str, native: &str, sandbox: i64, title: Option<String>) -> 
         _ => return None,
     };
     Some(Source {
-        id: format!("{prefix}-{}", native_id.trim_start_matches("legacy:")),
+        id: format!(
+            "{prefix}-{}",
+            native_id.trim_start_matches("legacy:").replace(':', "-")
+        ),
         sandbox,
         platform,
         direct,
@@ -270,6 +279,12 @@ async fn messages(
                 Some((row.get(0), source.id))
             })
             .collect();
+    let known: HashSet<String> = sqlx::query("select sha256 from media")
+        .fetch_all(&mut *old)
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
     let mut stored: HashMap<(i64, i64), String> = HashMap::new();
     for row in sqlx::query("select message_id, ordinal, sha256 from message_media")
         .fetch_all(&mut *old)
@@ -337,7 +352,9 @@ async fn messages(
         let nodes: Vec<Value> = serde_json::from_str(&row.get::<String, _>(12)).unwrap_or_default();
         let mut body = Body::default();
         for node in &nodes {
-            body.node(node, people, |ordinal| stored.get(&(id, ordinal)).cloned());
+            body.node(node, people, &known, |ordinal| {
+                stored.get(&(id, ordinal)).cloned()
+            });
         }
         let mut raw: Value = serde_json::from_str(&row.get::<String, _>(13)).unwrap_or(Value::Null);
         // QQ quotes a message by an index of its own: of Max's messages, it
@@ -405,7 +422,8 @@ async fn messages(
         }
     }
     sqlx::query(
-        "update sqlite_sequence set seq = (select max(id) from events) where name = 'events'",
+        "update sqlite_sequence set seq = (select coalesce(max(id), 0) from events)
+        where name = 'events'",
     )
     .execute(&mut *new)
     .await?;
@@ -425,7 +443,15 @@ struct Body {
 }
 
 impl Body {
-    fn node(&mut self, node: &Value, people: &People, stored: impl Fn(i64) -> Option<String>) {
+    /// `stored` is the file of the message's media node at an ordinal;
+    /// failing that, the node's own hash is taken if the store has it.
+    fn node(
+        &mut self,
+        node: &Value,
+        people: &People,
+        known: &HashSet<String>,
+        stored: impl Fn(i64) -> Option<String>,
+    ) {
         let str = |key: &str| node[key].as_str().map(str::to_owned);
         match node["type"].as_str() {
             Some("text") => self
@@ -460,8 +486,10 @@ impl Body {
             Some("media") => {
                 let meta = &node["meta"];
                 let ordinal = i64::try_from(self.attachments.len()).unwrap_or(i64::MAX);
-                let sha256 =
-                    stored(ordinal).or_else(|| node["media"]["blob"].as_str().map(str::to_owned));
+                let sha256 = stored(ordinal).or_else(|| {
+                    let blob = node["media"]["blob"].as_str()?;
+                    known.contains(blob).then(|| blob.to_owned())
+                });
                 let kind = match meta["kind"].as_str() {
                     Some("image") => MediaKind::Image,
                     Some("sticker") => MediaKind::Sticker,
