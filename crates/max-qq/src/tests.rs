@@ -107,12 +107,15 @@ fn native_calls_stay_in_their_chat() {
     let source = group("G1");
     assert!(allowed(&source, "/v2/groups/G1/messages"));
     assert!(allowed(&source, "/v2/groups/G1/files"));
+    assert!(allowed(&source, "/v2/groups/G1/messages/ROBOT1.0_a-B.c!!"));
     for path in [
         "/v2/groups/G2/messages",
         "/v2/groups/G1",
         "/v2/groups/G1/",
         "/v2/groups/G1/../G2/messages",
         "/v2/groups/G1/%2e%2e/G2/messages",
+        "/v2/groups/G1/..\\G2\\messages",
+        "/v2/groups/G1/x#/../../G2",
         "/v2/users/G1/messages",
         "/users/@me",
     ] {

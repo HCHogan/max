@@ -266,22 +266,16 @@ pub(crate) fn message(d: &Value, chat: Chat, me: &Bot, guilds: &Guilds) -> Inbou
     let author = &d["author"];
     let guild = d["guild_id"].as_str();
     let everyone = d["mention_everyone"] == true;
-    let mut said = said(
-        str_of(d, "content"),
-        &d["mentions"],
-        everyone,
-        me,
-        guild,
-        guilds,
-    );
+    let content = content(d);
+    let mut said = said(&content, &d["mentions"], everyone, me, guild, guilds);
     let mut files = files(d);
     for snapshot in (d["message_snapshots"].as_array().into_iter().flatten())
         .map(|snapshot| &snapshot["message"])
     {
         said.push(Said::Text("\n[forward] ".to_owned()));
-        let content = str_of(snapshot, "content");
+        let content = self::content(snapshot);
         said.extend(self::said(
-            content,
+            &content,
             &snapshot["mentions"],
             false,
             me,
@@ -316,6 +310,30 @@ pub(crate) fn message(d: &Value, chat: Chat, me: &Bot, guilds: &Guilds) -> Inbou
         raw: d.clone(),
     }
 }
+
+/// A message's text: its content, then the text displays of its
+/// components, which a message laid out with components has instead.
+fn content(d: &Value) -> String {
+    fn displays(components: &Value, text: &mut String) {
+        for component in components.as_array().into_iter().flatten() {
+            if component["type"] == TEXT_DISPLAY
+                && let Some(content) = component["content"].as_str()
+            {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(content);
+            }
+            displays(&component["components"], text);
+        }
+    }
+    let mut text = str_of(d, "content").to_owned();
+    displays(&d["components"], &mut text);
+    text
+}
+
+/// A component that is text, of the layout `IS_COMPONENTS_V2` flags.
+const TEXT_DISPLAY: u64 = 10;
 
 fn files(d: &Value) -> Vec<Remote> {
     let attachments = (d["attachments"].as_array().into_iter().flatten()).map(|attachment| {

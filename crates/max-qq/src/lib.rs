@@ -315,6 +315,10 @@ impl Qq {
                 if source.direct { "users" } else { "groups" }
             )));
         }
+        let sends = call.method == axum::http::Method::POST && path.ends_with("/messages");
+        if sends {
+            self.take(&source.native_id)?;
+        }
         let token = self.client.token().await.map_err(|error| failure(&error))?;
         let mut request = self
             .http
@@ -341,11 +345,9 @@ impl Qq {
             .bytes()
             .await
             .map_err(|error| Failure::unknown(format!("QQ's answer broke off: {error}")))?;
-        let sent = (status.is_success()
-            && call.method == axum::http::Method::POST
-            && path.ends_with("/messages"))
-        .then(|| self.sent(source, &call.body, &body))
-        .flatten();
+        let sent = (status.is_success() && sends)
+            .then(|| self.sent(source, &call.body, &body))
+            .flatten();
         Ok(NativeAnswer {
             status,
             headers,
@@ -392,7 +394,9 @@ impl Qq {
 }
 
 /// Whether a native call of `path` stays in `source`'s chat: under
-/// `/v2/groups/{group_openid}/` or `/v2/users/{openid}/`.
+/// `/v2/groups/{group_openid}/` or `/v2/users/{openid}/`, each segment
+/// after it made of what QQ's names and message ids are made of, and not
+/// of dots alone.
 fn allowed(source: &Source, path: &str) -> bool {
     let kind = if source.direct { "users" } else { "groups" };
     let segments: Vec<&str> = path.split('/').collect();
@@ -400,7 +404,10 @@ fn allowed(source: &Source, path: &str) -> bool {
     head == ["", "v2", kind, source.native_id.as_str()]
         && !rest.is_empty()
         && rest.iter().all(|segment| {
-            !segment.is_empty() && *segment != "." && *segment != ".." && !segment.contains('%')
+            segment.chars().any(|c| c != '.')
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-!".contains(c))
         })
 }
 

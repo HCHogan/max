@@ -93,6 +93,27 @@ fn a_message_is_what_the_ledger_records() {
     assert_eq!(got.raw, d);
 }
 
+/// A message laid out with components has its text in their text
+/// displays, a container's included.
+#[test]
+fn a_components_message_keeps_its_text() {
+    let d = json!({
+        "id": "502", "channel_id": "30", "guild_id": "10", "type": 0, "flags": 32768,
+        "author": { "id": "2", "username": "xiaoming" }, "content": "",
+        "components": [
+            { "type": 10, "content": "## 投票" },
+            { "type": 17, "components": [
+                { "type": 10, "content": "选一个" },
+                { "type": 1, "components": [{ "type": 2, "label": "A", "custom_id": "a" }] }
+            ] }
+        ]
+    });
+    let [got] = &gateway::inbound("MESSAGE_CREATE", &d, &me(), &guilds())[..] else {
+        panic!("one event")
+    };
+    assert_eq!(got.said, [Said::Text("## 投票\n选一个".into())]);
+}
+
 #[test]
 fn the_bots_own_doings_are_left_to_its_answers() {
     let (me, guilds) = (me(), guilds());
