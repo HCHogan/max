@@ -75,7 +75,7 @@ Tokens are estimated as one per three bytes, and the provider's count replaces t
 ## Memory and History
 
 - **Memory**: `/work/.max/memory.md` is a file Max edits with `shell`. Each turn shows up to its first 3000 tokens in the volatile block. Nothing else is remembered across turns.
-- **History**: `maxx history [words…] [--who name] [--after id] [--before id] [--limit n]` searches the agent's copy of the events. With words, it takes up to 2000 candidates that contain every word and ranks them by how often the words occur (capped at five per word), newest first among equals. Without words, it lists in order. `--id N` shows one event whole, and `--raw` adds its platform payload.
+- **History**: `maxx history [words…] [--who name] [--after id] [--before id] [--limit n]` searches the agent's copy of the events. With words, it takes up to 2000 of the newest events that contain any of them and ranks them by how many of the words they contain, then by how often the words occur (capped at five per word), newest first among equals, so synonyms can be searched together. Without words, it lists in order. `--id N` shows one event whole, and `--raw` adds its platform payload.
 
 ## Design Rationale
 

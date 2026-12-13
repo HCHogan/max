@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use max_wire::{Event, Info, Kind};
+use max_wire::{Event, Info};
 use serde_json::Value;
 
 use super::*;
@@ -255,15 +255,32 @@ async fn a_wake_then_kill() {
         wake.contains("max-wake (max-job-1a2b.service): [max-job-1a2b 完成] 跑完了"),
         "{wake}"
     );
-    let mut kill = message(0, at(4, 0), "/kill");
-    kill.kind = Kind::Message;
-    fake::add(&harness.shared, kill);
+    fake::add(&harness.shared, addressed("<@1> /kill"));
     harness.ended(&["interrupted"]).await;
     harness.until(|host| host.events.len() == 2).await;
     assert_eq!(
         harness.sent(),
         ["#2 Message → #1: ```text\nkilled: the turn and the VM's jobs\n```"]
     );
+    let _ = std::fs::remove_dir_all(&harness.dir);
+}
+
+/// Commands after a mention of Max: `/host …` is the host's and wakes
+/// nothing, `/model` is answered, and neither starts a turn.
+#[tokio::test]
+async fn commands_wake_nothing() {
+    let harness = start(sandbox(), Vec::new(), vec![says("不该说话")], None).await;
+    fake::add(&harness.shared, addressed("<@1> /host status"));
+    fake::add(&harness.shared, addressed("<@1>  /model"));
+    harness.until(|host| host.events.len() == 3).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let sent = harness.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0].starts_with("#3 Message → #2: ```text\nmodel: "),
+        "{sent:?}"
+    );
+    assert!(harness.requests().is_empty());
     let _ = std::fs::remove_dir_all(&harness.dir);
 }
 

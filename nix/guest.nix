@@ -298,7 +298,10 @@ in
     };
   };
   systemd.services.max-agent-fallback = {
-    after = [ "max-host.socket" ];
+    after = [
+      "max-guest.service"
+      "max-host.socket"
+    ];
     unitConfig.RequiresMountsFor = "/work";
     path = [ "/run/current-system/sw" ];
     serviceConfig = agent // {

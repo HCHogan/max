@@ -144,13 +144,18 @@ impl Host {
         Ok(())
     }
 
-    /// Stores `bytes` as a file of the sandbox's.
+    /// Stores `bytes` as a file of the sandbox's, of type `mime` if it is
+    /// known.
     ///
     /// # Errors
     ///
     /// [`Error`] when it is too big or the call fails.
-    pub async fn put_media(&self, bytes: Vec<u8>) -> Result<Stored, Error> {
-        json(self.request(Method::POST, "/media").body(bytes)).await
+    pub async fn put_media(&self, bytes: Vec<u8>, mime: Option<&str>) -> Result<Stored, Error> {
+        let mut request = self.request(Method::POST, "/media");
+        if let Some(mime) = mime {
+            request = request.header(reqwest::header::CONTENT_TYPE, mime);
+        }
+        json(request.body(bytes)).await
     }
 
     /// The bytes of the file whose SHA-256 is or begins with `sha256`.

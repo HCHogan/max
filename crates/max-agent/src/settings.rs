@@ -1,13 +1,14 @@
 //! What the chat sets for its turns, with commands the agent reads among
 //! the events: `/model`, `/effort`, `/persona`, `/idle`, `/proactive`,
-//! `/clear`, `/kill` and `/status`. `/host …` is the host's and anything
-//! else is a message. Anyone in the chat may use them.
+//! `/clear`, `/kill` and `/status`, written first or after mentions of Max.
+//! `/host …` is the host's, and the agent leaves it alone; anything else is
+//! a message. Anyone in the chat may use them.
 //!
 //! Where the chat set nothing, the image's `/etc/max/agent.json` says.
 
 use std::ops::RangeInclusive;
 
-use max_wire::{EventId, Info, Model};
+use max_wire::{EventId, Info, Model, PrincipalId};
 use serde::Deserialize;
 
 use crate::db::{self, Db};
@@ -60,12 +61,21 @@ pub enum Command {
     Clear,
     Kill,
     Status,
+    /// The host's: the host answers it, and it wakes nothing.
+    Host,
 }
 
-/// The command `text` is, if it is one of the agent's.
+/// The command `text` is, if it is one of the agent's or the host's: its
+/// first word, past the mentions of Max (`me`) that lead it.
 #[must_use]
-pub fn parse(text: &str) -> Option<Command> {
-    let text = text.trim();
+pub fn parse(text: &str, me: impl Fn(PrincipalId) -> bool) -> Option<Command> {
+    let mut text = text.trim();
+    while let Some(rest) = text.strip_prefix("<@")
+        && let Some((principal, rest)) = rest.split_once('>')
+        && principal.parse().is_ok_and(&me)
+    {
+        text = rest.trim_start();
+    }
     let rest = text.strip_prefix('/')?;
     let (word, argument) = match rest.split_once(char::is_whitespace) {
         Some((word, argument)) => (word, Some(argument.trim().to_owned())),
@@ -81,6 +91,7 @@ pub fn parse(text: &str) -> Option<Command> {
         "clear" => Command::Clear,
         "kill" => Command::Kill,
         "status" => Command::Status,
+        "host" => Command::Host,
         _ => return None,
     })
 }
@@ -234,6 +245,6 @@ pub async fn apply(
             db.set("cleared", Some(&id.to_string())).await?;
             "cleared: turns from now on don't see what came before".to_owned()
         }
-        Command::Kill | Command::Status => String::new(),
+        Command::Kill | Command::Status | Command::Host => String::new(),
     })
 }

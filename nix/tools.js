@@ -77,8 +77,8 @@ async function request(name, args = {}) {
 // The chat's rows as they come, from after `after` or from now: what
 // `maxx events` prints, a row a line. It goes on until the program stops
 // reading, and maxx comes to max again by itself.
-async function* follow({ after, full } = {}) {
-  const args = JSON.stringify({ ...(after === undefined ? {} : { after }), ...(full ? { full: true } : {}) });
+async function* follow({ after } = {}) {
+  const args = JSON.stringify(after === undefined ? {} : { after });
   const child = spawn(maxx(), ["events", args], { stdio: ["ignore", "pipe", "inherit"] });
   const ended = new Promise(resolve => {
     child.on("error", error => resolve(`maxx didn't start: ${error.message}`));

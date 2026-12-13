@@ -304,7 +304,7 @@ impl Agent {
             let _ = turn.run.lines(parts);
         }
         let command = match (event.kind, me) {
-            (Kind::Message, false) => settings::parse(&event.text),
+            (Kind::Message, false) => settings::parse(&event.text, |id| self.is_me(id)),
             _ => None,
         };
         if let Some(command) = command {
@@ -357,6 +357,7 @@ impl Agent {
         tasks: &mut JoinSet<Done>,
     ) -> Result<(), Error> {
         let answer = match &command {
+            Command::Host => return Ok(()),
             Command::Kill => {
                 self.intent.forget();
                 let killed = self.turn.is_some();
@@ -819,10 +820,13 @@ impl Agent {
         let Some(source) = self.info.sources.first() else {
             return;
         };
+        // The end of it, as much as a chat's message holds.
+        let log = log.trim();
+        let skip = log.chars().count().saturating_sub(1500);
+        let log: String = log.chars().skip(skip).collect();
         let message = PostMessage {
             text: format!(
-                "/work/.max/agent 停了，现在是镜像里的默认 agent 接手。它最后的日志：\n```text\n{}\n```",
-                log.trim()
+                "/work/.max/agent 停了，现在是镜像里的默认 agent 接手。它最后的日志：\n```text\n{log}\n```"
             ),
             ..PostMessage::default()
         };

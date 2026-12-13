@@ -401,9 +401,10 @@ async fn history(host: &Host, args: History) -> Result<Value, Failure> {
         binds.push(format!("%{}%", escaped(who)));
     }
     let words: Vec<String> = args.words.iter().map(|word| word.to_lowercase()).collect();
-    for word in &words {
-        query.push_str(" AND lower(text) LIKE ? ESCAPE '\\'");
-        binds.push(format!("%{}%", escaped(word)));
+    if !words.is_empty() {
+        let any = vec!["lower(text) LIKE ? ESCAPE '\\'"; words.len()].join(" OR ");
+        query.push_str(&format!(" AND ({any})"));
+        binds.extend(words.iter().map(|word| format!("%{}%", escaped(word))));
     }
     let candidates = if words.is_empty() { limit } else { 2000 };
     query.push_str(&format!(" ORDER BY id DESC LIMIT {candidates}"));
@@ -411,13 +412,14 @@ async fn history(host: &Host, args: History) -> Result<Value, Failure> {
     if words.is_empty() {
         events.reverse();
     } else {
-        // Most mentions of the words first; of as many, the newest.
-        let score = |event: &Event| -> usize {
+        // Most of the words first, then most mentions of them; of as
+        // many, the newest.
+        let score = |event: &Event| -> (usize, usize) {
             let text = event.text.to_lowercase();
-            words
-                .iter()
-                .map(|word| text.matches(word.as_str()).count().min(5))
-                .sum()
+            let counts = words.iter().map(|word| text.matches(word.as_str()).count());
+            counts.fold((0, 0), |(found, often), count| {
+                (found + usize::from(count > 0), often + count.min(5))
+            })
         };
         events.sort_by_key(|event| (std::cmp::Reverse(score(event)), std::cmp::Reverse(event.id)));
         events.truncate(usize::try_from(limit).unwrap_or(20));
@@ -541,11 +543,13 @@ async fn media_get(host: &Host, args: MediaGet) -> Result<Value, Failure> {
 
 async fn media_put(host: &Host, args: Path) -> Result<Value, Failure> {
     let bytes = tokio::fs::read(&args.path).await?;
-    let kind = match image::guess_format(&bytes) {
-        Ok(_) => MediaKind::Image,
-        Err(_) => MediaKind::File,
+    let format = image::guess_format(&bytes).ok();
+    let kind = match format {
+        Some(_) => MediaKind::Image,
+        None => MediaKind::File,
     };
-    let stored = host.put_media(bytes).await?;
+    let mime = format.map(|format| format.to_mime_type());
+    let stored = host.put_media(bytes, mime).await?;
     open_db().await?.add_media(&stored.sha256, kind).await?;
     let tag = format!("<media:{}>", &stored.sha256[..stored.sha256.len().min(12)]);
     Ok(json!({"sha256": stored.sha256, "size": stored.size, "mime": stored.mime, "tag": tag}))
