@@ -304,9 +304,10 @@ fn spent(hub: &Hub, totals: &[usage::Total]) -> String {
 
 #[expect(clippy::cast_precision_loss, reason = "a price for show")]
 fn reckoned(total: &usage::Total, price: Price) -> f64 {
-    let fresh = (total.input - total.cached).max(0) as f64;
+    let fresh = (total.input - total.cached - total.written).max(0) as f64;
     let cached = total.cached as f64 * price.cached.unwrap_or(price.input);
-    (fresh * price.input + cached + total.output as f64 * price.output) / 1e6
+    let written = total.written as f64 * price.written.unwrap_or(price.input);
+    (fresh * price.input + cached + written + total.output as f64 * price.output) / 1e6
 }
 
 #[expect(clippy::cast_precision_loss, reason = "a count for show")]

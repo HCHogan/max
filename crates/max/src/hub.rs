@@ -3,7 +3,7 @@
 //! stream waits on.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use chrono::FixedOffset;
@@ -41,6 +41,8 @@ pub struct Hub {
     pub head: watch::Sender<EventId>,
     /// When each source was last shown typing.
     pub typed: Mutex<HashMap<String, Instant>>,
+    /// The bot's principal by platform and account, once it is known.
+    pub mine: Mutex<HashMap<(Platform, String), PrincipalId>>,
 }
 
 impl std::fmt::Debug for Hub {
@@ -175,7 +177,21 @@ impl Hub {
     ///
     /// Returns an error if the ledger can't be written.
     pub async fn me(&self, conn: &mut Conn, adapter: &dyn Adapter) -> sqlx::Result<PrincipalId> {
+        if let Some(principal) = self.known_me(adapter) {
+            return Ok(principal);
+        }
         let me = adapter.me();
-        sandboxes::principal_of(conn, adapter.platform(), &me.id, &me.name).await
+        let principal = sandboxes::principal_of(conn, adapter.platform(), &me.id, &me.name).await?;
+        let mut mine = self.mine.lock().unwrap_or_else(PoisonError::into_inner);
+        mine.insert((adapter.platform(), me.id.clone()), principal);
+        Ok(principal)
+    }
+
+    /// The bot's principal on `platform`, if [`Self::me`] has found it.
+    #[must_use]
+    pub fn known_me(&self, adapter: &dyn Adapter) -> Option<PrincipalId> {
+        let mine = self.mine.lock().unwrap_or_else(PoisonError::into_inner);
+        mine.get(&(adapter.platform(), adapter.me().id.clone()))
+            .copied()
     }
 }

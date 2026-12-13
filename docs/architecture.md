@@ -84,7 +84,7 @@ In the guest, the agent is a single loop over a `select!`: events from the host,
 ## Data and Execution Invariants
 
 1. **The ledger is append-only.** Edits, recalls and reactions are events of their own that point at their target. An event is recorded once per platform id, so a gateway echo of the host's own send, or a replay after a resume, is the same event.
-2. **Events are ordered per sandbox.** A slow file never lets a later message of the same sandbox be recorded first, and a gateway's saved resume point never passes an event that isn't written yet.
+2. **Events are ordered per sandbox.** A slow file never lets a later message of the same sandbox be recorded first, and a gateway's saved resume point never passes an event that isn't written yet, except one the ledger refused, which is given up with a warning.
 3. **Platform first, then record.** An act is recorded only after the platform accepted it. One whose fate is unknown is reported as `delivery_unknown`, not retried blindly. Discord sends carry an idempotency nonce and are retried once.
 4. **A sandbox sees only its own.** Every route is scoped to the calling VM's sandbox, which the host learns from the connection's process. No token exists that a guest could leak.
 5. **Keys stay on the host.** Model, API and platform credentials are added by the host on the way out. A guest never holds one.

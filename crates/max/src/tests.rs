@@ -233,6 +233,7 @@ async fn harness(pool: &SqlitePool, files: Option<std::net::SocketAddr>) -> Harn
         codes: crate::host::Codes::default(),
         head: watch::Sender::new(0),
         typed: Mutex::default(),
+        mine: Mutex::default(),
     });
     let mut scope = Scope::new();
     let inbox = ingest::start(&hub, &[Platform::Qq], &mut scope)

@@ -210,6 +210,7 @@ async fn serve(
         codes: host::Codes::default(),
         head: watch::Sender::new(0),
         typed: Mutex::new(HashMap::new()),
+        mine: Mutex::default(),
     });
     if let Some(vms) = hub.vms.clone() {
         let listener = vm::listen(vms.dir())?;

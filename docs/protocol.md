@@ -120,7 +120,7 @@ Calls the platform's own HTTP API as the bot: the method, the path with its quer
 
 ### `POST /media`
 
-The body is a file, up to 64 MiB (`413` beyond). The host stores it by SHA-256 and grants it to the sandbox. `Content-Type` is kept as its MIME type unless it is `application/octet-stream`. The answer is `{sha256, size, mime?}`.
+The body is a file, up to 64 MiB (`413` beyond); an empty body is `400`. The host stores it by SHA-256 and grants it to the sandbox. `Content-Type` is kept as its MIME type unless it is `application/octet-stream`. The answer is `{sha256, size, mime?}`.
 
 ### `GET /media/{hash}`
 

@@ -96,7 +96,7 @@ async fn info(
     Calling(sandbox): Calling,
 ) -> Result<Response, Failure> {
     let hub = &routes.hub;
-    let mut conn = hub.db.write().await?;
+    let mut conn = hub.db.read().await?;
     let resumed_after = sandboxes::get(&mut conn, sandbox)
         .await?
         .map_or(0, |s| s.resumed_after);
@@ -106,8 +106,12 @@ async fn info(
         let Some(adapter) = hub.adapter(source.platform) else {
             continue;
         };
+        let principal = match hub.known_me(adapter) {
+            Some(principal) => principal,
+            None => hub.me(&mut *hub.db.write().await?, adapter).await?,
+        };
         let me = Member {
-            principal: hub.me(&mut conn, adapter).await?,
+            principal,
             name: adapter.me().name.clone(),
             role: None,
             is_owner: false,
@@ -369,6 +373,9 @@ async fn upload(
             ));
         }
         partial.write(&chunk).await.map_err(stored)?;
+    }
+    if partial.size() == 0 {
+        return Err(Failure::bad("the body is empty: a file has bytes"));
     }
     let (sha256, size) = partial.finish().await.map_err(stored)?;
     let file = media::File {

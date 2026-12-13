@@ -5,7 +5,9 @@
 //! are fetched as it comes, all of them side by side, and each sandbox has
 //! a queue that writes its events in the order they came, each when its
 //! files are in. A gateway's resume point is saved only up to the events
-//! written: one still fetching when max stops is sent again on resume.
+//! written: one still fetching when max stops is sent again on resume. One
+//! the ledger fails to take is given up, with a warning, so that the resume
+//! point moves on.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -182,6 +184,7 @@ async fn run(hub: Arc<Hub>, mut arrivals: UnboundedReceiver<Arrival>, stop: Canc
             }
             Err(error) => {
                 warn!(%error, "couldn't read which sandbox a chat is in");
+                done(ticket);
                 continue;
             }
         };
@@ -253,11 +256,10 @@ async fn write(hub: Arc<Hub>, mut waiting: UnboundedReceiver<Queued>) {
                 if recorded.is_some_and(|recorded| recorded.new) {
                     host::heard(&hub, &queued.source, &queued.inbound).await;
                 }
-                done(queued.ticket);
             }
-            // Not marked done: it is sent again on resume.
             Err(error) => warn!(%error, source = queued.source.id, "couldn't record an event"),
         }
+        done(queued.ticket);
     }
 }
 

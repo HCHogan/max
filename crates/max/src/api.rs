@@ -65,8 +65,8 @@ const UNANSWERED: [HeaderName; 4] = [
     header::CONTENT_LENGTH,
 ];
 
-/// Loaded host-keyed API configurations, and what a conversation's programs
-/// are told of them (`Ledger.Info`).
+/// Loaded host-keyed API configurations, and what a sandbox's programs are
+/// told of them (`GET /info`'s `apis`).
 #[derive(Default)]
 pub struct Apis {
     table: BTreeMap<String, Api>,
@@ -112,7 +112,7 @@ impl Apis {
         })
     }
 
-    /// The configured APIs, without their secrets: what `Ledger.Info` lists.
+    /// The configured APIs, without their secrets: what `GET /info` lists.
     #[must_use]
     pub fn listed(&self) -> &[Listed] {
         &self.listed

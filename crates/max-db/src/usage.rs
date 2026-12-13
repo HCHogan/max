@@ -52,6 +52,7 @@ pub struct Total {
     pub calls: i64,
     pub input: i64,
     pub cached: i64,
+    pub written: i64,
     pub output: i64,
 }
 
@@ -65,7 +66,7 @@ pub async fn totals(
         Total,
         r#"select provider || '/' || model as "model!: String", count(*) as "calls!: i64",
             sum(input) as "input!: i64", sum(cached) as "cached!: i64",
-            sum(output) as "output!: i64"
+            sum(cache_write) as "written!: i64", sum(output) as "output!: i64"
         from llm_usage where sandbox_id = ? and at >= ?
         group by provider, model order by sum(input + output) desc"#,
         sandbox,

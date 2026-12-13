@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "select provider || '/' || model as \"model!: String\", count(*) as \"calls!: i64\",\n            sum(input) as \"input!: i64\", sum(cached) as \"cached!: i64\",\n            sum(output) as \"output!: i64\"\n        from llm_usage where sandbox_id = ? and at >= ?\n        group by provider, model order by sum(input + output) desc",
+  "query": "select provider || '/' || model as \"model!: String\", count(*) as \"calls!: i64\",\n            sum(input) as \"input!: i64\", sum(cached) as \"cached!: i64\",\n            sum(cache_write) as \"written!: i64\", sum(output) as \"output!: i64\"\n        from llm_usage where sandbox_id = ? and at >= ?\n        group by provider, model order by sum(input + output) desc",
   "describe": {
     "columns": [
       {
@@ -28,8 +28,14 @@
         "origin": "Expression"
       },
       {
-        "name": "output!: i64",
+        "name": "written!: i64",
         "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "output!: i64",
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": "Expression"
       }
@@ -42,8 +48,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "1e785706c6ac2acf9091bef19c59f399b246fab1733b0eab11c235e577f414b2"
+  "hash": "5e705cc1fddeca207bc94ee86c1a7ff41396a09d3585a5d1b7c29f9324397161"
 }
