@@ -4,8 +4,10 @@
 //! A request's body goes on as it came but for `model`, which becomes the
 //! provider's id of the model it names. The answer streams back, cut off
 //! when the provider is quiet for its idle timeout, and is kept as it
-//! passes: when it has ended, what it cost is read from it (by avouch,
-//! which reads the protocol) and recorded for the sandbox. `GET /llm`
+//! passes, with when each chunk came: when it has ended, what it cost and
+//! when its first output came are read from it (by avouch, which reads the
+//! protocol) and recorded for the sandbox, with the effort the request
+//! asked for. `GET /llm`
 //! tells a background agent (`nix/fx.sh`) its model and those it can call.
 //! See `docs/design/vm-and-jobs.md`.
 
@@ -165,14 +167,18 @@ pub fn router(models: Arc<Upstreams>, db: Db, scope: &mut Scope) -> Router {
         .with_state(forward)
 }
 
-/// An answer that passed: whose, which model's, and its bytes.
+/// An answer that passed: whose, which model's at what effort, and its
+/// bytes.
 struct Passed {
     sandbox: Option<SandboxId>,
     upstream: Arc<Upstream>,
+    effort: Option<String>,
     started: Instant,
     last: Instant,
     /// The answer; `None` once it is over [`METERED`].
     recorded: Option<Vec<u8>>,
+    /// Where in `recorded` each chunk ended, and when it came.
+    arrivals: Vec<(usize, Instant)>,
 }
 
 /// An answer as it passes; dropped, it goes to the meter, so one whose
@@ -191,6 +197,7 @@ impl Metered {
         match &mut passed.recorded {
             Some(recorded) if recorded.len() + chunk.len() <= METERED => {
                 recorded.extend_from_slice(chunk);
+                passed.arrivals.push((recorded.len(), passed.last));
             }
             _ => passed.recorded = None,
         }
@@ -227,9 +234,11 @@ async fn record(db: &Db, passed: Passed) {
     let Passed {
         sandbox,
         upstream,
+        effort,
         started,
         last,
         recorded,
+        arrivals,
     } = passed;
     let Some(recorded) = recorded else {
         return;
@@ -239,7 +248,7 @@ async fn record(db: &Db, passed: Passed) {
         Protocol::Chat => &avouch::chat::Chat,
         Protocol::Messages => &avouch::messages::Messages,
     };
-    let mut call = avouch::http::Call::replay(codec, &upstream.model, recorded);
+    let mut call = avouch::http::Call::replay(codec, &upstream.model, recorded.clone());
     let mut broke = None;
     loop {
         match call.next().await {
@@ -251,7 +260,10 @@ async fn record(db: &Db, passed: Passed) {
             }
         }
     }
-    let first = call.timing().first;
+    let first = match call.timing().first {
+        Some(_) => first_output(codec, &upstream.model, &recorded, &arrivals).await,
+        None => None,
+    };
     let used = match broke {
         Some(error) => error.usage(),
         None => match call.finish() {
@@ -272,13 +284,13 @@ async fn record(db: &Db, passed: Passed) {
         sandbox,
         provider: upstream.provider.clone(),
         model: upstream.model.clone(),
-        effort: None,
+        effort,
         input: used.input.into(),
         cached: used.cache_read.into(),
         cache_write: used.cache_write.unwrap_or(0).into(),
         output: used.output.into(),
         reasoning: used.reasoning.unwrap_or(0).into(),
-        first_ms: first.and_then(millis),
+        first_ms: first.and_then(|first| millis(first - started)),
         took_ms: millis(last - started),
     };
     let written = async {
@@ -288,6 +300,32 @@ async fn record(db: &Db, passed: Passed) {
     if let Err(error) = written.await {
         warn!(%error, "couldn't record what a model call cost");
     }
+}
+
+/// When the first output of `recorded` came: the arrival of the first
+/// chunk that ends a prefix in which avouch sees output. A replay reads
+/// its bytes at once, so its own timing can't tell; the chunks are halved
+/// over, as a prefix that has output is followed only by longer ones that
+/// have it too.
+async fn first_output(
+    codec: &dyn avouch::Codec,
+    model: &str,
+    recorded: &[u8],
+    arrivals: &[(usize, Instant)],
+) -> Option<Instant> {
+    let (mut low, mut high) = (0, arrivals.len());
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let prefix = recorded[..arrivals[mid].0].to_vec();
+        let mut call = avouch::http::Call::replay(codec, model, prefix);
+        while let Ok(Some(_)) = call.next().await {}
+        if call.timing().first.is_some() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    arrivals.get(low).map(|&(_, at)| at)
 }
 
 const NONE: &str = "the call names no model max has, and none is set for background agents";
@@ -358,6 +396,7 @@ async fn call(
             &format!("{name} is called at /llm/{endpoint}"),
         );
     }
+    let effort = effort(upstream.protocol, &fields);
     let id = serde_json::value::to_raw_value(&upstream.model).expect("a string is JSON");
     // One `model`, the upstream's: a second key can't smuggle another id.
     let mut named = false;
@@ -413,15 +452,31 @@ async fn call(
         passed: Some(Passed {
             sandbox,
             upstream: Arc::clone(upstream),
+            effort,
             started,
             last: Instant::now(),
             recorded: Some(Vec::new()),
+            arrivals: Vec::new(),
         }),
         to: forward.passed.clone(),
     });
     response
         .body(Body::from_stream(chunks(answer, idle, metered)))
         .unwrap_or_else(|_| refuse(StatusCode::BAD_GATEWAY, "the answer couldn't be passed on"))
+}
+
+/// The effort a request asks for, where avouch puts it in `protocol`.
+fn effort(protocol: Protocol, fields: &[(String, &RawValue)]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Nested {
+        effort: Option<String>,
+    }
+    let nested = |name| field::<Nested>(fields, name).and_then(|nested| nested.effort);
+    match protocol {
+        Protocol::Chat => field(fields, "reasoning_effort"),
+        Protocol::Responses => nested("reasoning"),
+        Protocol::Messages => nested("output_config"),
+    }
 }
 
 /// A JSON object's fields in order, their values unread.
@@ -499,4 +554,31 @@ pub(crate) fn refuse(status: StatusCode, message: &str) -> Response {
         axum::Json(json!({ "error": { "message": message } })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first output came with the chunk that ended the first event with
+    /// text: not the role's before it, nor the half of that event.
+    #[tokio::test]
+    async fn first_output_is_the_chunk_that_ends_text() {
+        let chunks = [
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hel",
+            "lo\"}}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ];
+        let base = Instant::now();
+        let mut recorded = Vec::new();
+        let mut arrivals = Vec::new();
+        for (n, chunk) in (0..).zip(chunks) {
+            recorded.extend_from_slice(chunk.as_bytes());
+            arrivals.push((recorded.len(), base + Duration::from_secs(n)));
+        }
+        let first = first_output(&avouch::chat::Chat, "m", &recorded, &arrivals).await;
+        assert_eq!(first, Some(base + Duration::from_secs(2)));
+    }
 }

@@ -16,7 +16,7 @@ One SQLite file (`database.path`) in WAL mode, opened with 8 read connections an
 | `media` | A stored file: sha256, size, MIME type. |
 | `sandbox_media` | Which sandboxes may read which files. |
 | `links` | One-way VM links between sandboxes (`from_id → to_id`). |
-| `llm_usage` | One row per metered `/llm` call: sandbox, provider, model, input, cached, cache-write, output and reasoning tokens, time to first byte, duration. |
+| `llm_usage` | One row per metered `/llm` call: sandbox, provider, model, the effort the request asked for, input, cached, cache-write, output and reasoning tokens, time to the first output (thinking included), duration. |
 | `gateway_sessions` | Each platform gateway's session id, sequence number and resume URL. |
 
 ### Events
