@@ -1,10 +1,9 @@
 //! `maxx`: the commands of the model's shell and of the VM's programs. Each
 //! prints JSON; a failure is a line on stderr and status 1.
 //!
-//! A command's arguments are its options, or one JSON object of the same
-//! names (`maxx history '{"who": "小明"}'`). `maxx --outcome NAME -` reads
-//! that object on stdin and prints `{"ok": true, "value": …}` or
-//! `{"ok": false, "error": {"code", "message"}}`, which `tools.js` reads.
+//! `maxx --outcome NAME -` reads a command's arguments as one JSON object
+//! of its options' names on stdin, and prints `{"ok": true, "value": …}`
+//! or `{"ok": false, "error": {"code", "message"}}`: how `tools.js` calls.
 //! `maxx jobs` and `maxx units` are the image's scripts, which `bin/maxx`
 //! runs before this.
 
@@ -16,7 +15,7 @@ use max_agent::db::{self, Db};
 use max_agent::host::{self, Host};
 use max_agent::render::Render;
 use max_wire::{ErrorCode, Event, EventId, MediaKind, PostMessage, Upload, UploadKind, WebSearch};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Parser)]
@@ -61,7 +60,7 @@ enum Media {
     Put(Path),
 }
 
-#[derive(clap::Args, Serialize, Deserialize, Default)]
+#[derive(clap::Args, Deserialize, Default)]
 #[serde(default)]
 struct History {
     /// Words to search for; none reads in order.
@@ -83,7 +82,7 @@ struct History {
     raw: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, Default)]
+#[derive(clap::Args, Deserialize, Default)]
 #[serde(default)]
 struct Send {
     /// What to send; - reads stdin.
@@ -101,24 +100,24 @@ struct Send {
     silent: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize)]
+#[derive(clap::Args, Deserialize)]
 struct React {
     id: EventId,
     emoji: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize)]
+#[derive(clap::Args, Deserialize)]
 struct Edit {
     id: EventId,
     text: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize)]
+#[derive(clap::Args, Deserialize)]
 struct Delete {
     id: EventId,
 }
 
-#[derive(clap::Args, Serialize, Deserialize)]
+#[derive(clap::Args, Deserialize)]
 struct Native {
     /// GET, POST, PATCH, PUT or DELETE.
     method: String,
@@ -131,7 +130,7 @@ struct Native {
     to: Option<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, Default)]
+#[derive(clap::Args, Deserialize, Default)]
 #[serde(default)]
 struct Events {
     /// From after this event; from now by default.
@@ -139,7 +138,7 @@ struct Events {
     after: Option<EventId>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize)]
+#[derive(clap::Args, Deserialize)]
 struct MediaGet {
     /// The file's SHA-256, or the start of it.
     sha256: String,
@@ -147,17 +146,17 @@ struct MediaGet {
     path: Option<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize)]
+#[derive(clap::Args, Deserialize)]
 struct Path {
     path: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize)]
+#[derive(clap::Args, Deserialize)]
 struct Show {
     path: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, Default)]
+#[derive(clap::Args, Deserialize, Default)]
 #[serde(default)]
 struct Words {
     words: Vec<String>,
@@ -165,7 +164,7 @@ struct Words {
     limit: Option<u32>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, Default)]
+#[derive(clap::Args, Deserialize, Default)]
 #[serde(default)]
 struct Wake {
     /// What Max reads; - reads stdin.
@@ -219,29 +218,19 @@ fn bad(error: impl std::fmt::Display) -> Failure {
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let outcome = args.get(1).is_some_and(|arg| arg == "--outcome");
-    let called = if outcome {
-        let name = args.get(2).cloned().unwrap_or_default();
-        match stdin().map(|text| serde_json::from_str::<Value>(&text)) {
-            Ok(Ok(value)) => call(&name, value).await,
-            Ok(Err(error)) => Err(bad(error)),
-            Err(error) => Err(error.into()),
-        }
-    } else if args.len() == 3 && args[2].trim_start().starts_with('{') {
-        match serde_json::from_str(&args[2]) {
-            // tools.js follows the events as `maxx events '{"after": N}'`.
-            Ok(value) if args[1] == "events" => match self::args(value) {
-                Ok(events) => return follow(events).await,
-                Err(failure) => Err(failure),
-            },
-            Ok(value) => call(&args[1], value).await,
-            Err(error) => Err(bad(error)),
-        }
+    let command = if outcome {
+        let name = args.get(2).map_or("", String::as_str);
+        stdin()
+            .map_err(Failure::from)
+            .and_then(|text| serde_json::from_str(&text).map_err(bad))
+            .and_then(|value| from_json(name, value))
     } else {
-        let (name, value) = match Cli::parse().command {
-            Command::Events(events) => return follow(events).await,
-            command => named(command),
-        };
-        call(name, value).await
+        Ok(Cli::parse().command)
+    };
+    let called = match command {
+        Ok(Command::Events(events)) if !outcome => return follow(events).await,
+        Ok(command) => call(command).await,
+        Err(failure) => Err(failure),
     };
     let mut out = std::io::stdout().lock();
     let printed = match (called, outcome) {
@@ -262,29 +251,39 @@ async fn main() -> ExitCode {
     }
 }
 
-/// A command parsed from options as its name and JSON object.
-fn named(command: Command) -> (&'static str, Value) {
-    fn value<T: Serialize>(args: &T) -> Value {
-        serde_json::to_value(args).unwrap_or_default()
+/// The command `name` with the JSON object of its arguments.
+fn from_json(name: &str, value: Value) -> Result<Command, Failure> {
+    fn args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, Failure> {
+        serde_json::from_value(value).map_err(bad)
     }
-    match command {
-        Command::History(args) => ("history", value(&args)),
-        Command::Send(args) => ("send", value(&args)),
-        Command::React(args) => ("react", value(&args)),
-        Command::Edit(args) => ("edit", value(&args)),
-        Command::Delete(args) => ("delete", value(&args)),
-        Command::Native(args) => ("native", value(&args)),
-        Command::Events(args) => ("events", value(&args)),
-        Command::Media(Media::Get(args)) => ("media-get", value(&args)),
-        Command::Media(Media::Put(args)) => ("media-put", value(&args)),
-        Command::Show(args) => ("show", value(&args)),
-        Command::WebSearch(args) => ("web-search", value(&args)),
-        Command::Wake(args) => ("wake", value(&args)),
-    }
-}
-
-fn args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, Failure> {
-    serde_json::from_value(value).map_err(bad)
+    Ok(match name.replace(['_', ' '], "-").as_str() {
+        "history" => Command::History(args(value)?),
+        "send" => Command::Send(args(value)?),
+        "react" => Command::React(args(value)?),
+        "edit" => Command::Edit(args(value)?),
+        "delete" => Command::Delete(args(value)?),
+        "native" => Command::Native(args(value)?),
+        "media-get" => Command::Media(Media::Get(args(value)?)),
+        "media-put" => Command::Media(Media::Put(args(value)?)),
+        "show" => Command::Show(args(value)?),
+        "web-search" => Command::WebSearch(args(value)?),
+        "wake" => Command::Wake(args(value)?),
+        "events" => {
+            return Err(bad(
+                "events isn't a call: run maxx events, and read its lines",
+            ));
+        }
+        name @ ("jobs" | "units") => {
+            return Err(bad(format!(
+                "maxx {name} is the image's: run it as maxx {name}"
+            )));
+        }
+        name => {
+            return Err(bad(format!(
+                "there is no command {name}: maxx --help lists them"
+            )));
+        }
+    })
 }
 
 fn stdin() -> std::io::Result<String> {
@@ -302,49 +301,38 @@ fn text(text: Option<String>) -> Result<String, Failure> {
     }
 }
 
-async fn call(name: &str, value: Value) -> Result<Value, Failure> {
+async fn call(command: Command) -> Result<Value, Failure> {
     let host = Host::from_env();
-    let name = name.replace(['_', ' '], "-");
-    match name.as_str() {
-        "history" => history(&host, args(value)?).await,
-        "send" => send(&host, args(value)?).await,
-        "react" => {
-            let React { id, emoji } = args(value)?;
+    match command {
+        Command::History(args) => history(&host, args).await,
+        Command::Send(args) => send(&host, args).await,
+        Command::React(React { id, emoji }) => {
             let source = source_of(&host, id).await?;
             Ok(json!(host.react(&source, id, emoji).await?))
         }
-        "edit" => {
-            let Edit { id, text } = args(value)?;
+        Command::Edit(Edit { id, text }) => {
             let source = source_of(&host, id).await?;
             Ok(json!(host.edit(&source, id, text).await?))
         }
-        "delete" => {
-            let Delete { id } = args(value)?;
+        Command::Delete(Delete { id }) => {
             let source = source_of(&host, id).await?;
             Ok(json!(host.delete(&source, id).await?))
         }
-        "native" => native(&host, args(value)?).await,
-        "events" => Err(bad(
+        Command::Native(args) => native(&host, args).await,
+        Command::Events(_) => Err(bad(
             "events isn't a call: run maxx events, and read its lines",
         )),
-        "media-get" => media_get(&host, args(value)?).await,
-        "media-put" => media_put(&host, args(value)?).await,
-        "show" => show(args(value)?),
-        "web-search" => {
-            let Words { words, limit } = args(value)?;
+        Command::Media(Media::Get(args)) => media_get(&host, args).await,
+        Command::Media(Media::Put(args)) => media_put(&host, args).await,
+        Command::Show(args) => show(args),
+        Command::WebSearch(Words { words, limit }) => {
             let search = WebSearch {
                 query: words.join(" "),
                 limit,
             };
             Ok(json!(host.web_search(&search).await?))
         }
-        "wake" => wake(args(value)?).await,
-        "jobs" | "units" => Err(bad(format!(
-            "maxx {name} is the image's: run it as maxx {name}"
-        ))),
-        _ => Err(bad(format!(
-            "there is no command {name}: maxx --help lists them"
-        ))),
+        Command::Wake(args) => wake(args).await,
     }
 }
 

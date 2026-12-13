@@ -23,7 +23,9 @@ pub struct Speaker {
     pub host: Host,
     pub db: Db,
     pub model: max_wire::Model,
-    pub options: llm::Options,
+    pub effort: Option<String>,
+    /// The session the provider keeps the sandbox's calls near their cache by.
+    pub session: String,
     /// Where it speaks unless it replies elsewhere.
     pub source: String,
     /// Whether the source shows typing.
@@ -70,10 +72,10 @@ impl Speaker {
         let mut call = self
             .client
             .call(
-                &self.model.model,
-                self.model.protocol,
+                &self.model,
+                self.effort.as_deref(),
+                &self.session,
                 items,
-                &self.options,
                 &*TOOLS,
             )
             .await?;

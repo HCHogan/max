@@ -609,11 +609,8 @@ impl Agent {
                         host: self.config.host.clone(),
                         db: self.db.clone(),
                         model: turn.model.clone(),
-                        options: llm::Options::of(
-                            &turn.model,
-                            turn.effort.clone(),
-                            format!("sandbox-{}", self.info.sandbox),
-                        ),
+                        effort: turn.effort.clone(),
+                        session: format!("sandbox-{}", self.info.sandbox),
                         source: turn.source.clone(),
                         typing: source.is_some_and(|source| source.limits.typing),
                     };
@@ -936,14 +933,13 @@ impl Judge {
                 &shown(&new),
             ))),
         ];
-        let options = llm::Options::of(&self.model, self.effort.clone(), self.session.clone());
         let mut call = self
             .client
             .call(
-                &self.model.model,
-                self.model.protocol,
+                &self.model,
+                self.effort.as_deref(),
+                &self.session,
                 &items,
-                &options,
                 &[],
             )
             .await?;

@@ -62,10 +62,9 @@ fn user(text: &str) -> avouch::Item {
 
 #[test]
 fn breakpoints_keep_the_prefix() {
-    let options = Options {
-        cache_ttl: Ttl::Hour,
-        ..Options::default()
-    };
+    let mut model = crate::testing::info(false).models.remove(0);
+    model.protocol = Protocol::Messages;
+    model.cache_hour = true;
     let call = avouch::Item::new(ItemKind::ToolCall(ToolCall {
         id: "c1".into(),
         name: "shell".into(),
@@ -91,7 +90,7 @@ fn breakpoints_keep_the_prefix() {
         marks.iter().map(|mark| (mark.after, mark.ttl)).collect()
     };
     assert_eq!(
-        at(breakpoints(Protocol::Messages, &items, &options)),
+        at(breakpoints(&model, &items)),
         [
             (0, Ttl::Hour),
             (2, Ttl::Hour),
@@ -100,7 +99,7 @@ fn breakpoints_keep_the_prefix() {
         ]
     );
     assert_eq!(
-        at(breakpoints(Protocol::Messages, &items[..5], &options)),
+        at(breakpoints(&model, &items[..5])),
         [
             (0, Ttl::Hour),
             (2, Ttl::Hour),
@@ -108,14 +107,13 @@ fn breakpoints_keep_the_prefix() {
             (4, Ttl::Short)
         ]
     );
-    assert_eq!(at(breakpoints(Protocol::Chat, &items, &options)), []);
-    let marked = Options {
-        cache_breakpoints: true,
-        ..options
-    };
+    model.protocol = Protocol::Chat;
+    assert_eq!(at(breakpoints(&model, &items)), []);
+    model.cache_breakpoints = true;
     assert_eq!(
-        at(breakpoints(Protocol::Chat, &items, &marked)),
+        at(breakpoints(&model, &items)),
         [(1, Ttl::Short), (2, Ttl::Short), (3, Ttl::Short)]
     );
-    assert_eq!(at(breakpoints(Protocol::Responses, &items, &marked)), []);
+    model.protocol = Protocol::Responses;
+    assert_eq!(at(breakpoints(&model, &items)), []);
 }

@@ -14,43 +14,6 @@ pub use avouch::Error;
 
 use crate::item::{Item, ModelOutput, Usage};
 
-/// What a call is made with, besides its items.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Options {
-    pub effort: Option<String>,
-    pub temperature: Option<f64>,
-    pub top_p: Option<f64>,
-    pub max_output: Option<u32>,
-    /// Breakpoints between the context's blocks, for Chat servers that
-    /// cache only where told.
-    pub cache_breakpoints: bool,
-    /// How long Messages' prompt cache keeps the stable blocks.
-    pub cache_ttl: Ttl,
-    /// Sent as the session, for the provider to keep a sandbox's calls
-    /// near their cache.
-    pub session: Option<String>,
-}
-
-impl Options {
-    /// A call of `model` with `effort`.
-    #[must_use]
-    pub fn of(model: &Model, effort: Option<String>, session: String) -> Self {
-        Self {
-            effort,
-            temperature: model.temperature,
-            top_p: model.top_p,
-            max_output: model.max_output,
-            cache_breakpoints: model.cache_breakpoints,
-            cache_ttl: if model.cache_hour {
-                Ttl::Hour
-            } else {
-                Ttl::Short
-            },
-            session: Some(session),
-        }
-    }
-}
-
 /// The client of `/llm`.
 #[derive(Debug)]
 pub struct Client(avouch::http::Client);
@@ -68,48 +31,29 @@ impl Client {
         avouch::http::Client::new(endpoint).map(Self)
     }
 
-    /// Calls `model` with `items` and `tools` and gives the answer as it
-    /// streams.
+    /// Calls `model` with `items` and `tools`, at `effort`, and gives the
+    /// answer as it streams. `session` is sent for the provider to keep a
+    /// sandbox's calls near their cache.
     ///
     /// # Errors
     ///
     /// When the call fails before its answer begins.
     pub async fn call(
         &self,
-        model: &str,
-        protocol: Protocol,
+        model: &Model,
+        effort: Option<&str>,
+        session: &str,
         items: &[Arc<Item>],
-        options: &Options,
         tools: &[avouch::Tool],
     ) -> Result<Call, Error> {
         let items: Vec<avouch::Item> = items.iter().map(|item| item.item.clone()).collect();
-        let breakpoints = breakpoints(protocol, &items, options);
-        let request = request(model, &items, tools, &breakpoints, options);
-        let call = self.0.call(codec(protocol), &request).await?;
-        Ok(Call(call))
-    }
-}
-
-/// The request of `model` for `items`.
-#[must_use]
-pub fn request<'a>(
-    model: &'a str,
-    items: &'a [avouch::Item],
-    tools: &'a [avouch::Tool],
-    breakpoints: &'a [Breakpoint],
-    options: &Options,
-) -> avouch::Request<'a> {
-    avouch::Request {
-        model,
-        items,
-        tools,
-        breakpoints,
-        options: avouch::Options {
-            effort: options.effort.clone(),
-            max_output: options.max_output,
-            temperature: options.temperature,
-            top_p: options.top_p,
-            session: options.session.clone(),
+        let breakpoints = breakpoints(model, &items);
+        let options = avouch::Options {
+            effort: effort.map(str::to_owned),
+            max_output: model.max_output,
+            temperature: model.temperature,
+            top_p: model.top_p,
+            session: Some(session.to_owned()),
             placeholders: avouch::Placeholders {
                 no_video: "[这里有一段视频，这个模型看不了]".into(),
                 picture_below: "[图 {n}，见下]".into(),
@@ -117,10 +61,19 @@ pub fn request<'a>(
                 picture: "[图 {n}]".into(),
                 video: "[视频 {n}]".into(),
             },
-        },
-        ext: avouch::Extensions::default().with(avouch::chat::Settings {
-            explicit_breakpoints: options.cache_breakpoints,
-        }),
+        };
+        let request = avouch::Request {
+            model: &model.model,
+            items: &items,
+            tools,
+            breakpoints: &breakpoints,
+            options,
+            ext: avouch::Extensions::default().with(avouch::chat::Settings {
+                explicit_breakpoints: model.cache_breakpoints,
+            }),
+        };
+        let call = self.0.call(codec(model.protocol), &request).await?;
+        Ok(Call(call))
     }
 }
 
@@ -221,9 +174,14 @@ fn spread(mut items: Vec<&mut Item>, total: u32) {
 /// its second breakpoint is this turn's third; the fourth, short, at the
 /// end, for the turn's next call. On Chat with `cache_breakpoints`, one
 /// is between every two user items.
-fn breakpoints(protocol: Protocol, items: &[avouch::Item], options: &Options) -> Vec<Breakpoint> {
+fn breakpoints(model: &Model, items: &[avouch::Item]) -> Vec<Breakpoint> {
+    let ttl = if model.cache_hour {
+        Ttl::Hour
+    } else {
+        Ttl::Short
+    };
     let user = |item: &avouch::Item| matches!(item.kind, ItemKind::User { .. });
-    match protocol {
+    match model.protocol {
         Protocol::Messages => {
             let system = items
                 .iter()
@@ -235,10 +193,7 @@ fn breakpoints(protocol: Protocol, items: &[avouch::Item], options: &Options) ->
             let mut marks: Vec<Breakpoint> = system
                 .into_iter()
                 .chain(tail)
-                .map(|after| Breakpoint {
-                    after,
-                    ttl: options.cache_ttl,
-                })
+                .map(|after| Breakpoint { after, ttl })
                 .collect();
             let last = items.len().checked_sub(1).filter(|&last| {
                 matches!(
@@ -252,7 +207,7 @@ fn breakpoints(protocol: Protocol, items: &[avouch::Item], options: &Options) ->
             }));
             marks
         }
-        Protocol::Chat if options.cache_breakpoints => (1..items.len())
+        Protocol::Chat if model.cache_breakpoints => (1..items.len())
             .filter(|&at| user(&items[at - 1]) && user(&items[at]))
             .map(|at| Breakpoint {
                 after: at - 1,
