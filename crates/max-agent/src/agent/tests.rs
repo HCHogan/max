@@ -255,7 +255,10 @@ async fn a_wake_then_kill() {
         wake.contains("max-wake (max-job-1a2b.service): [max-job-1a2b 完成] 跑完了"),
         "{wake}"
     );
-    fake::add(&harness.shared, addressed("<@1> /kill"));
+    // Anyone may stop a turn.
+    let mut kill = addressed("<@1> /kill");
+    kill.sender.role = Some(max_wire::Role::Member);
+    fake::add(&harness.shared, kill);
     harness.ended(&["interrupted"]).await;
     harness.until(|host| host.events.len() == 2).await;
     assert_eq!(
