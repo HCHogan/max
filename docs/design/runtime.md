@@ -37,7 +37,7 @@ At start the agent opens its database, reads `/info`, binds `/run/max/agent.sock
 - **The idle deadline**: end the waiting turn.
 - **SIGTERM**: interrupt the turn, record it, and exit.
 
-When the event stream ends, the agent waits 2 s, reads `/info` again, and follows from its last event. The open turn goes on through the outage.
+When the event stream ends, the agent waits 2 s, reads `/info` again, and follows from its last event. The open turn goes on through the outage. Until it has kept the head `/info` gave at its start, it begins no turn: a database rebuilt from `after=0` would otherwise give a program's wake a tail cut in old history.
 
 ### What Wakes Max
 
@@ -56,7 +56,7 @@ The saved cursor stays before the first direct wake no turn has answered, so a w
 
 ### The Classifier (`max-intent`)
 
-`max-intent.service` is the image's second program, a unit beside the agent whichever agent runs. It follows `/events` from the head at its start, keeps each event in the agent's database too (so that what it shows the model doesn't wait for the agent), and reads `/proactive` there. It passes over Max's own messages, commands (`/kill` drops the batch it has), messages that address Max, and the messages of someone who addressed Max while the newest turn in the database runs: the agent wakes that turn for them itself. Its batches and hourly cap are in memory, so a restart drops the batch being judged and judges nothing from before.
+`max-intent.service` is the image's second program, a unit beside the agent whichever agent runs. It follows `/events` from the head at its start, keeps the last 64 events in memory, and reads `/proactive` and the lines before a batch from the agent's database without writing to it: the agent resumes its stream after the newest event it kept, so the events there must be only the ones it took in. It passes over Max's own messages, commands (`/kill` drops the batch it has), messages that address Max, and the messages of someone who addressed Max while the newest turn in the database runs: the agent wakes that turn for them itself. Its batches and hourly cap are in memory, so a restart drops the batch being judged and judges nothing from before.
 
 #### Design Rationale
 

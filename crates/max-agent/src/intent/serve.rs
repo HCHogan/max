@@ -4,13 +4,14 @@
 //! Max for a yes as `maxx wake` does: a wake row in the agent's database
 //! and a poke at the agent's socket.
 //!
-//! It keeps each event in that database too, so that the lines it shows
-//! the model don't wait for the agent, and reads `/proactive` there; the
-//! agent answers the commands. It starts at the head and keeps nothing of
-//! its own: what came before it ran is never judged, and a restart drops
-//! the batch it had.
+//! It keeps the last events it saw in memory, and reads the lines before
+//! them and `/proactive` from that database without writing to it: the
+//! agent's events are the agent's, which resumes after the newest of them.
+//! The agent answers the commands. It starts at the head and keeps nothing
+//! of its own: what came before it ran is never judged, and a restart
+//! drops the batch it had.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,6 +30,11 @@ use crate::item::Item;
 use crate::llm::Client;
 use crate::render::{Render, named};
 use crate::settings::{self, Command, Defaults, IntentModel, Settings};
+
+/// The most events kept in memory: a batch of 30 and the lines before it.
+const RECENT: usize = 64;
+/// The lines before a batch the model is shown.
+const BEFORE: usize = 20;
 
 /// What the classifier runs with.
 #[derive(Clone, Debug)]
@@ -79,6 +85,7 @@ pub async fn serve(config: Config) -> Result<(), Error> {
         info,
         client,
         intent: Intent::new(),
+        recent: VecDeque::new(),
         addressed: HashSet::new(),
     };
     let mut judging: JoinSet<(u64, Option<Verdict>)> = JoinSet::new();
@@ -114,6 +121,8 @@ struct Classifier {
     render: Render,
     client: Arc<Client>,
     intent: Intent,
+    /// The last events seen, oldest first: a batch and the lines before it.
+    recent: VecDeque<Event>,
     /// Who addressed Max since the last turn ended: the agent wakes the
     /// running turn for what they say, without the classifier.
     addressed: HashSet<PrincipalId>,
@@ -148,7 +157,10 @@ impl Classifier {
         event: Event,
         judging: &mut JoinSet<(u64, Option<Verdict>)>,
     ) -> Result<(), Error> {
-        self.db.add_event(&event).await?;
+        if self.recent.len() == RECENT {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(event.clone());
         let sender = event.sender.principal;
         if event.kind != Kind::Message || event.id <= self.info.resumed_after || self.is_me(sender)
         {
@@ -185,8 +197,18 @@ impl Classifier {
                     self.intent.forget();
                     return Ok(());
                 };
+                let new: Vec<Event> = (self.recent.iter())
+                    .filter(|event| batch.contains(&event.id))
+                    .cloned()
+                    .collect();
+                let first = new.first().map_or(EventId::MAX, |event| event.id);
+                let mut before: Vec<Event> = (self.recent.iter())
+                    .filter(|event| event.id < first)
+                    .cloned()
+                    .collect();
+                before.drain(..before.len().saturating_sub(BEFORE));
                 judging.spawn(async move {
-                    let verdict = judge.verdict(&batch).await.unwrap_or_else(|error| {
+                    let verdict = judge.verdict(before, new).await.unwrap_or_else(|error| {
                         warn!(%error, "the classifier failed");
                         None
                     });
@@ -231,31 +253,35 @@ struct Judge {
 }
 
 impl Judge {
+    /// What the model says of `new`, after `before` and, while that is
+    /// short, the lines the agent kept before it.
     async fn verdict(
         &self,
-        ids: &[EventId],
+        mut before: Vec<Event>,
+        new: Vec<Event>,
     ) -> Result<Option<Verdict>, Box<dyn std::error::Error + Send + Sync>> {
-        let Some(&first) = ids.first() else {
+        let Some(first) = before.first().or(new.first()).map(|event| event.id) else {
             return Ok(None);
         };
-        let mut before = self
-            .db
-            .events(
-                "SELECT json FROM events WHERE id < ? ORDER BY id DESC LIMIT 20".to_owned(),
-                &[first.to_string()],
-            )
-            .await?;
-        before.reverse();
+        if before.len() < BEFORE {
+            let missing = BEFORE - before.len();
+            let mut older = self
+                .db
+                .events(
+                    "SELECT json FROM events WHERE id < ? ORDER BY id DESC LIMIT ?".to_owned(),
+                    &[first.to_string(), missing.to_string()],
+                )
+                .await?;
+            older.reverse();
+            older.append(&mut before);
+            before = older;
+        }
         let shown = |events: &[Event]| -> String {
             let lines = events
                 .iter()
                 .map(|event| named(&self.render.event(event), &event.mentions));
             lines.map(|line| line + "\n").collect()
         };
-        let mut new = Vec::new();
-        for &id in ids {
-            new.extend(self.db.event(id).await?);
-        }
         let items = [
             Arc::new(Item::system(SYSTEM)),
             Arc::new(Item::user(user(&shown(&before), &shown(&new)))),

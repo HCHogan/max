@@ -170,6 +170,11 @@ pub struct Agent {
     client: Arc<Client>,
     /// The last event taken in.
     cursor: EventId,
+    /// The newest event kept, and the head when the agent started: no turn
+    /// begins before the one reaches the other, so that a turn doesn't cut
+    /// its tail in the middle of a database being rebuilt.
+    kept: EventId,
+    head: EventId,
     saved: EventId,
     queue: Vec<Waking>,
     turn: Option<Turn>,
@@ -202,7 +207,9 @@ pub async fn serve(config: Config) -> Result<(), Error> {
     };
     let _ = std::fs::remove_file(&config.socket);
     let listener = UnixListener::bind(&config.socket)?;
-    let mut events = config.host.events(db.last_event().await?).await?;
+    let kept = db.last_event().await?;
+    let head = info.head;
+    let mut events = config.host.events(kept).await?;
     let client = Arc::new(Client::new(
         &format!("{}/llm", config.host.base()),
         Duration::from_secs(120),
@@ -214,6 +221,8 @@ pub async fn serve(config: Config) -> Result<(), Error> {
         info,
         client,
         cursor,
+        kept,
+        head,
         saved: cursor,
         queue: Vec::new(),
         turn: None,
@@ -287,6 +296,7 @@ impl Agent {
 
     async fn event(&mut self, event: Event, tasks: &mut JoinSet<Done>) -> Result<(), Error> {
         self.db.add_event(&event).await?;
+        self.kept = event.id;
         if event.id <= self.cursor {
             return Ok(());
         }
@@ -527,7 +537,7 @@ impl Agent {
     /// Starts a turn if wakes wait for one, and does what the turn's next
     /// steps are.
     async fn advance(&mut self, tasks: &mut JoinSet<Done>) -> Result<(), Error> {
-        if self.turn.is_none() && !self.queue.is_empty() {
+        if self.turn.is_none() && !self.queue.is_empty() && self.kept >= self.head {
             self.start_turn().await?;
         }
         let Some(turn) = &mut self.turn else {
