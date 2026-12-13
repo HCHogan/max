@@ -15,7 +15,7 @@
 
 - **Agent 运行在虚拟机里**：宿主不含提示词、轮次或模型选择。每个沙箱的虚拟机运行默认 agent `max-agent`，或放在 `/work/.max/agent` 的任意程序。Agent 以 NDJSON 事件流跟随聊天，通过普通 HTTP 执行操作（[docs/protocol.md](docs/protocol.md)）。
 - **按沙箱隔离的 NixOS microVM**：每个沙箱（绑定在一起的一个或多个聊天）拥有一台 `cloud-hypervisor` microVM，挂载持久化 `/work`，内部有 root 权限、`nix` 与常驻无头 Chromium（Playwright over CDP）。虚拟机是宿主的 systemd unit，宿主重启时不受影响。
-- **密钥只在宿主**：模型（`/llm`）、带密钥的第三方 API（`/api`）与网页搜索都由宿主代理，宿主负责注入凭据，并从经过的流中统计模型用量。
+- **密钥只在宿主**：模型（`/llm`）与带密钥的第三方 API（`/api`，网页搜索用的 Exa 也在其中）都由宿主代理，宿主负责注入凭据，并从经过的流中统计模型用量。
 - **模型只有一个工具（`shell`）**：其余能力（聊天记录、发文件、回应、平台原生调用、浏览器、网页搜索、后台 agent）都是 `maxx` 命令或脚本里的 `tools.*` 调用。工具定义永不变动，Prompt Cache 保持命中。
 - **缓存优先的上下文**：agent 保存一份事件副本，按轮次边界、整段步长切分投影每轮的上下文，使相邻轮次共享前缀。`/work/.max/memory.md` 保存长期笔记；空闲超时（默认 5 分钟）后一轮结束。
 - **QQ 与 Discord**：群聊与私聊、回复、回应、编辑与撤回、图片、语音与文件；Discord 的组件与子区通过受限的原生 API 透传实现。
@@ -32,7 +32,7 @@ max（宿主）
   ├── SQLite 账本          只追加的事件、文件、链接、用量
   ├── /host 命令           bind、link、stop/start、status、usage
   ├── VM 管理              启动、接管、巡检（宿主 systemd unit）
-  └── max.sock 上的 HTTP   /events、/sources/…/messages、/media、/llm、/api、/web/search、/connect
+  └── max.sock 上的 HTTP   /events、/sources/…/messages、/media、/llm、/api、/connect
          │
          │  经 vsock 的 HTTP（虚拟机内为 127.0.0.1:7777）
          ▼
@@ -53,7 +53,7 @@ max（宿主）
 | --- | --- |
 | `crates/max-wire` | 协议的 JSON 类型与 `<@N>` 提及语法，宿主与虚拟机共用。 |
 | `crates/max-db` | SQLite 表结构、迁移与编译期检查的 `sqlx` 查询。 |
-| `crates/max` | 宿主：ingest、文件存储、HTTP 路由、`/host` 命令、虚拟机生命周期，以及 `/llm`、`/api` 与网页搜索代理。 |
+| `crates/max` | 宿主：ingest、文件存储、HTTP 路由、`/host` 命令、虚拟机生命周期，以及 `/llm` 与 `/api` 代理。 |
 | `crates/max-qq` | QQ 官方机器人适配器（基于 [`qqbot`](https://github.com/HCHogan/qqbot)）。 |
 | `crates/max-discord` | Discord 适配器（基于 `twilight`）。 |
 | `crates/max-cli` | `max` 可执行文件（`run`、`check-config`、`vm-check`、`migrate-v1`）。 |

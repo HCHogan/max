@@ -25,3 +25,4 @@ pub mod split;
 #[cfg(test)]
 mod testing;
 pub mod tools;
+pub mod web;

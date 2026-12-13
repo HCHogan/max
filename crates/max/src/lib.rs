@@ -16,7 +16,6 @@ pub mod llm;
 pub mod post;
 pub mod routes;
 pub mod scope;
-pub mod search;
 pub mod source;
 pub mod store;
 pub mod vm;
@@ -50,14 +49,12 @@ pub fn app(
     hub: &Arc<Hub>,
     models: Arc<llm::Upstreams>,
     apis: Arc<api::Apis>,
-    search: Option<Arc<search::Search>>,
     scope: &mut Scope,
 ) -> Router {
     let stop = scope.token();
     let mut app = routes::router(Arc::clone(hub), stop)
         .merge(llm::router(models, hub.db.clone(), scope))
-        .merge(api::router(apis))
-        .merge(search::router(search));
+        .merge(api::router(apis));
     if let Some(vms) = &hub.vms {
         app = app.merge(vm::router(hub.db.clone(), vms.clone(), scope));
     }
@@ -169,17 +166,6 @@ async fn serve(
     let store = Store::open(&config.media.dir).await?;
     let models = Arc::new(llm::Upstreams::new(&config.llm)?);
     let apis = Arc::new(api::Apis::load(&config.api)?);
-    let search = match &config.search {
-        Some(search) => {
-            let keys = match &search.api_key_file {
-                Some(file) => config::lines(file)?,
-                None => Vec::new(),
-            };
-            let free = search.free.then_some(search::EXA_FREE);
-            Some(Arc::new(search::Search::new(free, search::EXA, keys)?))
-        }
-        None => None,
-    };
     let vms = match vm {
         Some(vm) => Some(Vms::start(vm, on, scope)?),
         None => None,
@@ -214,7 +200,7 @@ async fn serve(
     });
     if let Some(vms) = hub.vms.clone() {
         let listener = vm::listen(vms.dir())?;
-        let app = app(&hub, models, apis, search, scope);
+        let app = app(&hub, models, apis, scope);
         let listener = http::Waited::new(listener, vms.whose());
         scope.spawn(move |stop| http::serve(listener, app, stop));
     }

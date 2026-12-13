@@ -4,7 +4,7 @@
 use futures_util::StreamExt;
 use max_wire::{
     ApiError, Done, EditMessage, ErrorCode, Event, EventId, Info, PostMessage, Posted, Reaction,
-    Stored, WebPages, WebSearch,
+    Stored,
 };
 use reqwest::{Method, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
@@ -167,13 +167,6 @@ impl Host {
         let path = format!("/media/{sha256}");
         let response = checked(self.request(Method::GET, &path).send().await?).await?;
         Ok(response.bytes().await?.to_vec())
-    }
-
-    /// # Errors
-    ///
-    /// [`Error`] when the search fails.
-    pub async fn web_search(&self, search: &WebSearch) -> Result<WebPages, Error> {
-        json(self.request(Method::POST, "/web/search").json(search)).await
     }
 }
 

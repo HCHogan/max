@@ -57,7 +57,7 @@ max-agent ──► max-wire, avouch
 | --- | --- |
 | `max-wire` | The protocol's JSON types (events, info, requests, errors) and the `<@N>` mention syntax. Depends only on `chrono`, `serde`, `serde_json`. |
 | `max-db` | The SQLite ledger: migrations, compile-time checked queries, one writer connection. |
-| `max` | The host: ingest, file fetching and store, the HTTP routes, host commands, the VM owner, the `/llm`, `/api` and web-search proxies, `Scope`. |
+| `max` | The host: ingest, file fetching and store, the HTTP routes, host commands, the VM owner, the `/llm` and `/api` proxies, `Scope`. |
 | `max-qq`, `max-discord` | Platform adapters implementing `max::source::Adapter`. |
 | `max-cli` | The `max` binary: `run`, `check-config`, `vm-check`, `migrate-v1`. |
 | `max-agent` | What runs in a VM: the default agent (`max-agent`), its classifier, and `maxx`, the tools' CLI. Built into the guest image. |

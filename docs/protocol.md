@@ -32,7 +32,7 @@ Every route except `/llm` and `/api` answers an error as:
 | `rate_limited` | 429 | The platform's or the host's rate limit; see `retry_after_secs`. |
 | `internal` | 500 | The ledger or the file store failed. |
 | `upstream_failed` | 502 | The platform or upstream refused or failed. |
-| `unavailable` | 503 | Not configured here (web search), or the target VM isn't running. |
+| `unavailable` | 503 | Not configured here, or the target VM isn't running. |
 | `delivery_unknown` | 504 | The platform may or may not have delivered; resending risks a duplicate. |
 
 `/llm` and `/api` pass upstream answers through unchanged, and give their own errors in the shape OpenAI clients read, `{"error": {"message": "…"}}`, with no code.
@@ -141,11 +141,7 @@ The host holds the model keys. A guest calls models through the host, which stre
 
 ## Keyed APIs: `/api/{name}/{path}`
 
-Calls a configured third-party API with the host's key (see [tools.md](design/tools.md#host-keyed-api-proxy-apinamepath)). The path is resolved under the API's base URL and can't leave it. `allow` rules and an hourly cap may limit which calls pass. The answer is the upstream's status, headers, and body, minus any header that contains the key.
-
-## Web Search: `POST /web/search`
-
-`{query, limit?}` → `{pages: [{title, url, snippet, published?}]}`, with `limit` from 1 to 10 (default 10). The answer is `503` when search isn't configured, and `429` when every key is resting.
+Calls a configured third-party API with the host's key (see [tools.md](design/tools.md#host-keyed-api-proxy-apinamepath)). The path is resolved under the API's base URL and can't leave it. `allow` rules and an hourly cap may limit which calls pass. An API may have several keys: a key the upstream answers with 401, 402 or 429 rests, and the call is made again with the next. The answer is the upstream's status, headers, and body, minus any header that contains a key; it is the host's `429` with a `Retry-After` when every key is resting.
 
 ## Links: `GET /connect/{to}`
 
@@ -159,4 +155,5 @@ These are the image's, not the host's: the host knows nothing of them.
 - **Defaults**: `/etc/max/agent.json` holds the image's choices for the default agent: `model`, `effort`, and `intent: {model, effort}` for the classifier (`max.agent` in `nix/agent.nix`, set by the host module's `vm.agent`).
 - **Paths**: `/work` is the sandbox's persistent directory and `HOME`. `/work/.max/` holds the default agent's database (`agent.db`), its memory (`memory.md`), job output (`out/`), and resident units (`systemd/`).
 - **The agent's socket**: `/run/max/agent.sock`. `maxx wake` writes a wake into the agent's database and connects here to tell the agent to read it. A replacement agent is free to ignore both.
+- **Web search**: `maxx web-search` asks Exa's keyless MCP endpoint from the VM, and when that refuses or fails, Exa's search API through the host's API named `exa`.
 - **Environment**: `MAX_URL` (default `http://127.0.0.1:7777`) is where the default agent and `maxx` reach the host.

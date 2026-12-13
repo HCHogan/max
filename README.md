@@ -15,7 +15,7 @@ English | [简体中文](README.zh-CN.md)
 
 - **The agent lives in the VM**: the host has no prompts, turns or model choices. Each sandbox's VM runs the default agent, `max-agent`, or any program placed at `/work/.max/agent`. The agent follows the chat as an NDJSON event stream and acts through plain HTTP ([docs/protocol.md](docs/protocol.md)).
 - **Per-sandbox NixOS microVMs**: each sandbox (one or more chats bound together) gets a `cloud-hypervisor` microVM with a persistent `/work`, root access, `nix`, and a resident headless Chromium (Playwright over CDP). VMs are host systemd units and outlive host restarts.
-- **Keys stay on the host**: models (`/llm`), keyed third-party APIs (`/api`) and web search are proxied by the host, which adds the credentials and meters model usage from the streams that pass.
+- **Keys stay on the host**: models (`/llm`) and keyed third-party APIs (`/api`, Exa for web search among them) are proxied by the host, which adds the credentials and meters model usage from the streams that pass.
 - **One model tool (`shell`)**: everything else (chat history, sending files, reactions, platform-native calls, the browser, web search, background agents) is a `maxx` command or a `tools.*` call in a script. The tool schema never changes, so the prompt cache stays warm.
 - **Cache-first context**: the agent keeps its own copy of the events and projects each turn's context in turn-aligned, stride-cut blocks, so consecutive turns share their prefix. `/work/.max/memory.md` holds long-term notes, and a turn ends after an idle window (default 5 minutes).
 - **QQ and Discord**: groups and DMs, replies, reactions, edits and recalls, images, voice and files, Discord components and threads through a confined native-API passthrough.
@@ -32,7 +32,7 @@ max (host)
   ├── SQLite ledger       append-only events, files, links, usage
   ├── /host commands      bind, link, stop/start, status, usage
   ├── VM owner            boot, attach, sweep (host systemd units)
-  └── HTTP on max.sock    /events, /sources/…/messages, /media, /llm, /api, /web/search, /connect
+  └── HTTP on max.sock    /events, /sources/…/messages, /media, /llm, /api, /connect
          │
          │  HTTP over vsock (127.0.0.1:7777 in the guest)
          ▼
@@ -53,7 +53,7 @@ Read [docs/architecture.md](docs/architecture.md) for the full system architectu
 | --- | --- |
 | `crates/max-wire` | The protocol's JSON types and the `<@N>` mention syntax, shared by host and guest. |
 | `crates/max-db` | SQLite schema, migrations, and compile-time checked `sqlx` queries. |
-| `crates/max` | The host: ingest, file store, HTTP routes, `/host` commands, VM lifecycle, and the `/llm`, `/api` and web-search proxies. |
+| `crates/max` | The host: ingest, file store, HTTP routes, `/host` commands, VM lifecycle, and the `/llm` and `/api` proxies. |
 | `crates/max-qq` | Official QQ Bot API adapter (built on [`qqbot`](https://github.com/HCHogan/qqbot)). |
 | `crates/max-discord` | Discord adapter (built on `twilight`). |
 | `crates/max-cli` | The `max` binary (`run`, `check-config`, `vm-check`, `migrate-v1`). |

@@ -240,13 +240,7 @@ async fn harness(pool: &SqlitePool, files: Option<std::net::SocketAddr>) -> Harn
         .remove(&Platform::Qq)
         .unwrap();
     let socket = dir.join("max.sock");
-    let app = crate::app(
-        &hub,
-        Default::default(),
-        Default::default(),
-        None,
-        &mut scope,
-    );
+    let app = crate::app(&hub, Default::default(), Default::default(), &mut scope);
     let whose: crate::http::Whose = Arc::new(move |_| Box::pin(async move { Some(sandbox) }));
     let listener = Waited::new(UnixListener::bind(&socket).unwrap(), whose);
     scope.spawn(move |stop| serve(listener, app, stop));

@@ -15,7 +15,6 @@
 | `database.path`, `media.dir` | The ledger file and the file store. |
 | `platforms.qq` | `app_id_file`, `app_secret_file`. |
 | `platforms.discord` | `token_file`. |
-| `search` | `free` (try Exa's keyless endpoint, default true) and `api_key_file` (Exa keys, one per line). Without `[search]`, `/web/search` is `unavailable`. |
 | `github` | `login`, `user_id`: the git author for commits in the guests. |
 | `api.<name>` | A keyed API for the guests (see [tools.md](tools.md#host-keyed-api-proxy-apinamepath)). |
 | `vm` | `guest`, `mkfs`, `systemctl`, `systemd`, `unit`, `roots`, `dir`, `slots`, `dns`, and the VMs' size: `cpus` (default 2, at least 2), `memory_mib` (4096), `disk_gib` (64). The module fills in everything but the size. |

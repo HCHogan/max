@@ -32,7 +32,6 @@ pub struct Config {
     #[serde(default)]
     pub platforms: BTreeMap<String, toml::Table>,
     pub vm: Option<Vm>,
-    pub search: Option<Search>,
     pub github: Option<GitHub>,
     #[serde(default)]
     pub api: BTreeMap<String, Api>,
@@ -217,20 +216,6 @@ pub struct Slot {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Search {
-    /// Whether the keyless search is tried.
-    #[serde(default = "yes")]
-    pub free: bool,
-    /// Exa keys, one per line, taken in turn.
-    pub api_key_file: Option<PathBuf>,
-}
-
-fn yes() -> bool {
-    true
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct GitHub {
     pub login: String,
     pub user_id: u64,
@@ -241,9 +226,10 @@ pub struct GitHub {
 #[serde(deny_unknown_fields)]
 pub struct Api {
     pub base_url: Url,
+    /// Its keys, one a line: a call takes the first that isn't resting.
     pub secret_file: PathBuf,
     /// Headers and query parameters sent with each call; `{secret}` in a
-    /// value is the secret.
+    /// value is the key.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -389,12 +375,6 @@ impl Config {
                 let email = format!("{}+{login}@users.noreply.github.com", github.user_id);
                 vm.author = Some((login.clone(), email));
             }
-        }
-        if let Some(search) = &config.search {
-            ensure!(
-                search.free || search.api_key_file.is_some(),
-                "search: free = true or an api_key_file"
-            );
         }
         for (name, api) in &config.api {
             ensure!(

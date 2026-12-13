@@ -14,7 +14,8 @@ use clap::{Parser, Subcommand};
 use max_agent::db::{self, Db};
 use max_agent::host::{self, Host};
 use max_agent::render::Render;
-use max_wire::{ErrorCode, Event, EventId, MediaKind, PostMessage, Upload, UploadKind, WebSearch};
+use max_agent::web;
+use max_wire::{ErrorCode, Event, EventId, MediaKind, PostMessage, Upload, UploadKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -326,11 +327,22 @@ async fn call(command: Command) -> Result<Value, Failure> {
         Command::Media(Media::Put(args)) => media_put(&host, args).await,
         Command::Show(args) => show(args),
         Command::WebSearch(Words { words, limit }) => {
-            let search = WebSearch {
-                query: words.join(" "),
-                limit,
-            };
-            Ok(json!(host.web_search(&search).await?))
+            let query = words.join(" ");
+            if query.trim().is_empty() {
+                return Err(bad("there are no words to search for"));
+            }
+            let limit = limit.unwrap_or(web::PAGES);
+            match web::search(&host, query.trim(), limit).await {
+                Ok(pages) => Ok(json!({ "pages": pages })),
+                Err(error) => {
+                    let code = match error {
+                        web::Error::BadQuery(_) => ErrorCode::BadRequest,
+                        web::Error::RateLimited => ErrorCode::RateLimited,
+                        web::Error::Unavailable(_) => ErrorCode::Unavailable,
+                    };
+                    Err(Failure::new(code, error.to_string()))
+                }
+            }
         }
         Command::Wake(args) => wake(args).await,
     }
