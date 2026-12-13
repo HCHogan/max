@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use max_wire::{Event, EventId, Info, Kind, Model, PostMessage, PrincipalId};
+use max_wire::{Event, EventId, Info, Kind, Model, PostMessage, PrincipalId, Role};
 use tokio::net::UnixListener;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until};
@@ -356,8 +356,16 @@ impl Agent {
         live: bool,
         tasks: &mut JoinSet<Done>,
     ) -> Result<(), Error> {
+        let sender = &event.sender;
+        let direct =
+            (self.info.sources.iter()).any(|source| source.id == event.source && source.direct);
+        let may =
+            direct || sender.is_owner || matches!(sender.role, Some(Role::Owner | Role::Admin));
         let answer = match &command {
             Command::Host => return Ok(()),
+            _ if command.changes() && !may => {
+                "only the chat's owner and admins, or the bot's owners, can change this".to_owned()
+            }
             Command::Kill => {
                 self.intent.forget();
                 let killed = self.turn.is_some();

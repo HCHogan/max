@@ -36,7 +36,7 @@ Files are stored under `media.dir` by SHA-256: fetched attachments, and uploads 
 
 - **Bot owners** are listed in `owners_file`, one `platform:native_id` per line. They may run `/host` commands anywhere, and their events carry `is_owner`.
 - **Direct chats** become sandboxes on their own only for owners and the accounts in `direct_file`. Every other chat needs a code: `/host bind` issues a 10-digit code valid for 10 minutes, and `/host bind <code>` in an unbound chat joins that chat to the issuing sandbox, or to a new one when the code was issued in a DM.
-- **The permission unit is the sandbox.** Anything one person in its chats can make Max do, everyone can. The host doesn't gate any act by who asked for it. Who may run `/host` commands is the only rank: the group's owner, anyone in a DM, and the bot's owners.
+- **The permission unit is the sandbox.** Anything one person in its chats can make Max do, everyone can. The host doesn't gate any act by who asked for it. Who may run `/host` commands is the host's only rank: the group's owner, anyone in a DM, and the bot's owners. The default agent keeps its setting-changing commands to the chat's owner and admins as well (see [runtime.md](runtime.md)), as a guard against slips rather than a permission.
 
 ## The Agent's Database (`/work/.max/agent.db`)
 

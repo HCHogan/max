@@ -266,20 +266,29 @@ async fn a_wake_then_kill() {
 }
 
 /// Commands after a mention of Max: `/host …` is the host's and wakes
-/// nothing, `/model` is answered, and neither starts a turn.
+/// nothing, `/model` is answered, a member's `/persona …` is refused, and
+/// none starts a turn.
 #[tokio::test]
 async fn commands_wake_nothing() {
     let harness = start(sandbox(), Vec::new(), vec![says("不该说话")], None).await;
     fake::add(&harness.shared, addressed("<@1> /host status"));
     fake::add(&harness.shared, addressed("<@1>  /model"));
-    harness.until(|host| host.events.len() == 3).await;
+    let mut member = addressed("<@1> /persona 猫");
+    member.sender.role = Some(max_wire::Role::Member);
+    fake::add(&harness.shared, member);
+    harness.until(|host| host.events.len() == 5).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let sent = harness.sent();
-    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent.len(), 2, "{sent:?}");
     assert!(
-        sent[0].starts_with("#3 Message → #2: ```text\nmodel: "),
+        sent[0].starts_with("#4 Message → #2: ```text\nmodel: "),
         "{sent:?}"
     );
+    assert!(
+        sent[1].starts_with("#5 Message → #3: ```text\nonly the chat's owner"),
+        "{sent:?}"
+    );
+    assert_eq!(harness.db.get("persona").await.unwrap(), None);
     assert!(harness.requests().is_empty());
     let _ = std::fs::remove_dir_all(&harness.dir);
 }

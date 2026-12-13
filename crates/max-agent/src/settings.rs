@@ -2,7 +2,10 @@
 //! the events: `/model`, `/effort`, `/persona`, `/idle`, `/proactive`,
 //! `/clear`, `/kill` and `/status`, written first or after mentions of Max.
 //! `/host …` is the host's, and the agent leaves it alone; anything else is
-//! a message. Anyone in the chat may use them.
+//! a message. Anyone in the chat may ask what is set; a command that changes
+//! something is the chat's owner's and admins', the bot's owners' and, in a
+//! direct chat, the person's. That is a guard against a slip, not a wall:
+//! the VM, where the settings are kept, is the whole chat's.
 //!
 //! Where the chat set nothing, the image's `/etc/max/agent.json` says.
 
@@ -63,6 +66,22 @@ pub enum Command {
     Status,
     /// The host's: the host answers it, and it wakes nothing.
     Host,
+}
+
+impl Command {
+    /// Whether it changes something rather than tells what is set.
+    #[must_use]
+    pub fn changes(&self) -> bool {
+        match self {
+            Self::Model(argument)
+            | Self::Effort(argument)
+            | Self::Persona(argument)
+            | Self::Idle(argument)
+            | Self::Proactive(argument) => argument.is_some(),
+            Self::Clear | Self::Kill => true,
+            Self::Status | Self::Host => false,
+        }
+    }
 }
 
 /// The command `text` is, if it is one of the agent's or the host's: its
