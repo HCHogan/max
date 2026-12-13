@@ -30,6 +30,7 @@ use crate::item::Item;
 use crate::llm::Client;
 use crate::render::{Render, named};
 use crate::settings::{self, Command, Defaults, IntentModel, Settings};
+use crate::watchdog::Watchdog;
 
 /// The most events kept in memory: a batch of 30 and the lines before it.
 const RECENT: usize = 64;
@@ -90,9 +91,12 @@ pub async fn serve(config: Config) -> Result<(), Error> {
     };
     let mut judging: JoinSet<(u64, Option<Verdict>)> = JoinSet::new();
     let mut term = signal(SignalKind::terminate())?;
+    let watchdog = Watchdog::of_the_unit();
+    let mut beats = watchdog.beats();
+    watchdog.ready();
     loop {
         // Every branch is cancel safe: the event stream keeps a line read
-        // in part, and the rest are a join and a signal.
+        // in part, and the rest are a join, a signal and an interval's tick.
         tokio::select! {
             event = events.next() => match event {
                 Ok(Some(event)) => {
@@ -109,6 +113,7 @@ pub async fn serve(config: Config) -> Result<(), Error> {
                     }
                 }
             }
+            () = beats.tick() => watchdog.beat(),
             _ = term.recv() => return Ok(()),
         }
     }

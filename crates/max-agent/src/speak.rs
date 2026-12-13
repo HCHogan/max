@@ -2,8 +2,13 @@
 //! message as soon as the blank line after it comes, each reaction as it
 //! is read. A call that fails before it says anything is tried again as
 //! many times as the model's retries; one that said something isn't.
+//!
+//! The call and the agent share its [`Voice`]: the call marks it before
+//! each send, and the agent takes a call back only while it is unmarked,
+//! so a call that was taken back has sent nothing.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use max_wire::{EventId, MediaKind, PostMessage, Upload, UploadKind};
 
@@ -15,10 +20,49 @@ use crate::llm::{self, Client};
 use crate::split::{Message, Out, Splitter};
 use crate::tools::TOOLS;
 
+/// Whether a model call has said something, and whether the agent took it
+/// back; see the module's documentation.
+#[derive(Debug, Default)]
+pub struct Voice {
+    /// When the call last sent something.
+    pub said_at: Option<Instant>,
+    pub retracted: bool,
+}
+
+impl Voice {
+    /// Takes the call back if it has said nothing yet.
+    pub fn retract(voice: &Mutex<Self>) -> bool {
+        let mut voice = voice.lock().unwrap_or_else(PoisonError::into_inner);
+        if voice.said_at.is_some() {
+            return false;
+        }
+        voice.retracted = true;
+        true
+    }
+
+    #[must_use]
+    pub fn said_at(voice: &Mutex<Self>) -> Option<Instant> {
+        voice.lock().unwrap_or_else(PoisonError::into_inner).said_at
+    }
+
+    /// Marks a send about to be made; `false` once the call is taken back.
+    fn speaks(voice: &Mutex<Self>) -> bool {
+        let mut voice = voice.lock().unwrap_or_else(PoisonError::into_inner);
+        if voice.retracted {
+            return false;
+        }
+        voice.said_at = Some(Instant::now());
+        true
+    }
+}
+
 /// What a model call needs.
 #[derive(Debug)]
 pub struct Speaker {
     pub turn: i64,
+    /// Which of the turn's model calls this is.
+    pub call: u64,
+    pub voice: Arc<Mutex<Voice>>,
     pub client: Arc<Client>,
     pub host: Host,
     pub db: Db,
@@ -28,8 +72,6 @@ pub struct Speaker {
     pub session: String,
     /// Where it speaks unless it replies elsewhere.
     pub source: String,
-    /// Whether the source shows typing.
-    pub typing: bool,
 }
 
 #[derive(Default)]
@@ -42,9 +84,6 @@ struct Said {
 impl Speaker {
     /// Calls the model with `items` and sends what it says.
     pub async fn speak(self, items: Vec<Arc<Item>>) -> Done {
-        if self.typing {
-            let _ = self.host.typing(&self.source).await;
-        }
         let mut said = Said::default();
         let mut attempt = 0;
         let out = loop {
@@ -59,6 +98,7 @@ impl Speaker {
         };
         Done::Model {
             turn: self.turn,
+            call: self.call,
             out,
             failed: said.failed,
         }
@@ -93,6 +133,9 @@ impl Speaker {
     }
 
     async fn send(&self, out: Out, said: &mut Said) {
+        if !Voice::speaks(&self.voice) {
+            return;
+        }
         let sent = match out {
             Out::Message(message) => self.post(message).await,
             Out::React { target, emoji } => {

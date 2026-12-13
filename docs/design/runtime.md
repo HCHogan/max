@@ -35,6 +35,7 @@ At start the agent opens its database, reads `/info`, binds `/run/max/agent.sock
 - **A connection on the agent socket**: re-read the wakes that programs wrote into the database (`maxx wake`, background-command notices).
 - **A finished task**: a model call's output or a `shell` call's result, fed to the turn's state machine.
 - **The idle deadline**: end the waiting turn.
+- **The watchdog's beat**: tell systemd the loop came round. The units have `WatchdogSec=300`, so an agent or classifier stuck on something that never comes is killed and started again. An agent at `/work/.max/agent` is watched too, and sends `WATCHDOG=1` to `$NOTIFY_SOCKET`.
 - **SIGTERM**: interrupt the turn, record it, and exit.
 
 When the event stream ends, the agent waits 2 s, reads `/info` again, and follows from its last event. The open turn goes on through the outage. Until it has kept the head `/info` gave at its start, it begins no turn: a database rebuilt from `after=0` would otherwise give a program's wake a tail cut in old history.
@@ -43,7 +44,7 @@ When the event stream ends, the agent waits 2 s, reads `/info` again, and follow
 
 An event is *live* when its id is past `info.resumed_after`. Events from before the sandbox was last started are read but wake nothing.
 
-- A live event from someone else that **addresses** Max wakes a turn, as does a follow-up message from someone who addressed Max in the open turn.
+- A live event from someone else that **addresses** Max wakes a turn, as does a follow-up message from someone who addressed Max in the open turn. When that follow-up comes within a minute of their address while the model is called, the call has sent nothing, and Max has said nothing since the address, the call is **taken back** and made again with the follow-up; at most three in a row.
 - Any other live message, when `/proactive` is on (the default), goes to the **classifier**, `max-intent.service`. The classifier batches up to 30 messages and asks the image's intent model whether the chat wants Max. A yes becomes a wake row `[判定：<reason>]`, written as `maxx wake` writes one, with the reason cut to 40 characters, at most 20 an hour. See [The Classifier](#the-classifier-max-intent).
 - **Programs** wake Max with `maxx wake`, which writes a wake row with its source (`--source`, else the calling unit, else `program`) and pokes the socket. Background commands report their end this way.
 - A **failed turn** with no event to reply to leaves a wake row saying so, which the next turn reads.
@@ -87,7 +88,7 @@ A model call streams through a splitter:
 - `<silence>` says nothing.
 - `<@N>` stays in the text, and the host turns it into a mention.
 
-Each message is posted as soon as it is complete, and typing is shown where the source supports it. A call that fails before streaming any text is retried up to the model's `retries`. Once anything has been said, it isn't retried. A send the host refuses is fed back to the model as `（这条没发出去：…）`.
+Each message is posted as soon as it is complete. Where the source shows typing, the sign is renewed every 5 s while the turn works on a wake from the chat, or after it has said something since it last waited; a program's or the classifier's wake shows none until Max speaks, as it often comes to nothing. A call that fails before streaming any text is retried up to the model's `retries`. Once anything has been said, it isn't retried. A send the host refuses is fed back to the model as `（这条没发出去：…）`.
 
 ### Failure and Fallback
 
@@ -131,10 +132,13 @@ Every `timeout(`, `timeout_at(`, `sleep(`, `sleep_until(` and `interval(` in the
 | `max/src/vm/systemd.rs` | `sleep` between asks after a `vm-check` unit (`ENDED`) | 100 ms |
 | `max-db/src/db.rs` | SQLite busy timeout / pool acquire timeout | 5 s / 30 s (10 s in tests) |
 | `max-agent/src/agent.rs` | `sleep_until` the waiting turn's idle deadline | `/idle` or the model's `idle_window_secs` |
-| `max-agent/src/agent.rs` | `sleep` before following the events again | 2 s |
+| `max-agent/src/agent.rs`, `max-agent/src/intent/serve.rs` | `sleep` before following the events again | 2 s |
+| `max-agent/src/agent/follow.rs` | `interval` renewing the typing sign (`TYPING`) | 5 s |
+| `max-agent/src/watchdog.rs` | `interval` of the watchdog's beats | a third of `WatchdogSec`, 100 s |
 | `max-agent/src/agent.rs` | LLM client idle timeout per chunk | 120 s |
 | `max-agent/src/bin/maxx.rs` | `sleep` before `maxx events` follows again | 2 s |
 | `max-agent/src/db.rs` | SQLite busy timeout | 10 s |
+| `max-agent/src/web.rs` | client timeout on a search source's whole answer (`ANSWER`) | 30 s; connect 10 s |
 | `max-agent/src/tools.rs` | a `shell` call's `RuntimeMaxSec`, passed to `maxx jobs` | 120 s default, 600 s max; background 6 h, 24 h max |
 | `max/src/scope.rs` tests | paused-time `sleep` | 1 s, 3600 s |
 | `max/src/tests.rs` | `timeout` on a `head` change that must not come | 200 ms |

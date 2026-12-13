@@ -43,6 +43,12 @@ let
     RestartSec = 1;
     # A turn at work has 15 seconds of the agent's own to end.
     TimeoutStopSec = 20;
+    # The agent says that it is there each time its loop comes round
+    # (crates/max-agent/src/watchdog.rs). One that hasn't for this long
+    # waits for something that doesn't come, as a call max never answers:
+    # it is killed and started again. An agent at /work/.max/agent is
+    # watched too: it sends WATCHDOG=1 to $NOTIFY_SOCKET.
+    WatchdogSec = 300;
   };
 in
 {
@@ -307,6 +313,7 @@ in
     serviceConfig = agent // {
       ExecStart = "${lib.getExe maxAgent} --fallback";
       Restart = "always";
+      Type = "notify";
     };
   };
 
@@ -325,6 +332,9 @@ in
       WorkingDirectory = "/work";
       Restart = "always";
       RestartSec = 2;
+      # Watched as the agent is.
+      Type = "notify";
+      WatchdogSec = 300;
     };
   };
 

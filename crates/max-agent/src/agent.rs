@@ -10,9 +10,9 @@
 //! cursor yet, the cursor is the head at boot. The cursor stays before a
 //! wake no turn has answered, so a wake outlives a restart of the agent.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -31,7 +31,8 @@ use crate::render::Render;
 use crate::run::{Outcome, Run, Spec, Step, Wake};
 use crate::settings::{self, Command, Defaults, Settings};
 use crate::shell::{self, Ran};
-use crate::speak::Speaker;
+use crate::speak::{Speaker, Voice};
+use crate::watchdog::Watchdog;
 use crate::{media, prompt};
 
 /// What the agent runs with.
@@ -118,6 +119,8 @@ pub enum Error {
 pub enum Done {
     Model {
         turn: i64,
+        /// Which of the turn's model calls it was.
+        call: u64,
         out: Result<ModelOutput, String>,
         /// What couldn't be sent, and why.
         failed: Vec<String>,
@@ -159,6 +162,23 @@ struct Turn {
     /// The chat's idle window, read when the turn began to wait.
     idle_secs: Option<u64>,
     usage: Usage,
+    /// The model calls made, the last the one under way.
+    calls: u64,
+    calling: Option<Calling>,
+    /// Calls taken back in a row for follow-ups.
+    retracted: u32,
+    /// When Max last said something in the turn.
+    said_at: Option<std::time::Instant>,
+    /// Whether Max said something since the turn last waited.
+    spoke: bool,
+    /// The task that keeps the typing sign up; dropping it ends the sign.
+    typing: Option<JoinSet<()>>,
+}
+
+/// The model call under way.
+struct Calling {
+    voice: Arc<Mutex<Voice>>,
+    task: tokio::task::AbortHandle,
 }
 
 /// The agent; see the module's documentation.
@@ -178,6 +198,8 @@ pub struct Agent {
     saved: EventId,
     queue: Vec<Waking>,
     turn: Option<Turn>,
+    /// When each person last addressed Max, for the last minute.
+    addressed_at: HashMap<PrincipalId, std::time::Instant>,
 }
 
 impl std::fmt::Debug for Agent {
@@ -226,6 +248,7 @@ pub async fn serve(config: Config) -> Result<(), Error> {
         saved: cursor,
         queue: Vec::new(),
         turn: None,
+        addressed_at: HashMap::new(),
     };
     if agent.config.fallback {
         agent.report_fallback().await;
@@ -233,11 +256,15 @@ pub async fn serve(config: Config) -> Result<(), Error> {
     agent.wakes_from_db().await?;
     let mut tasks: JoinSet<Done> = JoinSet::new();
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let watchdog = Watchdog::of_the_unit();
+    let mut beats = watchdog.beats();
+    watchdog.ready();
     loop {
         agent.advance(&mut tasks).await?;
         let deadline = agent.deadline();
         // Every branch is cancel safe: the event stream keeps a line read
-        // in part, and the rest are accepts, joins, a signal and a sleep.
+        // in part, and the rest are accepts, joins, a signal, a sleep and
+        // an interval's tick.
         tokio::select! {
             event = events.next() => match event {
                 Ok(Some(event)) => agent.event(event, &mut tasks).await?,
@@ -255,6 +282,7 @@ pub async fn serve(config: Config) -> Result<(), Error> {
             () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                 agent.end_turn(&mut tasks).await?;
             }
+            () = beats.tick() => watchdog.beat(),
             _ = term.recv() => {
                 if let Some(turn) = &mut agent.turn {
                     turn.run.interrupt();
@@ -326,8 +354,13 @@ impl Agent {
                 .turn
                 .as_ref()
                 .is_some_and(|turn| turn.addressed.contains(&event.sender.principal));
+            let since = self.addressed_before(&event);
+            let retract = since.is_some_and(|since| self.may_retract(since, &event));
             if event.addressed || (follows && event.kind == Kind::Message) {
                 self.wake(Waking::Event(event)).await?;
+                if retract {
+                    self.retract();
+                }
             }
         }
         self.save_cursor().await
@@ -489,9 +522,17 @@ impl Agent {
         match done {
             Done::Model {
                 turn: id,
+                call,
                 out,
                 failed,
-            } if id == turn.id => {
+            } if id == turn.id && call == turn.calls => {
+                if let Some(calling) = turn.calling.take()
+                    && let Some(at) = Voice::said_at(&calling.voice)
+                {
+                    turn.said_at = Some(at);
+                    turn.spoke = true;
+                }
+                turn.retracted = 0;
                 if !failed.is_empty() {
                     let notes = failed
                         .iter()
@@ -546,13 +587,12 @@ impl Agent {
         loop {
             match turn.run.next_step() {
                 Step::CallModel(items) => {
-                    let source = self
-                        .info
-                        .sources
-                        .iter()
-                        .find(|source| source.id == turn.source);
+                    turn.calls += 1;
+                    let voice = Arc::new(Mutex::new(Voice::default()));
                     let speaker = Speaker {
                         turn: turn.id,
+                        call: turn.calls,
+                        voice: Arc::clone(&voice),
                         client: Arc::clone(&self.client),
                         host: self.config.host.clone(),
                         db: self.db.clone(),
@@ -560,9 +600,9 @@ impl Agent {
                         effort: turn.effort.clone(),
                         session: format!("sandbox-{}", self.info.sandbox),
                         source: turn.source.clone(),
-                        typing: source.is_some_and(|source| source.limits.typing),
                     };
-                    tasks.spawn(speaker.speak(items));
+                    let task = tasks.spawn(speaker.speak(items));
+                    turn.calling = Some(Calling { voice, task });
                 }
                 Step::RunTools(calls) => {
                     for call in calls {
@@ -590,6 +630,7 @@ impl Agent {
             (false, Some(_)) => turn.idle_since = None,
             _ => {}
         }
+        self.show_typing();
         self.save_cursor().await
     }
 
@@ -686,6 +727,12 @@ impl Agent {
             idle_since: None,
             idle_secs: None,
             usage: Usage::default(),
+            calls: 0,
+            calling: None,
+            retracted: 0,
+            said_at: None,
+            spoke: false,
+            typing: None,
         });
         Ok(())
     }
@@ -829,5 +876,6 @@ fn transcript(run: &Run) -> String {
     serde_json::to_string(&items).unwrap_or_default()
 }
 
+mod follow;
 #[cfg(test)]
 mod tests;

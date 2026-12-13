@@ -132,6 +132,28 @@ fn a_wake_during_a_call() {
     assert!(run.unhandled().is_empty() && run.is_idle());
 }
 
+/// A call taken back for a follow-up: the model is called again with the
+/// follow-up, both wakes are answered by that call, and the output of the
+/// one taken back is refused.
+#[test]
+fn a_retracted_call() {
+    let mut run = Run::new(spec(100_000), base(), vec![direct(1)]);
+    call_model(&mut run);
+    assert_eq!(run.retract(), Ok(()));
+    assert_eq!(run.retract(), Err(Rejected::NoModelCall));
+    run.wake(direct(2)).unwrap();
+    run.lines(vec![Part::text("12:31 小明 (#2): 还有一件事\n")])
+        .unwrap();
+    let items = call_model(&mut run);
+    assert_eq!(
+        texts(&items[items.len() - 1..]),
+        ["[新消息]\n12:31 小明 (#2): 还有一件事\n"]
+    );
+    run.model_output(said("两件都好")).unwrap();
+    assert!(run.unhandled().is_empty() && run.is_idle());
+    assert_eq!(run.model_output(said("旧的")), Err(Rejected::NoModelCall));
+}
+
 /// A call of another tool, or with wrong arguments, gets its error as its
 /// result and the model is called again; a turn that said nothing is silent.
 #[test]

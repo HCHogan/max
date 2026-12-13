@@ -271,6 +271,25 @@ async fn a_wake_then_kill() {
     let _ = std::fs::remove_dir_all(&harness.dir);
 }
 
+/// What the one who addressed Max adds while the model is called, before
+/// it says anything, takes the call back: the next request has both
+/// messages, and one answer is sent.
+#[tokio::test]
+async fn a_follow_up_retakes_the_call() {
+    let answers = vec![Answer::Hang, says("两个都看了")];
+    let harness = start(sandbox(), Vec::new(), answers, None).await;
+    fake::add(&harness.shared, addressed("<@1> 帮我看看这个"));
+    harness.until(|host| host.requests.len() == 1).await;
+    fake::add(&harness.shared, message(0, at(4, 1), "还有那个"));
+    harness.ended(&["answered"]).await;
+    let requests = harness.requests();
+    assert_eq!(requests.len(), 2);
+    let last = requests[1]["messages"].to_string();
+    assert!(last.contains("还有那个"), "{last}");
+    assert_eq!(harness.sent(), ["#3 Message: 两个都看了"]);
+    let _ = std::fs::remove_dir_all(&harness.dir);
+}
+
 /// The classifier beside the agent: a message nobody addressed to Max is
 /// judged, and a yes wakes a turn that reads the classifier's reason.
 #[tokio::test]

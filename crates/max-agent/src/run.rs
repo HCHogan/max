@@ -244,6 +244,23 @@ impl Run {
         Ok(())
     }
 
+    /// Takes back the model call under way, which has said nothing: the
+    /// model is called again, shown what came since. Its output, if it
+    /// still comes, is refused.
+    ///
+    /// # Errors
+    ///
+    /// [`Rejected`] if no model call is under way.
+    pub fn retract(&mut self) -> Result<(), Rejected> {
+        match self.phase {
+            Phase::Calling => {
+                self.phase = Phase::ModelDue;
+                Ok(())
+            }
+            _ => Err(self.ended().unwrap_or(Rejected::NoModelCall)),
+        }
+    }
+
     /// Takes the result of the running call `call`.
     ///
     /// # Errors
