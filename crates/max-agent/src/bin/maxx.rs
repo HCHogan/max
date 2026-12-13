@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use max_agent::db::{self, Db};
 use max_agent::host::{self, Host};
+use max_agent::prompt;
 use max_agent::render::Render;
 use max_agent::web;
 use max_wire::{ErrorCode, Event, EventId, MediaKind, PostMessage, Upload, UploadKind};
@@ -20,7 +21,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Parser)]
-#[command(name = "maxx", about = "Max's tools in the sandbox's VM")]
+#[command(
+    name = "maxx",
+    about = "Max's tools in the sandbox's VM",
+    disable_help_subcommand = true
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -51,6 +56,8 @@ enum Command {
     WebSearch(Words),
     /// Wakes Max with a line only Max reads.
     Wake(Wake),
+    /// Prints a detailed manual for a topic (units, agent, browser, discord).
+    Help(Help),
 }
 
 #[derive(Subcommand)]
@@ -175,6 +182,13 @@ struct Wake {
     source: Option<String>,
 }
 
+#[derive(clap::Args, Deserialize, Default)]
+#[serde(default)]
+struct Help {
+    /// Topic to read: units, agent, browser or discord.
+    topic: Option<String>,
+}
+
 /// Why a command failed.
 struct Failure {
     code: ErrorCode,
@@ -230,6 +244,19 @@ async fn main() -> ExitCode {
     };
     let called = match command {
         Ok(Command::Events(events)) if !outcome => return follow(events).await,
+        Ok(Command::Help(args)) if !outcome => match help_text(args) {
+            Ok(text) => {
+                let mut out = std::io::stdout().lock();
+                return match writeln!(out, "{text}") {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(_) => ExitCode::FAILURE,
+                };
+            }
+            Err(failure) => {
+                let _ = writeln!(std::io::stderr(), "maxx: {}", failure.message);
+                return ExitCode::FAILURE;
+            }
+        },
         Ok(command) => call(command).await,
         Err(failure) => Err(failure),
     };
@@ -269,6 +296,7 @@ fn from_json(name: &str, value: Value) -> Result<Command, Failure> {
         "show" => Command::Show(args(value)?),
         "web-search" => Command::WebSearch(args(value)?),
         "wake" => Command::Wake(args(value)?),
+        "help" => Command::Help(args(value)?),
         "events" => {
             return Err(bad(
                 "events isn't a call: run maxx events, and read its lines",
@@ -345,6 +373,27 @@ async fn call(command: Command) -> Result<Value, Failure> {
             }
         }
         Command::Wake(args) => wake(args).await,
+        Command::Help(args) => Ok(json!({"text": help_text(args)?})),
+    }
+}
+
+fn help_text(args: Help) -> Result<&'static str, Failure> {
+    match args
+        .topic
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        None => Ok(prompt::manual_index()),
+        Some(topic) => prompt::manual(topic).ok_or_else(|| {
+            Failure::new(
+                ErrorCode::NotFound,
+                format!(
+                    "unknown help topic {topic:?}; available: {}",
+                    prompt::HELP_TOPICS.join(", ")
+                ),
+            )
+        }),
     }
 }
 

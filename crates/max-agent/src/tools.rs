@@ -23,14 +23,12 @@ pub const SHOWN_BYTES: usize = 16 * 1024;
 pub static TOOLS: LazyLock<[avouch::Tool; 1]> = LazyLock::new(|| {
     let shown = SHOWN_BYTES >> 10;
     let description = format!(
-        "Runs a command with bash -lc in this chat's VM and gives its exit status and output, stdout and \
-         stderr together. Max's own tools are commands there, maxx <command>; see the system prompt. \
-         {run} seconds by default, timeout_ms at most {run_max}. An output over {shown} KiB comes back as \
-         its head and tail, with the file under /work/.max/out/ that holds all of it. The command gets no \
-         input: run nothing interactive. With background true it runs as a unit of the VM's systemd, \
-         max-job-…, whose name comes back at once; {background} hours by default, timeout_ms at most \
-         {background_max}; when it ends, its exit status and the end of its output come back to you as \
-         [max-job-… 完成].",
+        "Run a command via `bash -lc` in this sandbox's VM (as root, default workdir `/work`, no stdin) \
+         and return its exit status and combined stdout/stderr. Max's own tools are `maxx <command>` \
+         subcommands (see the system prompt). Default timeout is {run}s (max {run_max}ms). Outputs over \
+         {shown} KiB are truncated to head and tail, with the full output saved under `/work/.max/out/`. \
+         Set `background: true` to run as a systemd unit (`max-job-…`) and return its unit name immediately \
+         (default {background}h, max {background_max}ms); when it finishes, you receive a `[max-job-… 完成]` wake.",
         run = RUN_TIME.as_secs(),
         run_max = RUN_TIME_MAX.as_millis(),
         background = BACKGROUND_TIME.as_secs() / 3600,

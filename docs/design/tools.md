@@ -28,6 +28,7 @@ Calls in one output run concurrently. A login shell reads `/work/.profile`, so w
 | `show path` | Attaches a picture or video to the current call's result. Works only inside a call. |
 | `web-search words [--limit N]` | Searches the web (see below). |
 | `wake [--source name] text` | Writes a wake for the agent and pokes its socket. The source defaults to the calling unit, else `program`. |
+| `help [topic]` | Prints an on-demand manual (`units`, `agent`, `browser`, `discord`) kept out of the system prompt. |
 | `units apply` | Installs `/work/.max/systemd/` (see [vm-and-jobs.md](vm-and-jobs.md#resident-programs-workmaxsystemd)). |
 
 `maxx --outcome NAME -` reads one command's arguments as JSON on stdin and prints `{ok, value}` or `{ok: false, error: {code, message}}`. This is how programs call tools.
