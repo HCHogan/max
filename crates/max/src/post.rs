@@ -20,7 +20,7 @@ use max_wire::{
 
 use crate::failure::Failure;
 use crate::hub::Hub;
-use crate::source::{Adapter, File, NativeCall, Outgoing, Piece};
+use crate::source::{Adapter, File, NativeCall, Outgoing, Said};
 
 /// How often a source is shown typing at most.
 const TYPING: Duration = Duration::from_secs(3);
@@ -291,25 +291,25 @@ async fn written(
     conn: &mut Conn,
     platform: Platform,
     text: &str,
-) -> sqlx::Result<(Vec<Piece>, BTreeMap<PrincipalId, String>)> {
+) -> sqlx::Result<(Vec<Said>, BTreeMap<PrincipalId, String>)> {
     let mut pieces = Vec::new();
     let mut mentions = BTreeMap::new();
-    let push = |pieces: &mut Vec<Piece>, said: &str| match pieces.last_mut() {
-        Some(Piece::Text(last)) => last.push_str(said),
+    let push = |pieces: &mut Vec<Said>, said: &str| match pieces.last_mut() {
+        Some(Said::Text(last)) => last.push_str(said),
         _ if said.is_empty() => {}
-        _ => pieces.push(Piece::Text(said.to_owned())),
+        _ => pieces.push(Said::Text(said.to_owned())),
     };
     for piece in mention::pieces(text) {
         match piece {
             mention::Piece::Text(said) => push(&mut pieces, said),
-            mention::Piece::Mention(Mention::All) => pieces.push(Piece::All),
+            mention::Piece::Mention(Mention::All) => pieces.push(Said::All),
             mention::Piece::Mention(Mention::Principal(principal)) => {
                 let name = sandboxes::name_of(conn, principal).await?;
                 let account = sandboxes::account_of(conn, principal, platform).await?;
                 match (account, name) {
                     (Some(account), name) => {
                         let name = name.unwrap_or_default();
-                        pieces.push(Piece::Mention {
+                        pieces.push(Said::Mention {
                             native_id: account,
                             name: name.clone(),
                         });

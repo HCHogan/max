@@ -17,9 +17,7 @@ use axum::routing::{any, get, patch, post};
 use futures_util::StreamExt;
 use max_db::sandboxes::{self, Source};
 use max_db::{events, links, media};
-use max_wire::{
-    EditMessage, Event, EventId, Info, Member, Page, PostMessage, Reaction, SandboxId, Stored,
-};
+use max_wire::{EditMessage, Event, EventId, Info, Page, PostMessage, Reaction, SandboxId, Stored};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
@@ -110,7 +108,7 @@ async fn info(
             Some(principal) => principal,
             None => hub.me(&mut *hub.db.write().await?, adapter).await?,
         };
-        let me = Member {
+        let me = max_wire::Sender {
             principal,
             name: adapter.me().name.clone(),
             role: None,

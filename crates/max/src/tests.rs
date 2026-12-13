@@ -28,8 +28,8 @@ use crate::hub::Hub;
 use crate::ingest::{self, Inbox};
 use crate::scope::Scope;
 use crate::source::{
-    Adapter, Answer, Bot, Chat, Inbound, NativeAnswer, NativeCall, Outgoing, Piece, Remote, Said,
-    Sent, Speaker,
+    Adapter, Answer, Bot, Chat, Inbound, NativeAnswer, NativeCall, Outgoing, Remote, Said, Sent,
+    Speaker,
 };
 use crate::store::Store;
 
@@ -93,7 +93,7 @@ impl Adapter for Recording {
         &'a self,
         _: &'a Source,
         _: &'a Event,
-        _: Vec<Piece>,
+        _: Vec<Said>,
     ) -> Answer<'a, Result<(), Failure>> {
         Box::pin(async { Err(Failure::unsupported("QQ has no edits")) })
     }
@@ -347,11 +347,11 @@ async fn a_message_sent_is_in_the_chat_and_the_ledger(pool: SqlitePool) {
     assert_eq!(
         sent.pieces,
         [
-            Piece::Mention {
+            Said::Mention {
                 native_id: "U_XM".into(),
                 name: "小明".into(),
             },
-            Piece::Text(" 好的，`<@".to_owned() + &xm.to_string() + ">` 不算")
+            Said::Text(" 好的，`<@".to_owned() + &xm.to_string() + ">` 不算")
         ]
     );
     assert_eq!(sent.reply_to.map(|event| event.id), Some(asked.id));

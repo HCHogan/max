@@ -2,9 +2,7 @@
 //! chats only.
 
 use chrono::{DateTime, TimeZone, Utc};
-use max_wire::{
-    Event, Info, Kind, Limits, Links, Member, Model, Platform, Protocol, Role, Sender, Source,
-};
+use max_wire::{Event, Info, Kind, Limits, Links, Model, Platform, Protocol, Role, Sender, Source};
 
 /// The bot's principal in the tests' chats.
 pub(crate) const ME: i64 = 1;
@@ -16,7 +14,7 @@ pub(crate) fn info(discord: bool) -> Info {
         platform,
         direct: false,
         title: Some("测试群".into()),
-        me: Member {
+        me: Sender {
             principal: ME,
             name: "maxx".into(),
             role: Some(Role::Member),

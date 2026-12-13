@@ -19,8 +19,8 @@ use color_eyre::eyre::Result;
 use max::failure::Failure;
 use max::ingest::Inbox;
 use max::source::{
-    Adapter, Answer, Bot, Chat as Place, Inbound, NativeAnswer, NativeCall, Outgoing, Piece, Said,
-    Sent, Speaker,
+    Adapter, Answer, Bot, Chat as Place, Inbound, NativeAnswer, NativeCall, Outgoing, Said, Sent,
+    Speaker,
 };
 use max_db::sandboxes::Source;
 use max_wire::{Event, Kind, Limits, Platform, UploadKind};
@@ -247,7 +247,7 @@ impl Adapter for Qq {
         &'a self,
         _: &'a Source,
         _: &'a Event,
-        _: Vec<Piece>,
+        _: Vec<Said>,
     ) -> Answer<'a, Result<(), Failure>> {
         Box::pin(async {
             Err(Failure::unsupported(
@@ -444,15 +444,15 @@ fn quote_id(event: &Event) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn markdown(direct: bool, pieces: &[Piece]) -> String {
+fn markdown(direct: bool, pieces: &[Said]) -> String {
     let mut text = Markdown::new();
     for piece in pieces {
         match piece {
-            Piece::Text(piece) => text.text(piece),
+            Said::Text(piece) => text.text(piece),
             // There are no mentions in private chats.
-            Piece::Mention { native_id, .. } if !direct => text.at(native_id),
-            Piece::Mention { name, .. } => text.text(&format!("@{name}")),
-            Piece::All => text.text("@全体成员"),
+            Said::Mention { native_id, .. } if !direct => text.at(native_id),
+            Said::Mention { name, .. } => text.text(&format!("@{name}")),
+            Said::All => text.text("@全体成员"),
         };
     }
     text.finish()

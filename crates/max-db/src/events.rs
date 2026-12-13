@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use max_wire::{Attachment, Event, EventId, Kind, Member, PrincipalId, SandboxId, Sender};
+use max_wire::{Attachment, Event, EventId, Kind, PrincipalId, SandboxId, Sender};
 use serde_json::Value;
 
 use crate::{Conn, at, begin, json, micros, parse, role, role_name, text, unknown, value};
@@ -271,7 +271,7 @@ pub async fn members(
     conn: &mut Conn,
     sandbox: SandboxId,
     principals: &[PrincipalId],
-) -> sqlx::Result<Vec<Member>> {
+) -> sqlx::Result<Vec<Sender>> {
     let wanted = json(&principals)?;
     let rows = sqlx::query!(
         r#"select sender_id, sender_name, sender_role, sender_owner as "sender_owner: bool"
@@ -289,7 +289,7 @@ pub async fn members(
     .await?;
     rows.into_iter()
         .map(|row| {
-            Ok(Member {
+            Ok(Sender {
                 principal: row.sender_id,
                 name: row.sender_name,
                 role: role(row.sender_role.as_deref())?,

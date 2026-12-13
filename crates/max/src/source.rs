@@ -55,7 +55,8 @@ pub struct Speaker {
     pub role: Option<Role>,
 }
 
-/// A piece of what was said.
+/// A piece of what was said, or of a message to send: text, a mention of
+/// the account with this platform id by the name it goes by, or of all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
     Text(String),
@@ -102,18 +103,6 @@ pub struct Inbound {
     pub raw: Value,
 }
 
-/// A piece of a message to send.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Piece {
-    Text(String),
-    /// The account with this platform id, and the name it goes by.
-    Mention {
-        native_id: String,
-        name: String,
-    },
-    All,
-}
-
 /// A file of the store's to send.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
@@ -128,7 +117,7 @@ pub struct File {
 /// A message to send.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outgoing {
-    pub pieces: Vec<Piece>,
+    pub pieces: Vec<Said>,
     /// The event replied to, from which the platform's quote is made.
     pub reply_to: Option<Event>,
     pub files: Vec<File>,
@@ -188,7 +177,7 @@ pub trait Adapter: Send + Sync + 'static {
         &'a self,
         source: &'a Source,
         message: &'a Event,
-        pieces: Vec<Piece>,
+        pieces: Vec<Said>,
     ) -> Answer<'a, Result<(), Failure>>;
 
     fn recall<'a>(

@@ -22,7 +22,7 @@ use max::failure::Failure;
 use max::ingest::Inbox;
 use max::scope::Scope;
 use max::source::{
-    Adapter, Answer, Bot, Chat, Inbound, NativeAnswer, NativeCall, Outgoing, Piece, Sent, Speaker,
+    Adapter, Answer, Bot, Chat, Inbound, NativeAnswer, NativeCall, Outgoing, Said, Sent, Speaker,
 };
 use max_db::sandboxes::Source;
 use max_wire::{Event, Kind, Limits, Platform};
@@ -219,21 +219,21 @@ fn message_id(message: &Event) -> Result<u64, Failure> {
 }
 
 /// The text of `pieces`, and whom it may notify.
-fn content(pieces: &[Piece]) -> (String, Value) {
+fn content(pieces: &[Said]) -> (String, Value) {
     let mut text = String::new();
     let mut users = Vec::new();
     let mut everyone = false;
     for piece in pieces {
         match piece {
-            Piece::Text(piece) => text.push_str(piece),
-            Piece::Mention { native_id, .. } => {
+            Said::Text(piece) => text.push_str(piece),
+            Said::Mention { native_id, .. } => {
                 text.push_str(&format!("<@{native_id}>"));
                 // Discord takes at most 100.
                 if users.len() < 100 && !users.contains(native_id) {
                     users.push(native_id.clone());
                 }
             }
-            Piece::All => {
+            Said::All => {
                 text.push_str("@everyone");
                 everyone = true;
             }
@@ -400,7 +400,7 @@ impl Adapter for Discord {
         &'a self,
         source: &'a Source,
         message: &'a Event,
-        pieces: Vec<Piece>,
+        pieces: Vec<Said>,
     ) -> Answer<'a, Result<(), Failure>> {
         Box::pin(async move {
             let (text, allowed) = content(&pieces);

@@ -77,7 +77,8 @@ pub enum Kind {
     Other,
 }
 
-/// Who did it, as they were named then.
+/// A person as they were named then: who did something, a member the
+/// sandbox has seen, or the bot itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sender {
     pub principal: PrincipalId,
@@ -165,7 +166,7 @@ pub struct Source {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// The bot's own account there.
-    pub me: Member,
+    pub me: Sender,
     pub limits: Limits,
 }
 
@@ -188,17 +189,6 @@ pub struct Limits {
     /// Whether a message can be sent without notifying.
     pub silent: bool,
     pub typing: bool,
-}
-
-/// A person as the sandbox has seen them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Member {
-    pub principal: PrincipalId,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<Role>,
-    #[serde(default)]
-    pub is_owner: bool,
 }
 
 /// Which other sandboxes' VMs this one may enter by ssh, and which may
