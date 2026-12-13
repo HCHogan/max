@@ -13,7 +13,6 @@
 //! check's command.
 //! See `docs/design/vm-and-jobs.md`.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -43,64 +42,16 @@ pub(super) struct ProcessId {
     pid: i32,
 }
 
-/// What max reads of a unit; systemd sends far more.
-#[derive(Debug, Deserialize)]
-pub(super) struct Listed {
-    pub context: Context,
-    pub runtime: Runtime,
-}
+/// A unit as `io.systemd.Unit.List` gives it: its `context` (`ID`, …) and
+/// its `runtime` (`ActiveState`, `CGroup`, and an object of the unit's own
+/// type, such as `Service`, with its `ExecMain`). max reads a few fields.
+pub(super) type Listed = Value;
 
-#[derive(Debug, Deserialize)]
-pub(super) struct Context {
-    #[serde(rename = "ID")]
-    pub id: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct Runtime {
-    #[serde(rename = "ActiveState")]
-    pub active_state: Option<String>,
-    #[serde(rename = "CGroup")]
-    pub cgroup: Option<CGroup>,
-    /// The rest, among it the object of the unit's own type (`Service`,
-    /// `Timer`, …), which has its `Result` and `NRestarts`.
-    #[serde(flatten)]
-    pub rest: HashMap<String, Value>,
-}
-
-impl Runtime {
-    /// A field of the unit's own type's object, whichever type that is.
-    pub(super) fn of_type(&self, field: &str) -> Option<&Value> {
-        self.rest.values().find_map(|value| value.get(field))
-    }
-}
-
-/// A point in time as systemd gives one; `realtime` is microseconds since the
-/// Unix epoch, and 0 when it never was.
-#[derive(Debug, Deserialize)]
-pub(super) struct Timestamp {
-    pub realtime: u64,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct CGroup {
-    #[serde(rename = "MemoryCurrent")]
-    pub memory_current: Option<u64>,
-    #[serde(rename = "EffectiveMemoryMax")]
-    pub effective_memory_max: Option<u64>,
-}
-
-/// What max reads of `io.systemd.Manager.Describe`.
-#[derive(Debug, Deserialize)]
-pub(super) struct Described {
-    pub runtime: ManagerRuntime,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct ManagerRuntime {
-    /// When the kernel started.
-    #[serde(rename = "KernelTimestamp")]
-    pub kernel: Timestamp,
+/// A field of the object of `unit`'s own type (`Service`, `Timer`, …),
+/// whichever type that is.
+fn of_type<'a>(unit: &'a Listed, field: &str) -> Option<&'a Value> {
+    let runtime = unit["runtime"].as_object()?;
+    runtime.values().find_map(|value| value.get(field))
 }
 
 /// A transient service to start: a command run once.
@@ -188,7 +139,9 @@ pub(super) trait Units {
 
 #[proxy("io.systemd.Manager")]
 pub(super) trait Manager {
-    async fn describe(&mut self) -> zlink::Result<Result<Described, ManagerRefused>>;
+    /// The manager, as its `runtime`'s `KernelTimestamp.realtime` has when
+    /// the kernel started, in microseconds since the Unix epoch.
+    async fn describe(&mut self) -> zlink::Result<Result<Value, ManagerRefused>>;
 }
 
 /// Connects to the service manager of the guest behind the VM socket `vsock`.
@@ -301,11 +254,11 @@ pub(super) async fn run(
         let Some(unit) = named(connection, id).await? else {
             return Ok(());
         };
-        let main = unit.runtime.of_type("ExecMain");
+        let main = of_type(&unit, "ExecMain");
         let status = main
             .and_then(|main| main.get("Status"))
             .and_then(Value::as_i64);
-        match (unit.runtime.active_state.as_deref(), status) {
+        match (unit["runtime"]["ActiveState"].as_str(), status) {
             (Some("failed"), Some(status)) => {
                 bail!("{id} failed: its command exited with {status}")
             }
@@ -345,16 +298,16 @@ async fn unit(socket: &Path, name: Option<&str>, pid: Option<i32>) -> Option<Lis
 
 /// The name of the unit that holds the process `pid`.
 pub(super) async fn unit_of(socket: &Path, pid: i32) -> Option<String> {
-    Some(unit(socket, None, Some(pid)).await?.context.id)
+    let unit = unit(socket, None, Some(pid)).await?;
+    unit["context"]["ID"].as_str().map(str::to_owned)
 }
 
 /// Whether the unit `name` is active, as `systemctl is-active` has it.
 pub(super) async fn active(socket: &Path, name: &str) -> bool {
-    let state = unit(socket, Some(name), None)
-        .await
-        .and_then(|unit| unit.runtime.active_state);
+    let unit = unit(socket, Some(name), None).await;
+    let state = unit.as_ref().map(|unit| &unit["runtime"]["ActiveState"]);
     matches!(
-        state.as_deref(),
+        state.and_then(Value::as_str),
         Some("active" | "reloading" | "refreshing")
     )
 }

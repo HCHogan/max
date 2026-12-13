@@ -307,11 +307,20 @@ impl Vm {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        let booted = Duration::from_micros(described.runtime.kernel.realtime);
+        let kernel = described["runtime"]["KernelTimestamp"]["realtime"].as_u64();
+        let Some(kernel) = kernel else {
+            bail!("its systemd didn't say when the kernel started");
+        };
+        let booted = Duration::from_micros(kernel);
         let up = now.saturating_sub(booted).as_secs();
         let root = systemd::named(&mut guest, "-.slice").await?;
-        let memory = (root.and_then(|root| root.runtime.cgroup))
-            .and_then(|cgroup| Some((cgroup.memory_current?, cgroup.effective_memory_max?)));
+        let memory = root.and_then(|root| {
+            let cgroup = &root["runtime"]["CGroup"];
+            Some((
+                cgroup["MemoryCurrent"].as_u64()?,
+                cgroup["EffectiveMemoryMax"].as_u64()?,
+            ))
+        });
         let mut about = format!(
             "running {}, up {}h{:02}m",
             self.version,

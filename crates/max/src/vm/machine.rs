@@ -315,24 +315,17 @@ pub(super) async fn boot(
     machine.keep(&config.guest).await;
     machine.run(&["start"]).await?;
 
-    let socket = dir.join(VSOCK);
-    let deadline = Instant::now() + BOOT;
-    loop {
-        let error = match timeout_at(deadline, systemd::up(&socket)).await {
-            Ok(Ok(())) => return Ok(machine),
-            Ok(Err(error)) => error,
-            Err(_) => eyre!("it took the connection and said nothing"),
-        };
-        let gone = !machine.active().await;
-        if gone || Instant::now() >= deadline {
+    match answered(&machine, BOOT).await {
+        Ok(true) => Ok(machine),
+        Ok(false) => {
             machine.stopped().await;
-            if gone {
-                let log = fs::read_to_string(dir.join("cloud-hypervisor.log")).await;
-                bail!("the VM's unit ended: {}", log.unwrap_or_default().trim());
-            }
-            return Err(error.wrap_err(format!("the guest didn't answer max within {BOOT:?}")));
+            let log = fs::read_to_string(dir.join("cloud-hypervisor.log")).await;
+            bail!("the VM's unit ended: {}", log.unwrap_or_default().trim());
         }
-        sleep(RETRY).await;
+        Err(error) => {
+            machine.stopped().await;
+            Err(error)
+        }
     }
 }
 
@@ -343,32 +336,33 @@ pub(super) async fn attach(config: &config::Vm, sandbox: SandboxId) -> Result<Op
     if !machine.active().await {
         return Ok(None);
     }
-    let dir = &machine.dir;
-    match answered(&dir.join(VSOCK), ATTACH).await {
-        Ok(()) => Ok(Some(machine)),
+    match answered(&machine, ATTACH).await? {
+        true => Ok(Some(machine)),
         // The unit exited while we were asking.
-        Err(_) if !machine.active().await => Ok(None),
-        Err(error) => Err(error),
+        false => Ok(None),
     }
 }
 
-/// Asks the guest behind `socket` whether it is there until it answers, up
-/// to `within`. Caps a question with `timeout_at` so a hung guest cannot
-/// block attachment indefinitely.
-async fn answered(socket: &Path, within: Duration) -> Result<()> {
+/// Asks `machine`'s guest whether it is there until it answers (`true`),
+/// its unit has ended (`false`), or `within` has passed (an error). Each
+/// question is cut at the deadline, so a hung guest can't hold max.
+async fn answered(machine: &Machine, within: Duration) -> Result<bool> {
+    let socket = machine.dir.join(VSOCK);
     let deadline = Instant::now() + within;
-    let mut refused = None;
-    while Instant::now() < deadline {
-        match timeout_at(deadline, systemd::up(socket)).await {
-            Ok(Ok(())) => return Ok(()),
-            Ok(Err(error)) => refused = Some(error),
-            Err(_) => break,
+    loop {
+        let error = match timeout_at(deadline, systemd::up(&socket)).await {
+            Ok(Ok(())) => return Ok(true),
+            Ok(Err(error)) => error,
+            Err(_) => eyre!("it took the connection and said nothing"),
+        };
+        if !machine.active().await {
+            return Ok(false);
+        }
+        if Instant::now() >= deadline {
+            return Err(error.wrap_err(format!("the guest didn't answer max within {within:?}")));
         }
         sleep(RETRY).await;
     }
-    Err(refused
-        .unwrap_or_else(|| eyre!("it took the connection and said nothing"))
-        .wrap_err(format!("the guest didn't answer max within {within:?}")))
 }
 
 /// Whether the guest behind `socket` answers within `within`, asked once:
