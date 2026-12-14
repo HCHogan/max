@@ -19,7 +19,7 @@ use std::{fmt, io};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use color_eyre::eyre::Result;
@@ -46,9 +46,10 @@ pub(crate) const LARGEST: usize = 64 << 20;
 pub(crate) const CONNECT: Duration = Duration::from_secs(10);
 /// The most of an answer kept for the meter; a longer one isn't metered.
 const METERED: usize = 32 << 20;
-/// A call that names a session, as the agent's turns do, is given the
-/// sandbox's own for a gateway that keeps a prompt cache by session: one
-/// sandbox can't name another's.
+/// Every call from a sandbox goes with the sandbox's own session, for a
+/// gateway that keeps a prompt cache by session or, as OpenCode Go does,
+/// refuses a call without one; the guest's own value is never passed on, so
+/// one sandbox can't name another's.
 const SESSION: &str = "x-session-id";
 
 /// A model, and how it is reached.
@@ -368,7 +369,6 @@ async fn call(
     State(forward): State<Forward>,
     ConnectInfo(Caller(sandbox)): ConnectInfo<Caller>,
     Path(path): Path<String>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let Ok(Fields(mut fields)) = serde_json::from_slice::<Fields<'_>>(&body) else {
@@ -421,7 +421,7 @@ async fn call(
             Protocol::Chat | Protocol::Responses => sending.bearer_auth(key),
         };
     }
-    if let (true, Some(sandbox)) = (headers.contains_key(SESSION), sandbox) {
+    if let Some(sandbox) = sandbox {
         sending = sending.header(SESSION, format!("max-{sandbox}"));
     }
     for (name, value) in &upstream.headers {

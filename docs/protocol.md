@@ -135,7 +135,7 @@ The host holds the model keys. A guest calls models through the host, which stre
   - `model` names a configured `provider/model`. A name the host doesn't have goes to the `[llm.job]` model, or is `404` when there is none.
   - The path must be the model's protocol (`404` otherwise).
   - The host rewrites `model` to the provider's id and adds the credentials (`Authorization: Bearer` for Chat and Responses; `x-api-key` and `anthropic-version` for Messages) and the provider's configured headers. No request headers from the guest are forwarded.
-  - With `X-Max-Purpose: turn`, the upstream request also gets `x-session-id: max-<sandbox>`.
+  - Every call from a sandbox also gets `x-session-id: max-<sandbox>` upstream, for gateways that route or cache by session (OpenCode Go refuses a call without one).
   - The host waits up to the provider's `stream_idle_timeout_secs` (default 120) for the response headers (`504` after that) and for each chunk after them; a stall ends the stream. A connection failure is `502`.
 - Metering: the host keeps a successful answer's bytes as they pass (up to 32 MiB), notes when each chunk came, reads the usage and when the first output came from them after the stream ends however it ended, and records them in `llm_usage` against the caller's sandbox with the effort the request asked for. The guest never reports usage.
 
