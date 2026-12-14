@@ -53,7 +53,7 @@ let
 in
 {
   # Max's calls and background commands, as units, and what the agent
-  # and the classifier run on.
+  # runs on.
   imports = [
     ./jobs.nix
     ./agent.nix
@@ -297,7 +297,7 @@ in
         fi
         exec ${lib.getExe maxAgent}
       '';
-      Restart = "on-failure";
+      Restart = "always";
       # Restarts don't pass through the failed state, so the fallback
       # starts only once they have run out.
       RestartMode = "direct";
@@ -314,27 +314,6 @@ in
       ExecStart = "${lib.getExe maxAgent} --fallback";
       Restart = "always";
       Type = "notify";
-    };
-  };
-
-  # The classifier (max-intent, crates/max-agent/src/intent): it follows
-  # the events too, and wakes Max as `maxx wake` does when the chat may
-  # want it. The image's always, whichever agent runs.
-  systemd.services.max-intent = {
-    wantedBy = [ "multi-user.target" ];
-    after = [
-      "max-guest.service"
-      "max-host.socket"
-    ];
-    unitConfig.RequiresMountsFor = "/work";
-    serviceConfig = {
-      ExecStart = "${maxAgent}/bin/max-intent";
-      WorkingDirectory = "/work";
-      Restart = "always";
-      RestartSec = 2;
-      # Watched as the agent is.
-      Type = "notify";
-      WatchdogSec = 300;
     };
   };
 

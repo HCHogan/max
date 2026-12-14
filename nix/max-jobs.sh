@@ -59,7 +59,6 @@ piece() {
     else
       jq -nc '{bytes: 0, head: "", tail: "", file: null}'
     fi
-    rm -f "$file"
   else
     half=$((shown / 2))
     head -c "$half" "$file" > "$dir/head"
@@ -186,8 +185,8 @@ launch() {
   systemd-run --wait "${args[@]}" -- bash -lc "$command" < /dev/null > /dev/null 2> "$dir/failed" 9>&- || true
   [ -z "$caller" ] || kill "$caller" 2> /dev/null || true
   if [ -e "$dir/gone" ]; then
-    # Its caller is gone: it leaves nothing, and says nothing.
-    rm -rf "$dir" "$out/$unit.txt"
+    # Its caller is gone: clear its run directory and say nothing.
+    rm -rf "$dir"
     return
   fi
   # The directory is this command's to remove from here, whatever becomes
@@ -286,7 +285,7 @@ ended() {
       # went away, the call ends here.
       exec 8> "$dir/waiting"
       if flock -n 8; then
-        rm -rf "$dir" "$out/$unit.txt"
+        rm -rf "$dir"
       fi
       ;;
     max-job-*)

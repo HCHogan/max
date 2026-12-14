@@ -35,8 +35,8 @@ At start the agent opens its database, reads `/info`, binds `/run/max/agent.sock
 - **A connection on the agent socket**: re-read the wakes that programs wrote into the database (`maxx wake`, background-command notices).
 - **A finished task**: a model call's output or a `shell` call's result, fed to the turn's state machine.
 - **The idle deadline**: end the waiting turn.
-- **The watchdog's beat**: tell systemd the loop came round. The units have `WatchdogSec=300`, so an agent or classifier stuck on something that never comes is killed and started again. An agent at `/work/.max/agent` is watched too, and sends `WATCHDOG=1` to `$NOTIFY_SOCKET`.
-- **SIGTERM**: interrupt the turn, record it, and exit.
+- **The watchdog's beat**: tell systemd the loop came round. The unit has `WatchdogSec=300`, so an agent stuck on something that never comes is killed and started again. An agent at `/work/.max/agent` is watched too, and sends `WATCHDOG=1` to `$NOTIFY_SOCKET`.
+- **SIGTERM**: if a turn is idle, end it normally; if it is active, interrupt it (recording an interrupted result for each pending tool call), end it, and leave an unhandled `agent` wake so the restarted agent knows what was cut off; then exit.
 
 When the event stream ends, the agent waits 2 s, reads `/info` again, and follows from its last event. The open turn goes on through the outage. Until it has kept the head `/info` gave at its start, it begins no turn: a database rebuilt from `after=0` would otherwise give a program's wake a tail cut in old history.
 
@@ -44,24 +44,15 @@ When the event stream ends, the agent waits 2 s, reads `/info` again, and follow
 
 An event is *live* when its id is past `info.resumed_after`. Events from before the sandbox was last started are read but wake nothing.
 
-- A live event from someone else that **addresses** Max wakes a turn, as does a follow-up message from someone who addressed Max in the open turn. When that follow-up comes within a minute of their address while the model is called, the call has sent nothing, and Max has said nothing since the address, the call is **taken back** and made again with the follow-up; at most three in a row.
-- Any other live message, when `/proactive` is on (the default), goes to the **classifier**, `max-intent.service`. The classifier batches up to 30 messages and asks the image's intent model whether the chat wants Max. A yes becomes a wake row `[判定：<reason>]`, written as `maxx wake` writes one, with the reason cut to 40 characters, at most 20 an hour. See [The Classifier](#the-classifier-max-intent).
-- **Programs** wake Max with `maxx wake`, which writes a wake row with its source (`--source`, else the calling unit, else `program`) and pokes the socket. Background commands report their end this way.
+- A live event from someone else that **addresses** Max wakes a turn. While a model call is under way and has sent nothing yet, another direct address — or a plain follow-up message from someone still awaiting Max's reply (mentioning nobody else and replying to nobody else) — **takes the call back** and makes it again with the new message, at most three in a row. Once Max speaks or the round finishes, the awaiting set clears.
+- **Programs** wake Max with `maxx wake`, which writes a wake row with its source (`--source`, else the calling unit, else `program`) and pokes the socket. Background commands report their end this way; program wakes wait for any in-flight model call to finish rather than taking it back.
 - A **failed turn** with no event to reply to leaves a wake row saying so, which the next turn reads.
 
 The saved cursor stays before the first direct wake no turn has answered, so a wake survives an agent restart.
 
 ### Commands
 
-`/model`, `/effort`, `/persona`, `/idle <60–7200>`, `/proactive`, `/clear`, `/unclear`, `/kill` and `/status`, first in a message or after mentions of Max, are the agent's; `/host …` is the host's and wakes nothing. Anyone in the chat may ask what is set (`/status`, and the settings without an argument) and `/kill` a turn that runs away. Changing a setting, `/clear` and `/unclear` are for the chat's owner and admins, the bot's owners, and the person in a direct chat; others are told so. This is a guard against slips in a busy group, not a wall: the VM is the whole chat's, so anyone can have Max change the agent's database. They change the chat's settings in the agent's database, over the image's defaults in `/etc/max/agent.json`. The answer is a fenced reply, sent only for a live command. `/kill` interrupts the turn and stops every `max-job-*` and `max-call-*` unit.
-
-### The Classifier (`max-intent`)
-
-`max-intent.service` is the image's second program, a unit beside the agent whichever agent runs. It follows `/events` from the head at its start, keeps the last 64 events in memory, and reads `/proactive` and the lines before a batch from the agent's database without writing to it: the agent resumes its stream after the newest event it kept, so the events there must be only the ones it took in. It passes over Max's own messages, commands (`/kill` drops the batch it has), messages that address Max, and the messages of someone who addressed Max while the newest turn in the database runs: the agent wakes that turn for them itself. Its batches and hourly cap are in memory, so a restart drops the batch being judged and judges nothing from before.
-
-#### Design Rationale
-
-The classifier is a program of the sandbox that wakes Max, like a background command's notice, not a branch of the agent's loop. A replaced agent (`/work/.max/agent`) gets the classifier's wakes without carrying a classifier, a classifier that fails restarts without touching a turn, and the agent's loop has only the turn and its own inputs. The price is a second follower of `/events` and a copy of the agent's follow-up rule, read from the turn rows rather than shared in memory.
+`/model`, `/effort`, `/persona`, `/idle <60–7200>`, `/clear`, `/unclear`, `/kill` and `/status`, first in a message or after mentions of Max, are the agent's; `/host …` is the host's and wakes nothing. Anyone in the chat may ask what is set (`/status`, and the settings without an argument) and `/kill` a turn that runs away. Changing a setting, `/clear` and `/unclear` are for the chat's owner and admins, the bot's owners, and the person in a direct chat; others are told so. This is a guard against slips in a busy group, not a wall: the VM is the whole chat's, so anyone can have Max change the agent's database. They change the chat's settings in the agent's database, over the image's defaults in `/etc/max/agent.json`. The answer is a fenced reply, sent only for a live command. `/kill` interrupts the turn and stops every `max-job-*` and `max-call-*` unit.
 
 ### Turns (`run.rs`)
 
@@ -84,11 +75,11 @@ A model call streams through a splitter:
 - A blank line outside code ends a message.
 - `<reply:N>` makes the message a reply to event `N`. It is posted to `N`'s source; untagged messages go to the source of the event that last addressed Max.
 - `<react:N:emoji>` reacts to `N`.
-- `<media:prefix>` attaches a file of the sandbox.
+- `<media:path_or_prefix>` attaches a local file (auto-uploaded with its filename preserved) or a file already in the sandbox by SHA-256 prefix.
 - `<silence>` says nothing.
 - `<@N>` stays in the text, and the host turns it into a mention.
 
-Each message is posted as soon as it is complete. Where the source shows typing, the sign is renewed every 5 s while the turn works on a wake from the chat, or after it has said something since it last waited; a program's or the classifier's wake shows none until Max speaks, as it often comes to nothing. A call that fails before streaming any text is retried up to the model's `retries`. Once anything has been said, it isn't retried. A send the host refuses is fed back to the model as `（这条没发出去：…）`.
+Each message is posted as soon as it is complete. Where the source shows typing, the sign is renewed every 5 s while the turn works on a wake from the chat, or after it has said something since it last waited; a program's wake shows none until Max speaks, as it often comes to nothing. A call that fails before streaming any text is retried up to the model's `retries`. Once anything has been said, it isn't retried. A send the host refuses is fed back to the model as `（这条没发出去：…）`.
 
 ### Failure and Fallback
 
@@ -132,7 +123,7 @@ Every `timeout(`, `timeout_at(`, `sleep(`, `sleep_until(` and `interval(` in the
 | `max/src/vm/systemd.rs` | `sleep` between asks after a `vm-check` unit (`ENDED`) | 100 ms |
 | `max-db/src/db.rs` | SQLite busy timeout / pool acquire timeout | 5 s / 30 s (10 s in tests) |
 | `max-agent/src/agent.rs` | `sleep_until` the waiting turn's idle deadline | `/idle` or the model's `idle_window_secs` |
-| `max-agent/src/agent.rs`, `max-agent/src/intent/serve.rs` | `sleep` before following the events again | 2 s |
+| `max-agent/src/agent.rs` | `sleep` before following the events again | 2 s |
 | `max-agent/src/agent/follow.rs` | `interval` renewing the typing sign (`TYPING`) | 5 s |
 | `max-agent/src/watchdog.rs` | `interval` of the watchdog's beats | a third of `WatchdogSec`, 100 s |
 | `max-agent/src/agent.rs` | LLM client idle timeout per chunk | 120 s |

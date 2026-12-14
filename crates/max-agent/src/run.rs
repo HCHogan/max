@@ -44,7 +44,7 @@ impl Spec {
 }
 
 /// What woke the turn: events that address Max (`direct`), or a wake a
-/// program, the classifier or a job asked for, with no event.
+/// program or a job asked for, with no event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wake {
     pub ids: Vec<EventId>,
@@ -68,7 +68,7 @@ pub enum Outcome {
     Answered,
     /// It ended without saying anything.
     Silent,
-    /// `/kill`.
+    /// `/kill` or `SIGTERM`.
     Interrupted,
     Failed(String),
 }
@@ -104,7 +104,7 @@ enum Phase {
     ModelDue,
     Calling,
     ToolsDue(Vec<Call>),
-    Running(Vec<String>),
+    Running(Vec<Call>),
     Waiting,
     Interrupted,
     Failed(String),
@@ -167,7 +167,7 @@ impl Run {
     pub fn next_step(&mut self) -> Step {
         match std::mem::replace(&mut self.phase, Phase::Waiting) {
             Phase::ToolsDue(calls) => {
-                self.phase = Phase::Running(calls.iter().map(|call| call.id.clone()).collect());
+                self.phase = Phase::Running(calls.clone());
                 Step::RunTools(calls)
             }
             Phase::ModelDue => {
@@ -275,7 +275,7 @@ impl Run {
         let Phase::Running(running) = &mut self.phase else {
             return Err(self.ended().unwrap_or(Rejected::UnknownCall));
         };
-        let Some(at) = running.iter().position(|id| id == call) else {
+        let Some(at) = running.iter().position(|pending| pending.id == call) else {
             return Err(Rejected::UnknownCall);
         };
         running.remove(at);
@@ -311,10 +311,27 @@ impl Run {
         Ok(())
     }
 
-    /// Ends the turn as `/kill` does.
+    /// Ends the turn as `/kill` or `SIGTERM` does, giving each pending tool
+    /// call an interrupted result so the transcript stays paired.
     pub fn interrupt(&mut self) {
-        if self.ended().is_none() {
-            self.phase = Phase::Interrupted;
+        if self.ended().is_some() {
+            return;
+        }
+        if let Phase::ToolsDue(calls) | Phase::Running(calls) =
+            std::mem::replace(&mut self.phase, Phase::Interrupted)
+        {
+            for call in calls {
+                self.push(result(call.id, vec![Part::text("interrupted")], true));
+            }
+        }
+    }
+
+    /// The tool calls waiting to start or still running.
+    #[must_use]
+    pub fn pending_calls(&self) -> &[Call] {
+        match &self.phase {
+            Phase::ToolsDue(calls) | Phase::Running(calls) => calls,
+            _ => &[],
         }
     }
 

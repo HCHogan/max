@@ -1,7 +1,6 @@
 //! The agent's loop: it follows the sandbox's events into its database,
 //! reads the chat's commands, decides what wakes Max (with the wakes that
-//! programs and the classifier add), runs the turns, and sends what they
-//! say.
+//! programs add), runs the turns, and sends what they say.
 //!
 //! An event that addresses Max wakes it only when it is past the wake
 //! cursor, the last event the agent took in, and past `resumed_after`,
@@ -10,7 +9,7 @@
 //! cursor yet, the cursor is the head at boot. The cursor stays before a
 //! wake no turn has answered, so a wake outlives a restart of the agent.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -155,8 +154,9 @@ struct Turn {
     effort: Option<String>,
     /// Where it speaks unless it replies elsewhere.
     source: String,
-    /// Who addressed Max in it: what else they say wakes it too.
-    addressed: HashSet<PrincipalId>,
+    /// Who addressed Max since Max last spoke or the turn last waited: their
+    /// follow-up messages may take back a silent model call.
+    awaiting: HashSet<PrincipalId>,
     last_at: Option<DateTime<Utc>>,
     idle_since: Option<Instant>,
     /// The chat's idle window, read when the turn began to wait.
@@ -167,8 +167,6 @@ struct Turn {
     calling: Option<Calling>,
     /// Calls taken back in a row for follow-ups.
     retracted: u32,
-    /// When Max last said something in the turn.
-    said_at: Option<std::time::Instant>,
     /// Whether Max said something since the turn last waited.
     spoke: bool,
     /// The task that keeps the typing sign up; dropping it ends the sign.
@@ -198,8 +196,6 @@ pub struct Agent {
     saved: EventId,
     queue: Vec<Waking>,
     turn: Option<Turn>,
-    /// When each person last addressed Max, for the last minute.
-    addressed_at: HashMap<PrincipalId, std::time::Instant>,
 }
 
 impl std::fmt::Debug for Agent {
@@ -218,6 +214,17 @@ impl std::fmt::Debug for Agent {
 ///
 /// [`Error`] when the host, the database or the socket fails.
 pub async fn serve(config: Config) -> Result<(), Error> {
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    serve_until(config, async move {
+        let _ = term.recv().await;
+    })
+    .await
+}
+
+async fn serve_until(
+    config: Config,
+    stop: impl std::future::Future<Output = ()>,
+) -> Result<(), Error> {
     let db = Db::open(&config.db).await?;
     let info = config.host.info().await?;
     let cursor = match db.get("cursor").await?.and_then(|id| id.parse().ok()) {
@@ -248,17 +255,16 @@ pub async fn serve(config: Config) -> Result<(), Error> {
         saved: cursor,
         queue: Vec::new(),
         turn: None,
-        addressed_at: HashMap::new(),
     };
     if agent.config.fallback {
         agent.report_fallback().await;
     }
     agent.wakes_from_db().await?;
     let mut tasks: JoinSet<Done> = JoinSet::new();
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let watchdog = Watchdog::of_the_unit();
     let mut beats = watchdog.beats();
     watchdog.ready();
+    tokio::pin!(stop);
     loop {
         agent.advance(&mut tasks).await?;
         let deadline = agent.deadline();
@@ -283,11 +289,8 @@ pub async fn serve(config: Config) -> Result<(), Error> {
                 agent.end_turn(&mut tasks).await?;
             }
             () = beats.tick() => watchdog.beat(),
-            _ = term.recv() => {
-                if let Some(turn) = &mut agent.turn {
-                    turn.run.interrupt();
-                }
-                agent.end_turn(&mut tasks).await?;
+            () = &mut stop => {
+                agent.shutdown(&mut tasks).await?;
                 return Ok(());
             }
         }
@@ -350,17 +353,12 @@ impl Agent {
         if let Some(command) = command {
             self.command(command, &event, live, tasks).await?;
         } else if !me && live {
-            let follows = self
-                .turn
-                .as_ref()
-                .is_some_and(|turn| turn.addressed.contains(&event.sender.principal));
-            let since = self.addressed_before(&event);
-            let retract = since.is_some_and(|since| self.may_retract(since, &event));
-            if event.addressed || (follows && event.kind == Kind::Message) {
+            let retract = self.may_retract(&event).await;
+            if event.addressed {
                 self.wake(Waking::Event(event)).await?;
-                if retract {
-                    self.retract();
-                }
+            }
+            if retract {
+                self.retract();
             }
         }
         self.save_cursor().await
@@ -453,14 +451,13 @@ impl Agent {
             None => "no turn".to_owned(),
         };
         Ok(format!(
-            "model: {}\neffort: {}\nidle: {}\nproactive: {}\npersona: {}\n{turn}",
+            "model: {}\neffort: {}\nidle: {}\npersona: {}\n{turn}",
             model.map_or("none", |model| model.model.as_str()),
             settings.effort(defaults).as_deref().unwrap_or("default"),
             settings
                 .idle_secs
                 .or(model.map(|model| model.idle_window_secs))
                 .map_or("-".to_owned(), |secs| format!("{secs}s")),
-            if settings.proactive { "on" } else { "off" },
             if settings.persona.is_some() {
                 "set"
             } else {
@@ -491,7 +488,7 @@ impl Agent {
         };
         let wake = match &waking {
             Waking::Event(event) => {
-                turn.addressed.insert(event.sender.principal);
+                turn.awaiting.insert(event.sender.principal);
                 turn.source.clone_from(&event.source);
                 Wake {
                     ids: vec![event.id],
@@ -527,10 +524,10 @@ impl Agent {
                 failed,
             } if id == turn.id && call == turn.calls => {
                 if let Some(calling) = turn.calling.take()
-                    && let Some(at) = Voice::said_at(&calling.voice)
+                    && Voice::said_at(&calling.voice).is_some()
                 {
-                    turn.said_at = Some(at);
                     turn.spoke = true;
+                    turn.awaiting.clear();
                 }
                 turn.retracted = 0;
                 if !failed.is_empty() {
@@ -596,6 +593,7 @@ impl Agent {
                         client: Arc::clone(&self.client),
                         host: self.config.host.clone(),
                         db: self.db.clone(),
+                        work: self.config.work.clone(),
                         model: turn.model.clone(),
                         effort: turn.effort.clone(),
                         session: format!("sandbox-{}", self.info.sandbox),
@@ -679,12 +677,12 @@ impl Agent {
         );
         let id = self.db.start_turn(&model.model, base.cut).await?;
         let mut wakes = Vec::new();
-        let mut addressed = HashSet::new();
+        let mut awaiting = HashSet::new();
         let mut source = None;
         for waking in &waking {
             match waking {
                 Waking::Event(event) => {
-                    addressed.insert(event.sender.principal);
+                    awaiting.insert(event.sender.principal);
                     source = Some(event.source.clone());
                     wakes.push(Wake {
                         ids: vec![event.id],
@@ -722,7 +720,7 @@ impl Agent {
             effort: settings.effort(&self.config.defaults),
             model,
             source,
-            addressed,
+            awaiting,
             last_at: lines.last().map(Line::at),
             idle_since: None,
             idle_secs: None,
@@ -730,10 +728,32 @@ impl Agent {
             calls: 0,
             calling: None,
             retracted: 0,
-            said_at: None,
             spoke: false,
             typing: None,
         });
+        Ok(())
+    }
+
+    /// Ends the turn on SIGTERM: an idle turn closes as it is, while an active
+    /// turn is interrupted and leaves an unhandled wake for the restarted agent.
+    async fn shutdown(&mut self, tasks: &mut JoinSet<Done>) -> Result<(), Error> {
+        let wake = match &mut self.turn {
+            Some(turn) if !turn.run.is_idle() => {
+                let commands: Vec<String> = turn
+                    .run
+                    .pending_calls()
+                    .iter()
+                    .map(|call| command_summary(&call.command))
+                    .collect();
+                turn.run.interrupt();
+                Some(restart_wake(&commands))
+            }
+            _ => None,
+        };
+        self.end_turn(tasks).await?;
+        if let Some(text) = wake {
+            self.db.add_wake(self.kept, "agent", &text, false).await?;
+        }
         Ok(())
     }
 
@@ -846,6 +866,30 @@ async fn pictures(host: &Host, lines: &[Line]) -> std::collections::HashMap<Stri
         }
     }
     pictures
+}
+
+fn command_summary(command: &str) -> String {
+    let line = command
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    const MAX: usize = 120;
+    if line.chars().count() > MAX {
+        let cut: String = line.chars().take(MAX).collect();
+        format!("{cut}…")
+    } else {
+        line.to_owned()
+    }
+}
+
+fn restart_wake(commands: &[String]) -> String {
+    if commands.is_empty() {
+        "agent 重启了，上一轮在等待模型回复时中断".to_owned()
+    } else {
+        let joined = commands.join("；");
+        format!("agent 重启了，上一轮在执行「{joined}」时中断，没有拿到工具输出")
+    }
 }
 
 fn add_usage(sum: &mut Usage, usage: &Usage) {

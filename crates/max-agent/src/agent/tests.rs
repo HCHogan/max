@@ -15,7 +15,6 @@ use crate::testing::{ME, at, info, message};
 
 struct Harness {
     shared: Shared,
-    host: Host,
     dir: PathBuf,
     db: Db,
     _tasks: JoinSet<()>,
@@ -79,7 +78,6 @@ async fn start(
     tasks.spawn(async move { serve(config).await.unwrap() });
     let harness = Harness {
         shared,
-        host,
         dir,
         db,
         _tasks: tasks,
@@ -228,7 +226,10 @@ async fn the_backlog_wakes_nothing() {
     let messages = requests[0]["messages"].as_array().unwrap();
     let last = messages.last().unwrap()["content"].to_string();
     let new = &last[last.find("[新消息]").unwrap()..];
-    assert!(new.contains("(#6 叫你): <@1> 开了以后叫的"), "{new}");
+    assert!(
+        new.contains("[#6 12:06 小明 @你] <@1> 开了以后叫的"),
+        "{new}"
+    );
     assert!(!new.contains("#4"), "{new}");
     assert_eq!(
         harness.db.get("cursor").await.unwrap().as_deref(),
@@ -255,7 +256,8 @@ async fn a_wake_then_kill() {
     harness.until(|host| host.requests.len() == 1).await;
     let wake = harness.requests()[0]["messages"].to_string();
     assert!(
-        wake.contains("max-wake (max-job-1a2b.service): [max-job-1a2b 完成] 跑完了"),
+        wake.contains("[00:00 wake/max-job-1a2b.service] [max-job-1a2b 完成] 跑完了")
+            || wake.contains("wake/max-job-1a2b.service] [max-job-1a2b 完成] 跑完了"),
         "{wake}"
     );
     // Anyone may stop a turn.
@@ -273,14 +275,18 @@ async fn a_wake_then_kill() {
 
 /// What the one who addressed Max adds while the model is called, before
 /// it says anything, takes the call back: the next request has both
-/// messages, and one answer is sent.
+/// messages, and one answer is sent. Once Max has answered, a plain message
+/// from the same person doesn't wake the idle turn.
 #[tokio::test]
 async fn a_follow_up_retakes_the_call() {
-    let answers = vec![Answer::Hang, says("两个都看了")];
+    let answers = vec![Answer::Hang, says("两个都看了"), says("不该再说话")];
     let harness = start(sandbox(), Vec::new(), answers, None).await;
     fake::add(&harness.shared, addressed("<@1> 帮我看看这个"));
     harness.until(|host| host.requests.len() == 1).await;
     fake::add(&harness.shared, message(0, at(4, 1), "还有那个"));
+    harness.until(|host| host.events.len() == 3).await;
+    // Plain chatter after Max answered does not wake the idle turn.
+    fake::add(&harness.shared, message(0, at(4, 2), "草"));
     harness.ended(&["answered"]).await;
     let requests = harness.requests();
     assert_eq!(requests.len(), 2);
@@ -290,40 +296,34 @@ async fn a_follow_up_retakes_the_call() {
     let _ = std::fs::remove_dir_all(&harness.dir);
 }
 
-/// The classifier beside the agent: a message nobody addressed to Max is
-/// judged, and a yes wakes a turn that reads the classifier's reason.
+/// `<media:/work/...>` uploads a local file automatically with its filename
+/// and inferred kind preserved.
 #[tokio::test]
-async fn the_classifier_wakes_a_turn() {
-    let answers = vec![
-        says(r#"{"trigger": true, "reason": "有人在问 Rust"}"#),
-        says("Pin 是为了自引用"),
-    ];
-    let harness = start(sandbox(), Vec::new(), answers, None).await;
-    let config = crate::intent::Config {
-        host: harness.host.clone(),
-        db: harness.dir.join("agent.db").display().to_string(),
-        socket: harness.dir.join("agent.sock"),
-        model: Some(settings::IntentModel {
-            model: "test/model".into(),
-            effort: None,
-        }),
-    };
-    let mut classifier = JoinSet::new();
-    classifier.spawn(async move { crate::intent::serve(config).await.unwrap() });
-    harness.until(|host| host.followers > 1).await;
-    fake::add(
-        &harness.shared,
-        message(0, at(4, 0), "有人懂 Rust 的 Pin 吗"),
-    );
+async fn media_tag_uploads_local_path_with_filename() {
+    let harness = start(
+        sandbox(),
+        Vec::new(),
+        vec![says("报告好了\n<media:report.pdf>")],
+        None,
+    )
+    .await;
+    std::fs::write(harness.dir.join("report.pdf"), b"%PDF-1.4").unwrap();
+    fake::add(&harness.shared, addressed("<@1> 发一下报告"));
     harness.ended(&["answered"]).await;
-    let requests = harness.requests();
-    assert_eq!(requests.len(), 2);
-    let turn = requests[1]["messages"].to_string();
-    assert!(
-        turn.contains("max-wake (intent): [判定：有人在问 Rust]"),
-        "{turn}"
+    let host = harness.shared.0.lock().unwrap();
+    assert_eq!(host.media_uploads, 1);
+    assert_eq!(host.posts.len(), 1);
+    assert_eq!(host.posts[0].text, "报告好了");
+    assert_eq!(host.posts[0].attachments.len(), 1);
+    assert_eq!(
+        host.posts[0].attachments[0].name.as_deref(),
+        Some("report.pdf")
     );
-    assert_eq!(harness.sent(), ["#2 Message: Pin 是为了自引用"]);
+    assert_eq!(
+        host.posts[0].attachments[0].kind,
+        max_wire::UploadKind::File
+    );
+    drop(host);
     let _ = std::fs::remove_dir_all(&harness.dir);
 }
 
@@ -370,5 +370,119 @@ async fn a_failed_turn_is_told() {
         sent[0].starts_with("#2 Message → #1: ```text\nerror: "),
         "{sent:?}"
     );
+    let _ = std::fs::remove_dir_all(&harness.dir);
+}
+
+/// Graceful shutdown during an active tool call records an interrupted result
+/// and leaves an unhandled `agent` wake so the restarted agent knows what was
+/// cut off; shutting down while idle closes the turn normally without a wake.
+#[tokio::test]
+async fn shutdown_wakes_restarted_agent_only_when_active() {
+    let dir = std::env::temp_dir().join(format!("max-agent-shutdown-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let marker = dir.join("running");
+    let jobs = dir.join("jobs");
+    std::fs::write(
+        &jobs,
+        format!("#!/bin/sh\ntouch {}\nsleep 60\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&jobs, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut info = sandbox();
+    info.models[0].idle_window_secs = 60;
+    let shared = fake::shared(info);
+    shared.0.lock().unwrap().answers.extend([
+        calls("我重启一下", "c1", "systemctl restart max-agent"),
+        says("重启好了"),
+    ]);
+    let db_path = dir.join("agent.db").display().to_string();
+    let db = Db::open(&db_path).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut tasks = JoinSet::new();
+    let router = fake::router(Arc::clone(&shared));
+    tasks.spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let host = Host::new(&format!("http://{address}"));
+    let config = Config {
+        host: host.clone(),
+        db: db_path,
+        work: dir.clone(),
+        jobs: vec![jobs.display().to_string()],
+        socket: dir.join("agent.sock"),
+        defaults: Defaults {
+            model: Some("test/model".into()),
+            ..Defaults::default()
+        },
+        fallback: false,
+    };
+
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let cfg = config.clone();
+    let mut first = JoinSet::new();
+    first.spawn(async move {
+        serve_until(cfg, async move {
+            let _ = stop_rx.await;
+        })
+        .await
+        .unwrap();
+    });
+    let harness = Harness {
+        shared: Arc::clone(&shared),
+        dir: dir.clone(),
+        db: db.clone(),
+        _tasks: tasks,
+    };
+    harness.until(|host| host.followers > 0).await;
+    fake::add(&harness.shared, addressed("<@1> 重启一下自己"));
+    harness.until(|_| marker.exists()).await;
+    let _ = stop_tx.send(());
+    first.join_next().await.unwrap().unwrap();
+
+    assert_eq!(harness.db.outcomes().await, [Some("interrupted".into())]);
+    let transcript = harness.db.transcripts().await[0].clone().unwrap();
+    assert!(
+        transcript.contains(r#""call":"c1""#) && transcript.contains("interrupted"),
+        "{transcript}"
+    );
+    let wakes = harness.db.waiting_wakes().await.unwrap();
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert_eq!(wakes[0].source, "agent");
+    assert!(
+        wakes[0].text.contains("systemctl restart max-agent"),
+        "{:?}",
+        wakes[0]
+    );
+
+    // The restarted agent wakes up from the unhandled `agent` wake, replies,
+    // and then shutting down while idle ends the turn as `answered` with no wake.
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let mut second = JoinSet::new();
+    second.spawn(async move {
+        serve_until(config, async move {
+            let _ = stop_rx.await;
+        })
+        .await
+        .unwrap();
+    });
+    harness.until(|host| host.events.len() == 3).await;
+    let second_request = harness.requests()[1]["messages"].to_string();
+    assert!(
+        second_request.contains("wake/agent] agent 重启了，上一轮在执行「systemctl restart max-agent」时中断，没有拿到工具输出"),
+        "{second_request}"
+    );
+    assert_eq!(
+        harness.sent(),
+        ["#2 Message: 我重启一下", "#3 Message: 重启好了"]
+    );
+    let _ = stop_tx.send(());
+    second.join_next().await.unwrap().unwrap();
+
+    assert_eq!(
+        harness.db.outcomes().await,
+        [Some("interrupted".into()), Some("answered".into())]
+    );
+    assert!(harness.db.waiting_wakes().await.unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&harness.dir);
 }

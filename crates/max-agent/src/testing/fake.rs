@@ -6,13 +6,13 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use chrono::TimeDelta;
-use max_wire::{Done, Event, Info, Kind, PostMessage, Posted, Reaction, Sender};
+use max_wire::{Done, Event, Info, Kind, PostMessage, Posted, Reaction, Sender, Stored};
 use serde_json::Value;
 use tokio::sync::Notify;
 
@@ -33,6 +33,8 @@ pub(crate) struct Host {
     pub(crate) events: Vec<Event>,
     pub(crate) answers: VecDeque<Answer>,
     pub(crate) requests: Vec<Value>,
+    pub(crate) posts: Vec<PostMessage>,
+    pub(crate) media_uploads: usize,
     /// How many times `/events` was asked for.
     pub(crate) followers: usize,
 }
@@ -45,6 +47,8 @@ pub(crate) fn shared(info: Info) -> Shared {
         events: Vec::new(),
         answers: VecDeque::new(),
         requests: Vec::new(),
+        posts: Vec::new(),
+        media_uploads: 0,
         followers: 0,
     };
     Arc::new((Mutex::new(host), Notify::new()))
@@ -67,6 +71,7 @@ pub(crate) fn router(shared: Shared) -> Router {
     Router::new()
         .route("/info", get(info))
         .route("/events", get(events))
+        .route("/media", post(upload_media))
         .route("/sources/{source}/messages", post(send))
         .route("/sources/{source}/messages/{id}/reactions", post(react))
         .route(
@@ -133,11 +138,32 @@ fn mine(source: &str, kind: Kind, target: Option<i64>, text: String) -> Event {
     }
 }
 
+async fn upload_media(
+    State(shared): State<Shared>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> axum::Json<Stored> {
+    let mime = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let mut host = shared.0.lock().unwrap();
+    host.media_uploads += 1;
+    let n = host.media_uploads;
+    let sha256 = format!("{n:064x}");
+    axum::Json(Stored {
+        sha256,
+        size: bytes.len() as u64,
+        mime,
+    })
+}
+
 async fn send(
     State(shared): State<Shared>,
     Path(source): Path<String>,
     axum::Json(message): axum::Json<PostMessage>,
 ) -> axum::Json<Posted> {
+    shared.0.lock().unwrap().posts.push(message.clone());
     let event = mine(&source, Kind::Message, message.reply_to, message.text);
     let id = add(&shared, event);
     axum::Json(Posted {

@@ -55,7 +55,7 @@ fn tags() {
         })]
     );
     assert_eq!(
-        all("<react:42:👍>\n\n图来了<media:a1b2c3d4e5f6>\n\n<media:00ff>"),
+        all("<react:42:👍>\n\n图来了<media:a1b2c3d4e5f6>\n\n<media:/work/chart.png>"),
         [
             Out::React {
                 target: 42,
@@ -69,7 +69,7 @@ fn tags() {
             Out::Message(Message {
                 text: Vec::new(),
                 reply_to: None,
-                media: vec![b"00ff".to_vec()],
+                media: vec![b"/work/chart.png".to_vec()],
             }),
         ]
     );
@@ -99,13 +99,16 @@ fn what_is_not_a_tag_is_text() {
         "<reply:12",
         "<react:12:>",
         "<react:12>",
-        "<media:XYZ>",
         "<media:>",
+        "<media:   >",
+        "<media:/work/a.png",
         "<@12>",
     ] {
         assert_eq!(all(text), [message(text)], "{text}");
     }
     let long = format!("<react:1:{}>", "x".repeat(EMOJI_BYTES + 1));
+    assert_eq!(all(&long), [message(&long)]);
+    let long = format!("<media:{}>", "a".repeat(MEDIA_BYTES + 1));
     assert_eq!(all(&long), [message(&long)]);
 }
 

@@ -1,12 +1,12 @@
-//! The timeline as the model reads it: a line each, `12:30 小明 (#42): …`,
+//! The timeline as the model reads it: a line each, `[#42 12:30 小明] …`,
 //! with a date line where the day changes and a gap line after an hour of
-//! silence. The same lines are the context, the `[新消息]` blocks, what
-//! the classifier reads and what `maxx history` prints.
+//! silence. The same lines are the context, the `[新消息]` blocks, and what
+//! `maxx history` prints.
 //!
 //! What the model reads looks unlike what it writes: no angle-bracket tag
 //! but a mention, which is written the same both ways.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Datelike, FixedOffset, TimeDelta, Utc, Weekday};
 use max_wire::{Event, Info, Kind, MediaKind, PrincipalId, Unfetched};
@@ -28,6 +28,8 @@ pub struct Render {
     tags: BTreeMap<String, String>,
     /// The sources that are direct chats, where every message addresses Max.
     direct: Vec<String>,
+    /// Max's own principals across sources, shown as `你`.
+    me: BTreeSet<PrincipalId>,
 }
 
 impl Render {
@@ -52,10 +54,16 @@ impl Render {
             }
         }
         let direct = info.sources.iter().filter(|source| source.direct);
+        let me = info
+            .sources
+            .iter()
+            .map(|source| source.me.principal)
+            .collect();
         Self {
             offset,
             tags,
             direct: direct.map(|source| source.id.clone()).collect(),
+            me,
         }
     }
 
@@ -80,21 +88,25 @@ impl Render {
         let time = event.at.with_timezone(&self.offset).format("%H:%M");
         let tag = self
             .tag(&event.source)
-            .map(|tag| format!("[{tag}] "))
+            .map(|tag| format!("{tag} "))
             .unwrap_or_default();
-        let name = one_line(&event.sender.name);
+        let name = if self.me.contains(&event.sender.principal) {
+            "你".to_owned()
+        } else {
+            one_line(&event.sender.name)
+        };
         let id = event.id;
         let what = match (event.kind, event.target) {
-            (Kind::Message, Some(target)) => format!(" 回复 #{target}"),
-            (Kind::Edit, Some(target)) => format!(" 改了 #{target}"),
-            (Kind::Delete, Some(target)) => format!(" 撤回了 #{target}"),
-            (Kind::React, Some(target)) => format!(" 回应 #{target}"),
-            (Kind::Unreact, Some(target)) => format!(" 撤掉了对 #{target} 的回应"),
+            (Kind::Message, Some(target)) => format!(" →#{target}"),
+            (Kind::Edit, Some(target)) => format!(" 改#{target}"),
+            (Kind::Delete, Some(target)) => format!(" 撤#{target}"),
+            (Kind::React, Some(target)) => format!(" 赞#{target}"),
+            (Kind::Unreact, Some(target)) => format!(" 取消赞#{target}"),
             (Kind::Other, _) => " 事件".to_owned(),
             _ => String::new(),
         };
         let addressed = event.addressed && !self.direct.contains(&event.source);
-        let called = if addressed { " 叫你" } else { "" };
+        let called = if addressed { " @你" } else { "" };
         let mut body = one_line(event.text.trim());
         for attachment in &event.attachments {
             let kind = media_word(attachment.kind);
@@ -113,14 +125,14 @@ impl Render {
             }
             body.push_str(&shown);
         }
-        let head = format!("{time} {tag}{name} (#{id}{what}{called})");
+        let head = format!("[{tag}#{id} {time} {name}{what}{called}]");
         if body.chars().count() > LINE_CHARS {
             let cut: String = body.chars().take(LINE_CHARS).collect();
-            return format!("{head}: {cut}…（太长了，全文用 maxx history --id {id} 看）");
+            return format!("{head} {cut}…（太长了，全文用 maxx history --id {id} 看）");
         }
         match body.is_empty() {
             true => head,
-            false => format!("{head}: {body}"),
+            false => format!("{head} {body}"),
         }
     }
 
@@ -130,14 +142,14 @@ impl Render {
         let time = wake.at.with_timezone(&self.offset).format("%H:%M");
         let who = match wake.source.as_str() {
             "failed" => "出错".to_owned(),
-            source => format!("max-wake ({})", one_line(source)),
+            source => format!("wake/{}", one_line(source)),
         };
         let text = one_line(wake.text.trim());
         let text = match text.chars().count() > LINE_CHARS {
             true => text.chars().take(LINE_CHARS).collect::<String>() + "…",
             false => text,
         };
-        format!("{time} {who}: {text}")
+        format!("[{time} {who}] {text}")
     }
 
     /// Lines, each with its time, joined with the date and gap lines;
@@ -211,24 +223,6 @@ pub fn media_word(kind: MediaKind) -> &'static str {
 pub fn one_line(text: &str) -> String {
     text.replace("\r\n", "\n")
         .replace(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'], " ⏎ ")
-}
-
-/// `text` with each mention in it named, `@小明`, for the classifier,
-/// which has no list of the people.
-#[must_use]
-pub fn named(text: &str, names: &BTreeMap<PrincipalId, String>) -> String {
-    let mut out = String::new();
-    for piece in max_wire::pieces(text) {
-        match piece {
-            max_wire::Piece::Text(text) => out.push_str(text),
-            max_wire::Piece::Mention(max_wire::Mention::All) => out.push_str("@全体成员"),
-            max_wire::Piece::Mention(max_wire::Mention::Principal(principal)) => {
-                out.push('@');
-                out.push_str(names.get(&principal).map_or("某人", String::as_str));
-            }
-        }
-    }
-    out
 }
 
 fn weekday(day: Weekday) -> &'static str {

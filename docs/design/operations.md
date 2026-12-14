@@ -28,7 +28,7 @@
 - `cache_breakpoints`, and `cache_ttl` (`5m` or `1h`);
 - `models.<id>`: `context_window`, `max_output`, `temperature`, `top_p`, `video`, and `price` (`input`, `cached`, `written`, `output` per million tokens) for `/host usage`.
 
-A model is named `provider/model` everywhere. `llm.job` (`model`, `effort`) is the background agents' model behind `GET /llm`, and can't be on the Messages protocol. Which model a turn and the classifier use is not the host's to say: it is the guest image's `/etc/max/agent.json` (the module's `vm.agent`) and the chat's `/model`.
+A model is named `provider/model` everywhere. `llm.job` (`model`, `effort`) is the background agents' model behind `GET /llm`, and can't be on the Messages protocol. Which model a turn uses is not the host's to say: it is the guest image's `/etc/max/agent.json` (the module's `vm.agent`) and the chat's `/model`.
 
 ## Deployment (`nix/module.nix`)
 
@@ -82,7 +82,7 @@ Tests run under cargo-nextest, with a temporary `#[sqlx::test]` SQLite file each
 - **Isolation**: a call belongs to the VM that made its connection, a call whose caller left isn't begun, an API call stays below its base and never passes the key back, only public addresses are fetched, and a file is found only by the sandboxes it was granted to.
 - **The ledger read back as written**: events, idempotent platform ids, `resumed_after` on start, and `migrate-v1` keeping ids.
 - **The adapters against recorded gateway payloads**: QQ and Discord messages as the ledger records them, native calls confined to their chat, a native send recorded from its answer, QQ's rate window, Discord's own doings left to the REST answers, click acknowledgement, and splitting long text.
-- **The agent's state machines without IO**: the turn (`run`), the classifier's batches and cap, the splitter, the tail's strides and shared prefixes, and memory within its budget.
+- **The agent's state machines without IO**: the turn (`run`), the splitter, the tail's strides and shared prefixes, and memory within its budget.
 - **What the model is shown**: the rendered timeline and the system prompt as insta snapshots, a turn's requests read from the scripted provider, and the LLM codec against recorded streams.
 - **One pass through the agent for each way a turn starts and ends**, against a fake host (`crates/max-agent/src/testing/fake.rs`) with `/events`, sends and a scripted `/llm`: a mention, a backlog that wakes nothing, a wake then `/kill`, and a failed turn.
 - **The VM service's contact with systemd**: whose unit a process is in, a unit's activity, a script started as its own unit, and a boot record read as written.

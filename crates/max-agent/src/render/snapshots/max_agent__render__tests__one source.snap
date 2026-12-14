@@ -3,13 +3,13 @@ source: crates/max-agent/src/render/tests.rs
 expression: joined
 ---
 --- 2026-10-28 周三 ---
-23:50 小明 (#100): 晚安
+[#100 23:50 小明] 晚安
 --- 2026-10-29 周四 ---
-00:02 小明 (#101 叫你): <@1> 第一行 ⏎ 第二行
-00:03 maxx (#102 回复 #101): 图 (image a1b2c3d4e5f6: err.png) (file 太大没存: big.zip)
+[#101 00:02 小明 @你] <@1> 第一行 ⏎ 第二行
+[#102 00:03 你 →#101] 图 (image a1b2c3d4e5f6: err.png) (file 太大没存: big.zip)
 --- 过了 3 小时 ---
-03:30 小明 (#103 改了 #102): 改了
-03:31 小明 (#104 撤回了 #102)
-03:31 小明 (#105 回应 #102): 👍
-03:32 小明 (#106 事件): vote:yes
-03:33 max-wake (max-job-1a2b.service): [max-job-1a2b 完成] $ make ⏎ exit status 0
+[#103 03:30 小明 改#102] 改了
+[#104 03:31 小明 撤#102]
+[#105 03:31 小明 赞#102] 👍
+[#106 03:32 小明 事件] vote:yes
+[03:33 wake/max-job-1a2b.service] [max-job-1a2b 完成] $ make ⏎ exit status 0

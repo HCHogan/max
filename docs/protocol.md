@@ -151,8 +151,8 @@ Needs `Connection: upgrade` and `Upgrade: ssh`. When there is a link from the ca
 
 These are the image's, not the host's: the host knows nothing of them.
 
-- **The agent**: `max-agent.service` runs `/work/.max/agent` when that file is executable, and otherwise the image's `max-agent`. Any program that speaks this protocol can be the sandbox's agent. The unit restarts on failure, 3 times within 120 s at most, and then hands the sandbox to `max-agent-fallback.service` (`max-agent --fallback`), which posts the failed agent's last log lines to the first source. Starting `max-agent.service` again stops the fallback. `/host fallback` does the same handover on demand.
-- **Defaults**: `/etc/max/agent.json` holds the image's choices for the default agent: `model`, `effort`, and `intent: {model, effort}` for the classifier (`max.agent` in `nix/agent.nix`, set by the host module's `vm.agent`).
+- **The agent**: `max-agent.service` runs `/work/.max/agent` when that file is executable, and otherwise the image's `max-agent`. Any program that speaks this protocol can be the sandbox's agent. The unit restarts on exit, 3 times within 120 s at most, and then hands the sandbox to `max-agent-fallback.service` (`max-agent --fallback`), which posts the failed agent's last log lines to the first source. Starting `max-agent.service` again stops the fallback. `/host fallback` does the same handover on demand.
+- **Defaults**: `/etc/max/agent.json` holds the image's choices for the default agent: `model` and `effort` (`max.agent` in `nix/agent.nix`, set by the host module's `vm.agent`).
 - **Paths**: `/work` is the sandbox's persistent directory and `HOME`. `/work/.max/` holds the default agent's database (`agent.db`), its memory (`memory.md`), job output (`out/`), and resident units (`systemd/`).
 - **The agent's socket**: `/run/max/agent.sock`. `maxx wake` writes a wake into the agent's database and connects here to tell the agent to read it. A replacement agent is free to ignore both.
 - **Web search**: `maxx web-search` asks Exa's keyless MCP endpoint from the VM, and when that refuses or fails, Exa's search API through the host's API named `exa`.

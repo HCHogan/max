@@ -68,9 +68,4 @@ fn a_day_of_events() {
         );
         insta::assert_snapshot!(name, joined);
     }
-    let names = [(12, "小明".to_owned())].into();
-    assert_eq!(
-        named("<@12> <@7> <@all> `<@12>`", &names),
-        "@小明 @某人 @全体成员 `<@12>`"
-    );
 }

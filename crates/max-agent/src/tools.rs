@@ -25,8 +25,8 @@ pub static TOOLS: LazyLock<[avouch::Tool; 1]> = LazyLock::new(|| {
     let description = format!(
         "Run a command via `bash -lc` in this sandbox's VM (as root, default workdir `/work`, no stdin) \
          and return its exit status and combined stdout/stderr. Max's own tools are `maxx <command>` \
-         subcommands (see the system prompt). Default timeout is {run}s (max {run_max}ms). Outputs over \
-         {shown} KiB are truncated to head and tail, with the full output saved under `/work/.max/out/`. \
+         subcommands (see the system prompt). Default timeout is {run}s (max {run_max}ms). Full output is \
+         saved under `/work/.max/out/`; outputs over {shown} KiB are truncated to head and tail. \
          Set `background: true` to run as a systemd unit (`max-job-…`) and return its unit name immediately \
          (default {background}h, max {background_max}ms); when it finishes, you receive a `[max-job-… 完成]` wake.",
         run = RUN_TIME.as_secs(),

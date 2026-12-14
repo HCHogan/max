@@ -45,10 +45,10 @@ The default agent's database, WAL mode, with a 10 s busy timeout. It is the agen
 | Table | Holds |
 | --- | --- |
 | `events` | Every event the agent received from `/events`: id, source, sender, name, text, and the whole event as JSON. Rebuilt from `after=0` if lost. |
-| `wakes` | Lines only Max reads: from `maxx wake`, background-command notices, the classifier, and failed turns. Each has its source, the newest event at the time, and whether a turn has taken it. |
+| `wakes` | Lines only Max reads: from `maxx wake`, background-command notices, restart notices, and failed turns. Each has its source, the newest event at the time, and whether a turn has taken it. |
 | `turns` | Each turn's start, end, model, cut point, outcome, usage and transcript. |
-| `settings` | The chat's `/model`, `/effort`, `/persona`, `/idle`, `/proactive`, the `/clear` point (`/unclear` drops it), and the wake cursor. |
-| `media` | The kinds of files seen, for resolving `<media:prefix>`. |
+| `settings` | The chat's `/model`, `/effort`, `/persona`, `/idle`, the `/clear` point (`/unclear` drops it), and the wake cursor. |
+| `media` | The kinds and filenames of files seen or uploaded, for resolving `<media:prefix>`. |
 
 `maxx history`, `maxx wake` and the agent read the same file. A replacement agent at `/work/.max/agent` doesn't have to keep it, but then `maxx history` has nothing to search.
 
@@ -57,7 +57,7 @@ The default agent's database, WAL mode, with a 10 s busy timeout. It is the agen
 A turn's base is assembled from the least volatile part to the most, so successive requests share a long cached prefix:
 
 1. **The system prompt**: the persona (`/persona`, or the default), the scene, the one tool and `maxx`, the memory rules, the chat rules, a section for each platform among the sources, and the keyed APIs. It changes only when the persona, the platforms or the APIs do.
-2. **The tail**: the timeline from the `/clear` point up to the first wake, at most 3000 events, rendered one line each (`render.rs`: time, `#id`, sender, reply and mention marks, attachments as `kind hash12: name`). It is split into user items at the places where the last 16 turns cut theirs, so a new turn's request begins with an earlier turn's items byte for byte.
+2. **The tail**: the timeline from the `/clear` point up to the first wake, at most 3000 events, rendered one line each (`render.rs`: `[#id HH:MM sender …] text`, with attachments as `(kind hash12: name)`). It is split into user items at the places where the last 16 turns cut theirs, so a new turn's request begins with an earlier turn's items byte for byte.
 3. **The volatile block**: `[现在]` (the time), `[来源]` (the sources and their limits), the people in context with their roles, the VM links, `[记忆]` (the memory file), and `[新消息]`, the lines from the first wake on, with their pictures inline.
 
 ### Token Budgets

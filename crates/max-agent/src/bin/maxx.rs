@@ -13,10 +13,10 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use max_agent::db::{self, Db};
 use max_agent::host::{self, Host};
-use max_agent::prompt;
 use max_agent::render::Render;
 use max_agent::web;
-use max_wire::{ErrorCode, Event, EventId, MediaKind, PostMessage, Upload, UploadKind};
+use max_agent::{media, prompt};
+use max_wire::{ErrorCode, Event, EventId, PostMessage};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -486,24 +486,17 @@ fn escaped(text: &str) -> String {
 
 async fn send(host: &Host, args: Send) -> Result<Value, Failure> {
     let db = open_db().await?;
+    let work = std::path::PathBuf::from(std::env::var("MAX_WORK").unwrap_or("/work".to_owned()));
     let text = match args.text {
         None if !args.media.is_empty() => String::new(),
         text => self::text(text)?,
     };
     let mut attachments = Vec::new();
-    for prefix in args.media {
-        let (sha256, kind) = match db.media(&prefix).await? {
-            Some((sha256, MediaKind::Image | MediaKind::Sticker)) => (sha256, UploadKind::Image),
-            Some((sha256, MediaKind::Audio)) => (sha256, UploadKind::Voice),
-            Some((sha256, _)) => (sha256, UploadKind::File),
-            None => (prefix, UploadKind::File),
-        };
-        attachments.push(Upload {
-            sha256,
-            kind,
-            name: None,
-            spoiler: false,
-        });
+    for target in args.media {
+        let upload = media::resolve_upload(host, &db, &work, &target)
+            .await
+            .map_err(upload_failure)?;
+        attachments.push(upload);
     }
     let source = match (args.to, args.reply_to) {
         (Some(to), _) => to,
@@ -591,17 +584,26 @@ async fn media_get(host: &Host, args: MediaGet) -> Result<Value, Failure> {
 }
 
 async fn media_put(host: &Host, args: Path) -> Result<Value, Failure> {
-    let bytes = tokio::fs::read(&args.path).await?;
-    let format = image::guess_format(&bytes).ok();
-    let kind = match format {
-        Some(_) => MediaKind::Image,
-        None => MediaKind::File,
-    };
-    let mime = format.map(|format| format.to_mime_type());
-    let stored = host.put_media(bytes, mime).await?;
-    open_db().await?.add_media(&stored.sha256, kind).await?;
+    let db = open_db().await?;
+    let (stored, _, name) = media::put_file(host, &db, std::path::Path::new(&args.path))
+        .await
+        .map_err(upload_failure)?;
     let tag = format!("<media:{}>", &stored.sha256[..stored.sha256.len().min(12)]);
-    Ok(json!({"sha256": stored.sha256, "size": stored.size, "mime": stored.mime, "tag": tag}))
+    Ok(json!({
+        "sha256": stored.sha256,
+        "size": stored.size,
+        "mime": stored.mime,
+        "name": name,
+        "tag": tag,
+    }))
+}
+
+fn upload_failure(error: media::UploadError) -> Failure {
+    match error {
+        media::UploadError::Io { source, .. } => Failure::from(source),
+        media::UploadError::Host(error) => Failure::from(error),
+        media::UploadError::Db(error) => Failure::from(error),
+    }
 }
 
 /// Writes a line for the call's result to show the file: `nix/max-jobs.sh`

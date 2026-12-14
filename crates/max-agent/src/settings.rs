@@ -1,5 +1,5 @@
 //! What the chat sets for its turns, with commands the agent reads among
-//! the events: `/model`, `/effort`, `/persona`, `/idle`, `/proactive`,
+//! the events: `/model`, `/effort`, `/persona`, `/idle`,
 //! `/clear`, `/unclear`, `/kill` and `/status`, written first or after mentions of Max.
 //! `/host …` is the host's, and the agent leaves it alone; anything else is
 //! a message. Anyone in the chat may ask what is set, and `/kill` a turn
@@ -21,16 +21,6 @@ use crate::db::{self, Db};
 pub struct Defaults {
     #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
-    pub effort: Option<String>,
-    #[serde(default)]
-    pub intent: Option<IntentModel>,
-}
-
-/// The classifier's model.
-#[derive(Clone, Debug, Deserialize)]
-pub struct IntentModel {
-    pub model: String,
     #[serde(default)]
     pub effort: Option<String>,
 }
@@ -60,7 +50,6 @@ pub enum Command {
     Effort(Option<String>),
     Persona(Option<String>),
     Idle(Option<String>),
-    Proactive(Option<String>),
     Clear,
     Unclear,
     Kill,
@@ -78,8 +67,7 @@ impl Command {
             Self::Model(argument)
             | Self::Effort(argument)
             | Self::Persona(argument)
-            | Self::Idle(argument)
-            | Self::Proactive(argument) => argument.is_some(),
+            | Self::Idle(argument) => argument.is_some(),
             Self::Clear | Self::Unclear => true,
             Self::Kill | Self::Status | Self::Host => false,
         }
@@ -108,7 +96,6 @@ pub fn parse(text: &str, me: impl Fn(PrincipalId) -> bool) -> Option<Command> {
         "effort" => Command::Effort(argument),
         "persona" => Command::Persona(argument),
         "idle" => Command::Idle(argument),
-        "proactive" => Command::Proactive(argument),
         "clear" => Command::Clear,
         "unclear" => Command::Unclear,
         "kill" => Command::Kill,
@@ -125,7 +112,6 @@ pub struct Settings {
     pub effort: Option<String>,
     pub persona: Option<String>,
     pub idle_secs: Option<u64>,
-    pub proactive: bool,
     /// The last event a turn doesn't see: `/clear`'s.
     pub cleared: EventId,
 }
@@ -140,7 +126,6 @@ impl Settings {
             effort: db.get("effort").await?,
             persona: db.get("persona").await?,
             idle_secs: db.get("idle").await?.and_then(|secs| secs.parse().ok()),
-            proactive: db.get("proactive").await?.as_deref() != Some("off"),
             cleared: db
                 .get("cleared")
                 .await?
@@ -247,21 +232,6 @@ pub async fn apply(
                 IDLE_SECS.start(),
                 IDLE_SECS.end()
             ),
-        },
-        Command::Proactive(None) => {
-            let on = if settings.proactive { "on" } else { "off" };
-            format!("proactive: {on}")
-        }
-        Command::Proactive(Some(value)) => match value.as_str() {
-            "on" | "default" => {
-                db.set("proactive", None).await?;
-                "proactive: on".to_owned()
-            }
-            "off" => {
-                db.set("proactive", Some("off")).await?;
-                "proactive: off".to_owned()
-            }
-            _ => "proactive takes on or off".to_owned(),
         },
         Command::Clear => {
             db.set("cleared", Some(&id.to_string())).await?;

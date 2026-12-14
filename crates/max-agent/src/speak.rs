@@ -7,16 +7,18 @@
 //! each send, and the agent takes a call back only while it is unmarked,
 //! so a call that was taken back has sent nothing.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use max_wire::{EventId, MediaKind, PostMessage, Upload, UploadKind};
+use max_wire::{EventId, PostMessage};
 
 use crate::agent::Done;
 use crate::db::Db;
 use crate::host::Host;
 use crate::item::Item;
 use crate::llm::{self, Client};
+use crate::media;
 use crate::split::{Message, Out, Splitter};
 use crate::tools::TOOLS;
 
@@ -66,6 +68,7 @@ pub struct Speaker {
     pub client: Arc<Client>,
     pub host: Host,
     pub db: Db,
+    pub work: PathBuf,
     pub model: max_wire::Model,
     pub effort: Option<String>,
     /// The session the provider keeps the sandbox's calls near their cache by.
@@ -145,33 +148,27 @@ impl Speaker {
                     .react(&source, target, emoji)
                     .await
                     .map(|done| done.id)
+                    .map_err(|error| error.to_string())
             }
         };
         match sent {
             Ok(_) => {}
-            Err(error) => said.failed.push(error.to_string()),
+            Err(error) => said.failed.push(error),
         }
     }
 
-    async fn post(&self, message: Message) -> Result<EventId, crate::host::Error> {
+    async fn post(&self, message: Message) -> Result<EventId, String> {
         let source = match message.reply_to {
             Some(target) => self.source_of(target).await,
             None => self.source.clone(),
         };
         let mut attachments = Vec::new();
-        for prefix in &message.media {
-            let prefix = String::from_utf8_lossy(prefix).into_owned();
-            let known = self.db.media(&prefix).await.ok().flatten();
-            let (sha256, kind) = match known {
-                Some((sha256, kind)) => (sha256, upload_kind(kind)),
-                None => (prefix, UploadKind::File),
-            };
-            attachments.push(Upload {
-                sha256,
-                kind,
-                name: None,
-                spoiler: false,
-            });
+        for target in &message.media {
+            let target = String::from_utf8_lossy(target);
+            let upload = media::resolve_upload(&self.host, &self.db, &self.work, &target)
+                .await
+                .map_err(|error| error.to_string())?;
+            attachments.push(upload);
         }
         let message = PostMessage {
             text: String::from_utf8_lossy(&message.text).into_owned(),
@@ -179,7 +176,11 @@ impl Speaker {
             attachments,
             silent: false,
         };
-        Ok(self.host.post(&source, &message).await?.id)
+        self.host
+            .post(&source, &message)
+            .await
+            .map(|posted| posted.id)
+            .map_err(|error| error.to_string())
     }
 
     /// The source event `id` is of, or the turn's.
@@ -188,13 +189,5 @@ impl Speaker {
             Ok(Some(event)) => event.source,
             _ => self.source.clone(),
         }
-    }
-}
-
-fn upload_kind(kind: MediaKind) -> UploadKind {
-    match kind {
-        MediaKind::Image | MediaKind::Sticker => UploadKind::Image,
-        MediaKind::Audio => UploadKind::Voice,
-        MediaKind::Video | MediaKind::File => UploadKind::File,
     }
 }

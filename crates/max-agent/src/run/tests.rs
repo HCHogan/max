@@ -235,3 +235,58 @@ fn ending() {
     assert_eq!(run.unhandled(), [direct(1)]);
     assert!(Run::new(spec(1000), base(), vec![]).at_limit());
 }
+
+#[test]
+fn interrupt_closes_pending_calls() {
+    let mut run = Run::new(spec(100_000), base(), vec![direct(1)]);
+    call_model(&mut run);
+    run.model_output(output(vec![
+        avouch::Item::new(ItemKind::ToolCall(ToolCall {
+            id: "c1".into(),
+            name: "shell".into(),
+            arguments: r#"{"command": "echo ok"}"#.into(),
+        })),
+        avouch::Item::new(ItemKind::ToolCall(ToolCall {
+            id: "c2".into(),
+            name: "shell".into(),
+            arguments: r#"{"command": "systemctl restart max-agent"}"#.into(),
+        })),
+    ]))
+    .unwrap();
+    let _ = run.next_step();
+    run.tool_result("c1", vec![Part::text("ok")], false)
+        .unwrap();
+    assert_eq!(run.pending_calls().len(), 1);
+    assert_eq!(run.pending_calls()[0].id, "c2");
+    run.interrupt();
+    assert!(run.pending_calls().is_empty());
+    assert_eq!(run.outcome(), Outcome::Interrupted);
+    let results: Vec<(&str, bool, &str)> = run
+        .transcript()
+        .iter()
+        .filter_map(|item| match &item.item.kind {
+            ItemKind::ToolResult { call, parts, error } => {
+                let text = match parts.first() {
+                    Some(Part::Text { text }) => text.as_str(),
+                    _ => "",
+                };
+                Some((call.as_str(), *error, text))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, [("c1", false, "ok"), ("c2", true, "interrupted")]);
+
+    // A call interrupted before next_step() started it also gets a result.
+    let mut run = Run::new(spec(100_000), base(), vec![direct(2)]);
+    call_model(&mut run);
+    run.model_output(calling("c3", "shell", r#"{"command": "date"}"#))
+        .unwrap();
+    assert_eq!(run.pending_calls().len(), 1);
+    run.interrupt();
+    assert!(run.pending_calls().is_empty());
+    assert!(matches!(
+        &run.transcript().last().unwrap().item.kind,
+        ItemKind::ToolResult { call, error: true, .. } if call == "c3"
+    ));
+}

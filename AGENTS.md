@@ -141,8 +141,8 @@ the design might want has a stable alternative.
 
 - All tests run with cargo-nextest.
 - Tests keep to the critical path: what a mistake in wouldn't show by
-  itself and would cost the most. That is the agent's turn and
-  classifier state machines, what the splitter sends to the chat, what a
+  itself and would cost the most. That is the agent's turn
+  state machine, what the splitter sends to the chat, what a
   request shows the model, the LLM codec against recorded streams, the
   ledger's rows read back as written, the host's routes and ingest (a
   send in the chat and the ledger as one event, the event stream, the
@@ -155,7 +155,7 @@ the design might want has a stable alternative.
   it asks systemd, the configuration's parsing. A change brings a test
   when it is of the first kind, not as a matter of course; see
   [Critical-path testing](docs/design/operations.md#critical-path-testing).
-- The agent's state machines (`run`, `intent`, `split`, `project`) are
+- The agent's state machines (`run`, `split`, `project`) are
   tested without tokio or a fake provider. The agent's loop is tested
   against a fake host (`crates/max-agent/src/testing/fake.rs`): `/info`,
   `/events` as NDJSON, sends, and `/llm/chat/completions` answering with

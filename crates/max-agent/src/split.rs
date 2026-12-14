@@ -2,8 +2,8 @@
 //!
 //! A blank line outside a fenced code block ends a message. Four tags are
 //! read outside code: `<reply:42>` makes the message a reply to event 42,
-//! `<react:42:👍>` reacts to it, `<media:a1b2c3d4e5f6>` attaches the file
-//! whose SHA-256 begins so, and `<silence>` says nothing. Mentions,
+//! `<react:42:👍>` reacts to it, `<media:…>` attaches a file by its SHA-256
+//! prefix or local path, and `<silence>` says nothing. Mentions,
 //! `<@12>` and `<@all>`, stay in the text, as the host reads them there;
 //! anything else in angle brackets is text.
 //!
@@ -20,7 +20,7 @@
 pub struct Message {
     pub text: Vec<u8>,
     pub reply_to: Option<i64>,
-    /// The prefixes of the files to attach, in order.
+    /// The SHA-256 prefixes or local paths of the files to attach, in order.
     pub media: Vec<Vec<u8>>,
 }
 
@@ -33,8 +33,8 @@ pub enum Out {
 
 /// The longest emoji a reaction takes, in bytes.
 const EMOJI_BYTES: usize = 64;
-/// The most hex digits of a SHA-256.
-const HASH_DIGITS: usize = 64;
+/// The longest `<media:...>` target (a SHA-256 prefix or a file path), in bytes.
+const MEDIA_BYTES: usize = 512;
 
 /// Cuts a stream of text into what it says, a whole line at a time.
 #[derive(Clone, Debug, Default)]
@@ -325,16 +325,30 @@ fn tag(
     }
     if let Some(i) = word(buf, at, end, b"<media:") {
         let mut j = i;
-        while j < end && j < i + HASH_DIGITS && is_hex(buf[j]) {
+        while j < end
+            && j < i + MEDIA_BYTES
+            && buf[j] != b'>'
+            && buf[j] != b'<'
+            && buf[j] != b'\n'
+            && buf[j] != b'\r'
+        {
             j += 1;
         }
-        if j == i {
+        let mut start = i;
+        let mut finish = j;
+        while start < finish && is_space(buf[start]) {
+            start += 1;
+        }
+        while finish > start && is_space(buf[finish - 1]) {
+            finish -= 1;
+        }
+        if start == finish {
             return None;
         }
         let close = word(buf, j, end, b">")?;
-        let mut prefix = Vec::new();
-        copy(buf, i, j, &mut prefix);
-        message.media.push(prefix);
+        let mut target = Vec::new();
+        copy(buf, start, finish, &mut target);
+        message.media.push(target);
         return Some(close);
     }
     None
@@ -365,10 +379,6 @@ fn number(buf: &[u8], at: usize, end: usize) -> Option<(i64, usize)> {
         i += 1;
     }
     if i == at { None } else { Some((value, i)) }
-}
-
-fn is_hex(byte: u8) -> bool {
-    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
 }
 
 fn trimmed(text: &[u8]) -> Vec<u8> {

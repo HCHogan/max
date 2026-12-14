@@ -146,8 +146,8 @@ pkgs.testers.runNixOSTest {
         return wakes()[count - 1]
 
     def left():
-        # What calls leave behind them.
-        return machine.succeed("ls -d /run/max/jobs/max-call-* /work/.max/out/max-call-* 2>/dev/null || true").split()
+        # Run directories calls leave behind them.
+        return machine.succeed("ls -d /run/max/jobs/max-call-* 2>/dev/null || true").split()
 
     with subtest("a call prints how it ended and what it wrote, and wakes nobody"):
         said = call("echo hi; (exit 3)")
@@ -167,9 +167,8 @@ pkgs.testers.runNixOSTest {
         assert file.startswith("/work/.max/out/max-call-") and file.endswith(".txt"), said
         assert said["out"]["bytes"] == 692, said
         assert said["out"]["head"].startswith("1\n2\n") and said["out"]["tail"].endswith("199\n200\n"), said
-        assert left() == [file], left()
+        assert left() == [], left()
         assert machine.succeed(f"wc -l < {file}").strip() == "200"
-        machine.succeed(f"rm {file}")
 
     with subtest("a call has no input, a directory and a name of its own, its working directory, and its stderr with its output"):
         machine.succeed("mkdir -p /work/project")
@@ -345,6 +344,7 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_fails(f"systemctl is-active {orphans[0]}.service", timeout=30)
         machine.wait_until_fails(f"test -e /run/max/jobs/{orphans[0]}")
         assert left() == [], left()
+        assert machine.succeed(f"cat /work/.max/out/{orphans[0]}.txt") == "x\n"
         machine.succeed("sleep 2")
         assert len(wakes()) == 2, wakes()
 

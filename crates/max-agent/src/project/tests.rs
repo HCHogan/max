@@ -56,7 +56,7 @@ fn turns_share_their_prefix() {
     let texts: Vec<String> = first.items.iter().map(|item| text(item)).collect();
     assert_eq!(texts.len(), 3);
     assert!(
-        texts[2].ends_with("[新消息]\n19:05 小明 (#5): 聊天\n"),
+        texts[2].ends_with("[新消息]\n[#5 19:05 小明] 聊天\n"),
         "{}",
         texts[2]
     );
@@ -77,7 +77,7 @@ fn turns_share_their_prefix() {
     assert_eq!(again[..2], texts[..2]);
     assert_eq!(
         again[2],
-        "19:05 小明 (#5): 聊天\n19:10 小明 (#6): 又聊\n19:10 小明 (#7): 又聊\n"
+        "[#5 19:05 小明] 聊天\n[#6 19:10 小明] 又聊\n[#7 19:10 小明] 又聊\n"
     );
     assert_eq!(second.cut, (8, 0));
 }

@@ -1,21 +1,21 @@
-//! What the agent does while a turn works: it takes a model call back for
-//! a follow-up, and keeps the typing sign up.
+//! What the agent does while a turn works: it takes a silent model call back
+//! for a follow-up, and keeps the typing sign up.
 //!
-//! People often split a request over two messages. When someone who
-//! addressed Max in the last minute says more while the model is called,
-//! and the call has said nothing, the call is taken back and made again
-//! with the new message: nothing was sent, tools run only after a call
-//! ends, and the new request shares the old one's cached prefix. At most
-//! three calls in a row are taken back, so that someone who keeps typing
-//! still gets an answer. Wakes of programs and the classifier wait for the
-//! call to end, as before.
+//! People often split a request over two messages. While a model call has said
+//! nothing yet, a new direct address or a follow-up message from someone still
+//! waiting for Max's reply (mentioning nobody else and replying to nobody else)
+//! takes the call back and makes it again with the new message: nothing was
+//! sent, tools run only after a call ends, and the new request shares the old
+//! one's cached prefix. At most three calls in a row are taken back, so that
+//! someone who keeps typing still gets an answer. Once Max speaks or the round
+//! ends, the waiting set clears. Program wakes wait for the call to end.
 //!
 //! The typing sign is up while the turn works on a wake from the chat, or
-//! after it has said something since it last waited; a wake of a program
-//! or the classifier often comes to nothing, and shows no sign until Max
-//! speaks. Discord drops the sign after ten seconds, so it is renewed.
+//! after it has said something since it last waited; a program's wake often
+//! comes to nothing, and shows no sign until Max speaks. Discord drops the
+//! sign after ten seconds, so it is renewed.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use max_wire::{Event, Kind};
 use tokio::task::JoinSet;
@@ -25,43 +25,50 @@ use tracing::info;
 use super::Agent;
 use crate::speak::Voice;
 
-/// How long after addressing Max what someone says may retake a call.
-const FOLLOW_UP: Duration = Duration::from_secs(60);
 /// The most calls taken back in a row.
 const MOST_RETRACTIONS: u32 = 3;
 /// How often the typing sign is renewed.
 const TYPING: Duration = Duration::from_secs(5);
 
 impl Agent {
-    /// When `event`'s sender last addressed Max, within [`FOLLOW_UP`] and
-    /// before `event`; notes `event` if it addresses Max.
-    pub(super) fn addressed_before(&mut self, event: &Event) -> Option<Instant> {
-        let now = Instant::now();
-        self.addressed_at.retain(|_, at| now < *at + FOLLOW_UP);
-        let since = self.addressed_at.get(&event.sender.principal).copied();
-        if event.addressed {
-            self.addressed_at.insert(event.sender.principal, now);
-        }
-        since
-    }
-
-    /// Whether `event`, from someone who addressed Max at `since`, may take
-    /// the model call under way back: a message to nobody else, the call
-    /// has said nothing, Max said nothing since `since`, and not too many
-    /// calls were taken back in a row.
-    pub(super) fn may_retract(&self, since: Instant, event: &Event) -> bool {
+    /// Whether `event` may take back the model call under way: a message while
+    /// the call has said nothing and hasn't been taken back too many times,
+    /// either addressing Max directly or from someone still waiting for a
+    /// reply (mentioning and replying to nobody else).
+    pub(super) async fn may_retract(&self, event: &Event) -> bool {
         let Some(turn) = &self.turn else {
             return false;
         };
-        event.kind == Kind::Message
-            && event
+        if event.kind != Kind::Message
+            || turn.retracted >= MOST_RETRACTIONS
+            || !turn
+                .calling
+                .as_ref()
+                .is_some_and(|calling| Voice::said_at(&calling.voice).is_none())
+        {
+            return false;
+        }
+        if event.addressed {
+            return true;
+        }
+        if !turn.awaiting.contains(&event.sender.principal)
+            || !event
                 .mentions
                 .keys()
                 .all(|&principal| self.is_me(principal))
-            && turn.retracted < MOST_RETRACTIONS
-            && turn.said_at.is_none_or(|at| at <= since)
-            && (turn.calling.as_ref())
-                .is_some_and(|calling| Voice::said_at(&calling.voice).is_none())
+        {
+            return false;
+        }
+        match event.target {
+            None => true,
+            Some(target) => self
+                .db
+                .event(target)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|replied| replied.sender.principal == event.sender.principal),
+        }
     }
 
     /// Takes the model call under way back, unless it began to speak in
@@ -91,6 +98,7 @@ impl Agent {
         };
         if turn.run.is_idle() {
             turn.spoke = false;
+            turn.awaiting.clear();
         }
         let shows = (self.info.sources.iter())
             .find(|source| source.id == turn.source)

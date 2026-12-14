@@ -3,10 +3,13 @@
 //! agent fetches them at `GET /media/{sha256}` and makes them smaller here.
 
 use std::io::Cursor;
+use std::path::Path;
 
 use image::{DynamicImage, ImageFormat};
+use max_wire::{MediaKind, Stored, Upload, UploadKind};
 
-use crate::host::Host;
+use crate::db::{self, Db};
+use crate::host::{self, Host};
 use crate::item::Media;
 
 /// The long edge a picture is made smaller to: what Claude reads whole.
@@ -60,6 +63,133 @@ pub async fn fetch_picture(host: &Host, sha256: &str) -> Option<Media> {
     tokio::task::spawn_blocking(move || picture(bytes))
         .await
         .ok()?
+}
+
+/// Why resolving or uploading a file to send failed.
+#[derive(Debug, thiserror::Error)]
+pub enum UploadError {
+    #[error("reading {path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    Host(#[from] host::Error),
+    #[error("the agent's database: {0}")]
+    Db(#[from] db::Error),
+}
+
+/// Uploads the local file at `path` to the host's media store and records its
+/// kind and filename in `db`.
+///
+/// # Errors
+///
+/// [`UploadError`] if the file can't be read, uploaded, or recorded.
+pub async fn put_file(
+    host: &Host,
+    db: &Db,
+    path: &Path,
+) -> Result<(Stored, MediaKind, Option<String>), UploadError> {
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|source| UploadError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
+    let (kind, mime) = detect_kind_mime(&bytes, path);
+    let stored = host.put_media(bytes, mime).await?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    db.add_media(&stored.sha256, kind, name.as_deref()).await?;
+    Ok((stored, kind, name))
+}
+
+/// Turns a `<media:...>` / `--media` target into an [`Upload`]: a hex SHA-256
+/// prefix resolves against `db` (or passes straight to the host); anything else
+/// is treated as a local path (relative to `work`) and uploaded automatically
+/// with its filename preserved.
+///
+/// # Errors
+///
+/// [`UploadError`] when reading, uploading, or looking up the file fails.
+pub async fn resolve_upload(
+    host: &Host,
+    db: &Db,
+    work: &Path,
+    target: &str,
+) -> Result<Upload, UploadError> {
+    let target = target.trim();
+    let hex = !target.is_empty() && target.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if hex {
+        if let Some((sha256, kind, name)) = db.media(target).await? {
+            return Ok(Upload {
+                sha256,
+                kind: upload_kind(kind),
+                name,
+                spoiler: false,
+            });
+        }
+        if (12..=64).contains(&target.len()) {
+            return Ok(Upload {
+                sha256: target.to_owned(),
+                kind: UploadKind::File,
+                name: None,
+                spoiler: false,
+            });
+        }
+    }
+    let path = Path::new(target);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        work.join(path)
+    };
+    let (stored, kind, name) = put_file(host, db, &path).await?;
+    Ok(Upload {
+        sha256: stored.sha256,
+        kind: upload_kind(kind),
+        name,
+        spoiler: false,
+    })
+}
+
+fn upload_kind(kind: MediaKind) -> UploadKind {
+    match kind {
+        MediaKind::Image | MediaKind::Sticker => UploadKind::Image,
+        MediaKind::Audio => UploadKind::Voice,
+        MediaKind::Video | MediaKind::File => UploadKind::File,
+    }
+}
+
+fn detect_kind_mime(bytes: &[u8], path: &Path) -> (MediaKind, Option<&'static str>) {
+    if let Ok(format) = image::guess_format(bytes) {
+        return (MediaKind::Image, Some(format.to_mime_type()));
+    }
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("ogg" | "opus") => (MediaKind::Audio, Some("audio/ogg")),
+        Some("mp3") => (MediaKind::Audio, Some("audio/mpeg")),
+        Some("wav") => (MediaKind::Audio, Some("audio/wav")),
+        Some("m4a") => (MediaKind::Audio, Some("audio/mp4")),
+        Some("amr") => (MediaKind::Audio, Some("audio/amr")),
+        Some("silk" | "slk") => (MediaKind::Audio, Some("audio/silk")),
+        Some("mp4") => (MediaKind::Video, Some("video/mp4")),
+        Some("webm") => (MediaKind::Video, Some("video/webm")),
+        Some("mov") => (MediaKind::Video, Some("video/quicktime")),
+        Some("mkv") => (MediaKind::Video, Some("video/x-matroska")),
+        Some("pdf") => (MediaKind::File, Some("application/pdf")),
+        Some("txt" | "md" | "log") => (MediaKind::File, Some("text/plain")),
+        Some("json") => (MediaKind::File, Some("application/json")),
+        Some("zip") => (MediaKind::File, Some("application/zip")),
+        _ => (MediaKind::File, None),
+    }
 }
 
 /// `bytes` as a video for the model, with its seconds: an MP4 within

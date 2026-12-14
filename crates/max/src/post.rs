@@ -49,7 +49,10 @@ pub async fn post(hub: &Hub, source: &Source, message: PostMessage) -> Result<Po
     for upload in &message.attachments {
         let found = media::find(&mut conn, source.sandbox, &upload.sha256).await?;
         let file = found.ok_or_else(|| Failure::not_found(format!("no file {}", upload.sha256)))?;
-        let name = (upload.name.clone()).unwrap_or_else(|| file.sha256[..12].to_owned());
+        let name = upload
+            .name
+            .clone()
+            .unwrap_or_else(|| fallback_name(&file.sha256, file.mime.as_deref()));
         let kind = match upload.kind {
             UploadKind::Image => MediaKind::Image,
             UploadKind::File => MediaKind::File,
@@ -109,6 +112,34 @@ pub async fn post(hub: &Hub, source: &Source, message: PostMessage) -> Result<Po
         id: recorded.id,
         native_id: sent.native_id,
     })
+}
+
+fn fallback_name(sha256: &str, mime: Option<&str>) -> String {
+    let prefix = &sha256[..sha256.len().min(12)];
+    let ext = match mime {
+        Some("image/png") => Some("png"),
+        Some("image/jpeg") => Some("jpg"),
+        Some("image/gif") => Some("gif"),
+        Some("image/webp") => Some("webp"),
+        Some("application/pdf") => Some("pdf"),
+        Some("audio/ogg") => Some("ogg"),
+        Some("audio/mpeg") => Some("mp3"),
+        Some("audio/wav") => Some("wav"),
+        Some("audio/mp4") => Some("m4a"),
+        Some("audio/amr") => Some("amr"),
+        Some("audio/silk") => Some("silk"),
+        Some("video/mp4") => Some("mp4"),
+        Some("video/webm") => Some("webm"),
+        Some("video/quicktime") => Some("mov"),
+        Some("text/plain") => Some("txt"),
+        Some("application/json") => Some("json"),
+        Some("application/zip") => Some("zip"),
+        _ => None,
+    };
+    match ext {
+        Some(ext) => format!("{prefix}.{ext}"),
+        None => prefix.to_owned(),
+    }
 }
 
 /// Sends the host's own `text` to `source`'s chat.

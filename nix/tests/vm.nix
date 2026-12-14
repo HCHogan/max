@@ -119,11 +119,10 @@ pkgs.testers.runNixOSTest {
         enable = true;
         slots = 2;
       };
-      # What the VMs' agent and classifier run on: a file of the image.
+      # What the VMs' agent runs on: a file of the image.
       # Never called: nothing here has a chat.
       vm.agent = {
         model = "local/small";
-        intent.model = "local/small";
       };
       settings = {
         vm = {
@@ -242,11 +241,11 @@ pkgs.testers.runNixOSTest {
     assert machine.succeed("readlink /var/lib/maxx/vm/7/notify.vsock_7777").strip() == "../max.sock"
     machine.fail("test -e /var/lib/maxx/vm/7/notify.vsock_7776")
     machine.fail("journalctl -u maxx.service -o cat | grep 'the call comes from no VM'")
-    # The guest's agent and classifier are up, on the models the image
-    # says, as the module was told; what the agent runs a call with is its
-    # unit's environment and nothing of a login's.
-    machine.succeed("maxx-ssh 7 'systemctl is-active max-agent.service max-intent.service' < /dev/null")
-    assert machine.succeed("maxx-ssh 7 'jq -r .model,.intent.model /etc/max/agent.json' < /dev/null").split() == ["local/small"] * 2
+    # The guest's agent is up, on the model the image says, as the module
+    # was told; what the agent runs a call with is its unit's environment
+    # and nothing of a login's.
+    machine.succeed("maxx-ssh 7 'systemctl is-active max-agent.service' < /dev/null")
+    assert machine.succeed("maxx-ssh 7 'jq -r .model /etc/max/agent.json' < /dev/null").strip() == "local/small"
     ran = machine.succeed("maxx-ssh 7 'env -i $(systemctl show -P Environment max-agent.service) /bin/sh /work/call.sh' < /dev/null")
     assert '"status":"0"' in ran and '"head":"ran\\n"' in ran, ran
     # An agent of Max's own at /work/.max/agent runs in place of the

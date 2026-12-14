@@ -1,4 +1,4 @@
-//! systemd's watchdog over the units of the agent and the classifier.
+//! systemd's watchdog over the agent's unit.
 //!
 //! Each unit has `WatchdogSec=` (`nix/guest.nix`): systemd kills the
 //! program and starts it again when it hasn't heard from it for that long.

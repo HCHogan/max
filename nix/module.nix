@@ -493,16 +493,14 @@ in
         example = {
           model = "provider/model";
           effort = "medium";
-          intent.model = "provider/small";
         };
         description = ''
-          What the agent and the classifier in a VM run on where a
-          sandbox set nothing (`max.agent` in nix/agent.nix): `model`
-          and `effort` for turns, `intent.model` and `intent.effort` for
-          the classifier, each model as `provider/model` of
-          `settings.llm.providers`. It is part of the guest's image, which
-          max knows nothing of: changing it changes the image, so a deploy
-          of it restarts the VMs.
+          What the agent in a VM runs on where a sandbox set nothing
+          (`max.agent` in nix/agent.nix): `model` and `effort` for turns,
+          each model as `provider/model` of `settings.llm.providers`. It
+          is part of the guest's image, which max knows nothing of:
+          changing it changes the image, so a deploy of it restarts the
+          VMs.
         '';
       };
 

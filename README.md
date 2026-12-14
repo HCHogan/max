@@ -39,7 +39,6 @@ max (host)
 Per-sandbox NixOS microVM (cloud-hypervisor)
   ├── max-agent           follows /events, wakes on mentions and wake rows,
   │                       runs turns, streams replies (or /work/.max/agent)
-  ├── max-intent          the classifier: wakes Max when the chat may want it
   ├── shell               maxx CLI, tools.* in scripts
   ├── headless Chromium   Playwright over CDP, persistent profile
   ├── background jobs     fx and long commands as transient units
@@ -58,7 +57,7 @@ Read [docs/architecture.md](docs/architecture.md) for the full system architectu
 | `crates/max-qq` | Official QQ Bot API adapter (built on [`qqbot`](https://github.com/HCHogan/qqbot)). |
 | `crates/max-discord` | Discord adapter (built on `twilight`). |
 | `crates/max-cli` | The `max` binary (`run`, `check-config`, `vm-check`, `migrate-v1`). |
-| `crates/max-agent` | What runs in each VM: the default agent, the classifier (`max-intent`), the LLM client on [`avouch`](https://github.com/HCHogan/avouch), and `maxx`. |
+| `crates/max-agent` | What runs in each VM: the default agent, the LLM client on [`avouch`](https://github.com/HCHogan/avouch), and `maxx`. |
 | `nix/` | The guest image (`guest.nix`, `maxx`, the JS SDK, Chromium, jobs) and the host module (`module.nix`). |
 | `docs/` | Architecture, protocol and subsystem design ([docs/README.md](docs/README.md)). |
 

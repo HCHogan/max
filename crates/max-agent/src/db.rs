@@ -48,17 +48,17 @@ CREATE TABLE IF NOT EXISTS turns (
     transcript TEXT
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS media (sha256 TEXT PRIMARY KEY, kind TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS media (sha256 TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT);
 ";
 
-/// A wake a program, the classifier or a job asked for: a line of the
+/// A wake a program or a job asked for: a line of the
 /// timeline only Max reads, after the event that was the newest then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WakeRow {
     pub id: i64,
     pub at: DateTime<Utc>,
     pub after_event: EventId,
-    /// Who asked: a unit, `intent`, or `failed` for a turn's own note.
+    /// Who asked: a unit, `agent`, or `failed` for a turn's own note.
     pub source: String,
     pub text: String,
 }
@@ -116,6 +116,10 @@ impl Db {
             .connect_with(options)
             .await?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await?;
+        // Older databases had `media(sha256, kind)` without `name`.
+        let _ = sqlx::query("ALTER TABLE media ADD COLUMN name TEXT")
+            .execute(&pool)
+            .await;
         Ok(Self(pool))
     }
 
@@ -140,48 +144,62 @@ impl Db {
         .await?;
         for attachment in &event.attachments {
             if let Some(sha256) = &attachment.sha256 {
-                self.add_media(sha256, attachment.kind).await?;
+                self.add_media(sha256, attachment.kind, attachment.name.as_deref())
+                    .await?;
             }
         }
         Ok(())
     }
 
-    /// Keeps what kind of file `sha256` is, for a message that sends it.
+    /// Keeps what kind and filename `sha256` has, for a message that sends it.
     ///
     /// # Errors
     ///
     /// When the database fails.
-    pub async fn add_media(&self, sha256: &str, kind: MediaKind) -> Result<(), Error> {
+    pub async fn add_media(
+        &self,
+        sha256: &str,
+        kind: MediaKind,
+        name: Option<&str>,
+    ) -> Result<(), Error> {
         let kind = serde_json::to_value(kind).map_err(|error| Error::Encode(error.into()))?;
-        sqlx::query("INSERT OR IGNORE INTO media (sha256, kind) VALUES (?, ?)")
-            .bind(sha256)
-            .bind(kind.as_str())
-            .execute(&self.0)
-            .await?;
+        sqlx::query(
+            "INSERT INTO media (sha256, kind, name) VALUES (?, ?, ?)
+             ON CONFLICT(sha256) DO UPDATE SET name = coalesce(excluded.name, media.name)",
+        )
+        .bind(sha256)
+        .bind(kind.as_str())
+        .bind(name)
+        .execute(&self.0)
+        .await?;
         Ok(())
     }
 
     /// The file whose SHA-256 begins with `prefix`, if one does: all of
-    /// its SHA-256 and its kind.
+    /// its SHA-256, its kind, and its filename if known.
     ///
     /// # Errors
     ///
     /// When the database fails.
-    pub async fn media(&self, prefix: &str) -> Result<Option<(String, MediaKind)>, Error> {
+    pub async fn media(
+        &self,
+        prefix: &str,
+    ) -> Result<Option<(String, MediaKind, Option<String>)>, Error> {
         if !prefix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Ok(None);
         }
-        let row = sqlx::query("SELECT sha256, kind FROM media WHERE sha256 LIKE ? || '%' LIMIT 1")
-            .bind(prefix)
-            .fetch_optional(&self.0)
-            .await?;
+        let row =
+            sqlx::query("SELECT sha256, kind, name FROM media WHERE sha256 LIKE ? || '%' LIMIT 1")
+                .bind(prefix)
+                .fetch_optional(&self.0)
+                .await?;
         let Some(row) = row else {
             return Ok(None);
         };
         let kind: String = row.try_get(1)?;
         let kind = serde_json::from_value(serde_json::Value::String(kind))
             .map_err(|error| Error::Decode(error.into()))?;
-        Ok(Some((row.try_get(0)?, kind)))
+        Ok(Some((row.try_get(0)?, kind, row.try_get(2)?)))
     }
 
     /// The newest event kept, 0 if none is.
@@ -397,19 +415,6 @@ impl Db {
         Ok(())
     }
 
-    /// Whether the newest turn runs, as far as its row says: one the agent
-    /// left when it was killed stays open until the next begins.
-    ///
-    /// # Errors
-    ///
-    /// When the database fails.
-    pub async fn turn_runs(&self) -> Result<bool, Error> {
-        let row = sqlx::query("SELECT ended IS NULL FROM turns ORDER BY id DESC LIMIT 1")
-            .fetch_optional(&self.0)
-            .await?;
-        Ok(row.map(|row| row.try_get(0)).transpose()?.unwrap_or(false))
-    }
-
     /// Where the tails of the last turns ended, for a new tail to be cut
     /// into the same blocks.
     ///
@@ -431,6 +436,15 @@ impl Db {
     /// How each turn ended, `None` while it runs.
     pub(crate) async fn outcomes(&self) -> Vec<Option<String>> {
         let rows = sqlx::query("SELECT outcome FROM turns ORDER BY id")
+            .fetch_all(&self.0)
+            .await
+            .unwrap();
+        rows.iter().map(|row| row.get(0)).collect()
+    }
+
+    /// Each turn's stored transcript JSON, `None` while it runs.
+    pub(crate) async fn transcripts(&self) -> Vec<Option<String>> {
+        let rows = sqlx::query("SELECT transcript FROM turns ORDER BY id")
             .fetch_all(&self.0)
             .await
             .unwrap();
