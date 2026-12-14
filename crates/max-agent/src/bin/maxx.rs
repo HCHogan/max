@@ -486,14 +486,15 @@ fn escaped(text: &str) -> String {
 
 async fn send(host: &Host, args: Send) -> Result<Value, Failure> {
     let db = open_db().await?;
-    let work = std::path::PathBuf::from(std::env::var("MAX_WORK").unwrap_or("/work".to_owned()));
+    // A relative `--media` path is the caller's, as any command line's is.
+    let cwd = std::env::current_dir()?;
     let text = match args.text {
         None if !args.media.is_empty() => String::new(),
         text => self::text(text)?,
     };
     let mut attachments = Vec::new();
     for target in args.media {
-        let upload = media::resolve_upload(host, &db, &work, &target)
+        let upload = media::resolve_upload(host, &db, &cwd, &target)
             .await
             .map_err(upload_failure)?;
         attachments.push(upload);

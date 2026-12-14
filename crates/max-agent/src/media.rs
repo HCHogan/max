@@ -110,7 +110,7 @@ pub async fn put_file(
 
 /// Turns a `<media:...>` / `--media` target into an [`Upload`]: a hex SHA-256
 /// prefix resolves against `db` (or passes straight to the host); anything else
-/// is treated as a local path (relative to `work`) and uploaded automatically
+/// is treated as a local path (relative to `dir`) and uploaded automatically
 /// with its filename preserved.
 ///
 /// # Errors
@@ -119,7 +119,7 @@ pub async fn put_file(
 pub async fn resolve_upload(
     host: &Host,
     db: &Db,
-    work: &Path,
+    dir: &Path,
     target: &str,
 ) -> Result<Upload, UploadError> {
     let target = target.trim();
@@ -146,7 +146,7 @@ pub async fn resolve_upload(
     let path = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        work.join(path)
+        dir.join(path)
     };
     let (stored, kind, name) = put_file(host, db, &path).await?;
     Ok(Upload {
@@ -173,13 +173,15 @@ fn detect_kind_mime(bytes: &[u8], path: &Path) -> (MediaKind, Option<&'static st
         .extension()
         .and_then(|ext| ext.to_str())
         .map(str::to_ascii_lowercase);
+    // Only SILK goes as a voice message: QQ's voice takes nothing else, and
+    // other audio is sent as a file everywhere.
     match ext.as_deref() {
-        Some("ogg" | "opus") => (MediaKind::Audio, Some("audio/ogg")),
-        Some("mp3") => (MediaKind::Audio, Some("audio/mpeg")),
-        Some("wav") => (MediaKind::Audio, Some("audio/wav")),
-        Some("m4a") => (MediaKind::Audio, Some("audio/mp4")),
-        Some("amr") => (MediaKind::Audio, Some("audio/amr")),
         Some("silk" | "slk") => (MediaKind::Audio, Some("audio/silk")),
+        Some("ogg" | "opus") => (MediaKind::File, Some("audio/ogg")),
+        Some("mp3") => (MediaKind::File, Some("audio/mpeg")),
+        Some("wav") => (MediaKind::File, Some("audio/wav")),
+        Some("m4a") => (MediaKind::File, Some("audio/mp4")),
+        Some("amr") => (MediaKind::File, Some("audio/amr")),
         Some("mp4") => (MediaKind::Video, Some("video/mp4")),
         Some("webm") => (MediaKind::Video, Some("video/webm")),
         Some("mov") => (MediaKind::Video, Some("video/quicktime")),
