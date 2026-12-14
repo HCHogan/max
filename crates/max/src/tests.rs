@@ -542,7 +542,10 @@ async fn host_commands_are_recorded_with_their_answers(pool: SqlitePool) {
     host.written(6).await;
     let events = host.events().await;
     let texts: Vec<&str> = events.iter().map(|event| event.text.as_str()).collect();
-    assert!(texts[1].starts_with("only the group's owner"), "{texts:?}");
+    assert!(
+        texts[1].starts_with("```text\nonly the group's owner"),
+        "{texts:?}"
+    );
     assert_eq!(texts[2], "/host stop");
     let mut conn = host.hub.db.read().await.unwrap();
     let sandbox = sandboxes::get(&mut conn, host.source.sandbox)

@@ -127,6 +127,8 @@ pub async fn heard(hub: &Hub, source: &Source, inbound: &Inbound) {
             }
         },
     };
+    // Fenced, as the agent's answers to its own commands are.
+    let answer = format!("```text\n{answer}\n```");
     if let Err(failure) = post::say(hub, source, &answer).await {
         warn!(source = source.id, %failure, "couldn't answer a host command");
     }
@@ -145,20 +147,20 @@ async fn run(hub: &Hub, source: &Source, words: &[&str]) -> sqlx::Result<String>
             };
             let code = issue(&hub.codes.binds, target);
             format!(
-                "bind code {code}, good for 10 minutes: `/host bind {code}` in a chat joins it to {joins}"
+                "bind code {code}, good for 10 minutes: /host bind {code} in a chat joins it to {joins}"
             )
         }
         ["link"] => {
             let code = issue(&hub.codes.links, sandbox);
             format!(
-                "link code {code}, good for 10 minutes: `/host link {code}` in another chat lets its VM ssh into c#{sandbox}"
+                "link code {code}, good for 10 minutes: /host link {code} in another chat lets its VM ssh into c#{sandbox}"
             )
         }
         ["link", code] => match redeem(&hub.codes.links, code) {
             Some(to) if to == sandbox => "that is this sandbox's own code".into(),
             Some(to) => {
                 links::link(&mut conn, sandbox, to).await?;
-                format!("c#{sandbox} may now enter c#{to}: `ssh c{to}.max` in its VM")
+                format!("c#{sandbox} may now enter c#{to}: ssh c{to}.max in its VM")
             }
             None => "no such code, or it is too old".into(),
         },

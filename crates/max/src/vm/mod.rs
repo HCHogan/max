@@ -322,7 +322,7 @@ impl Vm {
             ))
         });
         let mut about = format!(
-            "running {}, up {}h{:02}m",
+            "running NixOS {}, up {}h{:02}m",
             self.version,
             up / 3600,
             up % 3600 / 60

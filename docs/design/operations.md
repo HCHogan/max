@@ -54,7 +54,7 @@ A model is named `provider/model` everywhere. `llm.job` (`model`, `effort`) is t
 
 ## Host Commands
 
-Text starting with `/host` (after an optional mention of the bot) is the host's. Everything else starting with `/` is the guest's. Commands and their answers are recorded as ordinary events, so the agent sees them. They may be run by the group's owner, by anyone in a DM, or by a bot owner. `/host bind <code>` in a chat that is already bound only says which sandbox it is in.
+Text starting with `/host` (after an optional mention of the bot) is the host's. Everything else starting with `/` is the guest's. Commands and their answers are recorded as ordinary events, so the agent sees them. An answer is a fenced `text` code block, as the agent's answers to its own commands are. They may be run by the group's owner, by anyone in a DM, or by a bot owner. `/host bind <code>` in a chat that is already bound only says which sandbox it is in.
 
 | Command | Does |
 | --- | --- |
