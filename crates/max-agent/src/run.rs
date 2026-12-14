@@ -228,7 +228,7 @@ impl Run {
             self.push(item);
         }
         for (call, error) in malformed.iter().cloned() {
-            self.push(result(call, vec![Part::text(error)], true));
+            self.push(result(call, vec![Part::text(error)], 0, true));
         }
         self.phase = if !calls.is_empty() {
             Phase::ToolsDue(calls)
@@ -261,7 +261,9 @@ impl Run {
         }
     }
 
-    /// Takes the result of the running call `call`.
+    /// Takes the result of the running call `call`; `extra_tokens` adds the
+    /// estimated cost of parts whose size isn't known from bytes alone (such
+    /// as video duration).
     ///
     /// # Errors
     ///
@@ -270,6 +272,7 @@ impl Run {
         &mut self,
         call: &str,
         parts: Vec<Part>,
+        extra_tokens: u32,
         error: bool,
     ) -> Result<(), Rejected> {
         let Phase::Running(running) = &mut self.phase else {
@@ -282,7 +285,7 @@ impl Run {
         if running.is_empty() {
             self.phase = Phase::ModelDue;
         }
-        self.push(result(call.to_owned(), parts, error));
+        self.push(result(call.to_owned(), parts, extra_tokens, error));
         Ok(())
     }
 
@@ -321,7 +324,7 @@ impl Run {
             std::mem::replace(&mut self.phase, Phase::Interrupted)
         {
             for call in calls {
-                self.push(result(call.id, vec![Part::text("interrupted")], true));
+                self.push(result(call.id, vec![Part::text("interrupted")], 0, true));
             }
         }
     }
@@ -335,10 +338,18 @@ impl Run {
         }
     }
 
-    /// Ends the turn as failed.
+    /// Ends the turn as failed, closing any pending tool calls so the
+    /// transcript stays paired.
     pub fn fail(&mut self, why: impl Into<String>) {
-        if self.ended().is_none() {
-            self.phase = Phase::Failed(why.into());
+        if self.ended().is_some() {
+            return;
+        }
+        if let Phase::ToolsDue(calls) | Phase::Running(calls) =
+            std::mem::replace(&mut self.phase, Phase::Failed(why.into()))
+        {
+            for call in calls {
+                self.push(result(call.id, vec![Part::text("failed")], 0, true));
+            }
         }
     }
 
@@ -408,8 +419,8 @@ impl Run {
     }
 }
 
-fn result(call: String, parts: Vec<Part>, error: bool) -> Item {
-    let tokens = parts_tokens(&parts);
+fn result(call: String, parts: Vec<Part>, extra_tokens: u32, error: bool) -> Item {
+    let tokens = parts_tokens(&parts).saturating_add(extra_tokens);
     let item = avouch::Item::new(ItemKind::ToolResult { call, parts, error });
     Item { item, tokens }
 }

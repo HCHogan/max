@@ -572,10 +572,21 @@ async fn follow(args: Events) -> ExitCode {
 }
 
 async fn media_get(host: &Host, args: MediaGet) -> Result<Value, Failure> {
-    let bytes = host.media(&args.sha256).await?;
-    let path = args
-        .path
-        .unwrap_or_else(|| format!("/work/chat/{}", args.sha256));
+    let (bytes, mime) = host.media_with_mime(&args.sha256).await?;
+    let path = match args.path {
+        Some(path) => path,
+        None => {
+            let work = std::env::var("MAX_WORK").unwrap_or("/work".to_owned());
+            let known = open_db().await?.media(&args.sha256).await?;
+            let (hash, stored_name) = match known {
+                Some((sha256, _, name)) => (sha256, name),
+                None => (args.sha256.clone(), None),
+            };
+            let filename =
+                media::default_download_name(&hash, stored_name.as_deref(), mime.as_deref());
+            format!("{work}/chat/{filename}")
+        }
+    };
     if let Some(dir) = std::path::Path::new(&path).parent() {
         tokio::fs::create_dir_all(dir).await?;
     }

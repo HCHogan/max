@@ -164,9 +164,26 @@ impl Host {
     ///
     /// [`Error`] when there is no such file of the sandbox's.
     pub async fn media(&self, sha256: &str) -> Result<Vec<u8>, Error> {
+        self.media_with_mime(sha256).await.map(|(bytes, _)| bytes)
+    }
+
+    /// The bytes and `Content-Type` MIME of the file whose SHA-256 is or begins
+    /// with `sha256`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when there is no such file of the sandbox's.
+    pub async fn media_with_mime(&self, sha256: &str) -> Result<(Vec<u8>, Option<String>), Error> {
         let path = format!("/media/{sha256}");
         let response = checked(self.request(Method::GET, &path).send().await?).await?;
-        Ok(response.bytes().await?.to_vec())
+        let mime = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|mime| !mime.is_empty() && mime != "application/octet-stream");
+        Ok((response.bytes().await?.to_vec(), mime))
     }
 }
 

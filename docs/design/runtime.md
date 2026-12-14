@@ -79,7 +79,7 @@ A model call streams through a splitter:
 - `<silence>` says nothing.
 - `<@N>` stays in the text, and the host turns it into a mention.
 
-Each message is posted as soon as it is complete. Where the source shows typing, the sign is renewed every 5 s while the turn works on a wake from the chat, or after it has said something since it last waited; a program's wake shows none until Max speaks, as it often comes to nothing. A call that fails before streaming any text is retried up to the model's `retries`. Once anything has been said, it isn't retried. A send the host refuses is fed back to the model as `（这条没发出去：…）`.
+Each message is posted as soon as it is complete. Where the source shows typing, the sign is renewed every 5 s while the turn works on a wake from the chat, or after it has said something since it last waited; a program's wake shows none until Max speaks, as it often comes to nothing. A call that fails before streaming any text is retried up to the model's `retries`. Once anything has been said, it isn't retried. A send the host refuses is fed back to the model as `（这条没发出去：…）`, waking it (up to twice in a row) if the round would otherwise go idle.
 
 ### Failure and Fallback
 

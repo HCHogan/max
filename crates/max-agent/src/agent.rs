@@ -10,6 +10,7 @@
 //! wake no turn has answered, so a wake outlives a restart of the agent.
 
 use std::collections::HashSet;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -167,6 +168,8 @@ struct Turn {
     calling: Option<Calling>,
     /// Calls taken back in a row for follow-ups.
     retracted: u32,
+    /// Consecutive model calls woken to recover from a send failure.
+    send_failures: u32,
     /// Whether Max said something since the turn last waited.
     spoke: bool,
     /// The task that keeps the typing sign up; dropping it ends the sign.
@@ -513,9 +516,12 @@ impl Agent {
     }
 
     async fn done(&mut self, done: Done, tasks: &mut JoinSet<Done>) -> Result<(), Error> {
+        /// Consecutive send-failure wakes allowed in a row before stopping.
+        const MOST_SEND_FAILURES: u32 = 2;
         let Some(turn) = &mut self.turn else {
             return Ok(());
         };
+        let mut end = false;
         match done {
             Done::Model {
                 turn: id,
@@ -530,7 +536,9 @@ impl Agent {
                     turn.awaiting.clear();
                 }
                 turn.retracted = 0;
-                if !failed.is_empty() {
+                if failed.is_empty() {
+                    turn.send_failures = 0;
+                } else {
                     let notes = failed
                         .iter()
                         .map(|why| format!("（这条没发出去：{why}）\n"));
@@ -543,7 +551,22 @@ impl Agent {
                         add_usage(&mut turn.usage, &out.usage);
                         let _ = turn.run.model_output(out);
                         if turn.run.at_limit() {
-                            turn.run.fail("the turn used up its context");
+                            if turn.run.is_idle() {
+                                // The model wrapped up without calling more tools:
+                                // end the turn cleanly instead of failing it.
+                                end = true;
+                            } else {
+                                turn.run.fail("the turn used up its context");
+                            }
+                        } else if !failed.is_empty()
+                            && turn.run.is_idle()
+                            && turn.send_failures < MOST_SEND_FAILURES
+                        {
+                            turn.send_failures += 1;
+                            let _ = turn.run.wake(Wake {
+                                ids: Vec::new(),
+                                direct: false,
+                            });
                         }
                     }
                     Err(why) => turn.run.fail(why),
@@ -554,11 +577,13 @@ impl Agent {
                 call,
                 ran,
             } if id == turn.id => {
-                let _ = turn.run.tool_result(&call, ran.parts, ran.error);
+                let _ = turn
+                    .run
+                    .tool_result(&call, ran.parts, ran.extra_tokens, ran.error);
             }
             _ => return Ok(()),
         }
-        if matches!(turn.run.outcome(), Outcome::Failed(_)) {
+        if end || matches!(turn.run.outcome(), Outcome::Failed(_)) {
             self.end_turn(tasks).await?;
         }
         Ok(())
@@ -639,9 +664,22 @@ impl Agent {
         }
         let Some(model) = settings.model(&self.config.defaults, &self.info).cloned() else {
             warn!("no model to run a turn on: /model sets one");
+            let mut direct = None;
             for waking in std::mem::take(&mut self.queue) {
-                if let Waking::Row(row) = waking {
-                    self.db.take_wake(row.id).await?;
+                match waking {
+                    Waking::Event(event) => direct = Some(event),
+                    Waking::Row(row) => self.db.take_wake(row.id).await?,
+                }
+            }
+            if let Some(event) = direct {
+                let message = PostMessage {
+                    text: "```text\nno model configured: /model lists the available models\n```"
+                        .to_owned(),
+                    reply_to: Some(event.id),
+                    ..PostMessage::default()
+                };
+                if let Err(error) = self.config.host.post(&event.source, &message).await {
+                    warn!(%error, "telling that no model is configured");
                 }
             }
             return Ok(());
@@ -728,6 +766,7 @@ impl Agent {
             calls: 0,
             calling: None,
             retracted: 0,
+            send_failures: 0,
             spoke: false,
             typing: None,
         });
@@ -836,9 +875,17 @@ impl Agent {
         let log = log.trim();
         let skip = log.chars().count().saturating_sub(1500);
         let log: String = log.chars().skip(skip).collect();
+        let custom = self.config.work.join(".max/agent");
+        let is_custom = std::fs::metadata(&custom)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+        let who = if is_custom {
+            "/work/.max/agent"
+        } else {
+            "max-agent.service"
+        };
         let message = PostMessage {
             text: format!(
-                "/work/.max/agent 停了，现在是镜像里的默认 agent 接手。它最后的日志：\n```text\n{log}\n```"
+                "{who} 停了，现在是镜像里的默认 agent 接手。它最后的日志：\n```text\n{log}\n```"
             ),
             ..PostMessage::default()
         };

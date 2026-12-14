@@ -192,6 +192,63 @@ fn detect_kind_mime(bytes: &[u8], path: &Path) -> (MediaKind, Option<&'static st
     }
 }
 
+/// The default filename for `maxx media get` under `/work/chat/`:
+/// `<prefix12>-<sanitized_name>` when a filename is known, else
+/// `<prefix12>.<ext>` from `mime`, else `<prefix12>`.
+#[must_use]
+pub fn default_download_name(
+    hash_or_prefix: &str,
+    stored_name: Option<&str>,
+    mime: Option<&str>,
+) -> String {
+    let prefix = &hash_or_prefix[..hash_or_prefix.len().min(12)];
+    if let Some(clean) = stored_name.and_then(sanitize_filename) {
+        return format!("{prefix}-{clean}");
+    }
+    if let Some(ext) = mime.and_then(extension_for_mime) {
+        return format!("{prefix}.{ext}");
+    }
+    prefix.to_owned()
+}
+
+fn sanitize_filename(raw: &str) -> Option<String> {
+    let base = Path::new(raw).file_name()?.to_str()?;
+    let clean: String = base
+        .chars()
+        .map(|ch| match ch {
+            '/' | '\\' | '\0' => '_',
+            ch if ch.is_control() => '_',
+            ch => ch,
+        })
+        .collect();
+    let clean = clean.trim().trim_start_matches('.');
+    (!clean.is_empty()).then(|| clean.to_owned())
+}
+
+fn extension_for_mime(mime: &str) -> Option<&'static str> {
+    match mime {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "application/pdf" => Some("pdf"),
+        "audio/ogg" => Some("ogg"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/wav" => Some("wav"),
+        "audio/mp4" => Some("m4a"),
+        "audio/amr" => Some("amr"),
+        "audio/silk" => Some("silk"),
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        "video/quicktime" => Some("mov"),
+        "video/x-matroska" => Some("mkv"),
+        "text/plain" => Some("txt"),
+        "application/json" => Some("json"),
+        "application/zip" => Some("zip"),
+        _ => None,
+    }
+}
+
 /// `bytes` as a video for the model, with its seconds: an MP4 within
 /// [`VIDEO_BYTES`] only.
 #[must_use]
@@ -249,5 +306,30 @@ impl<'a> Iterator for Boxes<'a> {
         let contents = self.0.get(header..size)?;
         self.0 = &self.0[size..];
         Some((kind, contents))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_download_names() {
+        assert_eq!(
+            default_download_name(
+                "a1b2c3d4e5f6999999",
+                Some("../dir/report.pdf"),
+                Some("application/pdf"),
+            ),
+            "a1b2c3d4e5f6-report.pdf"
+        );
+        assert_eq!(
+            default_download_name("a1b2c3d4e5f6999999", None, Some("image/png")),
+            "a1b2c3d4e5f6.png"
+        );
+        assert_eq!(
+            default_download_name("a1b2c3d4e5f6999999", Some(".."), None),
+            "a1b2c3d4e5f6"
+        );
     }
 }

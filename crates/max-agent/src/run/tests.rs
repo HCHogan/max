@@ -84,10 +84,10 @@ fn a_turn() {
     assert_eq!(calls[0].command, "date");
     assert_eq!(calls[0].limit, tools::RUN_TIME);
     assert_eq!(
-        run.tool_result("c2", vec![], false),
+        run.tool_result("c2", vec![], 0, false),
         Err(Rejected::UnknownCall)
     );
-    run.tool_result("c1", vec![Part::text("exit status 0")], false)
+    run.tool_result("c1", vec![Part::text("exit status 0")], 0, false)
         .unwrap();
     let items = call_model(&mut run);
     assert_eq!(
@@ -199,7 +199,7 @@ fn the_limit() {
     run.model_output(calling("c1", "shell", r#"{"command": "x"}"#))
         .unwrap();
     run.next_step();
-    run.tool_result("c1", vec![Part::text(big.clone())], false)
+    run.tool_result("c1", vec![Part::text(big.clone())], 0, false)
         .unwrap();
     assert!(!run.at_limit());
     let items = call_model(&mut run);
@@ -207,7 +207,8 @@ fn the_limit() {
     run.model_output(calling("c2", "shell", r#"{"command": "x"}"#))
         .unwrap();
     run.next_step();
-    run.tool_result("c2", vec![Part::text(big)], false).unwrap();
+    run.tool_result("c2", vec![Part::text(big)], 0, false)
+        .unwrap();
     assert!(run.at_limit());
     let items = call_model(&mut run);
     assert_eq!(
@@ -254,7 +255,7 @@ fn interrupt_closes_pending_calls() {
     ]))
     .unwrap();
     let _ = run.next_step();
-    run.tool_result("c1", vec![Part::text("ok")], false)
+    run.tool_result("c1", vec![Part::text("ok")], 0, false)
         .unwrap();
     assert_eq!(run.pending_calls().len(), 1);
     assert_eq!(run.pending_calls()[0].id, "c2");
@@ -288,5 +289,17 @@ fn interrupt_closes_pending_calls() {
     assert!(matches!(
         &run.transcript().last().unwrap().item.kind,
         ItemKind::ToolResult { call, error: true, .. } if call == "c3"
+    ));
+
+    // Failing while calls are pending closes them too.
+    let mut run = Run::new(spec(100_000), base(), vec![direct(3)]);
+    call_model(&mut run);
+    run.model_output(calling("c4", "shell", r#"{"command": "date"}"#))
+        .unwrap();
+    run.fail("out of context");
+    assert!(run.pending_calls().is_empty());
+    assert!(matches!(
+        &run.transcript().last().unwrap().item.kind,
+        ItemKind::ToolResult { call, error: true, .. } if call == "c4"
     ));
 }

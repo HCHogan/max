@@ -486,3 +486,43 @@ async fn shutdown_wakes_restarted_agent_only_when_active() {
     assert!(harness.db.waiting_wakes().await.unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&harness.dir);
 }
+
+/// A send failure without tool calls wakes the model so it sees the refusal
+/// and can recover; repeated failures stop after the cap.
+#[tokio::test]
+async fn send_failure_wakes_model_to_recover() {
+    let harness = start(
+        sandbox(),
+        Vec::new(),
+        vec![
+            says("发图 <media:/no/such/file.png>"),
+            says("抱歉，刚路径写错了"),
+        ],
+        None,
+    )
+    .await;
+    fake::add(&harness.shared, addressed("<@1> 发张图"));
+    harness.ended(&["answered"]).await;
+    let requests = harness.requests();
+    assert_eq!(requests.len(), 2);
+    let second = requests[1]["messages"].to_string();
+    assert!(second.contains("（这条没发出去："), "{second}");
+    assert_eq!(harness.sent(), ["#2 Message: 抱歉，刚路径写错了"]);
+    let _ = std::fs::remove_dir_all(&harness.dir);
+}
+
+/// When no model is configured, a direct mention gets a fenced notice instead
+/// of silence.
+#[tokio::test]
+async fn no_model_replies_with_notice() {
+    let mut info = sandbox();
+    info.models.clear();
+    let harness = start(info, Vec::new(), Vec::new(), None).await;
+    fake::add(&harness.shared, addressed("<@1> 在吗"));
+    harness.until(|host| host.events.len() == 2).await;
+    assert_eq!(
+        harness.sent(),
+        ["#2 Message → #1: ```text\nno model configured: /model lists the available models\n```"]
+    );
+    let _ = std::fs::remove_dir_all(&harness.dir);
+}

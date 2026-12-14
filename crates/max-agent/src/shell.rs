@@ -14,16 +14,19 @@ use serde_json::json;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+use crate::item::VIDEO_TOKENS_PER_SECOND;
 use crate::media;
 use crate::tools::{Call, SHOWN_BYTES};
 
 /// The most pictures and videos one call shows.
 pub const SHOWN_FILES: usize = 4;
 
-/// What a call gave: its result's parts, and whether it failed.
+/// What a call gave: its result's parts, extra estimated tokens (such as video
+/// duration), and whether it failed.
 #[derive(Debug)]
 pub struct Ran {
     pub parts: Vec<Part>,
+    pub extra_tokens: u32,
     pub error: bool,
 }
 
@@ -66,6 +69,7 @@ pub async fn run(jobs: &[String], call: &Call, video: bool) -> Ran {
         Ok(ran) => ran,
         Err(error) => Ran {
             parts: vec![Part::text(format!("the command didn't run: {error}"))],
+            extra_tokens: 0,
             error: true,
         },
     }
@@ -119,6 +123,7 @@ async fn ran(jobs: &[String], call: &Call, video: bool) -> Result<Ran, String> {
         );
         return Ok(Ran {
             parts: vec![Part::text(text)],
+            extra_tokens: 0,
             error: false,
         });
     }
@@ -135,6 +140,7 @@ async fn told(ended: Ended, limit: Duration, video: bool) -> Ran {
                 "the command didn't run: {}",
                 failed.trim()
             ))],
+            extra_tokens: 0,
             error: true,
         };
     }
@@ -164,13 +170,26 @@ async fn told(ended: Ended, limit: Duration, video: bool) -> Ran {
         _ => text.push_str("\n(no output)"),
     }
     let mut parts = vec![Part::text(text)];
+    let mut extra_tokens: u32 = 0;
     for shown in ended.shown.iter().take(SHOWN_FILES) {
         let Ok(bytes) = tokio::fs::read(&shown.path).await else {
             parts.push(Part::text(format!("[{} isn't there]", shown.path)));
             continue;
         };
         let part = match shown.kind.as_str() {
-            "video" if video => media::video(bytes).map(|(media, _)| Part::Video { media }),
+            "video" if video => media::video(bytes).map(|(media, seconds)| {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "clamped to u32::MAX / VIDEO_TOKENS_PER_SECOND"
+                )]
+                let secs = seconds
+                    .clamp(0.0, f64::from(u32::MAX / VIDEO_TOKENS_PER_SECOND))
+                    .ceil() as u32;
+                extra_tokens =
+                    extra_tokens.saturating_add(secs.saturating_mul(VIDEO_TOKENS_PER_SECOND));
+                Part::Video { media }
+            }),
             "video" => None,
             _ => tokio::task::spawn_blocking(move || media::picture(bytes))
                 .await
@@ -181,7 +200,11 @@ async fn told(ended: Ended, limit: Duration, video: bool) -> Ran {
         let left_out = format!("[{} can't be shown]", shown.path);
         parts.push(part.unwrap_or_else(|| Part::text(left_out)));
     }
-    Ran { parts, error }
+    Ran {
+        parts,
+        extra_tokens,
+        error,
+    }
 }
 
 /// A time limit as the model is told it.
