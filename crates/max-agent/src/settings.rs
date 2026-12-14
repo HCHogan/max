@@ -1,6 +1,6 @@
 //! What the chat sets for its turns, with commands the agent reads among
 //! the events: `/model`, `/effort`, `/persona`, `/idle`, `/proactive`,
-//! `/clear`, `/kill` and `/status`, written first or after mentions of Max.
+//! `/clear`, `/unclear`, `/kill` and `/status`, written first or after mentions of Max.
 //! `/host …` is the host's, and the agent leaves it alone; anything else is
 //! a message. Anyone in the chat may ask what is set, and `/kill` a turn
 //! that runs away; a command that changes something is the chat's owner's
@@ -62,6 +62,7 @@ pub enum Command {
     Idle(Option<String>),
     Proactive(Option<String>),
     Clear,
+    Unclear,
     Kill,
     Status,
     /// The host's: the host answers it, and it wakes nothing.
@@ -79,7 +80,7 @@ impl Command {
             | Self::Persona(argument)
             | Self::Idle(argument)
             | Self::Proactive(argument) => argument.is_some(),
-            Self::Clear => true,
+            Self::Clear | Self::Unclear => true,
             Self::Kill | Self::Status | Self::Host => false,
         }
     }
@@ -109,6 +110,7 @@ pub fn parse(text: &str, me: impl Fn(PrincipalId) -> bool) -> Option<Command> {
         "idle" => Command::Idle(argument),
         "proactive" => Command::Proactive(argument),
         "clear" => Command::Clear,
+        "unclear" => Command::Unclear,
         "kill" => Command::Kill,
         "status" => Command::Status,
         "host" => Command::Host,
@@ -263,7 +265,12 @@ pub async fn apply(
         },
         Command::Clear => {
             db.set("cleared", Some(&id.to_string())).await?;
-            "cleared: turns from now on don't see what came before".to_owned()
+            "cleared: turns from now on don't see what came before; /unclear takes it back"
+                .to_owned()
+        }
+        Command::Unclear => {
+            db.set("cleared", None).await?;
+            "uncleared: turns from now on see what came before again".to_owned()
         }
         Command::Kill | Command::Status | Command::Host => String::new(),
     })

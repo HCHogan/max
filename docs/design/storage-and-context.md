@@ -47,7 +47,7 @@ The default agent's database, WAL mode, with a 10 s busy timeout. It is the agen
 | `events` | Every event the agent received from `/events`: id, source, sender, name, text, and the whole event as JSON. Rebuilt from `after=0` if lost. |
 | `wakes` | Lines only Max reads: from `maxx wake`, background-command notices, the classifier, and failed turns. Each has its source, the newest event at the time, and whether a turn has taken it. |
 | `turns` | Each turn's start, end, model, cut point, outcome, usage and transcript. |
-| `settings` | The chat's `/model`, `/effort`, `/persona`, `/idle`, `/proactive`, the `/clear` point, and the wake cursor. |
+| `settings` | The chat's `/model`, `/effort`, `/persona`, `/idle`, `/proactive`, the `/clear` point (`/unclear` drops it), and the wake cursor. |
 | `media` | The kinds of files seen, for resolving `<media:prefix>`. |
 
 `maxx history`, `maxx wake` and the agent read the same file. A replacement agent at `/work/.max/agent` doesn't have to keep it, but then `maxx history` has nothing to search.
