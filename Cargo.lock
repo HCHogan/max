@@ -1496,7 +1496,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "max"
-version = "1.2.0"
+version = "2.0.0"
 dependencies = [
  "avouch",
  "axum",
@@ -1525,7 +1525,7 @@ dependencies = [
 
 [[package]]
 name = "max-agent"
-version = "1.2.0"
+version = "2.0.0"
 dependencies = [
  "avouch",
  "axum",
@@ -1547,7 +1547,7 @@ dependencies = [
 
 [[package]]
 name = "max-cli"
-version = "1.2.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "clap",
@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "max-db"
-version = "1.2.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "max-wire",
@@ -1578,7 +1578,7 @@ dependencies = [
 
 [[package]]
 name = "max-discord"
-version = "1.2.0"
+version = "2.0.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1600,7 +1600,7 @@ dependencies = [
 
 [[package]]
 name = "max-qq"
-version = "1.2.0"
+version = "2.0.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1619,7 +1619,7 @@ dependencies = [
 
 [[package]]
 name = "max-wire"
-version = "1.2.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "serde",
