@@ -490,7 +490,8 @@ impl Adapter for Discord {
 }
 
 /// Whether a native call of `path` is allowed for `source`: in its channel,
-/// and in its guild only a member's timeout.
+/// and in its guild only a member's timeout and reading its emoji and
+/// stickers, whose ids a message needs to use them.
 fn allowed(source: &Source, method: &Method, path: &str, body: &[u8]) -> bool {
     let Some(channel) = source.scope["channel_id"].as_str() else {
         return false;
@@ -516,6 +517,7 @@ fn allowed(source: &Source, method: &Method, path: &str, body: &[u8]) -> bool {
         {
             true
         }
+        ("GET", ["guilds", g, "emojis" | "stickers"]) if Some(*g) == guild => true,
         ("PATCH", ["guilds", g, "members", _]) if Some(*g) == guild => {
             serde_json::from_slice::<serde_json::Map<String, Value>>(body)
                 .is_ok_and(|body| body.keys().all(|key| key == "communication_disabled_until"))

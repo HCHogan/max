@@ -183,12 +183,17 @@ fn native_calls_stay_in_their_channel() {
     ));
     let timeout = br#"{"communication_disabled_until":"2026-12-02T00:00:00Z"}"#;
     assert!(allowed(&source, &patch, "/guilds/10/members/2", timeout));
+    assert!(allowed(&source, &Method::GET, "/guilds/10/emojis", b""));
+    assert!(allowed(&source, &Method::GET, "/guilds/10/stickers", b""));
     for (method, path, body) in [
         (&post, "/channels/31/messages", &b""[..]),
         (&post, "/channels/30/../31/messages", b""),
         (&Method::GET, "/channels/30/messages", b""),
         (&patch, "/guilds/10/members/2", br#"{"roles":["20"]}"#),
         (&patch, "/guilds/11/members/2", timeout),
+        (&Method::GET, "/guilds/11/emojis", b""),
+        (&Method::GET, "/guilds/10/members", b""),
+        (&post, "/guilds/10/emojis", b""),
         (&post, "/interactions/1/token/callback", b""),
     ] {
         assert!(!allowed(&source, method, path, body), "{method} {path}");

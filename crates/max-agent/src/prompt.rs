@@ -213,7 +213,10 @@ const DISCORD_MANUAL: &str = r####"Discord 原生 API 与 Components V2（`maxx 
     - `DELETE /channels/{channel_id}/messages/{native_id}`：删除消息
     - `POST /channels/{channel_id}/threads`、`POST /channels/{channel_id}/messages/{native_id}/threads`：创建帖子/子区
     - `PATCH /guilds/{guild_id}/members/{user_id}`：禁言/超时成员，body 仅允许 `{"communication_disabled_until": "ISO8601时间"}`（传 `null` 解除）
+    - `GET /guilds/{guild_id}/emojis`、`GET /guilds/{guild_id}/stickers`：列出本服务器的自定义表情和贴纸（含 `id`、`name`）
   - 注意：`maxx native` 原样透传 JSON，不会改写 `<@principal>`；如需在原生消息里 @ 某人，使用 Discord 原始用户 ID `<@discord_user_id>`（可在 `maxx history --id 编号 --raw` 里查到）。
+  - 自定义表情：消息里写成 `<:name:id>`（动图表情 `<a:name:id>`），普通回复和原生消息都会显示成表情；回应用 `<react:编号:name:id>`。收到的消息里自定义表情只显示 `:name:`，`id` 从上面的 `emojis` 列表查。
+  - 贴纸：`POST /channels/{channel_id}/messages` 带 `{"sticker_ids": ["贴纸id"]}`，可以同时带 `content`。
 
 Components V2 卡片要点：
   - **必须带 `"flags": 32768`**（`IS_COMPONENTS_V2`），且**不能**同时传 `content` 字段。
