@@ -18,18 +18,19 @@ use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use color_eyre::eyre::{Result, WrapErr, ensure};
+use max_wire::{Api as Listed, ErrorCode, PROXY_ERROR_HEADER};
 use reqwest::Url;
 use reqwest::redirect::Policy;
 use tokio::time::timeout;
 use tracing::info;
 
 use crate::config::{self, Rule};
+use crate::failure::Failure;
 use crate::http::Calling;
-use crate::llm::{CONNECT, LARGEST, chunks, refuse};
-use max_wire::Api as Listed;
+use crate::llm::{CONNECT, LARGEST, chunks};
 
 /// The window `per_hour` counts calls in, and how long a key refused as
 /// unknown or out of credit rests.
@@ -340,6 +341,14 @@ pub fn router(apis: Arc<Apis>) -> Router {
         .with_state(forward)
 }
 
+fn proxy_error(failure: Failure) -> Response {
+    let mut response = failure.into_response();
+    response
+        .headers_mut()
+        .insert(PROXY_ERROR_HEADER, HeaderValue::from_static("1"));
+    response
+}
+
 async fn call(
     State(forward): State<Forward>,
     Calling(sandbox): Calling,
@@ -360,46 +369,38 @@ async fn call(
                 names.join(", ")
             )
         };
-        return refuse(StatusCode::NOT_FOUND, &message);
+        return proxy_error(Failure::not_found(message));
     };
     let Some((_, below)) = api.url(path, uri.query(), &api.keys[0]) else {
-        return refuse(StatusCode::BAD_REQUEST, &format!("{name} has no such path"));
+        return proxy_error(Failure::bad(format!("{name} has no such path")));
     };
     // A TRACE is answered with the request as its server got it, the key
     // too, and a CONNECT is a tunnel: neither is a call of an API.
     if method == Method::TRACE || method == Method::CONNECT {
-        return refuse(
-            StatusCode::METHOD_NOT_ALLOWED,
-            &format!("{method} isn't forwarded"),
-        );
+        return proxy_error(Failure::unsupported(format!("{method} isn't forwarded")));
     }
     if !api.allows(&method, &below) {
         info!(sandbox, api = name, %method, path = %below, "refused an API call");
-        return refuse(
-            StatusCode::FORBIDDEN,
-            &format!("{name} doesn't allow {method} {below}"),
-        );
+        return proxy_error(Failure::forbidden(format!(
+            "{name} doesn't allow {method} {below}"
+        )));
     }
     if !api.take(Instant::now()) {
         info!(sandbox, api = name, %method, path = %below, "an API's calls ran out for the hour");
         let per_hour = api.per_hour.unwrap_or_default();
-        return refuse(
-            StatusCode::TOO_MANY_REQUESTS,
-            &format!("{name}'s {per_hour} calls for this hour are used up"),
-        );
+        return proxy_error(Failure::new(
+            ErrorCode::RateLimited,
+            format!("{name}'s {per_hour} calls for this hour are used up"),
+        ));
     }
     let keys = match api.awake(Instant::now()) {
         Ok(keys) => keys,
         Err(until) => {
             let secs = until.saturating_duration_since(Instant::now()).as_secs() + 1;
-            let mut refused = refuse(
-                StatusCode::TOO_MANY_REQUESTS,
-                &format!("every key of {name} rests for now"),
-            );
-            refused
-                .headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from(secs));
-            return refused;
+            return proxy_error(Failure::rate_limited(
+                format!("every key of {name} rests for now"),
+                secs,
+            ));
         }
     };
     let mut sent = headers;
@@ -412,7 +413,7 @@ async fn call(
     let mut answer = None;
     for (n, key) in keys.iter().enumerate() {
         let Some((url, _)) = api.url(path, uri.query(), key) else {
-            return refuse(StatusCode::BAD_REQUEST, &format!("{name} has no such path"));
+            return proxy_error(Failure::bad(format!("{name} has no such path")));
         };
         let mut headers = sent.clone();
         for (field, value) in &key.headers {
@@ -428,14 +429,11 @@ async fn call(
             Ok(Err(error)) => {
                 let error = error.without_url().to_string();
                 info!(sandbox, api = name, %method, path = %below, error, "an API call failed");
-                return refuse(
-                    StatusCode::BAD_GATEWAY,
-                    &format!("can't reach {name}: {error}"),
-                );
+                return proxy_error(Failure::upstream(format!("can't reach {name}: {error}")));
             }
             Err(_) => {
                 let quiet = format!("{name} said nothing for {} seconds", IDLE.as_secs());
-                return refuse(StatusCode::GATEWAY_TIMEOUT, &quiet);
+                return proxy_error(Failure::unknown(quiet));
             }
         };
         if key.rest_after(&answered) {
@@ -452,7 +450,7 @@ async fn call(
         }
     }
     let Some(answer) = answer else {
-        return refuse(StatusCode::BAD_GATEWAY, &format!("{name} has no key"));
+        return proxy_error(Failure::upstream(format!("{name} has no key")));
     };
     let status = answer.status();
     info!(sandbox, api = name, %method, path = %below, status = status.as_u16(), "called an API for the VM");
@@ -467,10 +465,9 @@ async fn call(
     response
         .body(Body::from_stream(chunks(answer, IDLE, None)))
         .unwrap_or_else(|_| {
-            refuse(
-                StatusCode::BAD_GATEWAY,
-                &format!("{name}'s answer couldn't be passed on"),
-            )
+            proxy_error(Failure::upstream(format!(
+                "{name}'s answer couldn't be passed on"
+            )))
         })
 }
 

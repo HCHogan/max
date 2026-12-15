@@ -190,6 +190,10 @@ async fn serve(
         models: (models.all.values())
             .map(|upstream| upstream.listed.clone())
             .collect(),
+        job: config.llm.job.as_ref().map(|job| max_wire::JobModel {
+            model: job.model.clone(),
+            effort: job.effort.clone(),
+        }),
         apis: apis.listed().to_vec(),
         prices,
         vms,

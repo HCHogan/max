@@ -19,7 +19,7 @@ let
   # and notes the answer's status.
   probe = pkgs.writeText "probe.sh" ''
     while true; do
-      code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' http://127.0.0.1:7777/llm || true)
+      code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' http://127.0.0.1:7777/info || true)
       echo "$(cat /proc/sys/kernel/random/boot_id) $code" >> /work/probe.log
       sleep 1
     done

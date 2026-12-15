@@ -131,6 +131,7 @@ async fn info(
         sources,
         links: links::of(&mut conn, sandbox).await?,
         models: hub.models.clone(),
+        job: hub.job.clone(),
         apis: hub.apis.clone(),
         media_bytes: LARGEST,
     };

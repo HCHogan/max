@@ -25,7 +25,7 @@ let
   # /etc/max-image).
   probe = pkgs.writeText "probe.sh" ''
     while true; do
-      code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' http://127.0.0.1:7777/llm || true)
+      code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' http://127.0.0.1:7777/info || true)
       echo "$(cat /proc/sys/kernel/random/boot_id) $code $(cat /etc/max-image 2> /dev/null || echo first)" >> /work/probe.log
       sleep 1
     done
@@ -297,7 +297,7 @@ pkgs.testers.runNixOSTest {
     # max says what the models are, and a program in the VM asks the
     # agents' model through it for an answer that takes eight seconds to
     # come: it comes as it is said, and whole.
-    assert machine.succeed("maxx-ssh 7 'curl -s -m 10 http://127.0.0.1:7777/llm | jq -r .model' < /dev/null").strip() == "slow/slow"
+    assert machine.succeed("maxx-ssh 7 'curl -s -m 10 http://127.0.0.1:7777/info | jq -r .job.model' < /dev/null").strip() == "slow/slow"
     machine.succeed("maxx-ssh 7 'systemd-run --collect --unit=asks /bin/sh /work/asks.sh' < /dev/null")
     machine.wait_until_succeeds(f"grep -q 'piece 0' {work}/answer.txt", timeout=30)
     machine.wait_until_succeeds(f"grep -q 'DONE' {work}/answer.txt", timeout=60)

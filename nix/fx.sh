@@ -12,10 +12,10 @@
 # models and max's are on two. Anything else goes to fx as it is.
 #
 # Before each run it writes what is the guest's into the fx home: every
-# model max serves, as custom connections in settings.json, with the
-# agents' default model and effort; and what an agent is told of itself,
-# AGENTS.md (FX_SYSTEM). With max out of reach it runs on what an
-# earlier run was told.
+# Chat and Responses model max serves from GET /info, as custom connections
+# in settings.json, with the agents' default model and effort (`job`); and
+# what an agent is told of itself, AGENTS.md (FX_SYSTEM). With max out of
+# reach it runs on what an earlier run was told.
 #
 # It refuses a name whose session is kept only for other directories:
 # fx would start a new one, and a run meant to go on from what an agent
@@ -24,27 +24,32 @@
 base=$HOME/.max/fx
 mkdir -p "$base"
 
-# What max says of the models: the agents' own, with its effort, and
-# under .models every one a run can name.
-about=$(curl -s -m 10 http://127.0.0.1:7777/llm -w '\n%{http_code}' || true)
-if [ "${about##*$'\n'}" = 200 ]; then
-  written=$(mktemp "$base/about.json.XXXXXX")
-  printf '%s\n' "${about%$'\n'*}" > "$written"
-  mv "$written" "$base/about.json"
+# What max says of the sandbox's models and background-agent default (`job`).
+info=$(curl -s -m 10 http://127.0.0.1:7777/info -w '\n%{http_code}' || true)
+if [ "${info##*$'\n'}" = 200 ]; then
+  written=$(mktemp "$base/info.json.XXXXXX")
+  printf '%s\n' "${info%$'\n'*}" > "$written"
+  mv "$written" "$base/info.json"
 fi
-if ! about=$(jq -ce 'select(type == "object")' "$base/about.json" 2> /dev/null); then
+if ! info=$(jq -ce 'select(type == "object")' "$base/info.json" 2> /dev/null); then
   echo "fx: max is out of reach, and no earlier run was told its models" >&2
   exit 1
 fi
 
-# A connection of fx's has one protocol, so max's models are on two.
+# A connection of fx's has one protocol, so max's Chat and Responses models
+# are on two.
 # shellcheck disable=SC2016 # jq's, not the shell's
-connection='def connection: if .api == "openai-responses" then "max-responses" else "max" end;'
+connection='
+  def supported: .protocol == "chat" or .protocol == "responses";
+  def api: if .protocol == "responses" then "openai-responses" else "openai-chat-completions" end;
+  def connection: if .protocol == "responses" then "max-responses" else "max" end;
+'
 
 if [ "${1-}" = models ]; then
-  jq -r '.model as $own
-    | (.models // []) + [del(.effort, .models)] | unique_by(.model)[]
-    | "\(.model)\t\(.window) tokens" + (if .model == $own then "\tdefault" else "" end)' <<< "$about"
+  jq -r "$connection"'
+    (.job.model // null) as $own
+    | (.models // [])[] | select(supported)
+    | "\(.model)\t\(.window) tokens" + (if .model == $own then "\tdefault" else "" end)' <<< "$info"
   exit
 fi
 
@@ -69,10 +74,9 @@ if [ "${1-}" = ask ]; then
     echo "fx: a session's name is of letters, digits, - _ and ., and starts with a letter or digit: $name" >&2
     exit 2
   fi
-  # A model max serves is called on its protocol's connection; any other
-  # goes to the agents' own, as max sends it.
+  # A model max serves is called on its protocol's connection.
   provider=$(jq -r --arg model "$model" "$connection"'
-    first((.models // [])[] | select(.model == $model) | connection) // empty' <<< "$about")
+    first((.models // [])[] | select(supported and .model == $model) | connection) // empty' <<< "$info")
   [ -z "$provider" ] || args=(ask --full-access --provider "$provider" "${args[@]:2}")
 else
   args=("$@")
@@ -80,29 +84,32 @@ fi
 
 # Each model as max names it, on its protocol's connection, with what
 # it may be asked: any effort, which a model that can't think refuses
-# itself. The agents' own is the one a run is on that names none. fx
-# waits for an answer longer than max does for a provider's, so that max
-# is the one to give up; and it is told that full access was explained,
-# which it would otherwise write into the file itself, with a copy of
-# it, each run.
+# itself. The agents' own (`job.model`) is the one a run is on that names
+# none. fx waits for an answer longer than max does for a provider's, so
+# that max is the one to give up; and it is told that full access was
+# explained, which it would otherwise write into the file itself, with a
+# copy of it, each run.
 settings=$(jq -c "$connection"'
   def efforts($more): (["minimal", "low", "medium", "high", "xhigh", "max"] + $more | unique) as $levels
-    | if .api == "openai-responses"
+    | if .protocol == "responses"
       then $levels | map({ key: ., value: { reasoning: { effort: . } } })
       else $levels | map({ key: ., value: { reasoning_effort: . } })
       end
     | from_entries;
-  [.effort // empty] as $asked
-  | ((.models // []) + [del(.effort, .models)] | unique_by(.model)) as $models
+  (.job.model // null) as $job_model
+  | (.job.effort // null) as $job_effort
+  | [$job_effort // empty] as $asked
+  | ([(.models // [])[] | select(supported)]) as $models
+  | (first($models[] | select(.model == $job_model)) // $models[0]) as $own
   | {
-      provider: connection,
-      models: { (connection): .model },
+      provider: ($own | connection),
+      models: { ($own | connection): $own.model },
       auto_upgrade: false,
       yolo_acknowledged: true,
       providers: ($models | group_by(connection) | map({
         key: (.[0] | connection),
         value: {
-          protocol: .[0].api,
+          protocol: (.[0] | api),
           base_url: "http://127.0.0.1:7777/llm",
           auth: { type: "none" },
           timeouts: { first_response_ms: 900000, stall_ms: 900000 },
@@ -119,7 +126,7 @@ settings=$(jq -c "$connection"'
         }
       }) | from_entries)
     }
-    + (if .effort then { effort } else {} end)' <<< "$about")
+    + (if $job_effort then { effort: $job_effort } else {} end)' <<< "$info")
 
 if [ -n "$name" ]; then
   export FX_HOME="$base/sessions/$name"

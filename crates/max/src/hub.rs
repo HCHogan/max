@@ -30,8 +30,9 @@ pub struct Hub {
     /// Who else may chat with the bot directly.
     pub direct: HashSet<(Platform, String)>,
     pub offset: FixedOffset,
-    /// The models and the keyed APIs, as `GET /info` lists them.
+    /// The models, background-agent default, and keyed APIs, as `GET /info` lists them.
     pub models: Vec<max_wire::Model>,
+    pub job: Option<max_wire::JobModel>,
     pub apis: Vec<max_wire::Api>,
     /// Each `provider/model`'s price, which `/host usage` reckons by.
     pub prices: HashMap<String, Price>,

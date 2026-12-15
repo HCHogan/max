@@ -20,12 +20,16 @@ const [fx] = process.argv.slice(2);
 const repo = path.resolve(__dirname, "..");
 // How the agent's own system text begins: nix/fx-system.md.
 const SYSTEM = "你是 Max 的后台 agent。";
-// What max says of its models: the agents' own, by max's name for it,
-// which has a / of its own, over Responses as tank's is, and another
-// over Chat Completions.
-const OWN = { api: "openai-responses", model: "cliproxy/team/model-1", window: 100000, max_output: null };
-const OTHER = { api: "openai-chat-completions", model: "local/small", window: 32768, max_output: 4096 };
-const ABOUT = { ...OWN, effort: "high", models: [OWN, OTHER] };
+// What max says of its models in GET /info: the agents' own, by max's name
+// for it, which has a / of its own, over Responses as tank's is, another
+// over Chat Completions, and a Messages model that fx filters out.
+const OWN = { protocol: "responses", api: "openai-responses", model: "cliproxy/team/model-1", window: 100000, max_output: null };
+const OTHER = { protocol: "chat", api: "openai-chat-completions", model: "local/small", window: 32768, max_output: 4096 };
+const ANTHROPIC = { protocol: "messages", model: "anthropic/claude", window: 200000, max_output: 8192 };
+const ABOUT = {
+  models: [OWN, OTHER, ANTHROPIC],
+  job: { model: OWN.model, effort: "high" },
+};
 
 // The text of a message, or of an item of a Responses input, without
 // the context update fx appends to a turn's message when the model or
@@ -42,7 +46,7 @@ function text(message) {
 function host() {
   const seen = { about: ABOUT, calls: [], strangers: [] };
   const server = http.createServer((req, res) => {
-    if (req.method === "GET" && req.url === "/llm") {
+    if (req.method === "GET" && req.url === "/info") {
       if (!seen.about) return res.writeHead(503).end();
       return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(seen.about));
     }
@@ -174,7 +178,7 @@ async function run(dir, port, cwd, args) {
       assert.deepEqual([last().model, last().effort], [OWN.model, "high"], "what an earlier run was told");
     }],
     ["no effort", async () => {
-      seen.about = { ...ABOUT, effort: null };
+      seen.about = { ...ABOUT, job: { model: OWN.model } };
       const ran = await run(dir, port, work, ["ask", "再问"]);
       assert.equal(ran.status, 0, ran.err);
       assert.equal(last().effort, null, "none asked for");

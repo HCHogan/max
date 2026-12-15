@@ -53,6 +53,7 @@ pub(crate) fn info(discord: bool) -> Info {
             cache_breakpoints: false,
             cache_hour: false,
         }],
+        job: None,
         apis: Vec::new(),
         media_bytes: 1 << 20,
     }

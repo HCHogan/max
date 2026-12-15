@@ -227,6 +227,7 @@ async fn harness(pool: &SqlitePool, files: Option<std::net::SocketAddr>) -> Harn
         direct: Default::default(),
         offset: chrono::FixedOffset::east_opt(8 * 3600).unwrap(),
         models: Vec::new(),
+        job: None,
         apis: Vec::new(),
         prices: HashMap::new(),
         vms: None,

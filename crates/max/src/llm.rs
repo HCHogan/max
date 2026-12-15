@@ -6,8 +6,7 @@
 //! when the provider is quiet for its idle timeout, and is metered as each
 //! chunk passes by `avouch::Feed` (without buffering the response) so usage
 //! and time to first output are recorded for the sandbox, with the effort
-//! the request asked for. `GET /llm` tells a background agent (`nix/fx.sh`)
-//! its model and those it can call. See `docs/design/vm-and-jobs.md`.
+//! the request asked for. See `docs/design/vm-and-jobs.md`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -16,15 +15,15 @@ use std::{fmt, io};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::post;
 use color_eyre::eyre::Result;
 use futures_util::Stream;
 use max_db::Db;
 use max_db::usage::{self, Usage};
-use max_wire::{Protocol, SandboxId};
+use max_wire::{PROXY_ERROR_HEADER, Protocol, SandboxId};
 use serde::Deserialize;
 use serde_json::json;
 use serde_json::value::RawValue;
@@ -34,7 +33,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use crate::config::{self, CacheTtl};
-use crate::http::Caller;
+use crate::http::Calling;
 use crate::scope::Scope;
 
 /// The largest request: an agent's whole context.
@@ -67,12 +66,10 @@ impl fmt::Debug for Upstream {
     }
 }
 
-/// Every configured model by its `provider/model`, and the background
-/// agents' own.
+/// Every configured model by its `provider/model`.
 #[derive(Debug, Default)]
 pub struct Upstreams {
     pub all: BTreeMap<String, Arc<Upstream>>,
-    pub job: Option<(Arc<Upstream>, Option<String>)>,
 }
 
 impl Upstreams {
@@ -118,14 +115,7 @@ impl Upstreams {
                 all.insert(name, Arc::new(upstream));
             }
         }
-        let job = (llm.job.as_ref())
-            .and_then(|job| Some((Arc::clone(all.get(&job.model)?), job.effort.clone())));
-        Ok(Self { all, job })
-    }
-
-    fn named(&self, name: Option<&str>) -> Option<&Arc<Upstream>> {
-        let own = self.job.as_ref().map(|(model, _)| model);
-        name.and_then(|name| self.all.get(name)).or(own)
+        Ok(Self { all })
     }
 }
 
@@ -155,7 +145,6 @@ pub fn router(models: Arc<Upstreams>, db: Db, scope: &mut Scope) -> Router {
         usage,
     };
     Router::new()
-        .route("/llm", get(about))
         .route("/llm/{*path}", post(call))
         .layer(DefaultBodyLimit::max(LARGEST))
         .with_state(forward)
@@ -164,7 +153,7 @@ pub fn router(models: Arc<Upstreams>, db: Db, scope: &mut Scope) -> Router {
 /// An answer metered as chunks pass; dropped, its usage goes to the meter,
 /// so one whose caller hung up at its last event is counted still.
 pub(crate) struct Metered {
-    sandbox: Option<SandboxId>,
+    sandbox: SandboxId,
     upstream: Arc<Upstream>,
     effort: Option<String>,
     started: Instant,
@@ -174,7 +163,7 @@ pub(crate) struct Metered {
 
 impl Metered {
     fn new(
-        sandbox: Option<SandboxId>,
+        sandbox: SandboxId,
         upstream: Arc<Upstream>,
         effort: Option<String>,
         started: Instant,
@@ -219,7 +208,7 @@ impl Drop for Metered {
         };
         let millis = |took: Duration| i64::try_from(took.as_millis()).ok();
         let usage = Usage {
-            sandbox: self.sandbox,
+            sandbox: Some(self.sandbox),
             provider: self.upstream.provider.clone(),
             model: self.upstream.model.clone(),
             effort: self.effort.take(),
@@ -263,45 +252,9 @@ async fn record(db: &Db, usage: &Usage) {
     }
 }
 
-const NONE: &str = "the call names no model max has, and none is set for background agents";
-
-/// A model as `fx` is told of it.
-fn described(upstream: &Upstream) -> serde_json::Value {
-    let api = match upstream.protocol {
-        Protocol::Chat => "openai-chat-completions",
-        Protocol::Responses => "openai-responses",
-        Protocol::Messages => "anthropic-messages",
-    };
-    json!({
-        "api": api,
-        "model": upstream.listed.model,
-        "window": upstream.listed.window,
-        "max_output": upstream.listed.max_output,
-    })
-}
-
-/// `GET /llm`: the background agents' model with its effort, and under
-/// `models` those `fx` can call, which speak Chat or Responses.
-async fn about(State(forward): State<Forward>) -> Response {
-    let models = &forward.models;
-    let about = match &models.job {
-        Some((model, effort)) => {
-            let mut about = described(model);
-            about["effort"] = json!(effort);
-            about["models"] = (models.all.values())
-                .filter(|upstream| upstream.protocol != Protocol::Messages)
-                .map(|upstream| described(upstream))
-                .collect();
-            about
-        }
-        None => json!({}),
-    };
-    axum::Json(about).into_response()
-}
-
 async fn call(
     State(forward): State<Forward>,
-    ConnectInfo(Caller(sandbox)): ConnectInfo<Caller>,
+    Calling(sandbox): Calling,
     Path(path): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -315,9 +268,11 @@ async fn call(
         let message = "only streamed calls are passed on: send \"stream\": true";
         return refuse(StatusCode::BAD_REQUEST, message);
     }
-    let named: Option<String> = field(&fields, "model");
-    let Some(upstream) = forward.models.named(named.as_deref()) else {
-        return refuse(StatusCode::NOT_FOUND, NONE);
+    let Some(named) = field::<String>(&fields, "model") else {
+        return refuse(StatusCode::BAD_REQUEST, "the request names no model");
+    };
+    let Some(upstream) = forward.models.all.get(&named) else {
+        return refuse(StatusCode::NOT_FOUND, &format!("no model named {named}"));
     };
     let endpoint = match upstream.protocol {
         Protocol::Chat => "chat/completions",
@@ -345,7 +300,7 @@ async fn call(
             Protocol::Chat | Protocol::Responses => sending.bearer_auth(key),
         };
     }
-    if let (true, Some(sandbox)) = (headers.contains_key(SESSION), sandbox) {
+    if headers.contains_key(SESSION) {
         sending = sending.header(SESSION, format!("max-{sandbox}"));
     }
     for (name, value) in &upstream.headers {
@@ -433,11 +388,15 @@ pub(crate) fn chunks(
     })
 }
 
-/// An OpenAI-shaped error, whose `message` `fx` shows.
-pub(crate) fn refuse(status: StatusCode, message: &str) -> Response {
-    (
+/// An OpenAI-shaped error produced by `/llm`, marked with [`PROXY_ERROR_HEADER`].
+fn refuse(status: StatusCode, message: &str) -> Response {
+    let mut response = (
         status,
         axum::Json(json!({ "error": { "message": message } })),
     )
-        .into_response()
+        .into_response();
+    response
+        .headers_mut()
+        .insert(PROXY_ERROR_HEADER, HeaderValue::from_static("1"));
+    response
 }

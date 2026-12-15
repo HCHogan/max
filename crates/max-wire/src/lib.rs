@@ -22,6 +22,10 @@ pub type SandboxId = i64;
 /// A person, whose accounts on every platform are one principal.
 pub type PrincipalId = i64;
 
+/// The response header that marks an error produced by a host proxy
+/// (`/llm` or `/api`) rather than the upstream service.
+pub const PROXY_ERROR_HEADER: &str = "x-max-proxy-error";
+
 /// The response header that names the event a native call's message was
 /// recorded as.
 pub const EVENT_ID_HEADER: &str = "x-max-event-id";
@@ -150,6 +154,9 @@ pub struct Info {
     pub links: Links,
     /// The models at `/llm`.
     pub models: Vec<Model>,
+    /// The default model and effort for background agents (`[llm.job]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<JobModel>,
     /// The keyed APIs at `/api/{name}/...`.
     pub apis: Vec<Api>,
     /// The most bytes `POST /media` takes.
@@ -231,6 +238,14 @@ pub struct Model {
     pub cache_breakpoints: bool,
     /// Whether its prompt cache is asked to last an hour (Messages).
     pub cache_hour: bool,
+}
+
+/// The default model and effort for background agents (`[llm.job]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobModel {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// The protocol a model speaks, which is its path under `/llm`.
