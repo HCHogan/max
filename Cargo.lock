@@ -144,9 +144,9 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "avouch"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8944e1e339d51293fd3292ad0910354271dcea1b0928fbe025a40ffc42446e87"
+checksum = "6ba38be918722ce1c2a69c82d25d949771409d19fcfd0ac904f0cb04ea22eb9e"
 dependencies = [
  "base64 0.23.1",
  "futures-util",

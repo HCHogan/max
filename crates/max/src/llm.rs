@@ -3,13 +3,11 @@
 //!
 //! A request's body goes on as it came but for `model`, which becomes the
 //! provider's id of the model it names. The answer streams back, cut off
-//! when the provider is quiet for its idle timeout, and is kept as it
-//! passes, with when each chunk came: when it has ended, what it cost and
-//! when its first output came are read from it (by avouch, which reads the
-//! protocol) and recorded for the sandbox, with the effort the request
-//! asked for. `GET /llm`
-//! tells a background agent (`nix/fx.sh`) its model and those it can call.
-//! See `docs/design/vm-and-jobs.md`.
+//! when the provider is quiet for its idle timeout, and is metered as each
+//! chunk passes by `avouch::Feed` (without buffering the response) so usage
+//! and time to first output are recorded for the sandbox, with the effort
+//! the request asked for. `GET /llm` tells a background agent (`nix/fx.sh`)
+//! its model and those it can call. See `docs/design/vm-and-jobs.md`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -19,7 +17,7 @@ use std::{fmt, io};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use color_eyre::eyre::Result;
@@ -27,9 +25,7 @@ use futures_util::Stream;
 use max_db::Db;
 use max_db::usage::{self, Usage};
 use max_wire::{Protocol, SandboxId};
-use serde::de::{MapAccess, Visitor};
-use serde::ser::SerializeMap;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::Deserialize;
 use serde_json::json;
 use serde_json::value::RawValue;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -44,12 +40,9 @@ use crate::scope::Scope;
 /// The largest request: an agent's whole context.
 pub(crate) const LARGEST: usize = 64 << 20;
 pub(crate) const CONNECT: Duration = Duration::from_secs(10);
-/// The most of an answer kept for the meter; a longer one isn't metered.
-const METERED: usize = 32 << 20;
-/// Every call from a sandbox goes with the sandbox's own session, for a
-/// gateway that keeps a prompt cache by session or, as OpenCode Go does,
-/// refuses a call without one; the guest's own value is never passed on, so
-/// one sandbox can't name another's.
+/// A call that names a session, as the agent's turns do, is given the
+/// sandbox's own for a gateway that keeps a prompt cache by session: one
+/// sandbox can't name another's.
 const SESSION: &str = "x-session-id";
 
 /// A model, and how it is reached.
@@ -140,7 +133,7 @@ impl Upstreams {
 struct Forward {
     models: Arc<Upstreams>,
     client: reqwest::Client,
-    passed: UnboundedSender<Passed>,
+    usage: UnboundedSender<Usage>,
 }
 
 /// The `/llm` routes, with the meter running in `scope`.
@@ -154,12 +147,12 @@ pub fn router(models: Arc<Upstreams>, db: Db, scope: &mut Scope) -> Router {
         .connect_timeout(CONNECT)
         .build()
         .expect("a client with a connect timeout builds");
-    let (passed, answers) = unbounded_channel();
-    scope.spawn(move |stop| meter(db, answers, stop));
+    let (usage, recorded) = unbounded_channel();
+    scope.spawn(move |stop| meter(db, recorded, stop));
     let forward = Forward {
         models,
         client,
-        passed,
+        usage,
     };
     Router::new()
         .route("/llm", get(about))
@@ -168,165 +161,106 @@ pub fn router(models: Arc<Upstreams>, db: Db, scope: &mut Scope) -> Router {
         .with_state(forward)
 }
 
-/// An answer that passed: whose, which model's at what effort, and its
-/// bytes.
-struct Passed {
+/// An answer metered as chunks pass; dropped, its usage goes to the meter,
+/// so one whose caller hung up at its last event is counted still.
+pub(crate) struct Metered {
     sandbox: Option<SandboxId>,
     upstream: Arc<Upstream>,
     effort: Option<String>,
     started: Instant,
-    last: Instant,
-    /// The answer; `None` once it is over [`METERED`].
-    recorded: Option<Vec<u8>>,
-    /// Where in `recorded` each chunk ended, and when it came.
-    arrivals: Vec<(usize, Instant)>,
-}
-
-/// An answer as it passes; dropped, it goes to the meter, so one whose
-/// caller hung up at its last event is counted still.
-pub(crate) struct Metered {
-    passed: Option<Passed>,
-    to: UnboundedSender<Passed>,
+    feed: Option<avouch::Feed>,
+    to: UnboundedSender<Usage>,
 }
 
 impl Metered {
-    fn chunk(&mut self, chunk: &[u8]) {
-        let Some(passed) = &mut self.passed else {
-            return;
+    fn new(
+        sandbox: Option<SandboxId>,
+        upstream: Arc<Upstream>,
+        effort: Option<String>,
+        started: Instant,
+        to: UnboundedSender<Usage>,
+    ) -> Self {
+        let codec: &dyn avouch::Codec = match upstream.protocol {
+            Protocol::Responses => &avouch::responses::Responses,
+            Protocol::Chat => &avouch::chat::Chat,
+            Protocol::Messages => &avouch::messages::Messages,
         };
-        passed.last = Instant::now();
-        match &mut passed.recorded {
-            Some(recorded) if recorded.len() + chunk.len() <= METERED => {
-                recorded.extend_from_slice(chunk);
-                passed.arrivals.push((recorded.len(), passed.last));
-            }
-            _ => passed.recorded = None,
+        let feed = avouch::Feed::new(codec, &upstream.model);
+        Self {
+            sandbox,
+            upstream,
+            effort,
+            started,
+            feed: Some(feed),
+            to,
+        }
+    }
+
+    fn chunk(&mut self, chunk: &[u8]) {
+        if let Some(feed) = &mut self.feed {
+            let _ = feed.push_at(chunk, self.started.elapsed());
         }
     }
 }
 
 impl Drop for Metered {
     fn drop(&mut self) {
-        if let Some(passed) = self.passed.take() {
-            let _ = self.to.send(passed);
-        }
+        let Some(feed) = self.feed.take() else {
+            return;
+        };
+        let timing = feed.timing();
+        let Some(used) = feed.usage() else {
+            debug!(
+                sandbox = self.sandbox,
+                model = self.upstream.model,
+                "an answer passed without its usage"
+            );
+            return;
+        };
+        let millis = |took: Duration| i64::try_from(took.as_millis()).ok();
+        let usage = Usage {
+            sandbox: self.sandbox,
+            provider: self.upstream.provider.clone(),
+            model: self.upstream.model.clone(),
+            effort: self.effort.take(),
+            input: used.input.into(),
+            cached: used.cache_read.into(),
+            cache_write: used.cache_write.unwrap_or(0).into(),
+            output: used.output.into(),
+            reasoning: used.reasoning.unwrap_or(0).into(),
+            first_ms: timing.first.and_then(millis),
+            took_ms: millis(timing.took),
+        };
+        let _ = self.to.send(usage);
     }
 }
 
 /// Records what each answer cost until `stop`, and then those passed by
 /// then.
-async fn meter(db: Db, mut answers: UnboundedReceiver<Passed>, stop: CancellationToken) {
+async fn meter(db: Db, mut recorded: UnboundedReceiver<Usage>, stop: CancellationToken) {
     loop {
         tokio::select! {
-            passed = answers.recv() => match passed {
-                Some(passed) => record(&db, passed).await,
+            usage = recorded.recv() => match usage {
+                Some(usage) => record(&db, &usage).await,
                 None => return,
             },
             () = stop.cancelled() => break,
         }
     }
-    answers.close();
-    while let Some(passed) = answers.recv().await {
-        record(&db, passed).await;
+    recorded.close();
+    while let Some(usage) = recorded.recv().await {
+        record(&db, &usage).await;
     }
 }
 
-async fn record(db: &Db, passed: Passed) {
-    let Passed {
-        sandbox,
-        upstream,
-        effort,
-        started,
-        last,
-        recorded,
-        arrivals,
-    } = passed;
-    let Some(recorded) = recorded else {
-        return;
-    };
-    let codec: &dyn avouch::Codec = match upstream.protocol {
-        Protocol::Responses => &avouch::responses::Responses,
-        Protocol::Chat => &avouch::chat::Chat,
-        Protocol::Messages => &avouch::messages::Messages,
-    };
-    let mut call = avouch::http::Call::replay(codec, &upstream.model, recorded.clone());
-    let mut broke = None;
-    loop {
-        match call.next().await {
-            Ok(Some(_)) => {}
-            Ok(None) => break,
-            Err(error) => {
-                broke = Some(error);
-                break;
-            }
-        }
-    }
-    let first = match call.timing().first {
-        Some(_) => first_output(codec, &upstream.model, &recorded, &arrivals).await,
-        None => None,
-    };
-    let used = match broke {
-        Some(error) => error.usage(),
-        None => match call.finish() {
-            Ok(output) => Some(output.usage),
-            Err(error) => error.usage(),
-        },
-    };
-    let Some(used) = used else {
-        debug!(
-            sandbox,
-            model = upstream.model,
-            "an answer passed without its usage"
-        );
-        return;
-    };
-    let millis = |took: Duration| i64::try_from(took.as_millis()).ok();
-    let usage = Usage {
-        sandbox,
-        provider: upstream.provider.clone(),
-        model: upstream.model.clone(),
-        effort,
-        input: used.input.into(),
-        cached: used.cache_read.into(),
-        cache_write: used.cache_write.unwrap_or(0).into(),
-        output: used.output.into(),
-        reasoning: used.reasoning.unwrap_or(0).into(),
-        first_ms: first.and_then(|first| millis(first - started)),
-        took_ms: millis(last - started),
-    };
+async fn record(db: &Db, usage: &Usage) {
     let written = async {
         let mut conn = db.write().await?;
-        usage::record(&mut conn, &usage).await
+        usage::record(&mut conn, usage).await
     };
     if let Err(error) = written.await {
         warn!(%error, "couldn't record what a model call cost");
     }
-}
-
-/// When the first output of `recorded` came: the arrival of the first
-/// chunk that ends a prefix in which avouch sees output. A replay reads
-/// its bytes at once, so its own timing can't tell; the chunks are halved
-/// over, as a prefix that has output is followed only by longer ones that
-/// have it too.
-async fn first_output(
-    codec: &dyn avouch::Codec,
-    model: &str,
-    recorded: &[u8],
-    arrivals: &[(usize, Instant)],
-) -> Option<Instant> {
-    let (mut low, mut high) = (0, arrivals.len());
-    while low < high {
-        let mid = low + (high - low) / 2;
-        let prefix = recorded[..arrivals[mid].0].to_vec();
-        let mut call = avouch::http::Call::replay(codec, model, prefix);
-        while let Ok(Some(_)) = call.next().await {}
-        if call.timing().first.is_some() {
-            high = mid;
-        } else {
-            low = mid + 1;
-        }
-    }
-    arrivals.get(low).map(|&(_, at)| at)
 }
 
 const NONE: &str = "the call names no model max has, and none is set for background agents";
@@ -369,9 +303,10 @@ async fn call(
     State(forward): State<Forward>,
     ConnectInfo(Caller(sandbox)): ConnectInfo<Caller>,
     Path(path): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Ok(Fields(mut fields)) = serde_json::from_slice::<Fields<'_>>(&body) else {
+    let Ok(mut fields) = serde_json::from_slice::<BTreeMap<String, &RawValue>>(&body) else {
         return refuse(StatusCode::BAD_REQUEST, "the request isn't a JSON object");
     };
     // What a call cost is read from its stream: one answered whole would
@@ -398,20 +333,9 @@ async fn call(
     }
     let effort = effort(upstream.protocol, &fields);
     let id = serde_json::value::to_raw_value(&upstream.model).expect("a string is JSON");
-    // One `model`, the upstream's: a second key can't smuggle another id.
-    let mut named = false;
-    fields.retain_mut(|(name, value)| {
-        if name != "model" {
-            return true;
-        }
-        *value = &id;
-        !std::mem::replace(&mut named, true)
-    });
-    if !named {
-        fields.push(("model".to_owned(), &id));
-    }
+    fields.insert("model".to_owned(), &id);
     let url = format!("{}/{endpoint}", upstream.base_url);
-    let mut sending = forward.client.post(url).json(&Fields(fields));
+    let mut sending = forward.client.post(url).json(&fields);
     if upstream.protocol == Protocol::Messages {
         sending = sending.header("anthropic-version", avouch::messages::ANTHROPIC_VERSION);
     }
@@ -421,7 +345,7 @@ async fn call(
             Protocol::Chat | Protocol::Responses => sending.bearer_auth(key),
         };
     }
-    if let Some(sandbox) = sandbox {
+    if let (true, Some(sandbox)) = (headers.contains_key(SESSION), sandbox) {
         sending = sending.header(SESSION, format!("max-{sandbox}"));
     }
     for (name, value) in &upstream.headers {
@@ -448,17 +372,14 @@ async fn call(
     if let Some(kind) = answer.headers().get(header::CONTENT_TYPE) {
         response = response.header(header::CONTENT_TYPE, kind);
     }
-    let metered = answer.status().is_success().then(|| Metered {
-        passed: Some(Passed {
+    let metered = answer.status().is_success().then(|| {
+        Metered::new(
             sandbox,
-            upstream: Arc::clone(upstream),
+            Arc::clone(upstream),
             effort,
             started,
-            last: Instant::now(),
-            recorded: Some(Vec::new()),
-            arrivals: Vec::new(),
-        }),
-        to: forward.passed.clone(),
+            forward.usage.clone(),
+        )
     });
     response
         .body(Body::from_stream(chunks(answer, idle, metered)))
@@ -466,7 +387,7 @@ async fn call(
 }
 
 /// The effort a request asks for, where avouch puts it in `protocol`.
-fn effort(protocol: Protocol, fields: &[(String, &RawValue)]) -> Option<String> {
+fn effort(protocol: Protocol, fields: &BTreeMap<String, &RawValue>) -> Option<String> {
     #[derive(Deserialize)]
     struct Nested {
         effort: Option<String>,
@@ -479,50 +400,15 @@ fn effort(protocol: Protocol, fields: &[(String, &RawValue)]) -> Option<String> 
     }
 }
 
-/// A JSON object's fields in order, their values unread.
-struct Fields<'a>(Vec<(String, &'a RawValue)>);
-
-fn field<T: for<'de> Deserialize<'de>>(fields: &[(String, &RawValue)], name: &str) -> Option<T> {
-    let (_, value) = fields.iter().find(|(field, _)| field == name)?;
-    serde_json::from_str(value.get()).ok()
-}
-
-impl<'de> Deserialize<'de> for Fields<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Object;
-
-        impl<'de> Visitor<'de> for Object {
-            type Value = Fields<'de>;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a JSON object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Fields<'de>, A::Error> {
-                let mut fields = Vec::new();
-                while let Some(field) = map.next_entry()? {
-                    fields.push(field);
-                }
-                Ok(Fields(fields))
-            }
-        }
-
-        deserializer.deserialize_map(Object)
-    }
-}
-
-impl Serialize for Fields<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(self.0.len()))?;
-        for (name, value) in &self.0 {
-            map.serialize_entry(name, value)?;
-        }
-        map.end()
-    }
+fn field<T: for<'de> Deserialize<'de>>(
+    fields: &BTreeMap<String, &RawValue>,
+    name: &str,
+) -> Option<T> {
+    serde_json::from_str(fields.get(name)?.get()).ok()
 }
 
 /// `answer`'s chunks, ended with `TimedOut` when none comes for `idle`;
-/// each is kept in `metered` too.
+/// each is metered in `metered` too.
 pub(crate) fn chunks(
     answer: reqwest::Response,
     idle: Duration,
@@ -554,31 +440,4 @@ pub(crate) fn refuse(status: StatusCode, message: &str) -> Response {
         axum::Json(json!({ "error": { "message": message } })),
     )
         .into_response()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The first output came with the chunk that ended the first event with
-    /// text: not the role's before it, nor the half of that event.
-    #[tokio::test]
-    async fn first_output_is_the_chunk_that_ends_text() {
-        let chunks = [
-            "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n",
-            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hel",
-            "lo\"}}]}\n\n",
-            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
-            "data: [DONE]\n\n",
-        ];
-        let base = Instant::now();
-        let mut recorded = Vec::new();
-        let mut arrivals = Vec::new();
-        for (n, chunk) in (0..).zip(chunks) {
-            recorded.extend_from_slice(chunk.as_bytes());
-            arrivals.push((recorded.len(), base + Duration::from_secs(n)));
-        }
-        let first = first_output(&avouch::chat::Chat, "m", &recorded, &arrivals).await;
-        assert_eq!(first, Some(base + Duration::from_secs(2)));
-    }
 }
