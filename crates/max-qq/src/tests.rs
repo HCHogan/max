@@ -90,6 +90,55 @@ fn a_group_message_is_what_the_ledger_records() {
     assert_eq!(got.raw, data);
 }
 
+fn said(data: &serde_json::Value) -> Vec<Said> {
+    let kind = "GROUP_MESSAGE_CREATE";
+    let mut dispatch = qqbot::Dispatch {
+        kind: kind.into(),
+        id: None,
+        seq: Some(7),
+        event: qqbot::Event::parse(kind, data),
+        data: data.clone(),
+    };
+    inbound::inbound(&mut dispatch, &me(), Utc::now())
+        .unwrap()
+        .said
+}
+
+/// QQ writes a forward's and a card's own text in `content`: each is said
+/// once, as its line.
+#[test]
+fn a_forward_and_a_card_are_said_once() {
+    let forward = json!({
+        "id": "ROBOT1.0_FWD1",
+        "group_openid": "GROUP1",
+        "author": { "member_openid": "XIAOMING", "username": "小明" },
+        "content": "[群聊的聊天记录]\n=== 消息 1 ===\n[消息内容] 早\n[发送者] 小红\n\n=== 消息 2 ===\n[消息内容] 午饭吃啥\n[发送者] 小刚\n",
+        "message_type": 102
+    });
+    assert_eq!(
+        said(&forward),
+        [Said::Text(
+            "[群聊的聊天记录]\n小红: 早\n小刚: 午饭吃啥".into()
+        )]
+    );
+    let card = json!({
+        "id": "ROBOT1.0_CARD1",
+        "group_openid": "GROUP1",
+        "author": { "member_openid": "XIAOMING", "username": "小明" },
+        "content": "[卡片] 小程序\n摘要: [QQ小程序]教你看懂 Rust 异步\ntitle: 教你看懂 Rust 异步",
+        "message_type": 3,
+        "ark_data": {
+            "ark_name": "miniapp", "ark_type": "小程序",
+            "prompt": "[QQ小程序]教你看懂 Rust 异步",
+            "fields": { "title": "教你看懂 Rust 异步", "source": "哔哩哔哩" }
+        }
+    });
+    assert_eq!(
+        said(&card),
+        [Said::Text("[卡片] 教你看懂 Rust 异步".into())]
+    );
+}
+
 #[test]
 fn a_full_window_refuses_with_how_long_to_wait() {
     let mut window = Window::default();

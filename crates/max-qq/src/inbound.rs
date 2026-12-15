@@ -1,7 +1,8 @@
 //! What the gateway's messages are as [`Inbound`]s: QQ's markup made
 //! pieces, its attachments files to fetch. Everything else QQ says, a
 //! quoted message's preview, a forward's transcript, a card's fields,
-//! stays in `raw`; a forward and a card leave a line of text too.
+//! stays in `raw`; a forward and a card are said as a line of text in
+//! place of their content.
 
 use chrono::{DateTime, Utc};
 use max::source::{Bot, Chat, Inbound, Remote, Said, Speaker};
@@ -46,10 +47,12 @@ pub(crate) fn inbound(dispatch: &mut Dispatch, me: &Bot, now: DateTime<Utc>) -> 
         None if !chat.direct => Some(Role::Member),
         None => None,
     };
-    let mut said = said(message, me);
-    if let Some(line) = forward(message).or_else(|| card(&dispatch.data)) {
-        said.push(Said::Text(line));
-    }
+    // A forward's and a card's content is QQ's own text of them, so their
+    // line takes its place rather than following it.
+    let said = match forward(message).or_else(|| card(&dispatch.data)) {
+        Some(line) => vec![Said::Text(line)],
+        None => said(message, me),
+    };
     let mentions_me = said
         .iter()
         .any(|piece| matches!(piece, Said::Mention { native_id, .. } if *native_id == me.id));
