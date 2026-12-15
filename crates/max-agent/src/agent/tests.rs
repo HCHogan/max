@@ -26,9 +26,23 @@ printf '%s\n' '{"result":"success","code":"exited","status":"0","out":{"bytes":3
 "#;
 
 fn sandbox() -> Info {
-    let mut info = info(false);
-    info.models[0].idle_window_secs = 1;
-    info
+    info(false)
+}
+
+fn test_defaults(idle_window_secs: u64) -> Defaults {
+    Defaults {
+        model: Some("test/model".into()),
+        models: [(
+            "test/model".into(),
+            crate::settings::ModelTuning {
+                retries: 0,
+                idle_window_secs,
+                ..crate::settings::ModelTuning::default()
+            },
+        )]
+        .into(),
+        ..Defaults::default()
+    }
 }
 
 /// The agent at a fake host that has `backlog` already, with the wake
@@ -69,10 +83,7 @@ async fn start(
         work: dir.clone(),
         jobs: vec![jobs.display().to_string()],
         socket: dir.join("agent.sock"),
-        defaults: Defaults {
-            model: Some("test/model".into()),
-            ..Defaults::default()
-        },
+        defaults: test_defaults(1),
         fallback: false,
     };
     tasks.spawn(async move { serve(config).await.unwrap() });
@@ -390,8 +401,7 @@ async fn shutdown_wakes_restarted_agent_only_when_active() {
     .unwrap();
     std::fs::set_permissions(&jobs, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let mut info = sandbox();
-    info.models[0].idle_window_secs = 60;
+    let info = sandbox();
     let shared = fake::shared(info);
     shared.0.lock().unwrap().answers.extend([
         calls("我重启一下", "c1", "systemctl restart max-agent"),
@@ -411,10 +421,7 @@ async fn shutdown_wakes_restarted_agent_only_when_active() {
         work: dir.clone(),
         jobs: vec![jobs.display().to_string()],
         socket: dir.join("agent.sock"),
-        defaults: Defaults {
-            model: Some("test/model".into()),
-            ..Defaults::default()
-        },
+        defaults: test_defaults(60),
         fallback: false,
     };
 

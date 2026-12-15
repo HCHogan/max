@@ -92,41 +92,14 @@ pub struct Provider {
     pub api_key_file: Option<PathBuf>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    /// Retries a caller makes after an attempt that said nothing.
-    #[serde(default = "retries")]
-    pub retries: u32,
     /// How long `/llm` waits for the next chunk.
     #[serde(default = "stream_idle_timeout")]
     pub stream_idle_timeout_secs: u64,
-    /// How long the provider keeps a prompt cache.
-    #[serde(default = "idle_window")]
-    pub idle_window_secs: u64,
-    #[serde(default)]
-    pub cache_breakpoints: bool,
-    #[serde(default)]
-    pub cache_ttl: CacheTtl,
     pub models: BTreeMap<String, Model>,
-}
-
-fn retries() -> u32 {
-    2
 }
 
 fn stream_idle_timeout() -> u64 {
     120
-}
-
-fn idle_window() -> u64 {
-    300
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-pub enum CacheTtl {
-    #[default]
-    #[serde(rename = "5m")]
-    FiveMinutes,
-    #[serde(rename = "1h")]
-    Hour,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -134,8 +107,6 @@ pub enum CacheTtl {
 pub struct Model {
     pub context_window: u32,
     pub max_output: Option<u32>,
-    pub temperature: Option<f64>,
-    pub top_p: Option<f64>,
     #[serde(default)]
     pub video: bool,
     /// What `/host usage` reckons a call cost by.

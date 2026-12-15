@@ -220,20 +220,6 @@ pub struct Model {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output: Option<u32>,
     pub video: bool,
-    /// Retries after an attempt that failed before it said anything.
-    pub retries: u32,
-    /// Seconds the provider's prompt cache lasts.
-    pub idle_window_secs: u64,
-    /// Seconds `/llm` waits for the next chunk of a stream.
-    pub stream_idle_timeout_secs: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub temperature: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub top_p: Option<f64>,
-    /// Whether its server wants explicit cache breakpoints (Chat).
-    pub cache_breakpoints: bool,
-    /// Whether its prompt cache is asked to last an hour (Messages).
-    pub cache_hour: bool,
 }
 
 /// The default model and effort for background agents (`[llm.job]`).

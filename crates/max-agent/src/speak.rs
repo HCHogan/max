@@ -19,6 +19,7 @@ use crate::host::Host;
 use crate::item::Item;
 use crate::llm::{self, Client};
 use crate::media;
+use crate::settings::ModelTuning;
 use crate::split::{Message, Out, Splitter};
 use crate::tools::TOOLS;
 
@@ -70,6 +71,7 @@ pub struct Speaker {
     pub db: Db,
     pub work: PathBuf,
     pub model: max_wire::Model,
+    pub tuning: ModelTuning,
     pub effort: Option<String>,
     /// The session the provider keeps the sandbox's calls near their cache by.
     pub session: String,
@@ -92,7 +94,7 @@ impl Speaker {
         let out = loop {
             match self.attempt(&items, &mut said).await {
                 Ok(out) => break Ok(out),
-                Err(error) if !said.began && attempt < self.model.retries => {
+                Err(error) if !said.began && attempt < self.tuning.retries => {
                     tracing::warn!(%error, attempt, "the model call failed; trying again");
                     attempt += 1;
                 }
@@ -116,6 +118,7 @@ impl Speaker {
             .client
             .call(
                 &self.model,
+                &self.tuning,
                 self.effort.as_deref(),
                 &self.session,
                 items,

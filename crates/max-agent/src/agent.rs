@@ -152,6 +152,7 @@ struct Turn {
     id: i64,
     run: Run,
     model: Model,
+    tuning: crate::settings::ModelTuning,
     effort: Option<String>,
     /// Where it speaks unless it replies elsewhere.
     source: String,
@@ -459,7 +460,7 @@ impl Agent {
             settings.effort(defaults).as_deref().unwrap_or("default"),
             settings
                 .idle_secs
-                .or(model.map(|model| model.idle_window_secs))
+                .or(model.map(|model| defaults.tuning(&model.model).idle_window_secs))
                 .map_or("-".to_owned(), |secs| format!("{secs}s")),
             if settings.persona.is_some() {
                 "set"
@@ -593,7 +594,7 @@ impl Agent {
     fn deadline(&self) -> Option<Instant> {
         let turn = self.turn.as_ref()?;
         let since = turn.idle_since?;
-        let secs = turn.idle_secs.unwrap_or(turn.model.idle_window_secs);
+        let secs = turn.idle_secs.unwrap_or(turn.tuning.idle_window_secs);
         Some(since + Duration::from_secs(secs))
     }
 
@@ -620,6 +621,7 @@ impl Agent {
                         db: self.db.clone(),
                         work: self.config.work.clone(),
                         model: turn.model.clone(),
+                        tuning: turn.tuning.clone(),
                         effort: turn.effort.clone(),
                         session: format!("sandbox-{}", self.info.sandbox),
                         source: turn.source.clone(),
@@ -752,11 +754,13 @@ impl Agent {
             window: model.window,
             max_output: model.max_output,
         };
+        let tuning = self.config.defaults.tuning(&model.model);
         self.turn = Some(Turn {
             id,
             run: Run::new(spec, base.items, wakes),
             effort: settings.effort(&self.config.defaults),
             model,
+            tuning,
             source,
             awaiting,
             last_at: lines.last().map(Line::at),

@@ -9,12 +9,51 @@
 //!
 //! Where the chat set nothing, the image's `/etc/max/agent.json` says.
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use max_wire::{EventId, Info, Model, PrincipalId};
 use serde::Deserialize;
 
 use crate::db::{self, Db};
+
+/// Per-model or per-provider tuning in `/etc/max/agent.json`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ModelTuning {
+    #[serde(default = "default_retries")]
+    pub retries: u32,
+    #[serde(default = "default_idle_window_secs")]
+    pub idle_window_secs: u64,
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub top_p: Option<f64>,
+    #[serde(default)]
+    pub cache_breakpoints: bool,
+    #[serde(default)]
+    pub cache_hour: bool,
+}
+
+fn default_retries() -> u32 {
+    2
+}
+
+fn default_idle_window_secs() -> u64 {
+    300
+}
+
+impl Default for ModelTuning {
+    fn default() -> Self {
+        Self {
+            retries: default_retries(),
+            idle_window_secs: default_idle_window_secs(),
+            temperature: None,
+            top_p: None,
+            cache_breakpoints: false,
+            cache_hour: false,
+        }
+    }
+}
 
 /// The image's defaults, `/etc/max/agent.json` (`nix/agent.nix`).
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -23,6 +62,9 @@ pub struct Defaults {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// Per-model (`provider/model`) or per-provider (`provider`) tuning.
+    #[serde(default)]
+    pub models: BTreeMap<String, ModelTuning>,
 }
 
 impl Defaults {
@@ -36,6 +78,21 @@ impl Defaults {
             tracing::warn!(path, %error, "the agent's defaults aren't JSON it reads");
             Self::default()
         })
+    }
+
+    /// Tuning for `model`: exact `provider/model` entry, then `provider`, then
+    /// defaults.
+    #[must_use]
+    pub fn tuning(&self, model: &str) -> ModelTuning {
+        if let Some(tuning) = self.models.get(model) {
+            return tuning.clone();
+        }
+        if let Some((provider, _)) = model.split_once('/')
+            && let Some(tuning) = self.models.get(provider)
+        {
+            return tuning.clone();
+        }
+        ModelTuning::default()
     }
 }
 

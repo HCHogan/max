@@ -31,6 +31,15 @@ in
       default = null;
       description = "The reasoning effort a turn's model is called with, unless the conversation set one (`/effort`).";
     };
+    models = lib.mkOption {
+      type = json.type;
+      default = { };
+      description = ''
+        Per-model (`provider/model`) or per-provider (`provider`) tuning for
+        the default agent: `retries`, `idle_window_secs`, `temperature`,
+        `top_p`, `cache_breakpoints`, and `cache_hour`.
+      '';
+    };
   };
 
   config.environment.etc."max/agent.json".source = json.generate "agent.json" config.max.agent;

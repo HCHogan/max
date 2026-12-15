@@ -13,6 +13,7 @@ use max_wire::{Model, Protocol};
 pub use avouch::Error;
 
 use crate::item::{Item, ModelOutput, Usage};
+use crate::settings::ModelTuning;
 
 /// The client of `/llm`.
 #[derive(Debug)]
@@ -41,18 +42,19 @@ impl Client {
     pub async fn call(
         &self,
         model: &Model,
+        tuning: &ModelTuning,
         effort: Option<&str>,
         session: &str,
         items: &[Arc<Item>],
         tools: &[avouch::Tool],
     ) -> Result<Call, Error> {
         let items: Vec<avouch::Item> = items.iter().map(|item| item.item.clone()).collect();
-        let breakpoints = breakpoints(model, &items);
+        let breakpoints = breakpoints(model.protocol, tuning, &items);
         let options = avouch::Options {
             effort: effort.map(str::to_owned),
             max_output: model.max_output,
-            temperature: model.temperature,
-            top_p: model.top_p,
+            temperature: tuning.temperature,
+            top_p: tuning.top_p,
             session: Some(session.to_owned()),
             placeholders: avouch::Placeholders {
                 no_video: "[这里有一段视频，这个模型看不了]".into(),
@@ -69,7 +71,7 @@ impl Client {
             breakpoints: &breakpoints,
             options,
             ext: avouch::Extensions::default().with(avouch::chat::Settings {
-                explicit_breakpoints: model.cache_breakpoints,
+                explicit_breakpoints: tuning.cache_breakpoints,
             }),
         };
         let call = self.0.call(codec(model.protocol), &request).await?;
@@ -174,14 +176,18 @@ fn spread(mut items: Vec<&mut Item>, total: u32) {
 /// its second breakpoint is this turn's third; the fourth, short, at the
 /// end, for the turn's next call. On Chat with `cache_breakpoints`, one
 /// is between every two user items.
-fn breakpoints(model: &Model, items: &[avouch::Item]) -> Vec<Breakpoint> {
-    let ttl = if model.cache_hour {
+fn breakpoints(
+    protocol: Protocol,
+    tuning: &ModelTuning,
+    items: &[avouch::Item],
+) -> Vec<Breakpoint> {
+    let ttl = if tuning.cache_hour {
         Ttl::Hour
     } else {
         Ttl::Short
     };
     let user = |item: &avouch::Item| matches!(item.kind, ItemKind::User { .. });
-    match model.protocol {
+    match protocol {
         Protocol::Messages => {
             let system = items
                 .iter()
@@ -207,7 +213,7 @@ fn breakpoints(model: &Model, items: &[avouch::Item]) -> Vec<Breakpoint> {
             }));
             marks
         }
-        Protocol::Chat if model.cache_breakpoints => (1..items.len())
+        Protocol::Chat if tuning.cache_breakpoints => (1..items.len())
             .filter(|&at| user(&items[at - 1]) && user(&items[at]))
             .map(|at| Breakpoint {
                 after: at - 1,

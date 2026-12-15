@@ -32,7 +32,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use crate::config::{self, CacheTtl};
+use crate::config;
 use crate::http::Calling;
 use crate::scope::Scope;
 
@@ -94,13 +94,6 @@ impl Upstreams {
                     window: model.context_window,
                     max_output: model.max_output,
                     video: model.video,
-                    retries: provider.retries,
-                    idle_window_secs: provider.idle_window_secs,
-                    stream_idle_timeout_secs: provider.stream_idle_timeout_secs,
-                    temperature: model.temperature,
-                    top_p: model.top_p,
-                    cache_breakpoints: provider.cache_breakpoints,
-                    cache_hour: provider.cache_ttl == CacheTtl::Hour,
                 };
                 let upstream = Upstream {
                     provider: provider_name.clone(),
