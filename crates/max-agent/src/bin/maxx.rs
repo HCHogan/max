@@ -402,16 +402,29 @@ async fn open_db() -> Result<Db, Failure> {
     Ok(Db::open(&path).await?)
 }
 
-/// The sandbox's first source, or `to`.
+/// The source `to` names, by its id or its tag in `[来源]`; the sandbox's
+/// first without one.
 async fn source(host: &Host, to: Option<String>) -> Result<String, Failure> {
-    if let Some(to) = to {
-        return Ok(to);
-    }
     let info = host.info().await?;
-    let first = info.sources.into_iter().next();
-    first
-        .map(|source| source.id)
-        .ok_or_else(|| Failure::new(ErrorCode::NotFound, "the sandbox has no source"))
+    let render = Render::new(&info);
+    let Some(to) = to else {
+        let first = info.sources.into_iter().next();
+        return first
+            .map(|source| source.id)
+            .ok_or_else(|| Failure::new(ErrorCode::NotFound, "the sandbox has no source"));
+    };
+    (info.sources.iter())
+        .find(|source| source.id == to || render.name(source) == to)
+        .map(|source| source.id.clone())
+        .ok_or_else(|| {
+            let names: Vec<&str> = info
+                .sources
+                .iter()
+                .map(|source| render.name(source))
+                .collect();
+            let message = format!("no source {to}: this sandbox's are {}", names.join(", "));
+            Failure::new(ErrorCode::NotFound, message)
+        })
 }
 
 /// The source event `id` is of.
@@ -500,7 +513,7 @@ async fn send(host: &Host, args: Send) -> Result<Value, Failure> {
         attachments.push(upload);
     }
     let source = match (args.to, args.reply_to) {
-        (Some(to), _) => to,
+        (Some(to), _) => source(host, Some(to)).await?,
         (None, Some(id)) => source_of(host, id).await?,
         (None, None) => source(host, None).await?,
     };

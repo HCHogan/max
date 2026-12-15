@@ -52,15 +52,30 @@ let
         // While max restarts, what is asked waits at its socket on the
         // host, and the max that comes answers.
         while (fs.existsSync("/run/away")) await new Promise(resolve => setTimeout(resolve, 200));
-        // The models: what max says of them in /info, and their calls.
+        // /info as max gives it: the sandbox's one group, and the models,
+        // whose calls come next.
         if (req.url === "/info") {
           res.writeHead(200, { "content-type": "application/json" });
           return res.end(JSON.stringify({
+            sandbox: 1,
+            offset_secs: 8 * 3600,
+            resumed_after: 0,
+            head: 0,
+            sources: [{
+              id: "qq-g-G1",
+              platform: "qq",
+              direct: false,
+              me: { principal: 1, name: "maxx" },
+              limits: { edit: false, reactions: true, silent: false, typing: true },
+            }],
+            links: { enterable: [], enterers: [] },
             models: [
-              { protocol: "chat", model: own.model, window: own.window, max_output: own.max_output },
-              { protocol: "chat", model: wide.model, window: wide.window, max_output: wide.max_output },
+              { protocol: "chat", model: own.model, window: own.window, max_output: own.max_output, video: false },
+              { protocol: "chat", model: wide.model, window: wide.window, max_output: wide.max_output, video: false },
             ],
             job: { model: own.model },
+            apis: [],
+            media_bytes: 0,
           }));
         }
         if (req.url === "/llm/chat/completions") return model(body, res);

@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Datelike, FixedOffset, TimeDelta, Utc, Weekday};
-use max_wire::{Event, Info, Kind, MediaKind, PrincipalId, Unfetched};
+use max_wire::{Event, Info, Kind, MediaKind, Platform, PrincipalId, Source, Unfetched};
 
 use crate::db::{Line, WakeRow};
 
@@ -40,17 +40,7 @@ impl Render {
         let mut tags = BTreeMap::new();
         if info.sources.len() > 1 {
             for source in &info.sources {
-                let tag = platform_tag(source.platform);
-                let shared = info
-                    .sources
-                    .iter()
-                    .filter(|other| other.platform == source.platform)
-                    .count();
-                let tag = match shared {
-                    1 => tag.to_owned(),
-                    _ => source.id.clone(),
-                };
-                tags.insert(source.id.clone(), tag);
+                tags.insert(source.id.clone(), tag(&info.sources, source));
             }
         }
         let direct = info.sources.iter().filter(|source| source.direct);
@@ -71,6 +61,14 @@ impl Render {
     #[must_use]
     pub fn tag(&self, source: &str) -> Option<&str> {
         self.tags.get(source).map(String::as_str)
+    }
+
+    /// What `source` is called in `[来源]`: its tag, or its platform's
+    /// when it is the only one.
+    #[must_use]
+    pub fn name<'a>(&'a self, source: &'a Source) -> &'a str {
+        self.tag(&source.id)
+            .unwrap_or(platform_tag(source.platform))
     }
 
     /// The line of a line of the timeline.
@@ -198,6 +196,30 @@ impl Render {
 }
 
 /// The short name of a platform, as a source's tag.
+/// `source`'s tag among `sources`: its platform's (`qq`, `dc`) if it is
+/// that platform's only one; else that with the kind of chat (`qq群`,
+/// `qq私聊`), numbered in the sources' order (`qq群1`, `qq群2`) where the
+/// kind is shared too. Short, so that every line can carry it.
+fn tag(sources: &[Source], source: &Source) -> String {
+    let platform = platform_tag(source.platform);
+    let alike = |other: &&Source| other.platform == source.platform;
+    if sources.iter().filter(alike).count() == 1 {
+        return platform.to_owned();
+    }
+    let kind = match (source.platform, source.direct) {
+        (_, true) => "私聊",
+        (Platform::Qq, false) => "群",
+        (Platform::Discord, false) => "频道",
+    };
+    let same: Vec<&Source> = (sources.iter())
+        .filter(|other| alike(other) && other.direct == source.direct)
+        .collect();
+    match same.iter().position(|other| other.id == source.id) {
+        Some(n) if same.len() > 1 => format!("{platform}{kind}{}", n + 1),
+        _ => format!("{platform}{kind}"),
+    }
+}
+
 #[must_use]
 pub fn platform_tag(platform: max_wire::Platform) -> &'static str {
     match platform {

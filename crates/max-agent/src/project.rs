@@ -18,7 +18,7 @@ use max_wire::{Info, MediaKind, PrincipalId, Role};
 
 use crate::db::{Line, Place};
 use crate::item::{Item, Media, parts_tokens, tokens};
-use crate::render::{Render, one_line, platform_tag};
+use crate::render::{Render, one_line};
 
 /// The tail's budget: past `high` tokens it is cut back towards `low`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,14 +152,16 @@ fn volatile_block(
             (max_wire::Platform::Discord, false) => "Discord 频道",
             (max_wire::Platform::Discord, true) => "Discord 私聊",
         };
-        let tag = render
-            .tag(&source.id)
-            .unwrap_or(platform_tag(source.platform));
-        let title = source.title.as_deref().map(one_line).unwrap_or_default();
+        let tag = render.name(source);
+        let title = (source.title.as_deref())
+            .map(one_line)
+            .filter(|title| !title.is_empty())
+            .map(|title| format!("「{title}」"))
+            .unwrap_or_default();
         let me = &source.me;
         let _ = writeln!(
             text,
-            "{} [{tag}] {kind}「{title}」，你是 <@{}> {}",
+            "{} [{tag}] {kind}{title}，你是 <@{}> {}",
             source.id,
             me.principal,
             one_line(&me.name)

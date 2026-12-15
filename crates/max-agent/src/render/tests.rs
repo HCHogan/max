@@ -69,3 +69,26 @@ fn a_day_of_events() {
         insta::assert_snapshot!(name, joined);
     }
 }
+
+/// Tags are short: a platform's only source has the platform's, others the
+/// kind of chat too, numbered where that is shared.
+#[test]
+fn sources_are_tagged_short() {
+    let mut info = info(true);
+    let qq = info.sources[0].clone();
+    let source = |id: &str, direct| Source {
+        id: id.into(),
+        direct,
+        ..qq.clone()
+    };
+    info.sources
+        .extend([source("qq-g-3", false), source("qq-d-4", true)]);
+    let render = Render::new(&info);
+    let tags: Vec<&str> = (info.sources.iter())
+        .map(|source| render.name(source))
+        .collect();
+    assert_eq!(tags, ["qq群1", "dc", "qq群2", "qq私聊"]);
+    let one = Render::new(&super::super::testing::info(false));
+    assert_eq!(one.tag("qq-g-1"), None, "one source has none");
+    assert_eq!(one.name(&qq), "qq");
+}
