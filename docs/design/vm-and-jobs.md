@@ -8,7 +8,7 @@ Root is needed only for the declarative host configuration (`nix/module.nix`, on
 
 - **TAP slots**: `maxx-taps` creates multi-queue TAPs at boot (default 32, at most 64), one per VM that can run at a time. Each is an unbridged `/30` in `vm.subnet` (default `10.235.0.0/24`), with the host at `.1` and the guest at `.2`.
 - **Network isolation**: nftables checks each TAP's source address and allows only public IPv4 out, masqueraded. There is no IPv6, and the host, other VMs, private ranges and the host's tailnet are unreachable. The address, gateway, resolvers (`vm.dns`) and hostname (`maxvm<id>`) come on the kernel command line, and so does the git author from `[github]`.
-- **Hardening**: a polkit rule lets `maxx` start and stop only `maxx-vm@*` units. `cloud-hypervisor` runs with seccomp, Landlock, no new privileges and no capabilities. Two `virtiofsd` (read-only `/nix/store`, read-write `/work`) run in their own namespaces with UIDs squashed.
+- **Hardening**: a polkit rule lets `maxx` start and stop only `maxx-vm@*` units. `cloud-hypervisor` runs with seccomp, Landlock, no new privileges and no capabilities. Two `virtiofsd` (read-only `/nix/store`, read-write `/work`) run in their own namespaces with UIDs squashed. The guest sees the CPU's virtualisation (`--cpus nested=on`), so it has `/dev/kvm` for VMs of its own; that puts the host's nested KVM within reach of what runs in a VM, a cost taken for running emulators and VM tests in a sandbox.
 - **Operator access**: `maxx-ssh <id>` is a root shell in a running VM. Each VM is registered with machined as `maxx-<id>` for `machinectl list/status/terminate`.
 
 ## Boot, Attach, Resets, and Deploy Restarts

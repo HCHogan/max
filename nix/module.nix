@@ -222,8 +222,11 @@ let
         done
         [ -e "$socket" ] || { echo "virtiofsd didn't make $socket" >&2; exit 1; }
       done
+      # nested=on: the guest sees the CPU's virtualisation, so its kernel
+      # loads kvm and /dev/kvm is there for what runs VMs of its own.
+      # cloud-hypervisor has it off unless asked, since 54.
       exec ${lib.getExe pkgs.cloud-hypervisor} \
-        --cpus "boot=$CPUS" \
+        --cpus "boot=$CPUS,nested=on" \
         --memory "size=''${MEMORY_MIB}M,shared=on" \
         --kernel "$KERNEL" --initramfs "$INITRD" --cmdline "$CMDLINE" \
         --seccomp true --landlock --landlock-rules \
