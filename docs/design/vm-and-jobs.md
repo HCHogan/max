@@ -70,7 +70,7 @@ Guest systemd's `DefaultEnvironment` sets `HOME=/work`. `/dev/net/tun` is there,
 
 `max-agent.service` runs `/work/.max/agent` when that file is executable and the image's `max-agent` otherwise, in `/work`, with `Restart=always` (after 1 s) and `TimeoutStopSec=20`. After 3 starts within 120 s (whether failing or exiting) it gives up, and systemd starts `max-agent-fallback.service` (`max-agent --fallback`, `Restart=always`). The fallback posts the failed agent's last 40 journal lines to the first source and goes on as the image's agent. Starting `max-agent.service` again stops the fallback. `/host fallback` does the switch on demand through a transient unit.
 
-The image's defaults for the agent (`model` and `effort`) are `/etc/max/agent.json`, from `max.agent` in `nix/agent.nix`, which the host module sets from `vm.agent`. A model named there that isn't in `/info` leaves the agent without a model until `/model` sets one.
+The image's defaults for the agent (`model`, `effort` and the models' tuning, `models`) are `/etc/max/agent.json`, from `max.agent` in `nix/agent.nix`, which the host module sets from `vm.agent`. A model named there that isn't in `/info` leaves the agent without a model until `/model` sets one.
 
 ## Jobs, Background Agents, and Resident Programs
 

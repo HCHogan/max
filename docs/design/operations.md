@@ -26,7 +26,7 @@
 - `base_url`, `protocol` (`chat`, `responses` or `messages`), `api_key_file`, extra `headers`, and `stream_idle_timeout_secs` (120);
 - `models.<id>`: `context_window`, `max_output`, `video`, and `price` (`input`, `cached`, `written`, `output` per million tokens) for `/host usage`.
 
-A model is named `provider/model` everywhere. `llm.job` (`model`, `effort`) is the background agents' default exposed in `GET /info`, and can't be on the Messages protocol. Which model a turn uses and how the default agent tunes it (`retries`, `idle_window_secs`, `temperature`, `top_p`, `cache_breakpoints`, `cache_hour`) are not the host's to say: they live in the guest image's `/etc/max/agent.json` (the module's `vm.agent`) and the chat's `/model`.
+A model is named `provider/model` everywhere. `llm.job` (`model`, `effort`) is the background agents' default exposed in `GET /info`, and can't be on the Messages protocol. Which model a turn uses and how the default agent tunes it (`retries`, `idle_window_secs`, `temperature`, `top_p`, `cache_breakpoints`, `cache_hour`) are not the host's to say: they live in the guest image's `/etc/max/agent.json` (the module's `vm.agent`) and the chat's `/model`. Tuning is set per provider (`provider`) and per model (`provider/model`); a model's entry sets its keys over its provider's, which set theirs over the defaults.
 
 ## Deployment (`nix/module.nix`)
 

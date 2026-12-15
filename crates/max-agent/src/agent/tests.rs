@@ -34,10 +34,10 @@ fn test_defaults(idle_window_secs: u64) -> Defaults {
         model: Some("test/model".into()),
         models: [(
             "test/model".into(),
-            crate::settings::ModelTuning {
-                retries: 0,
-                idle_window_secs,
-                ..crate::settings::ModelTuning::default()
+            crate::settings::Tuning {
+                retries: Some(0),
+                idle_window_secs: Some(idle_window_secs),
+                ..crate::settings::Tuning::default()
             },
         )]
         .into(),

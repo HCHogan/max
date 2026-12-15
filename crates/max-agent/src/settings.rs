@@ -17,40 +17,57 @@ use serde::Deserialize;
 
 use crate::db::{self, Db};
 
-/// Per-model or per-provider tuning in `/etc/max/agent.json`.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+/// How a turn calls its model: [`Defaults::tuning`] of the image's
+/// entries.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ModelTuning {
-    #[serde(default = "default_retries")]
+    /// Retries after an attempt that failed before it said anything.
     pub retries: u32,
-    #[serde(default = "default_idle_window_secs")]
+    /// Seconds the provider's prompt cache lasts.
     pub idle_window_secs: u64,
-    #[serde(default)]
     pub temperature: Option<f64>,
-    #[serde(default)]
     pub top_p: Option<f64>,
-    #[serde(default)]
+    /// Whether its server wants explicit cache breakpoints (Chat).
     pub cache_breakpoints: bool,
-    #[serde(default)]
+    /// Whether its prompt cache is asked to last an hour (Messages).
     pub cache_hour: bool,
-}
-
-fn default_retries() -> u32 {
-    2
-}
-
-fn default_idle_window_secs() -> u64 {
-    300
 }
 
 impl Default for ModelTuning {
     fn default() -> Self {
         Self {
-            retries: default_retries(),
-            idle_window_secs: default_idle_window_secs(),
+            retries: 2,
+            idle_window_secs: 300,
             temperature: None,
             top_p: None,
             cache_breakpoints: false,
             cache_hour: false,
+        }
+    }
+}
+
+/// An entry of `models` in `/etc/max/agent.json`, for a provider
+/// (`provider`) or one of its models (`provider/model`): what it sets.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Tuning {
+    pub retries: Option<u32>,
+    pub idle_window_secs: Option<u64>,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub cache_breakpoints: Option<bool>,
+    pub cache_hour: Option<bool>,
+}
+
+impl Tuning {
+    /// `under` with what this entry sets in its place.
+    fn over(&self, under: ModelTuning) -> ModelTuning {
+        ModelTuning {
+            retries: self.retries.unwrap_or(under.retries),
+            idle_window_secs: self.idle_window_secs.unwrap_or(under.idle_window_secs),
+            temperature: self.temperature.or(under.temperature),
+            top_p: self.top_p.or(under.top_p),
+            cache_breakpoints: self.cache_breakpoints.unwrap_or(under.cache_breakpoints),
+            cache_hour: self.cache_hour.unwrap_or(under.cache_hour),
         }
     }
 }
@@ -62,9 +79,9 @@ pub struct Defaults {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
-    /// Per-model (`provider/model`) or per-provider (`provider`) tuning.
+    /// Per-provider (`provider`) and per-model (`provider/model`) tuning.
     #[serde(default)]
-    pub models: BTreeMap<String, ModelTuning>,
+    pub models: BTreeMap<String, Tuning>,
 }
 
 impl Defaults {
@@ -80,19 +97,15 @@ impl Defaults {
         })
     }
 
-    /// Tuning for `model`: exact `provider/model` entry, then `provider`, then
-    /// defaults.
+    /// Tuning for `model` (`provider/model`): what its own entry sets, over
+    /// what its provider's sets, over the defaults.
     #[must_use]
     pub fn tuning(&self, model: &str) -> ModelTuning {
-        if let Some(tuning) = self.models.get(model) {
-            return tuning.clone();
-        }
-        if let Some((provider, _)) = model.split_once('/')
-            && let Some(tuning) = self.models.get(provider)
-        {
-            return tuning.clone();
-        }
-        ModelTuning::default()
+        let provider = (model.split_once('/')).and_then(|(provider, _)| self.models.get(provider));
+        [provider, self.models.get(model)]
+            .into_iter()
+            .flatten()
+            .fold(ModelTuning::default(), |under, entry| entry.over(under))
     }
 }
 
