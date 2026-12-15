@@ -109,6 +109,11 @@ pub async fn heard(hub: &Hub, source: &Source, inbound: &Inbound) {
     let Some(adapter) = hub.adapter(source.platform) else {
         return;
     };
+    // The bot's own messages come back from a gateway that echoes them:
+    // what it says is never a command.
+    if inbound.sender.native_id == adapter.me().id {
+        return;
+    }
     let Some(words) = command(inbound, &adapter.me().id) else {
         return;
     };

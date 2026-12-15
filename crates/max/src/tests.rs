@@ -531,5 +531,18 @@ async fn host_commands_are_recorded_with_their_answers(pool: SqlitePool) {
     assert!(sandbox.enabled);
     assert_eq!(sandbox.resumed_after, 5);
     drop(conn);
+    // The bot's own words, as Discord's gateway echoes them, are recorded
+    // and not taken as a command: nothing answers them.
+    let me = Speaker {
+        role: Some(Role::Owner),
+        ..member(&Bot::default().id, "Max")
+    };
+    host.inbox.push(command("C4", me, "/host stop"), None);
+    host.inbox
+        .push(command("C5", member("U_XM", "小明"), "好"), None);
+    host.written(8).await;
+    let events = host.events().await;
+    let texts: Vec<&str> = events.iter().map(|event| event.text.as_str()).collect();
+    assert_eq!(texts[6..], ["/host stop", "好"]);
     host.close().await;
 }
