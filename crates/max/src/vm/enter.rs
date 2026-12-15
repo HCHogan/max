@@ -73,7 +73,7 @@ async fn connect(
         }
         Err(error) => return Failure::from(error).into_response(),
     }
-    let vm = match enter.vms.get(to, false).await {
+    let vm = match enter.vms.get(to).await {
         Ok(vm) => vm,
         Err(why) => {
             let code = max_wire::ErrorCode::Unavailable;

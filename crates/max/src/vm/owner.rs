@@ -1,6 +1,6 @@
 //! The task that owns the VMs: it boots the VMs that are to be on, attaches
-//! to those a previous max left running on the same image, hands callers a
-//! running VM, stops the VMs of stopped sandboxes, and boots again a VM
+//! to those a previous max left running on the same image, reports running
+//! VMs to callers, stops the VMs of stopped sandboxes, and boots again a VM
 //! that ended. Nothing stops a VM for being idle.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -12,12 +12,11 @@ use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, join_all};
 use max_wire::SandboxId;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::sync::oneshot;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 use tracing::{info, warn};
 
 use super::machine::{self, BOOT, Boot, Guest, Machine};
-use super::{NoVm, Request, Seen, Vm, work};
+use super::{Request, Seen, Vm, work};
 use crate::config;
 use crate::scope::Scope;
 
@@ -27,8 +26,8 @@ const SWEEP: Duration = Duration::from_secs(60);
 /// How long a guest has to answer a sweep: one slow under its own load is
 /// left alone, one silent this long is attached to again.
 const ANSWER: Duration = Duration::from_secs(50);
-/// Cold boots nobody waits for, at most at a time: after a deploy that
-/// changes the image every VM boots again.
+/// Cold boots at most at a time: after a deploy that changes the image
+/// every VM boots again.
 const BOOTS_AT_ONCE: usize = 4;
 /// Two failed boots or exits within this boot the VM without the guest's
 /// own units (`max.units=off`).
@@ -37,7 +36,6 @@ const FAILING: Duration = Duration::from_secs(30 * 60);
 enum State {
     Booting {
         slot: usize,
-        waiting: Vec<Waiter>,
         units: bool,
         attached: bool,
     },
@@ -62,14 +60,8 @@ impl Running {
     }
 }
 
-struct Waiter {
-    /// Whether to boot the VM if it turns out to have ended.
-    boot: bool,
-    reply: oneshot::Sender<Result<Vm, NoVm>>,
-}
-
 enum Unusable {
-    Failed(String),
+    Failed,
     /// It ended before it could be attached to.
     Gone,
 }
@@ -135,7 +127,6 @@ pub(super) async fn run(
     loop {
         tokio::select! {
             request = requests.recv() => match request {
-                Some(Request::Vm { sandbox, boot, reply }) => service.get(sandbox, boot, reply),
                 Some(Request::Peek { sandbox, reply }) => {
                     let _ = reply.send(service.peek(sandbox));
                 }
@@ -144,10 +135,6 @@ pub(super) async fn run(
                 Some(Request::Restart { sandbox }) => {
                     service.stop(sandbox);
                     service.keep(sandbox);
-                }
-                Some(Request::Shut { reply }) => {
-                    service.shut().await;
-                    let _ = reply.send(());
                 }
                 None => break,
             },
@@ -161,22 +148,6 @@ pub(super) async fn run(
 }
 
 impl Service {
-    fn get(&mut self, sandbox: SandboxId, boot: bool, reply: oneshot::Sender<Result<Vm, NoVm>>) {
-        if boot {
-            self.on.insert(sandbox);
-        }
-        match self.vms.get_mut(&sandbox) {
-            Some(State::Running(running)) => {
-                let _ = reply.send(Ok(running.lend()));
-            }
-            Some(State::Booting { waiting, .. }) => waiting.push(Waiter { boot, reply }),
-            None if boot => self.start(sandbox, vec![Waiter { boot, reply }]),
-            None => {
-                let _ = reply.send(Err(NoVm::NotRunning));
-            }
-        }
-    }
-
     fn peek(&self, sandbox: SandboxId) -> Seen {
         match self.vms.get(&sandbox) {
             Some(State::Running(running)) => Seen::Running(running.lend()),
@@ -214,21 +185,18 @@ impl Service {
                 return;
             };
             if !self.vms.contains_key(&sandbox) {
-                self.start(sandbox, Vec::new());
+                self.start(sandbox);
             }
         }
     }
 
-    fn start(&mut self, sandbox: SandboxId, waiting: Vec<Waiter>) {
+    fn start(&mut self, sandbox: SandboxId) {
         let Some(slot) = self.free.pop() else {
             warn!(
                 sandbox,
                 slots = self.config.slots.len(),
                 "no slot is free for a VM"
             );
-            for waiter in waiting {
-                let _ = waiter.reply.send(Err(NoVm::Full));
-            }
             return;
         };
         self.cold += 1;
@@ -240,13 +208,14 @@ impl Service {
             );
             self.failed.remove(&sandbox);
         }
-        let state = State::Booting {
-            slot,
-            waiting,
-            units,
-            attached: false,
-        };
-        self.vms.insert(sandbox, state);
+        self.vms.insert(
+            sandbox,
+            State::Booting {
+                slot,
+                units,
+                attached: false,
+            },
+        );
         let (config, guest) = (Arc::clone(&self.config), Arc::clone(&self.guest));
         let booted = self.booted.clone();
         let stopping = self.stopping.remove(&sandbox);
@@ -258,16 +227,20 @@ impl Service {
             let slot = (slot, &config.slots[slot]);
             let booting = machine::boot(&config, &guest, sandbox, slot, units);
             let result = match timeout(BOOT + Duration::from_secs(10), booting).await {
-                Ok(result) => result.map_err(|error| format!("{error:#}")),
-                Err(_) => Err(format!("the VM didn't boot within {BOOT:?}")),
-            };
-            match &result {
-                Ok(_) => {
-                    info!(sandbox, tap = %slot.1.tap, took = ?started.elapsed(), "a VM booted")
+                Ok(Ok(machine)) => {
+                    info!(sandbox, tap = %slot.1.tap, took = ?started.elapsed(), "a VM booted");
+                    Ok(machine)
                 }
-                Err(error) => warn!(sandbox, %error, "a VM didn't boot"),
-            }
-            let _ = booted.send((sandbox, result.map_err(Unusable::Failed)));
+                Ok(Err(error)) => {
+                    warn!(sandbox, error = format!("{error:#}"), "a VM didn't boot");
+                    Err(Unusable::Failed)
+                }
+                Err(_) => {
+                    warn!(sandbox, "a VM didn't boot within {BOOT:?}");
+                    Err(Unusable::Failed)
+                }
+            };
+            let _ = booted.send((sandbox, result));
         });
     }
 
@@ -290,25 +263,16 @@ impl Service {
                 None => Err(format!("its slot, {}, isn't free", boot.slot)),
             },
         };
-        let boot = match usable {
-            Ok(boot) => boot,
+        match usable {
+            Ok(boot) => self.begin_attach(sandbox, boot.slot, boot.units),
             Err(why) => {
                 warn!(
                     sandbox,
                     why, "a VM that runs can't be attached to, and is stopped"
                 );
                 machine.stopped().await;
-                return;
             }
-        };
-        let state = State::Booting {
-            slot: boot.slot,
-            waiting: Vec::new(),
-            units: boot.units,
-            attached: true,
-        };
-        self.vms.insert(sandbox, state);
-        self.attaching(sandbox);
+        }
     }
 
     fn reattach(&mut self, sandbox: SandboxId) {
@@ -319,17 +283,18 @@ impl Service {
             sandbox,
             "a VM's guest doesn't answer; attaching to it again"
         );
-        let state = State::Booting {
-            slot: running.slot,
-            waiting: Vec::new(),
-            units: running.units,
-            attached: true,
-        };
-        self.vms.insert(sandbox, state);
-        self.attaching(sandbox);
+        self.begin_attach(sandbox, running.slot, running.units);
     }
 
-    fn attaching(&mut self, sandbox: SandboxId) {
+    fn begin_attach(&mut self, sandbox: SandboxId, slot: usize, units: bool) {
+        self.vms.insert(
+            sandbox,
+            State::Booting {
+                slot,
+                units,
+                attached: true,
+            },
+        );
         let (config, booted) = (Arc::clone(&self.config), self.booted.clone());
         self.boots.spawn(move |_| async move {
             let result = match machine::attach(&config, sandbox).await {
@@ -338,32 +303,22 @@ impl Service {
                     Ok(attached)
                 }
                 Ok(None) => Err(Unusable::Gone),
-                Err(error) => Err(Unusable::Failed(format!("{error:#}"))),
+                Err(error) => {
+                    warn!(
+                        sandbox,
+                        error = format!("{error:#}"),
+                        "couldn't attach to a VM"
+                    );
+                    Err(Unusable::Failed)
+                }
             };
             let _ = booted.send((sandbox, result));
         });
     }
 
-    /// Stops every VM, for `vm-check` to end with.
-    async fn shut(&mut self) {
-        std::mem::take(&mut self.boots).close(Duration::ZERO).await;
-        self.on.clear();
-        self.queued.clear();
-        self.cold = 0;
-        for (sandbox, state) in std::mem::take(&mut self.vms) {
-            let slot = match state {
-                State::Booting { slot, .. } => slot,
-                State::Running(running) => running.slot,
-            };
-            Machine::of(&self.config, sandbox).stopped().await;
-            self.free.push(slot);
-        }
-    }
-
     fn booted(&mut self, sandbox: SandboxId, result: Result<Machine, Unusable>) {
         let Some(State::Booting {
             slot,
-            waiting,
             units,
             attached,
         }) = self.vms.remove(&sandbox)
@@ -380,9 +335,6 @@ impl Service {
             Ok(machine) => {
                 self.free.push(slot);
                 self.stopping.insert(sandbox, machine.stop().boxed());
-                for waiter in waiting {
-                    let _ = waiter.reply.send(Err(NoVm::NotRunning));
-                }
                 return;
             }
             Err(unusable) => {
@@ -391,27 +343,16 @@ impl Service {
                 self.failed.entry(sandbox).or_default().push(Instant::now());
                 if !units {
                     // Booted without its units and failed still: it waits
-                    // for a caller or a start.
+                    // for a start.
                     self.on.remove(&sandbox);
                 }
                 match unusable {
-                    Unusable::Failed(error) => {
+                    Unusable::Failed => {
                         self.stopping.insert(sandbox, machine.stop().boxed());
-                        for waiter in waiting {
-                            let _ = waiter.reply.send(Err(NoVm::Failed(error.clone())));
-                        }
                     }
                     Unusable::Gone => {
                         warn!(sandbox, "a VM that ran has ended by itself");
                         machine.unroot();
-                        let (boot, rest): (Vec<_>, Vec<_>) =
-                            waiting.into_iter().partition(|waiter| waiter.boot);
-                        for waiter in rest {
-                            let _ = waiter.reply.send(Err(NoVm::NotRunning));
-                        }
-                        if !boot.is_empty() {
-                            self.start(sandbox, boot);
-                        }
                     }
                 }
                 return;
@@ -424,9 +365,6 @@ impl Service {
             units,
             version: self.guest.version.as_str().into(),
         };
-        for waiter in waiting {
-            let _ = waiter.reply.send(Ok(running.lend()));
-        }
         self.vms.insert(sandbox, State::Running(Box::new(running)));
     }
 

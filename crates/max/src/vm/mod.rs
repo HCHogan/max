@@ -45,6 +45,37 @@ pub fn work(dir: &Path, sandbox: SandboxId) -> PathBuf {
     dir.join(sandbox.to_string()).join("work")
 }
 
+/// Tells the sandbox whose VM holds a process, by asking the host's
+/// systemd which unit holds it: `ProtectProc` and the units' user
+/// namespaces keep `/proc` from saying.
+#[must_use]
+pub fn whose(config: Arc<config::Vm>) -> Whose {
+    Arc::new(move |pid| {
+        let config = Arc::clone(&config);
+        async move { machine::whose(&config, pid).await }.boxed()
+    })
+}
+
+/// Boots one VM directly for `max vm-check`, runs `command` in it as a
+/// transient guest unit, stops the VM, and returns what the command wrote.
+///
+/// # Errors
+///
+/// Returns an error if the guest manifest can't be read, the VM fails to
+/// boot, or the command exits with a non-zero status.
+pub async fn check(config: &config::Vm, sandbox: SandboxId, command: &str) -> Result<String> {
+    let guest = Guest::load(&config.guest)?;
+    let machine = machine::boot(config, &guest, sandbox, (0, &config.slots[0]), true).await?;
+    let vm = Vm {
+        work: work(&config.dir, sandbox).into(),
+        vsock: machine.dir.join(machine::VSOCK).into(),
+        version: guest.version.as_str().into(),
+    };
+    let ran = vm.run(&["bash", "-c", command]).await;
+    machine.stopped().await;
+    ran
+}
+
 /// Listens at `max.sock` in `dir`: at the socket systemd listens at for
 /// max and gave it (`maxx.socket`), so calls wait while max restarts, or
 /// at one of max's own in a terminal or under `vm-check`.
@@ -93,11 +124,6 @@ pub struct Vms {
 }
 
 enum Request {
-    Vm {
-        sandbox: SandboxId,
-        boot: bool,
-        reply: oneshot::Sender<Result<Vm, NoVm>>,
-    },
     Peek {
         sandbox: SandboxId,
         reply: oneshot::Sender<Seen>,
@@ -111,12 +137,9 @@ enum Request {
     Restart {
         sandbox: SandboxId,
     },
-    Shut {
-        reply: oneshot::Sender<()>,
-    },
 }
 
-/// How a VM is, as `/host status` shows it.
+/// How a VM is, as `/host status` and callers see it.
 enum Seen {
     Running(Vm),
     Booting,
@@ -131,10 +154,6 @@ pub enum NoVm {
     Stopped,
     #[error("the VM isn't running")]
     NotRunning,
-    #[error("every slot for a VM is taken; the host needs more of them")]
-    Full,
-    #[error("the VM didn't start: {0}")]
-    Failed(String),
 }
 
 /// A running VM, as a caller holds it.
@@ -171,16 +190,9 @@ impl Vms {
         Ok(Self { requests, config })
     }
 
-    /// Tells the sandbox whose VM holds a process, by asking the host's
-    /// systemd which unit holds it: `ProtectProc` and the units' user
-    /// namespaces keep `/proc` from saying.
     #[must_use]
     pub fn whose(&self) -> Whose {
-        let config = Arc::clone(&self.config);
-        Arc::new(move |pid| {
-            let config = Arc::clone(&config);
-            async move { machine::whose(&config, pid).await }.boxed()
-        })
+        whose(Arc::clone(&self.config))
     }
 
     /// The VMs' directory, where `max.sock` is.
@@ -195,42 +207,39 @@ impl Vms {
     }
 
     /// Stops `sandbox`'s VM and keeps it off.
-    pub async fn stop(&self, sandbox: SandboxId) {
+    pub fn stop(&self, sandbox: SandboxId) {
         let _ = self.requests.send(Request::Stop { sandbox });
     }
 
     /// Stops `sandbox`'s VM and boots it again.
-    pub async fn restart(&self, sandbox: SandboxId) {
+    pub fn restart(&self, sandbox: SandboxId) {
         let _ = self.requests.send(Request::Restart { sandbox });
     }
 
-    /// `sandbox`'s VM, booted if `boot` and it isn't running.
+    async fn peek(&self, sandbox: SandboxId) -> Result<Seen, NoVm> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::Peek { sandbox, reply })
+            .map_err(|_| NoVm::Stopped)?;
+        answer.await.map_err(|_| NoVm::Stopped)
+    }
+
+    /// `sandbox`'s running VM, if it is up now.
     ///
     /// # Errors
     ///
-    /// Returns why there is none.
-    pub async fn get(&self, sandbox: SandboxId, boot: bool) -> Result<Vm, NoVm> {
-        let (reply, answer) = oneshot::channel();
-        let request = Request::Vm {
-            sandbox,
-            boot,
-            reply,
-        };
-        self.requests.send(request).map_err(|_| NoVm::Stopped)?;
-        answer.await.map_err(|_| NoVm::Stopped)?
+    /// Returns [`NoVm::NotRunning`] if the VM isn't running, or
+    /// [`NoVm::Stopped`] if the VM service stopped.
+    pub async fn get(&self, sandbox: SandboxId) -> Result<Vm, NoVm> {
+        match self.peek(sandbox).await? {
+            Seen::Running(vm) => Ok(vm),
+            Seen::Booting | Seen::Down | Seen::Off => Err(NoVm::NotRunning),
+        }
     }
 
     /// How `sandbox`'s VM is, in a line.
     pub async fn status(&self, sandbox: SandboxId) -> String {
-        let (reply, answer) = oneshot::channel();
-        if self
-            .requests
-            .send(Request::Peek { sandbox, reply })
-            .is_err()
-        {
-            return "the VM service has stopped".into();
-        }
-        match answer.await {
+        match self.peek(sandbox).await {
             Ok(Seen::Running(vm)) => match vm.about().await {
                 Ok(about) => about,
                 Err(error) => format!("running, and its guest doesn't answer: {error:#}"),
@@ -238,7 +247,7 @@ impl Vms {
             Ok(Seen::Booting) => "booting".into(),
             Ok(Seen::Down) => "down; it boots again within a minute".into(),
             Ok(Seen::Off) => "off".into(),
-            Err(_) => "the VM service has stopped".into(),
+            Err(stopped) => stopped.to_string(),
         }
     }
 
@@ -248,31 +257,16 @@ impl Vms {
     ///
     /// Returns an error if the VM isn't running or its guest refuses.
     pub async fn fallback(&self, sandbox: SandboxId) -> Result<()> {
-        let vm = self.get(sandbox, false).await?;
+        let vm = self.get(sandbox).await?;
         let mut guest = systemd::guest(&vm.vsock).await?;
         systemd::start(&mut guest, FALLBACK).await
-    }
-
-    /// Stops every VM and waits for them: for `vm-check`, whose VMs don't
-    /// outlive it.
-    pub async fn shut(&self) {
-        let (reply, done) = oneshot::channel();
-        if self.requests.send(Request::Shut { reply }).is_ok() {
-            let _ = done.await;
-        }
     }
 }
 
 impl Vm {
     /// Runs `command` in the guest as a unit of its own and returns what it
-    /// wrote, once it has ended: for `max vm-check`. Its output goes to
-    /// files under `/work/.max`, read from the host.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the guest can't be reached or refuses the unit,
-    /// or the command exits with other than 0.
-    pub async fn run(&self, command: &[&str]) -> Result<String> {
+    /// wrote, once it has ended: for `max vm-check`.
+    async fn run(&self, command: &[&str]) -> Result<String> {
         const SCRIPT: &str = r#"mkdir -p "${0%/*}" && exec "$@" > "$0.out" 2> "$0.err""#;
         let name = format!("max-run-{:016x}", rand::random::<u64>());
         let written = format!("/work/.max/{name}");
@@ -338,10 +332,5 @@ impl Vm {
     /// Returns an error if nothing in the guest listens at port 22.
     pub async fn sshd(&self) -> Result<tokio::net::UnixStream> {
         vsock::port(&self.vsock, 22).await
-    }
-
-    #[must_use]
-    pub fn work(&self) -> &Path {
-        &self.work
     }
 }

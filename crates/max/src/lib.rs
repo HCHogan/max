@@ -126,29 +126,20 @@ pub async fn vm_check(mut config: Config, command: &str) -> Result<String> {
     vm.slots.drain(..vm.slots.len().saturating_sub(1));
     vm.dir = vm.dir.join("check");
     vm.instances = "check-".to_owned();
-    let dir = vm.dir.clone();
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("check.db");
+    std::fs::create_dir_all(&vm.dir)?;
+    let path = vm.dir.join("check.db");
     let _ = std::fs::remove_file(&path);
     let db = Db::open(&path).await?;
     let sandbox = sandboxes::create(&mut *db.write().await?).await?;
-    config.media.dir = dir.join("media");
+    config.media.dir = vm.dir.join("media");
     let mut scope = Scope::new();
-    let hub = serve(&config, db, Some(vm), vec![sandbox], &[], &mut scope).await?;
-    let vms = hub
-        .vms
-        .clone()
-        .unwrap_or_else(|| unreachable!("it was given a [vm]"));
-    let ran = async {
-        let vm = vms
-            .get(sandbox, true)
-            .await
-            .map_err(|why| color_eyre::eyre::eyre!("{why}"))?;
-        vm.run(&["bash", "-c", command]).await
-    }
-    .await;
-    // VMs outlive max; this one doesn't, so the next check boots afresh.
-    vms.shut().await;
+    let vm = Arc::new(vm);
+    let (hub, models, apis) = make_hub(&config, db, None, &[]).await?;
+    let listener = vm::listen(&vm.dir)?;
+    let app = app(&hub, models, apis, &mut scope);
+    let listener = http::Waited::new(listener, vm::whose(Arc::clone(&vm)));
+    scope.spawn(move |stop| http::serve(listener, app, stop));
+    let ran = vm::check(&vm, sandbox, command).await;
     scope.close(GRACE).await;
     hub.db.close().await;
     ran
@@ -163,13 +154,29 @@ async fn serve(
     adapters: &[Arc<dyn Adapter>],
     scope: &mut Scope,
 ) -> Result<Arc<Hub>> {
-    let store = Store::open(&config.media.dir).await?;
-    let models = Arc::new(llm::Upstreams::new(&config.llm)?);
-    let apis = Arc::new(api::Apis::load(&config.api)?);
     let vms = match vm {
         Some(vm) => Some(Vms::start(vm, on, scope)?),
         None => None,
     };
+    let (hub, models, apis) = make_hub(config, db, vms, adapters).await?;
+    if let Some(vms) = hub.vms.clone() {
+        let listener = vm::listen(vms.dir())?;
+        let app = app(&hub, models, apis, scope);
+        let listener = http::Waited::new(listener, vms.whose());
+        scope.spawn(move |stop| http::serve(listener, app, stop));
+    }
+    Ok(hub)
+}
+
+async fn make_hub(
+    config: &Config,
+    db: Db,
+    vms: Option<Vms>,
+    adapters: &[Arc<dyn Adapter>],
+) -> Result<(Arc<Hub>, Arc<llm::Upstreams>, Arc<api::Apis>)> {
+    let store = Store::open(&config.media.dir).await?;
+    let models = Arc::new(llm::Upstreams::new(&config.llm)?);
+    let apis = Arc::new(api::Apis::load(&config.api)?);
     let prices = (config.llm.providers.iter())
         .flat_map(|(provider, settings)| {
             (settings.models.iter()).filter_map(move |(model, settings)| {
@@ -202,11 +209,5 @@ async fn serve(
         typed: Mutex::new(HashMap::new()),
         mine: Mutex::default(),
     });
-    if let Some(vms) = hub.vms.clone() {
-        let listener = vm::listen(vms.dir())?;
-        let app = app(&hub, models, apis, scope);
-        let listener = http::Waited::new(listener, vms.whose());
-        scope.spawn(move |stop| http::serve(listener, app, stop));
-    }
-    Ok(hub)
+    Ok((hub, models, apis))
 }

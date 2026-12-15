@@ -181,7 +181,7 @@ async fn run(hub: &Hub, source: &Source, words: &[&str]) -> sqlx::Result<String>
             drop(conn);
             match vms {
                 Some(vms) => {
-                    vms.stop(sandbox).await;
+                    vms.stop(sandbox);
                     format!(
                         "c#{sandbox}'s VM is stopped; what is said is still recorded. /host start starts it"
                     )
@@ -209,7 +209,7 @@ async fn run(hub: &Hub, source: &Source, words: &[&str]) -> sqlx::Result<String>
         ["restart"] => match vms {
             Some(vms) => {
                 drop(conn);
-                vms.restart(sandbox).await;
+                vms.restart(sandbox);
                 format!("c#{sandbox}'s VM is booting again")
             }
             None => "this host has no VMs".into(),
