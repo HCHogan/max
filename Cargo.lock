@@ -1549,16 +1549,11 @@ dependencies = [
 name = "max-cli"
 version = "2.0.0"
 dependencies = [
- "chrono",
  "clap",
  "color-eyre",
  "max",
- "max-db",
  "max-discord",
  "max-qq",
- "max-wire",
- "serde_json",
- "sqlx",
  "tokio",
  "toml",
  "tracing-subscriber",

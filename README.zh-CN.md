@@ -56,7 +56,7 @@ max（宿主）
 | `crates/max` | 宿主：ingest、文件存储、HTTP 路由、`/host` 命令、虚拟机生命周期，以及 `/llm` 与 `/api` 代理。 |
 | `crates/max-qq` | QQ 官方机器人适配器（基于 [`qqbot`](https://github.com/HCHogan/qqbot)）。 |
 | `crates/max-discord` | Discord 适配器（基于 `twilight`）。 |
-| `crates/max-cli` | `max` 可执行文件（`run`、`check-config`、`vm-check`、`migrate-v1`）。 |
+| `crates/max-cli` | `max` 可执行文件（`run`、`check-config`、`vm-check`）。 |
 | `crates/max-agent` | 每台虚拟机里运行的东西：默认 agent、基于 [`avouch`](https://github.com/HCHogan/avouch) 的 LLM 客户端，以及 `maxx`。 |
 | `nix/` | 虚拟机镜像（`guest.nix`、`maxx`、JS SDK、Chromium、任务）与宿主模块（`module.nix`）。 |
 | `docs/` | 架构、协议与子系统设计文档（[docs/README.md](docs/README.md)）。 |

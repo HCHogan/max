@@ -48,10 +48,6 @@ A model is named `provider/model` everywhere. `llm.job` (`model`, `effort`) is t
 
 `max vm-check --config <path> [--command <cmd>]` boots a VM of its own on the last slot, under `<vm.dir>/check` with a `check-` unit prefix and a fresh database and sandbox. It serves that VM as max would, runs the command as root with `bash -c` in a transient guest unit, prints what it wrote (kept in `/work/.max/max-run-*.out`/`.err`), and stops the VM.
 
-### `max migrate-v1`
-
-`max migrate-v1 --from <old.db> --to <new.db> [--owners <file>]` copies a database of the previous schema into a new, empty ledger. It keeps the ids, so sandbox directories, links and `#id`s carry over. Chats of a retired QQ account keep their history as QQ sources whose native ids begin with `legacy:`: no chat of the bot's matches one, so nothing arrives there, and QQ refuses what is sent to one. Sends that failed and the agent's orders aren't copied. The old file is only read.
-
 ## Host Commands
 
 Text starting with `/host` (after an optional mention of the bot) is the host's. Everything else starting with `/` is the guest's. Commands and their answers are recorded as ordinary events, so the agent sees them. An answer is a fenced `text` code block, as the agent's answers to its own commands are. They may be run by the group's owner, by anyone in a DM, or by a bot owner. `/host bind <code>` in a chat that is already bound only says which sandbox it is in.
@@ -80,7 +76,7 @@ Tests run under cargo-nextest, with a temporary `#[sqlx::test]` SQLite file each
 
 - **The host's routes and ingest** (`crates/max/src/tests.rs`, against a platform that only records): a sent message is in the chat and in the ledger as one event, a native call records what it sent, the event stream follows the ledger, a slow file keeps the order and the resume point, and host commands are recorded with their answers.
 - **Isolation**: a call belongs to the VM that made its connection, a call whose caller left isn't begun, an API call stays below its base and never passes the key back, only public addresses are fetched, and a file is found only by the sandboxes it was granted to.
-- **The ledger read back as written**: events, idempotent platform ids, `resumed_after` on start, and `migrate-v1` keeping ids.
+- **The ledger read back as written**: events, idempotent platform ids, and `resumed_after` on start.
 - **The adapters against recorded gateway payloads**: QQ and Discord messages as the ledger records them, native calls confined to their chat, a native send recorded from its answer, QQ's rate window, Discord's own doings left to the REST answers, click acknowledgement, and splitting long text.
 - **The agent's state machines without IO**: the turn (`run`), the splitter, the tail's strides and shared prefixes, and memory within its budget.
 - **What the model is shown**: the rendered timeline and the system prompt as insta snapshots, a turn's requests read from the scripted provider, and the LLM codec against recorded streams.

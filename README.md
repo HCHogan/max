@@ -56,7 +56,7 @@ Read [docs/architecture.md](docs/architecture.md) for the full system architectu
 | `crates/max` | The host: ingest, file store, HTTP routes, `/host` commands, VM lifecycle, and the `/llm` and `/api` proxies. |
 | `crates/max-qq` | Official QQ Bot API adapter (built on [`qqbot`](https://github.com/HCHogan/qqbot)). |
 | `crates/max-discord` | Discord adapter (built on `twilight`). |
-| `crates/max-cli` | The `max` binary (`run`, `check-config`, `vm-check`, `migrate-v1`). |
+| `crates/max-cli` | The `max` binary (`run`, `check-config`, `vm-check`). |
 | `crates/max-agent` | What runs in each VM: the default agent, the LLM client on [`avouch`](https://github.com/HCHogan/avouch), and `maxx`. |
 | `nix/` | The guest image (`guest.nix`, `maxx`, the JS SDK, Chromium, jobs) and the host module (`module.nix`). |
 | `docs/` | Architecture, protocol and subsystem design ([docs/README.md](docs/README.md)). |

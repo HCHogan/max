@@ -59,7 +59,7 @@ max-agent ──► max-wire, avouch
 | `max-db` | The SQLite ledger: migrations, compile-time checked queries, one writer connection. |
 | `max` | The host: ingest, file fetching and store, the HTTP routes, host commands, the VM owner, the `/llm` and `/api` proxies, `Scope`. |
 | `max-qq`, `max-discord` | Platform adapters implementing `max::source::Adapter`. |
-| `max-cli` | The `max` binary: `run`, `check-config`, `vm-check`, `migrate-v1`. |
+| `max-cli` | The `max` binary: `run`, `check-config`, `vm-check`. |
 | `max-agent` | What runs in a VM: the default agent (`max-agent`) and `maxx`, the tools' CLI. Built into the guest image. |
 
 `max-agent` doesn't depend on `max` or `max-db`, so a change to the host doesn't change the guest image. A change to `max-agent` or `max-wire` does, and that restarts every VM on deploy (see [vm-and-jobs.md](design/vm-and-jobs.md#boot-attach-resets-and-deploy-restarts)).

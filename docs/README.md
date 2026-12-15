@@ -11,6 +11,6 @@ Each document covers one area in depth, including its failure handling and desig
 - [design/vm-and-jobs.md](design/vm-and-jobs.md): per-sandbox NixOS microVMs, `max.sock`, links between sandboxes, the guest's units and the agent's fallback, calls, background commands, `fx`, and resident units.
 - [design/tools.md](design/tools.md): the model's one tool (`shell`), `maxx` and `tools.js`, Chromium, web search, and the keyed API proxy.
 - [design/platforms.md](design/platforms.md): the adapter contract, QQ and Discord, mentions, native calls, and file fetching.
-- [design/operations.md](design/operations.md): configuration, deployment with NixOS or `system-manager`, `/host` commands, `vm-check` and `migrate-v1`, testing, and pins.
+- [design/operations.md](design/operations.md): configuration, deployment with NixOS or `system-manager`, `/host` commands, `vm-check`, testing, and pins.
 
 Documentation conventions live in [AGENTS.md](../AGENTS.md#documentation).
