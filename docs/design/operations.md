@@ -23,12 +23,10 @@
 
 `llm.providers.<name>` defines an upstream:
 
-- `base_url`, `protocol` (`chat`, `responses` or `messages`), `api_key_file`, and extra `headers`;
-- `retries` (default 2), `stream_idle_timeout_secs` (120), `idle_window_secs` (300);
-- `cache_breakpoints`, and `cache_ttl` (`5m` or `1h`);
-- `models.<id>`: `context_window`, `max_output`, `temperature`, `top_p`, `video`, and `price` (`input`, `cached`, `written`, `output` per million tokens) for `/host usage`.
+- `base_url`, `protocol` (`chat`, `responses` or `messages`), `api_key_file`, extra `headers`, and `stream_idle_timeout_secs` (120);
+- `models.<id>`: `context_window`, `max_output`, `video`, and `price` (`input`, `cached`, `written`, `output` per million tokens) for `/host usage`.
 
-A model is named `provider/model` everywhere. `llm.job` (`model`, `effort`) is the background agents' model behind `GET /llm`, and can't be on the Messages protocol. Which model a turn uses is not the host's to say: it is the guest image's `/etc/max/agent.json` (the module's `vm.agent`) and the chat's `/model`.
+A model is named `provider/model` everywhere. `llm.job` (`model`, `effort`) is the background agents' default exposed in `GET /info`, and can't be on the Messages protocol. Which model a turn uses and how the default agent tunes it (`retries`, `idle_window_secs`, `temperature`, `top_p`, `cache_breakpoints`, `cache_hour`) are not the host's to say: they live in the guest image's `/etc/max/agent.json` (the module's `vm.agent`) and the chat's `/model`.
 
 ## Deployment (`nix/module.nix`)
 
@@ -74,10 +72,10 @@ The agent's own commands (`/model`, `/kill`, …) are in [runtime.md](runtime.md
 
 Tests run under cargo-nextest, with a temporary `#[sqlx::test]` SQLite file each. They cover what would fail silently and cost the most:
 
-- **The host's routes and ingest** (`crates/max/src/tests.rs`, against a platform that only records): a sent message is in the chat and in the ledger as one event, a native call records what it sent, the event stream follows the ledger, a slow file keeps the order and the resume point, and host commands are recorded with their answers.
+- **The host's routes and ingest** (`crates/max/src/tests.rs`, against a platform that only records): a sent message is in the chat and in the ledger as one event, native calls pass through within their chat, the event stream follows the ledger, a slow file keeps the order and the resume point, and host commands are recorded with their answers.
 - **Isolation**: a call belongs to the VM that made its connection, a call whose caller left isn't begun, an API call stays below its base and never passes the key back, only public addresses are fetched, and a file is found only by the sandboxes it was granted to.
 - **The ledger read back as written**: events, idempotent platform ids, and `resumed_after` on start.
-- **The adapters against recorded gateway payloads**: QQ and Discord messages as the ledger records them, native calls confined to their chat, a native send recorded from its answer, QQ's rate window, Discord's own doings left to the REST answers, click acknowledgement, and splitting long text.
+- **The adapters against recorded gateway payloads**: QQ and Discord messages as the ledger records them, native calls confined to their chat, QQ's rate window, Discord's own message echoes without self-addressing or split-message tails, click acknowledgement, and splitting long text.
 - **The agent's state machines without IO**: the turn (`run`), the splitter, the tail's strides and shared prefixes, and memory within its budget.
 - **What the model is shown**: the rendered timeline and the system prompt as insta snapshots, a turn's requests read from the scripted provider, and the LLM codec against recorded streams.
 - **One pass through the agent for each way a turn starts and ends**, against a fake host (`crates/max-agent/src/testing/fake.rs`) with `/events`, sends and a scripted `/llm`: a mention, a backlog that wakes nothing, a wake then `/kill`, and a failed turn.

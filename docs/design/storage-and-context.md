@@ -70,7 +70,7 @@ Tokens are estimated as one per three bytes, and the provider's count replaces t
 - A turn never rewrites its own earlier items. New chat lines arrive as `[新消息]` items appended at the next model call.
 - The tail's cuts are the earlier turns' cut points, which the `turns` table keeps.
 - Pictures are fetched from `/media` once per turn and resized (long edge 1568 px; a PNG, JPEG or WebP of up to 1 MiB is kept as it is). At most 20 MiB of a picture and 32 MiB of a video is read.
-- Messages models get cache breakpoints after the system prompt and after the last two tail blocks, at the provider's `cache_ttl` (`5m` or `1h`), plus a short one at the end of the request. Chat models with `cache_breakpoints` get one between each two adjacent user items. Responses models cache by prefix alone.
+- Messages models get cache breakpoints after the system prompt and after the last two tail blocks (with 1 h TTL when `cache_hour` is set in `/etc/max/agent.json`), plus a short one at the end of the request. Chat models with `cache_breakpoints` get one between each two adjacent user items. Responses models cache by prefix alone.
 
 ## Memory and History
 

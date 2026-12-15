@@ -22,7 +22,7 @@ Calls in one output run concurrently. A login shell reads `/work/.profile`, so w
 | `history [words…] [--who] [--after] [--before] [--limit]`, `history --id N [--raw]` | Searches or reads the agent's copy of the events (see [storage-and-context.md](storage-and-context.md#memory-and-history)). |
 | `send [--to source] [--reply-to N] [--media path_or_prefix]… [--silent] text` | Posts a message, written as Max writes replies. Local file paths, relative to the caller's working directory, are uploaded automatically with their filename preserved; only SILK audio goes as a voice message, other audio as a file. Defaults to the sandbox's first source. |
 | `react N emoji`, `edit N text`, `delete N` | Acts on a message, in the source it belongs to. |
-| `native [--to source] METHOD path [JSON]` | Calls the platform's own API inside the chat. Prints `{event, body}`, where `event` is the `X-Max-Event-Id`. |
+| `native [--to source] METHOD path [JSON]` | Calls the platform's own API inside the chat. Prints `{body}`. |
 | `events [--after N]` | Follows the event stream and prints one line per event, from the head or after `N`. When the stream ends it follows again after 2 s. |
 | `media get prefix [path]`, `media put path` | Downloads a file of the sandbox (to `/work/chat/` by default), or uploads one and prints its sha256. |
 | `show path` | Attaches a picture or video to the current call's result. Works only inside a call. |

@@ -83,7 +83,7 @@ All work in a guest is systemd units (`nix/max-jobs.sh`, `nix/max-units.sh`, `ni
 
 ### Background Coding Agents (`fx`)
 
-Max runs coding agents as ordinary background commands: `cd <dir> && fx ask --session <name> <<'EOF' … EOF`. The wrapper `nix/fx.sh` reads `GET /llm` and points fx's `max` (Chat) and `max-responses` (Responses) connections at `http://127.0.0.1:7777/llm`. It installs `nix/fx-system.md` as fx's system instructions and keeps a named session under `/work/.max/fx/sessions/<name>`, resumed on the next run. The background-agent model is `[llm.job]`, which can't use the Messages protocol. There is no live steering: stop the unit and resume the session.
+Max runs coding agents as ordinary background commands: `cd <dir> && fx ask --session <name> <<'EOF' … EOF`. The wrapper `nix/fx.sh` reads `GET /info` and points fx's `max` (Chat) and `max-responses` (Responses) connections at `http://127.0.0.1:7777/llm`. It installs `nix/fx-system.md` as fx's system instructions and keeps a named session under `/work/.max/fx/sessions/<name>`, resumed on the next run. The background-agent model is `[llm.job]`, which can't use the Messages protocol. There is no live steering: stop the unit and resume the session.
 
 ### Resident Programs (`/work/.max/systemd/`)
 
