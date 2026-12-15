@@ -44,7 +44,7 @@ Built on the `qqbot` crate: the WebSocket gateway with the group and C2C intents
 
 ## Discord (`max-discord`)
 
-Built on `twilight-gateway` for the WebSocket session, heartbeats and resume, with `reqwest` for all REST calls (sends, edits, recalls, reactions, typing, native passthrough, and component acknowledgements), and with the guilds, guild messages and reactions, DMs and DM reactions, and message content intents.
+Built on `twilight` (gateway, HTTP client, models), with raw `reqwest` calls for the native passthrough and component acknowledgements, and with the guilds, guild messages and reactions, DMs and DM reactions, and message content intents.
 
 - **Chats**: guild channels as `dc-c-<channel>` with the guild in `scope`, and DMs as `dc-d-<channel>`. A message is `addressed` in a DM, when it mentions the bot, or when it replies to the bot (never for the bot's own messages). The bot's own messages and edits from the gateway are accepted and deduplicated by `native_id` against REST answers so native sends and edits enter the ledger automatically; continuation parts of split messages and the bot's own reactions are skipped.
 - **Events**: edits get native id `<id>@<edited_timestamp>`, so a resume's replay of the same edit is one event. Deletes (single and bulk) become `delete` events with native id `<id>#recall`. Reactions become `react` and `unreact`, with custom emoji written `:name:`.
