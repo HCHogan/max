@@ -1,10 +1,11 @@
 //! The gateway: its dispatches as [`Inbound`]s, read from their JSON so
 //! that `raw` is what Discord sent, and what a message doesn't say of its
 //! guild (names, the owner, the roles that are admins) kept from the
-//! guild events. The bot's own messages and edits are taken (deduplicated
-//! against REST answers by `native_id`, so native sends and edits enter the
-//! ledger through the gateway without special write-back); split-message
-//! tail parts and the bot's own reactions are skipped.
+//! guild events. The bot's own messages and edits are taken, so that what
+//! a native call made enters the ledger; an edit through max is the same
+//! row as its echo, by `native_id`. What max sent itself (every part of a
+//! send, by its nonce) and the bot's own reactions are skipped: max
+//! records those whole from its own answer.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
@@ -145,7 +146,7 @@ pub(crate) fn inbound(kind: &str, d: &Value, me: &Bot, guilds: &Guilds) -> Vec<I
             if !SAID.contains(&d["type"].as_u64().unwrap_or(u64::MAX)) {
                 return Vec::new();
             }
-            if str_of(&d["author"], "id") == me.id && is_split_tail(d) {
+            if str_of(&d["author"], "id") == me.id && sent_by_max(d) {
                 return Vec::new();
             }
             vec![message(d, chat, me, guilds)]
@@ -317,16 +318,19 @@ pub(crate) fn message(d: &Value, chat: Chat, me: &Bot, guilds: &Guilds) -> Inbou
     }
 }
 
-/// Whether `d` is a continuation part (`<hex>.<n>`, `n > 0`) of a message
-/// split by [`crate::Discord`] over Discord's 2000-character limit.
-fn is_split_tail(d: &Value) -> bool {
+/// Whether `d` is a part of a send of [`crate::Discord`]'s, by its nonce
+/// (`<hex>.<n>`). max records such a send from its own answer, with all
+/// its parts' text, its files and what it replies to; the echo of its first
+/// part, recorded before that, would keep the row to that part.
+fn sent_by_max(d: &Value) -> bool {
     d["nonce"]
         .as_str()
         .and_then(|nonce| nonce.rsplit_once('.'))
         .is_some_and(|(head, part)| {
             !head.is_empty()
                 && head.bytes().all(|b| b.is_ascii_hexdigit())
-                && part.parse::<usize>().is_ok_and(|n| n > 0)
+                && !part.is_empty()
+                && part.bytes().all(|b| b.is_ascii_digit())
         })
 }
 

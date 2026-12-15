@@ -115,7 +115,7 @@ fn a_components_message_keeps_its_text() {
 }
 
 #[test]
-fn the_bots_own_messages_echo_without_self_addressing_or_split_tails() {
+fn the_bots_own_messages_echo_without_self_addressing_or_its_own_sends() {
     let (me, guilds) = (me(), guilds());
     let mine = json!({
         "id": "501", "channel_id": "30", "type": 0,
@@ -125,12 +125,29 @@ fn the_bots_own_messages_echo_without_self_addressing_or_split_tails() {
         panic!("bot's own message echoes for native sends and deduplicates on REST sends")
     };
     assert!(!echo.addressed, "own DM echo never addresses the bot");
-    let tail = json!({
-        "id": "502", "channel_id": "30", "guild_id": "10", "type": 0,
-        "nonce": "62f1a0.1",
-        "author": { "id": "900", "username": "maxx" }, "content": "part 2"
+    // Every part of a send of max's own, the first too: max records it
+    // whole from its answer.
+    for nonce in ["62f1a0.0", "62f1a0.1"] {
+        let part = json!({
+            "id": "502", "channel_id": "30", "guild_id": "10", "type": 0,
+            "nonce": nonce,
+            "author": { "id": "900", "username": "maxx" }, "content": "part"
+        });
+        assert!(
+            gateway::inbound("MESSAGE_CREATE", &part, &me, &guilds).is_empty(),
+            "{nonce}"
+        );
+    }
+    // A native call's own nonce isn't max's.
+    let native = json!({
+        "id": "503", "channel_id": "30", "guild_id": "10", "type": 0,
+        "nonce": "1234567890",
+        "author": { "id": "900", "username": "maxx" }, "content": "native"
     });
-    assert!(gateway::inbound("MESSAGE_CREATE", &tail, &me, &guilds).is_empty());
+    assert_eq!(
+        gateway::inbound("MESSAGE_CREATE", &native, &me, &guilds).len(),
+        1
+    );
     let mine = json!({ "user_id": "900", "channel_id": "30", "guild_id": "10",
         "message_id": "500", "emoji": { "name": "👍" } });
     assert!(gateway::inbound("MESSAGE_REACTION_ADD", &mine, &me, &guilds).is_empty());
