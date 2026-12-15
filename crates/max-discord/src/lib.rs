@@ -10,6 +10,8 @@ mod gateway;
 #[cfg(test)]
 mod tests;
 
+use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -30,9 +32,6 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use twilight_gateway::{ConfigBuilder, Intents, Message, Session, Shard, ShardId};
-use twilight_http::request::channel::reaction::RequestReactionType;
-use twilight_model::http::attachment::Attachment;
-use twilight_model::id::Id;
 
 use gateway::Guilds;
 
@@ -58,8 +57,6 @@ pub struct Config {
 
 pub struct Discord {
     token: String,
-    client: twilight_http::Client,
-    /// For the native calls and the interactions' callbacks.
     http: reqwest::Client,
     api: String,
     me: Bot,
@@ -74,6 +71,28 @@ impl std::fmt::Debug for Discord {
     }
 }
 
+struct Upload {
+    name: String,
+    bytes: Vec<u8>,
+}
+
+enum Outcome {
+    Lost(String),
+    Refused(Failure),
+}
+use Outcome::{Lost, Refused};
+
+impl Outcome {
+    fn into_failure(self) -> Failure {
+        match self {
+            Lost(why) => Failure::unknown(format!(
+                "Discord's answer was lost, so it isn't known whether it was done: {why}"
+            )),
+            Refused(refused) => refused,
+        }
+    }
+}
+
 impl Discord {
     /// Connects, and takes away the slash commands an earlier max declared.
     ///
@@ -82,71 +101,151 @@ impl Discord {
     /// When the token can't be read or Discord won't say who the bot is.
     pub async fn connect(config: &Config) -> Result<Self> {
         let token = max::config::secret(&config.token_file)?;
-        let client = twilight_http::Client::new(token.clone());
-        let user = (client.current_user().await)
-            .wrap_err("asking Discord who the bot is")?
-            .model()
-            .await?;
-        let application = client.current_user_application().await?.model().await?.id;
-        if let Err(error) = client
-            .interaction(application)
-            .set_global_commands(&[])
-            .await
-        {
-            warn!(%error, "couldn't take away the old slash commands");
-        }
-        let me = Bot {
-            id: user.id.to_string(),
-            name: user.global_name.unwrap_or(user.name),
+        let discord = Self {
+            token,
+            http: reqwest::Client::new(),
+            api: API.to_owned(),
+            me: Bot {
+                id: String::new(),
+                name: String::new(),
+            },
+            guilds: Arc::default(),
         };
-        Ok(Self::at(token, client, API, me))
+        let user: Value = discord
+            .json(Method::GET, "/users/@me")
+            .await
+            .wrap_err("asking Discord who the bot is")?;
+        let id = user["id"]
+            .as_str()
+            .ok_or_else(|| eyre!("Discord's /users/@me had no id"))?
+            .to_owned();
+        let name = user["global_name"]
+            .as_str()
+            .or_else(|| user["username"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        if let Ok(app) = discord.json(Method::GET, "/oauth2/applications/@me").await
+            && let Some(app_id) = app["id"].as_str()
+            && let Err(error) = discord
+                .rest(
+                    Method::PUT,
+                    &format!("/applications/{app_id}/commands"),
+                    Some("application/json".into()),
+                    b"[]".to_vec(),
+                )
+                .await
+        {
+            warn!(error = %error.into_failure(), "couldn't take away the old slash commands");
+        }
+        Ok(Self {
+            me: Bot { id, name },
+            ..discord
+        })
     }
 
-    fn at(token: String, client: twilight_http::Client, api: &str, me: Bot) -> Self {
-        Self {
-            token,
-            client,
-            http: reqwest::Client::new(),
-            api: api.to_owned(),
-            me,
-            guilds: Arc::default(),
+    async fn json(&self, method: Method, path: &str) -> Result<Value> {
+        let bytes = self
+            .rest(method, path, None, Vec::new())
+            .await
+            .map_err(Outcome::into_failure)?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    async fn rest(
+        &self,
+        method: Method,
+        path: &str,
+        content_type: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, Outcome> {
+        let mut request = self
+            .http
+            .request(method, format!("{}{path}", self.api))
+            .header(header::AUTHORIZATION, format!("Bot {}", self.token));
+        if let Some(kind) = content_type {
+            request = request.header(header::CONTENT_TYPE, kind);
         }
+        if !body.is_empty() {
+            request = request.body(body);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|error| Lost(error.without_url().to_string()))?;
+        let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()?.trim().parse::<f64>().ok())
+            .and_then(|secs| {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "positive retry-after seconds"
+                )]
+                (secs.is_finite() && secs >= 0.0).then_some((secs.ceil() as u64).max(1))
+            })
+            .unwrap_or(1);
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| Lost(error.without_url().to_string()))?;
+        if status.is_success() {
+            return Ok(bytes.to_vec());
+        }
+        let detail = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|body| {
+                let code = body["code"].as_u64()?;
+                let message = body["message"].as_str()?;
+                Some(format!("{code} {message}"))
+            })
+            .unwrap_or_else(|| String::from_utf8_lossy(&bytes).trim().to_owned());
+        let said = format!("Discord refused ({}): {detail}", status.as_u16());
+        Err(match status.as_u16() {
+            500.. => Lost(said),
+            429 => Refused(Failure::rate_limited(said, retry_after)),
+            403 => Refused(Failure::forbidden(said)),
+            404 => Refused(Failure::not_found(said)),
+            _ => Refused(Failure::upstream(said)),
+        })
     }
 
     /// Creates a message from `payload`, once more with the same nonce if
     /// the answer was lost.
     async fn create(
         &self,
-        channel: u64,
+        channel: &str,
         payload: &Value,
-        files: &[Attachment],
+        files: &[Upload],
     ) -> Result<Value, Failure> {
-        let body = serde_json::to_vec(payload).map_err(|e| Failure::bad(e.to_string()))?;
+        let json_body = serde_json::to_vec(payload).map_err(|e| Failure::bad(e.to_string()))?;
+        let (content_type, body) = if files.is_empty() {
+            ("application/json".to_owned(), json_body)
+        } else {
+            multipart(&json_body, files)
+        };
+        let path = format!("/channels/{channel}/messages");
         let mut lost = None;
         for _ in 0..2 {
-            let mut request = self
-                .client
-                .create_message(Id::new(channel))
-                .payload_json(&body);
-            if !files.is_empty() {
-                request = request.attachments(files);
-            }
-            let answer = match request.await {
-                Ok(response) => response.bytes().await.map_err(|e| e.to_string()),
-                Err(error) => match failure(&error) {
-                    Lost(why) => Err(why),
-                    Refused(refused) => return Err(refused),
-                },
-            };
-            match answer {
+            match self
+                .rest(
+                    Method::POST,
+                    &path,
+                    Some(content_type.clone()),
+                    body.clone(),
+                )
+                .await
+            {
                 Ok(bytes) => {
                     return serde_json::from_slice(&bytes)
                         .map_err(|e| Failure::unknown(e.to_string()));
                 }
-                Err(why) => {
+                Err(Lost(why)) => {
                     warn!(why, "Discord's answer to a send was lost");
                     lost = Some(why);
                 }
+                Err(Refused(refused)) => return Err(refused),
             }
         }
         Err(Failure::unknown(format!(
@@ -156,65 +255,62 @@ impl Discord {
     }
 }
 
-enum Outcome {
-    Lost(String),
-    Refused(Failure),
+fn multipart(payload_json: &[u8], files: &[Upload]) -> (String, Vec<u8>) {
+    let boundary = format!(
+        "----max{:x}",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
+    let mut body = Vec::new();
+    let _ = write!(
+        body,
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n"
+    );
+    body.extend_from_slice(payload_json);
+    body.extend_from_slice(b"\r\n");
+    for (n, file) in files.iter().enumerate() {
+        let safe: String = file
+            .name
+            .chars()
+            .filter(|&c| !matches!(c, '"' | '\r' | '\n'))
+            .collect();
+        let _ = write!(
+            body,
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"files[{n}]\"; filename=\"{safe}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        );
+        body.extend_from_slice(&file.bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    let _ = write!(body, "--{boundary}--\r\n");
+    (format!("multipart/form-data; boundary={boundary}"), body)
 }
-use Outcome::{Lost, Refused};
 
-fn failure(error: &twilight_http::Error) -> Outcome {
-    use twilight_http::api_error::ApiError;
-    use twilight_http::error::ErrorType;
-    match error.kind() {
-        ErrorType::Response { error, status, .. } => {
-            let said = match error {
-                ApiError::General(general) => format!("{} {}", general.code, general.message),
-                other => other.to_string(),
-            };
-            let said = format!("Discord refused ({}): {said}", status.get());
-            match status.get() {
-                // Discord failing, not refusing: it may have taken it first.
-                500.. => Lost(said),
-                429 => Refused(Failure::rate_limited(said, 1)),
-                403 => Refused(Failure::forbidden(said)),
-                404 => Refused(Failure::not_found(said)),
-                _ => Refused(Failure::upstream(said)),
-            }
+fn encode_emoji(emoji: &str) -> String {
+    let mut out = String::with_capacity(emoji.len() * 3);
+    for byte in emoji.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b':') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
         }
-        ErrorType::Parsing { .. }
-        | ErrorType::RequestCanceled
-        | ErrorType::RequestError
-        | ErrorType::RequestTimedOut => Lost(error.to_string()),
-        // twilight's own message only says some field is invalid; its
-        // source names the field.
-        _ => Refused(Failure::bad(match std::error::Error::source(error) {
-            Some(source) => format!("{error}: {source}"),
-            None => error.to_string(),
-        })),
+    }
+    out
+}
+
+fn channel(source: &Source) -> Result<&str, Failure> {
+    if !source.native_id.is_empty() && source.native_id.bytes().all(|b| b.is_ascii_digit()) {
+        Ok(&source.native_id)
+    } else {
+        Err(Failure::bad("not a Discord channel"))
     }
 }
 
-fn refused(error: &twilight_http::Error) -> Failure {
-    match failure(error) {
-        Lost(why) => Failure::unknown(format!(
-            "Discord's answer was lost, so it isn't known whether it was done: {why}"
-        )),
-        Refused(refused) => refused,
-    }
-}
-
-fn channel(source: &Source) -> Result<u64, Failure> {
-    source
-        .native_id
-        .parse()
-        .map_err(|_| Failure::bad("not a Discord channel"))
-}
-
-fn message_id(message: &Event) -> Result<u64, Failure> {
+fn message_id(message: &Event) -> Result<&str, Failure> {
     let native = message.native_id.as_deref().unwrap_or_default();
-    native
-        .parse()
-        .map_err(|_| Failure::not_found("the message has no id on Discord"))
+    if !native.is_empty() && native.bytes().all(|b| b.is_ascii_digit()) {
+        Ok(native)
+    } else {
+        Err(Failure::not_found("the message has no id on Discord"))
+    }
 }
 
 /// The text of `pieces`, and whom it may notify.
@@ -327,14 +423,15 @@ impl Adapter for Discord {
             let (text, allowed) = content(&message.pieces);
             let mut parts = split(&text, LONGEST);
             let mut files = Vec::new();
-            for (n, file) in (0..).zip(&message.files) {
+            for file in &message.files {
                 let bytes = (tokio::fs::read(&file.path).await)
                     .map_err(|e| Failure::new(max_wire::ErrorCode::Internal, e.to_string()))?;
-                let name = match file.spoiler {
-                    true => format!("SPOILER_{}", file.name),
-                    false => file.name.clone(),
+                let name = if file.spoiler {
+                    format!("SPOILER_{}", file.name)
+                } else {
+                    file.name.clone()
                 };
-                files.push(Attachment::from_bytes(name, bytes, n));
+                files.push(Upload { name, bytes });
             }
             if parts.is_empty() {
                 if files.is_empty() {
@@ -360,13 +457,15 @@ impl Adapter for Discord {
                     "allowed_mentions": allowed,
                     "flags": flags,
                 });
-                let attached: &[Attachment] = if n == 0 { &files } else { &[] };
+                let attached: &[Upload] = if n == 0 { &files } else { &[] };
                 if n == 0 {
                     if let Some(reply) = &reply {
                         payload["message_reference"] = reply.clone();
                     }
-                    let meta: Vec<Value> = (files.iter())
-                        .map(|file| json!({ "id": file.id, "filename": file.filename }))
+                    let meta: Vec<Value> = files
+                        .iter()
+                        .enumerate()
+                        .map(|(id, file)| json!({ "id": id, "filename": file.name }))
                         .collect();
                     payload["attachments"] = Value::from(meta);
                 }
@@ -411,17 +510,13 @@ impl Adapter for Discord {
             let payload = json!({ "content": text, "allowed_mentions": allowed });
             let body = serde_json::to_vec(&payload).map_err(|e| Failure::bad(e.to_string()))?;
             let id = message_id(message)?;
-            let response = self
-                .client
-                .update_message(Id::new(channel(source)?), Id::new(id))
-                .payload_json(&body)
+            let path = format!("/channels/{}/messages/{id}", channel(source)?);
+            let bytes = self
+                .rest(Method::PATCH, &path, Some("application/json".into()), body)
                 .await
-                .map_err(|error| refused(&error))?;
-            let edited = response
-                .bytes()
-                .await
+                .map_err(Outcome::into_failure)?;
+            let edited = serde_json::from_slice::<Value>(&bytes)
                 .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                 .and_then(|value| value["edited_timestamp"].as_str().map(str::to_owned));
             Ok(edited.map(|ts| format!("{id}@{ts}")))
         })
@@ -433,10 +528,15 @@ impl Adapter for Discord {
         message: &'a Event,
     ) -> Answer<'a, Result<(), Failure>> {
         Box::pin(async move {
-            let deleted = (self.client)
-                .delete_message(Id::new(channel(source)?), Id::new(message_id(message)?))
-                .await;
-            deleted.map(drop).map_err(|error| refused(&error))
+            let path = format!(
+                "/channels/{}/messages/{}",
+                channel(source)?,
+                message_id(message)?
+            );
+            self.rest(Method::DELETE, &path, None, Vec::new())
+                .await
+                .map(drop)
+                .map_err(Outcome::into_failure)
         })
     }
 
@@ -447,32 +547,25 @@ impl Adapter for Discord {
         emoji: &'a str,
     ) -> Answer<'a, Result<(), Failure>> {
         Box::pin(async move {
-            // A custom emoji is `name:id`.
-            let custom =
-                (emoji.split_once(':')).and_then(|(name, id)| Some((name, id.parse().ok()?)));
-            let emoji = match custom {
-                Some((name, id)) => RequestReactionType::Custom {
-                    id: Id::new(id),
-                    name: Some(name),
-                },
-                None => RequestReactionType::Unicode { name: emoji },
-            };
-            let reacted = (self.client)
-                .create_reaction(
-                    Id::new(channel(source)?),
-                    Id::new(message_id(message)?),
-                    &emoji,
-                )
-                .await;
-            reacted.map(drop).map_err(|error| refused(&error))
+            let path = format!(
+                "/channels/{}/messages/{}/reactions/{}/@me",
+                channel(source)?,
+                message_id(message)?,
+                encode_emoji(emoji)
+            );
+            self.rest(Method::PUT, &path, None, Vec::new())
+                .await
+                .map(drop)
+                .map_err(Outcome::into_failure)
         })
     }
 
     fn typing<'a>(&'a self, source: &'a Source) -> Answer<'a, ()> {
         Box::pin(async move {
             let Ok(channel) = channel(source) else { return };
-            if let Err(error) = self.client.create_typing_trigger(Id::new(channel)).await {
-                debug!(%error, "Discord didn't show the bot typing");
+            let path = format!("/channels/{channel}/typing");
+            if let Err(error) = self.rest(Method::POST, &path, None, Vec::new()).await {
+                debug!(error = %error.into_failure(), "Discord didn't show the bot typing");
             }
         })
     }
