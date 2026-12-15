@@ -16,7 +16,7 @@ use std::{fmt, io};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use color_eyre::eyre::Result;
@@ -39,9 +39,10 @@ use crate::scope::Scope;
 /// The largest request: an agent's whole context.
 pub(crate) const LARGEST: usize = 64 << 20;
 pub(crate) const CONNECT: Duration = Duration::from_secs(10);
-/// A call that names a session, as the agent's turns do, is given the
-/// sandbox's own for a gateway that keeps a prompt cache by session: one
-/// sandbox can't name another's.
+/// Every call from a sandbox goes with the sandbox's own session, for a
+/// gateway that keeps a prompt cache by session or, as OpenCode Go does,
+/// refuses a call without one; the guest's own value is never passed on, so
+/// one sandbox can't name another's.
 const SESSION: &str = "x-session-id";
 
 /// A model, and how it is reached.
@@ -249,7 +250,6 @@ async fn call(
     State(forward): State<Forward>,
     Calling(sandbox): Calling,
     Path(path): Path<String>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let Ok(mut fields) = serde_json::from_slice::<BTreeMap<String, &RawValue>>(&body) else {
@@ -293,9 +293,7 @@ async fn call(
             Protocol::Chat | Protocol::Responses => sending.bearer_auth(key),
         };
     }
-    if headers.contains_key(SESSION) {
-        sending = sending.header(SESSION, format!("max-{sandbox}"));
-    }
+    sending = sending.header(SESSION, format!("max-{sandbox}"));
     for (name, value) in &upstream.headers {
         sending = sending.header(name, value);
     }

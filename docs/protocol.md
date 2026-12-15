@@ -132,7 +132,8 @@ The host holds the model keys. A guest discovers available models and `[llm.job]
 
 - `POST /llm/chat/completions`, `/llm/responses`, `/llm/messages` take the provider's own request body, which must be a JSON object with `"stream": true` (`400` otherwise; usage can only be metered from a stream) and a configured `model` (`provider/model`; `400` if missing, `404` if unknown).
   - The path must be the model's protocol (`404` otherwise).
-  - The host rewrites `model` to the provider's id and adds the credentials (`Authorization: Bearer` for Chat and Responses; `x-api-key` and `anthropic-version` for Messages) and the provider's configured headers. No request headers from the guest are forwarded except `x-session-id`, which is overwritten with `max-<sandbox>` whenever present.
+  - The host rewrites `model` to the provider's id and adds the credentials (`Authorization: Bearer` for Chat and Responses; `x-api-key` and `anthropic-version` for Messages) and the provider's configured headers. No request headers from the guest are forwarded.
+  - Every call from a sandbox also gets `x-session-id: max-<sandbox>` upstream, for gateways that route or cache by session (OpenCode Go refuses a call without one).
   - The host waits up to the provider's `stream_idle_timeout_secs` (default 120) for the response headers (`504` after that) and for each chunk after them; a stall ends the stream. A connection failure is `502`.
 - Metering: the host feeds each successful response chunk incrementally into `avouch::Feed` as it passes (without buffering the whole response), capturing usage and time to first output even if the caller disconnects early, and records them in `llm_usage` against the caller's sandbox with the effort the request asked for. The guest never reports usage.
 
