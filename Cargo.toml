@@ -101,12 +101,6 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # its other end has hung up (poll). 1.1 is in the tree already, through
 # tempfile.
 rustix = { version = "1.1", features = ["event"] }
-# Varlink, the protocol systemd's own services speak: max asks the host's
-# systemd which unit a caller is in and whether a VM's unit runs, at its
-# socket and without a `systemctl` for each question, and a guest's
-# systemd how the guest is and to run its units. On tokio; zlink wants
-# one of its two logging features, and tracing is in the tree.
-zlink = { version = "0.10", default-features = false, features = ["tokio", "proxy", "tracing"] }
 # The sockets systemd listens at for max and hands it when it starts, by
 # their numbers (LISTEN_FDS): more than the one that can be a unit's
 # standard input, and std gives no file descriptor by its number without

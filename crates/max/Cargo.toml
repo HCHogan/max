@@ -32,7 +32,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "signal", "macros", "
 tokio-util = { workspace = true, features = ["io"] }
 toml.workspace = true
 tracing.workspace = true
-zlink.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

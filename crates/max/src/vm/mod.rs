@@ -25,7 +25,6 @@ use tokio::sync::oneshot;
 use tracing::info;
 
 use self::machine::Guest;
-use self::systemd::Manager;
 use crate::config;
 use crate::http::Whose;
 use crate::scope::Scope;
@@ -300,10 +299,7 @@ impl Vm {
     /// The guest's uptime and memory, in a line.
     async fn about(&self) -> Result<String> {
         let mut guest = systemd::guest(&self.vsock).await?;
-        let described = match guest.describe().await? {
-            Ok(described) => described,
-            Err(refused) => bail!("its systemd refused to describe itself: {refused:?}"),
-        };
+        let described = guest.describe().await?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
