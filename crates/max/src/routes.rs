@@ -1,7 +1,7 @@
 //! The sandbox's own routes on `max.sock`: what it is (`/info`), what was
-//! said (`/events`, `/messages`, `/members`), what it does in its chats
-//! (`/sources/...`) and its files (`/media`). Every route answers for the
-//! calling VM's sandbox alone. See `docs/protocol.md`.
+//! said (`/events`, `/members`), what it does in its chats (`/sources/...`)
+//! and its files (`/media`). Every route answers for the calling VM's
+//! sandbox alone. See `docs/protocol.md`.
 
 use std::collections::VecDeque;
 use std::io;
@@ -47,8 +47,7 @@ struct Routes {
 pub fn router(hub: Arc<Hub>, stop: CancellationToken) -> Router {
     Router::new()
         .route("/info", get(info))
-        .route("/events", get(follow))
-        .route("/messages", get(messages))
+        .route("/events", get(events))
         .route("/members", get(members))
         .route("/sources/{source}/messages", post(send))
         .route(
@@ -139,25 +138,41 @@ async fn info(
 }
 
 #[derive(Debug, Deserialize)]
-struct After {
+struct EventsQuery {
     #[serde(default)]
     after: EventId,
+    before: Option<EventId>,
+    limit: Option<u32>,
+    source: Option<String>,
+    follow: Option<bool>,
 }
 
-/// The sandbox's events after `after`, oldest first, as NDJSON, and each
-/// new one as it is recorded, until the caller hangs up or max stops.
-async fn follow(
+/// `GET /events`: either a live NDJSON stream (`after` alone, or
+/// `follow=true`) or a bounded JSON page (`before`, `limit`, `source`, or
+/// `follow=false`).
+async fn events(
     State(routes): State<Routes>,
     Calling(sandbox): Calling,
-    query: Result<Query<After>, QueryRejection>,
+    query: Result<Query<EventsQuery>, QueryRejection>,
 ) -> Result<Response, Failure> {
-    let After { after } = asked(query)?;
+    let query = asked(query)?;
+    let paged = query.before.is_some() || query.limit.is_some() || query.source.is_some();
+    let streaming = query.follow.unwrap_or(!paged);
+    if !streaming {
+        let limit = query.limit.unwrap_or(PAGE).clamp(1, MOST);
+        let before = query.before.unwrap_or(EventId::MAX);
+        let mut conn = routes.hub.db.read().await?;
+        let source = query.source.as_deref();
+        let events = events::page(&mut conn, sandbox, query.after, before, limit, source).await?;
+        let head = events::head(&mut conn, sandbox).await?;
+        return Ok(json(&Page { events, head }));
+    }
     let following = Following {
         head: routes.hub.head.subscribe(),
         hub: routes.hub,
         stop: routes.stop,
         sandbox,
-        cursor: after,
+        cursor: query.after,
         ready: VecDeque::new(),
     };
     let lines = futures_util::stream::unfold(following, Following::next);
@@ -209,30 +224,6 @@ impl Following {
             }
         }
     }
-}
-
-#[derive(Debug, Deserialize)]
-struct Paging {
-    #[serde(default)]
-    after: EventId,
-    before: Option<EventId>,
-    limit: Option<u32>,
-    source: Option<String>,
-}
-
-async fn messages(
-    State(routes): State<Routes>,
-    Calling(sandbox): Calling,
-    query: Result<Query<Paging>, QueryRejection>,
-) -> Result<Response, Failure> {
-    let paging = asked(query)?;
-    let limit = paging.limit.unwrap_or(PAGE).clamp(1, MOST);
-    let before = paging.before.unwrap_or(EventId::MAX);
-    let mut conn = routes.hub.db.read().await?;
-    let source = paging.source.as_deref();
-    let events = events::page(&mut conn, sandbox, paging.after, before, limit, source).await?;
-    let head = events::head(&mut conn, sandbox).await?;
-    Ok(json(&Page { events, head }))
 }
 
 #[derive(Debug, Deserialize)]

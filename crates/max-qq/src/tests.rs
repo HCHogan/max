@@ -1,6 +1,8 @@
 use axum::Router;
-use axum::http::Method;
+use axum::body::Bytes;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::routing::{get, post};
+use max::source::Speaker;
 use serde_json::json;
 
 use super::*;
@@ -124,7 +126,7 @@ fn native_calls_stay_in_their_chat() {
 }
 
 #[tokio::test]
-async fn a_native_send_is_recorded_from_its_answer() {
+async fn a_native_call_passes_through_within_its_chat() {
     let qq = Router::new()
         .route(
             "/token",
@@ -167,12 +169,8 @@ async fn a_native_send_is_recorded_from_its_answer() {
         .await
         .unwrap();
     assert_eq!(answer.status, StatusCode::OK);
-    let sent = answer.sent.expect("a send is recorded");
-    assert_eq!(sent.native_id.as_deref(), Some("SENT1"));
-    assert_eq!(sent.quote_id.as_deref(), Some("REF1"));
-    assert_eq!(sent.sender.native_id, "BOT");
-    assert_eq!(sent.said, [Said::Text("**hi**".into())]);
-    assert_eq!(sent.raw["request"]["keyboard"], json!({}));
+    let body: Value = serde_json::from_slice(&answer.body).unwrap();
+    assert_eq!(body["id"], "SENT1");
 
     let refused = qq.native(&source, call("/v2/groups/G2/messages")).await;
     assert_eq!(refused.unwrap_err().code, max_wire::ErrorCode::Forbidden);

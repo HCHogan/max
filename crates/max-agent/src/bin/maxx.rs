@@ -526,14 +526,10 @@ async fn native(host: &Host, args: Native) -> Result<Value, Failure> {
         request = request.json(&body);
     }
     let response = host::checked(request.send().await.map_err(host::Error::from)?).await?;
-    let event = response
-        .headers()
-        .get(max_wire::EVENT_ID_HEADER)
-        .and_then(|value| value.to_str().ok()?.parse::<EventId>().ok());
     let bytes = response.bytes().await.map_err(host::Error::from)?;
     let body = serde_json::from_slice(&bytes)
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
-    Ok(json!({"event": event, "body": body}))
+    Ok(json!({ "body": body }))
 }
 
 /// Prints the events from after `args.after`, or from now. A stream that

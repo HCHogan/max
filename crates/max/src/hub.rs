@@ -72,7 +72,7 @@ impl Hub {
             Some(native) => events::by_native(&mut conn, &source.id, native).await?,
             None => None,
         };
-        if target.is_none() && inbound.kind != Kind::Message {
+        if target.is_none() && !matches!(inbound.kind, Kind::Message | Kind::Other) {
             return Ok(None);
         }
         let of_target = match target {

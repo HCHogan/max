@@ -115,13 +115,22 @@ fn a_components_message_keeps_its_text() {
 }
 
 #[test]
-fn the_bots_own_doings_are_left_to_its_answers() {
+fn the_bots_own_messages_echo_without_self_addressing_or_split_tails() {
     let (me, guilds) = (me(), guilds());
     let mine = json!({
-        "id": "501", "channel_id": "30", "guild_id": "10", "type": 0,
+        "id": "501", "channel_id": "30", "type": 0,
         "author": { "id": "900", "username": "maxx" }, "content": "hi"
     });
-    assert!(gateway::inbound("MESSAGE_CREATE", &mine, &me, &guilds).is_empty());
+    let [echo] = &gateway::inbound("MESSAGE_CREATE", &mine, &me, &guilds)[..] else {
+        panic!("bot's own message echoes for native sends and deduplicates on REST sends")
+    };
+    assert!(!echo.addressed, "own DM echo never addresses the bot");
+    let tail = json!({
+        "id": "502", "channel_id": "30", "guild_id": "10", "type": 0,
+        "nonce": "62f1a0.1",
+        "author": { "id": "900", "username": "maxx" }, "content": "part 2"
+    });
+    assert!(gateway::inbound("MESSAGE_CREATE", &tail, &me, &guilds).is_empty());
     let mine = json!({ "user_id": "900", "channel_id": "30", "guild_id": "10",
         "message_id": "500", "emoji": { "name": "👍" } });
     assert!(gateway::inbound("MESSAGE_REACTION_ADD", &mine, &me, &guilds).is_empty());
@@ -147,19 +156,15 @@ fn native_calls_stay_in_their_channel() {
     let source = channel();
     let post = Method::POST;
     let patch = Method::PATCH;
-    assert_eq!(
-        allowed(&source, &post, "/channels/30/messages", b""),
-        Some(Native::Send)
-    );
-    assert_eq!(
-        allowed(&source, &Method::DELETE, "/channels/30/messages/5", b""),
-        Some(Native::Delete("5".into()))
-    );
+    assert!(allowed(&source, &post, "/channels/30/messages", b""));
+    assert!(allowed(
+        &source,
+        &Method::DELETE,
+        "/channels/30/messages/5",
+        b""
+    ));
     let timeout = br#"{"communication_disabled_until":"2026-12-02T00:00:00Z"}"#;
-    assert_eq!(
-        allowed(&source, &patch, "/guilds/10/members/2", timeout),
-        Some(Native::Other)
-    );
+    assert!(allowed(&source, &patch, "/guilds/10/members/2", timeout));
     for (method, path, body) in [
         (&post, "/channels/31/messages", &b""[..]),
         (&post, "/channels/30/../31/messages", b""),
@@ -168,11 +173,7 @@ fn native_calls_stay_in_their_channel() {
         (&patch, "/guilds/11/members/2", timeout),
         (&post, "/interactions/1/token/callback", b""),
     ] {
-        assert_eq!(
-            allowed(&source, method, path, body),
-            None,
-            "{method} {path}"
-        );
+        assert!(!allowed(&source, method, path, body), "{method} {path}");
     }
 }
 

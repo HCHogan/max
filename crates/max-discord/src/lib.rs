@@ -13,8 +13,7 @@ mod tests;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::body::Bytes;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{Method, header};
 use chrono::Utc;
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use futures_util::StreamExt as _;
@@ -22,7 +21,7 @@ use max::failure::Failure;
 use max::ingest::Inbox;
 use max::scope::Scope;
 use max::source::{
-    Adapter, Answer, Bot, Chat, Inbound, NativeAnswer, NativeCall, Outgoing, Said, Sent, Speaker,
+    Adapter, Answer, Bot, NativeAnswer, NativeCall, Outgoing, Said, Sent, forward_native,
 };
 use max_db::sandboxes::Source;
 use max_wire::{Event, Kind, Limits, Platform};
@@ -401,7 +400,7 @@ impl Adapter for Discord {
         source: &'a Source,
         message: &'a Event,
         pieces: Vec<Said>,
-    ) -> Answer<'a, Result<(), Failure>> {
+    ) -> Answer<'a, Result<Option<String>, Failure>> {
         Box::pin(async move {
             let (text, allowed) = content(&pieces);
             if text.chars().count() > LONGEST {
@@ -411,11 +410,20 @@ impl Adapter for Discord {
             }
             let payload = json!({ "content": text, "allowed_mentions": allowed });
             let body = serde_json::to_vec(&payload).map_err(|e| Failure::bad(e.to_string()))?;
-            let update = self
+            let id = message_id(message)?;
+            let response = self
                 .client
-                .update_message(Id::new(channel(source)?), Id::new(message_id(message)?))
-                .payload_json(&body);
-            update.await.map(drop).map_err(|error| refused(&error))
+                .update_message(Id::new(channel(source)?), Id::new(id))
+                .payload_json(&body)
+                .await
+                .map_err(|error| refused(&error))?;
+            let edited = response
+                .bytes()
+                .await
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .and_then(|value| value["edited_timestamp"].as_str().map(str::to_owned));
+            Ok(edited.map(|ts| format!("{id}@{ts}")))
         })
     }
 
@@ -478,146 +486,60 @@ impl Adapter for Discord {
     }
 }
 
-/// What a native call does, as far as the ledger cares.
-#[derive(Debug, PartialEq, Eq)]
-enum Native {
-    Send,
-    Edit(String),
-    Delete(String),
-    Other,
-}
-
-/// What a native call of `path` is, if it is one of those allowed for
-/// `source`: in its channel, and in its guild only a member's timeout.
-fn allowed(source: &Source, method: &Method, path: &str, body: &[u8]) -> Option<Native> {
-    let channel = source.scope["channel_id"].as_str()?;
+/// Whether a native call of `path` is allowed for `source`: in its channel,
+/// and in its guild only a member's timeout.
+fn allowed(source: &Source, method: &Method, path: &str, body: &[u8]) -> bool {
+    let Some(channel) = source.scope["channel_id"].as_str() else {
+        return false;
+    };
     let guild = source.scope["guild_id"].as_str();
     let segments: Vec<&str> = path.split('/').skip(1).collect();
+    if !segments.iter().all(|segment| {
+        segment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }) {
+        return false;
+    }
     match (method.as_str(), segments.as_slice()) {
-        ("POST", ["channels", c, "messages"]) if *c == channel => Some(Native::Send),
-        ("PATCH", ["channels", c, "messages", m]) if *c == channel => {
-            Some(Native::Edit((*m).to_owned()))
-        }
-        ("DELETE", ["channels", c, "messages", m]) if *c == channel => {
-            Some(Native::Delete((*m).to_owned()))
-        }
-        ("POST", ["channels", c, "threads"] | ["channels", c, "messages", _, "threads"])
+        (
+            "POST",
+            ["channels", c, "messages"]
+            | ["channels", c, "threads"]
+            | ["channels", c, "messages", _, "threads"],
+        )
+        | ("PATCH" | "DELETE", ["channels", c, "messages", _])
             if *c == channel =>
         {
-            Some(Native::Other)
+            true
         }
         ("PATCH", ["guilds", g, "members", _]) if Some(*g) == guild => {
-            let body: serde_json::Map<String, Value> = serde_json::from_slice(body).ok()?;
-            body.keys()
-                .all(|key| key == "communication_disabled_until")
-                .then_some(Native::Other)
+            serde_json::from_slice::<serde_json::Map<String, Value>>(body)
+                .is_ok_and(|body| body.keys().all(|key| key == "communication_disabled_until"))
         }
-        _ => None,
+        _ => false,
     }
-    .filter(|_| {
-        segments.iter().all(|segment| {
-            segment
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        })
-    })
 }
 
 impl Discord {
     async fn forward(&self, source: &Source, call: NativeCall) -> Result<NativeAnswer, Failure> {
         let path = call.path.split('?').next().unwrap_or_default();
-        let Some(native) = allowed(source, &call.method, path, &call.body) else {
+        if !allowed(source, &call.method, path, &call.body) {
             return Err(Failure::forbidden(format!(
                 "{} {path} isn't one of the calls allowed in this channel",
                 call.method
             )));
-        };
-        let mut request = self
-            .http
-            .request(call.method.clone(), format!("{}{}", self.api, call.path))
-            .header(header::AUTHORIZATION, format!("Bot {}", self.token))
-            .body(call.body.clone());
+        }
         let reason = header::HeaderName::from_static("x-audit-log-reason");
-        for name in [header::CONTENT_TYPE, reason] {
-            if let Some(value) = call.headers.get(&name) {
-                request = request.header(name, value);
-            }
-        }
-        let response = request.send().await.map_err(|error| {
-            Failure::unknown(format!(
-                "Discord never answered, so what it did isn't known: {error}"
-            ))
-        })?;
-        let status =
-            StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-        let mut headers = HeaderMap::new();
-        if let Some(kind) = response.headers().get(reqwest::header::CONTENT_TYPE)
-            && let Ok(kind) = HeaderValue::from_bytes(kind.as_bytes())
-        {
-            headers.insert(header::CONTENT_TYPE, kind);
-        }
-        let body: Bytes = (response.bytes().await)
-            .map_err(|error| Failure::unknown(format!("Discord's answer broke off: {error}")))?;
-        let sent = status
-            .is_success()
-            .then(|| self.sent(source, native, &body))
-            .flatten();
-        Ok(NativeAnswer {
-            status,
-            headers,
-            body,
-            sent,
-        })
-    }
-
-    /// The event a native call that went through makes.
-    fn sent(&self, source: &Source, native: Native, answer: &[u8]) -> Option<Inbound> {
-        let chat = Chat {
-            native_id: source.native_id.clone(),
-            direct: source.direct,
-            scope: source.scope.clone(),
-            title: source.title.clone(),
-        };
-        let message = || -> Option<Inbound> {
-            let d: Value = serde_json::from_slice(answer).ok()?;
-            d.get("id")?;
-            let mut inbound = gateway::message(&d, chat.clone(), &self.me, &self.guilds);
-            inbound.addressed = false;
-            Some(inbound)
-        };
-        match native {
-            Native::Send => message(),
-            Native::Edit(id) => {
-                let mut edit = message()?;
-                let edited = edit.raw["edited_timestamp"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                edit.kind = Kind::Edit;
-                edit.native_id = Some(format!("{id}@{edited}"));
-                edit.target = Some(id);
-                edit.files.clear();
-                Some(edit)
-            }
-            Native::Delete(id) => Some(Inbound {
-                chat,
-                at: Utc::now(),
-                kind: Kind::Delete,
-                sender: Speaker {
-                    native_id: self.me.id.clone(),
-                    name: self.me.name.clone(),
-                    role: None,
-                },
-                addressed: false,
-                native_id: Some(format!("{id}#recall")),
-                target: Some(id),
-                said: Vec::new(),
-                files: Vec::new(),
-                quote_id: None,
-                raw: Value::Null,
-            }),
-            Native::Other => None,
-        }
+        forward_native(
+            &self.http,
+            "Discord",
+            &format!("{}{}", self.api, call.path),
+            &format!("Bot {}", self.token),
+            &call,
+            &[reason],
+        )
+        .await
     }
 }
 

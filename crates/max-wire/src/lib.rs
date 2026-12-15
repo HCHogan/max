@@ -26,10 +26,6 @@ pub type PrincipalId = i64;
 /// (`/llm` or `/api`) rather than the upstream service.
 pub const PROXY_ERROR_HEADER: &str = "x-max-proxy-error";
 
-/// The response header that names the event a native call's message was
-/// recorded as.
-pub const EVENT_ID_HEADER: &str = "x-max-event-id";
-
 /// A fact of a source, in the order the ledger has it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Event {

@@ -94,7 +94,7 @@ impl Adapter for Recording {
         _: &'a Source,
         _: &'a Event,
         _: Vec<Said>,
-    ) -> Answer<'a, Result<(), Failure>> {
+    ) -> Answer<'a, Result<Option<String>, Failure>> {
         Box::pin(async { Err(Failure::unsupported("QQ has no edits")) })
     }
 
@@ -125,26 +125,12 @@ impl Adapter for Recording {
             if !call.path.starts_with(&own) {
                 return Err(Failure::forbidden("another chat's"));
             }
-            let sent = Inbound {
-                said: vec![Said::Text("一张卡片".into())],
-                native_id: Some("NATIVE_1".into()),
-                ..said(source, &bot(), "")
-            };
             Ok(NativeAnswer {
                 status: StatusCode::OK,
                 headers: HeaderMap::new(),
                 body: Bytes::from_static(br#"{"id":"NATIVE_1"}"#),
-                sent: Some(sent),
             })
         })
-    }
-}
-
-fn bot() -> Speaker {
-    Speaker {
-        native_id: "BOT_OPENID".into(),
-        name: "Max".into(),
-        role: None,
     }
 }
 
@@ -288,7 +274,7 @@ impl Harness {
     }
 
     async fn events(&self) -> Vec<Event> {
-        let (_, _, page) = self.call("GET", "/messages?limit=500", None).await;
+        let (_, _, page) = self.call("GET", "/events?limit=500", None).await;
         serde_json::from_value(page["events"].clone()).unwrap()
     }
 
@@ -374,27 +360,16 @@ async fn a_message_sent_is_in_the_chat_and_the_ledger(pool: SqlitePool) {
     host.close().await;
 }
 
-/// A native call the adapter allows passes, and the message it sent is
-/// recorded once, its event named in a header; one it doesn't is refused.
+/// A native call the adapter allows passes through unchanged; one it
+/// doesn't is refused.
 #[sqlx::test(migrations = false)]
-async fn a_native_call_records_what_it_sent(pool: SqlitePool) {
+async fn a_native_call_passes_through_in_its_chat(pool: SqlitePool) {
     let host = harness(&pool, None).await;
     let path = "/sources/qq-g-G_TEST/native/v2/groups/G_TEST/messages";
-    let (status, headers, body) = host
+    let (status, _, body) = host
         .call("POST", path, Some(json!({ "msg_type": 7 })))
         .await;
     assert_eq!((status, body["id"].as_str()), (200, Some("NATIVE_1")));
-    let id: i64 = headers["x-max-event-id"].to_str().unwrap().parse().unwrap();
-    let (_, again, _) = host
-        .call("POST", path, Some(json!({ "msg_type": 7 })))
-        .await;
-    assert_eq!(again["x-max-event-id"].to_str().unwrap(), id.to_string());
-    let events = host.events().await;
-    assert_eq!(
-        events.iter().map(|event| event.id).collect::<Vec<_>>(),
-        [id]
-    );
-    assert_eq!(events[0].text, "一张卡片");
     let elsewhere = "/sources/qq-g-G_TEST/native/v2/groups/G_OTHER/messages";
     let (status, _, _) = host.call("POST", elsewhere, Some(json!({}))).await;
     assert_eq!(status, 403);

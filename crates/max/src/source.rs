@@ -144,14 +144,12 @@ pub struct NativeCall {
     pub body: Bytes,
 }
 
-/// The platform's answer to a [`NativeCall`], and the message it sent,
-/// if it sent one, to record.
+/// The platform's answer to a [`NativeCall`].
 #[derive(Clone, Debug)]
 pub struct NativeAnswer {
     pub status: StatusCode,
     pub headers: HeaderMap,
     pub body: Bytes,
-    pub sent: Option<Inbound>,
 }
 
 /// A platform.
@@ -178,7 +176,7 @@ pub trait Adapter: Send + Sync + 'static {
         source: &'a Source,
         message: &'a Event,
         pieces: Vec<Said>,
-    ) -> Answer<'a, Result<(), Failure>>;
+    ) -> Answer<'a, Result<Option<String>, Failure>>;
 
     fn recall<'a>(
         &'a self,
@@ -197,13 +195,65 @@ pub trait Adapter: Send + Sync + 'static {
     fn typing<'a>(&'a self, source: &'a Source) -> Answer<'a, ()>;
 
     /// Passes `call` to the platform's API with the bot's token if it is
-    /// one the adapter allows for `source`'s scope, and tells of the
-    /// message it sent.
+    /// one the adapter allows for `source`'s scope.
     fn native<'a>(
         &'a self,
         source: &'a Source,
         call: NativeCall,
     ) -> Answer<'a, Result<NativeAnswer, Failure>>;
+}
+
+/// Forwards an allowed [`NativeCall`] to `url` with `authorization` and
+/// selected request headers, returning the upstream status, `Content-Type`
+/// and body unchanged.
+///
+/// # Errors
+///
+/// Returns [`Failure::unknown`] if the platform doesn't answer or breaks off.
+pub async fn forward_native(
+    http: &reqwest::Client,
+    platform: &str,
+    url: &str,
+    authorization: &str,
+    call: &NativeCall,
+    extra_headers: &[axum::http::header::HeaderName],
+) -> Result<NativeAnswer, Failure> {
+    use axum::http::{HeaderValue, header};
+
+    let mut request = http
+        .request(call.method.clone(), url)
+        .header(header::AUTHORIZATION, authorization)
+        .body(call.body.clone());
+    if let Some(kind) = call.headers.get(header::CONTENT_TYPE) {
+        request = request.header(header::CONTENT_TYPE, kind);
+    }
+    for name in extra_headers {
+        if let Some(value) = call.headers.get(name) {
+            request = request.header(name, value);
+        }
+    }
+    let response = request.send().await.map_err(|error| {
+        Failure::unknown(format!(
+            "{platform} never answered, so what it did isn't known: {error}"
+        ))
+    })?;
+    let status =
+        StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut headers = HeaderMap::new();
+    if let Some(kind) = response.headers().get(reqwest::header::CONTENT_TYPE)
+        && let Ok(kind) = HeaderValue::from_bytes(kind.as_bytes())
+    {
+        headers.insert(header::CONTENT_TYPE, kind);
+    }
+    let body: Bytes = response
+        .bytes()
+        .await
+        .map_err(|error| Failure::unknown(format!("{platform}'s answer broke off: {error}")))?;
+    Ok(NativeAnswer {
+        status,
+        headers,
+        body,
+    })
 }
 
 /// A source's id: the platform, the kind of chat and the platform's id.

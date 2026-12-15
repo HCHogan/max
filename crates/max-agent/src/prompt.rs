@@ -205,7 +205,7 @@ const BROWSER_MANUAL: &str = "常驻浏览器（`max-browser.service` & `/run/ma
   - 常见网站 CLI（如 `@jackwener/opencli`）可设环境变量 `OPENCLI_CDP_ENDPOINT=http://127.0.0.1:9222` 复用本机浏览器的登录状态（注意它会导航占用一个标签页）。";
 
 const DISCORD_MANUAL: &str = r####"Discord 原生 API 与 Components V2（`maxx native`）：
-  - 调用方式：`maxx native [--to 来源] <METHOD> <PATH> [JSON]`（长 JSON 传 `-` 从 stdin 读），返回 `{"event": 编号或null, "body": Discord原始响应}`。
+  - 调用方式：`maxx native [--to 来源] <METHOD> <PATH> [JSON]`（长 JSON 传 `-` 从 stdin 读），返回 `{"body": Discord原始响应}`。
   - 频道与服务器 ID：从 `[来源]` 里的来源 ID 提取频道 ID（`dc-c-123456` → `123456`），服务器 `guild_id` 可从任意消息的 `maxx history --id 编号 --raw` 里看。
   - 允许的路径（限定在本会话绑定的频道/服务器内）：
     - `POST /channels/{channel_id}/messages`：发原生消息 / Components V2 卡片

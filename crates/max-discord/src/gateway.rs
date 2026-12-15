@@ -1,8 +1,10 @@
 //! The gateway: its dispatches as [`Inbound`]s, read from their JSON so
 //! that `raw` is what Discord sent, and what a message doesn't say of its
 //! guild (names, the owner, the roles that are admins) kept from the
-//! guild events. The bot's own messages, edits and reactions aren't
-//! taken: what it does through max is recorded from Discord's answer.
+//! guild events. The bot's own messages and edits are taken (deduplicated
+//! against REST answers by `native_id`, so native sends and edits enter the
+//! ledger through the gateway without special write-back); split-message
+//! tail parts and the bot's own reactions are skipped.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
@@ -139,13 +141,16 @@ pub(crate) fn inbound(kind: &str, d: &Value, me: &Bot, guilds: &Guilds) -> Vec<I
         role: None,
     };
     match kind {
-        "MESSAGE_CREATE" if str_of(&d["author"], "id") != me.id => {
+        "MESSAGE_CREATE" => {
             if !SAID.contains(&d["type"].as_u64().unwrap_or(u64::MAX)) {
+                return Vec::new();
+            }
+            if str_of(&d["author"], "id") == me.id && is_split_tail(d) {
                 return Vec::new();
             }
             vec![message(d, chat, me, guilds)]
         }
-        "MESSAGE_UPDATE" if str_of(&d["author"], "id") != me.id => {
+        "MESSAGE_UPDATE" => {
             let Some(edited) = d["edited_timestamp"].as_str() else {
                 return Vec::new();
             };
@@ -293,11 +298,12 @@ pub(crate) fn message(d: &Value, chat: Chat, me: &Bot, guilds: &Guilds) -> Inbou
         .iter()
         .any(|piece| matches!(piece, Said::Mention { native_id, .. } if *native_id == me.id));
     let replies_to_me = str_of(&d["referenced_message"]["author"], "id") == me.id;
+    let from_me = str_of(author, "id") == me.id;
     let at = (d["timestamp"].as_str())
         .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
         .map_or_else(Utc::now, |at| at.to_utc());
     Inbound {
-        addressed: chat.direct || mentions_me || replies_to_me,
+        addressed: !from_me && (chat.direct || mentions_me || replies_to_me),
         chat,
         at,
         kind: Kind::Message,
@@ -309,6 +315,19 @@ pub(crate) fn message(d: &Value, chat: Chat, me: &Bot, guilds: &Guilds) -> Inbou
         quote_id: None,
         raw: d.clone(),
     }
+}
+
+/// Whether `d` is a continuation part (`<hex>.<n>`, `n > 0`) of a message
+/// split by [`crate::Discord`] over Discord's 2000-character limit.
+fn is_split_tail(d: &Value) -> bool {
+    d["nonce"]
+        .as_str()
+        .and_then(|nonce| nonce.rsplit_once('.'))
+        .is_some_and(|(head, part)| {
+            !head.is_empty()
+                && head.bytes().all(|b| b.is_ascii_hexdigit())
+                && part.parse::<usize>().is_ok_and(|n| n > 0)
+        })
 }
 
 /// A message's text: its content, then the text displays of its

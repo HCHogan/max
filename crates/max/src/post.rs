@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use max_db::events::{self, NewEvent};
@@ -14,8 +13,8 @@ use max_db::sandboxes::{self, Source};
 use max_db::{Conn, media};
 use max_wire::mention::{self, Mention};
 use max_wire::{
-    Attachment, Done, EVENT_ID_HEADER, Event, EventId, Kind, MediaKind, Platform, PostMessage,
-    Posted, PrincipalId, UploadKind,
+    Attachment, Done, Event, EventId, Kind, MediaKind, Platform, PostMessage, Posted, PrincipalId,
+    UploadKind,
 };
 
 use crate::failure::Failure;
@@ -172,8 +171,18 @@ pub async fn edit(hub: &Hub, source: &Source, id: EventId, text: &str) -> Result
     }
     let (pieces, mentions) = written(&mut conn, source.platform, text).await?;
     drop(conn);
-    adapter.edit(source, &message, pieces).await?;
-    changed(hub, source, adapter, &message, Kind::Edit, text, &mentions).await
+    let native = adapter.edit(source, &message, pieces).await?;
+    changed(
+        hub,
+        source,
+        adapter,
+        &message,
+        Kind::Edit,
+        text,
+        &mentions,
+        native.as_deref(),
+    )
+    .await
 }
 
 /// Recalls message `id` in `source`.
@@ -187,6 +196,8 @@ pub async fn recall(hub: &Hub, source: &Source, id: EventId) -> Result<Done, Fai
     let message = own(&mut conn, source, id).await?;
     drop(conn);
     adapter.recall(source, &message).await?;
+    // A recall's echo from the gateway has the same id, and is one event.
+    let native = message.native_id.as_ref().map(|id| format!("{id}#recall"));
     changed(
         hub,
         source,
@@ -195,6 +206,7 @@ pub async fn recall(hub: &Hub, source: &Source, id: EventId) -> Result<Done, Fai
         Kind::Delete,
         "",
         &BTreeMap::new(),
+        native.as_deref(),
     )
     .await
 }
@@ -218,6 +230,7 @@ pub async fn react(hub: &Hub, source: &Source, id: EventId, emoji: &str) -> Resu
         Kind::React,
         emoji,
         &BTreeMap::new(),
+        None,
     )
     .await
 }
@@ -241,9 +254,8 @@ pub async fn typing(hub: &Hub, source: &Source) {
     adapter.typing(source).await;
 }
 
-/// Passes `call` to `source`'s platform and records the message it sent;
-/// the platform's answer goes back as it came, with the event's id in a
-/// header.
+/// Passes `call` to `source`'s platform; the platform's answer goes back
+/// unchanged.
 ///
 /// # Errors
 ///
@@ -251,20 +263,11 @@ pub async fn typing(hub: &Hub, source: &Source) {
 pub async fn native(hub: &Hub, source: &Source, call: NativeCall) -> Result<Response, Failure> {
     let adapter = adapter(hub, source)?;
     let answer = adapter.native(source, call).await?;
-    let recorded = match &answer.sent {
-        Some(sent) => hub.record(source, sent, &[]).await?,
-        None => None,
-    };
-    let mut response = (answer.status, answer.headers, answer.body).into_response();
-    if let Some(recorded) = recorded {
-        response
-            .headers_mut()
-            .insert(EVENT_ID_HEADER, HeaderValue::from(recorded.id));
-    }
-    Ok(response)
+    Ok((answer.status, answer.headers, answer.body).into_response())
 }
 
 /// Records what the bot did to `message`.
+#[expect(clippy::too_many_arguments, reason = "internal event builder")]
 async fn changed(
     hub: &Hub,
     source: &Source,
@@ -273,15 +276,12 @@ async fn changed(
     kind: Kind,
     text: &str,
     mentions: &BTreeMap<PrincipalId, String>,
+    native_id: Option<&str>,
 ) -> Result<Done, Failure> {
     let mut conn = hub.db.write().await?;
     let sender = hub
         .sender(&mut conn, source.platform, &hub.bot(adapter))
         .await?;
-    // A recall's echo from the gateway has the same id, and is one event.
-    let native = (kind == Kind::Delete)
-        .then(|| message.native_id.as_ref().map(|id| format!("{id}#recall")))
-        .flatten();
     let raw = serde_json::Value::Null;
     let event = NewEvent {
         sandbox: source.sandbox,
@@ -294,7 +294,7 @@ async fn changed(
         text,
         mentions,
         attachments: &[],
-        native_id: native.as_deref(),
+        native_id,
         quote_id: None,
         raw: &raw,
     };

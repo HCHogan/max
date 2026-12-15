@@ -12,18 +12,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use axum::body::Bytes;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use chrono::Utc;
 use color_eyre::eyre::Result;
 use max::failure::Failure;
 use max::ingest::Inbox;
 use max::source::{
-    Adapter, Answer, Bot, Chat as Place, Inbound, NativeAnswer, NativeCall, Outgoing, Said, Sent,
-    Speaker,
+    Adapter, Answer, Bot, NativeAnswer, NativeCall, Outgoing, Said, Sent, forward_native,
 };
 use max_db::sandboxes::Source;
-use max_wire::{Event, Kind, Limits, Platform, UploadKind};
+use max_wire::{Event, Limits, Platform, UploadKind};
 use qqbot::api::{self, Content, Media, Refusal};
 use qqbot::gateway::{GROUP_AND_C2C, Session};
 use qqbot::markdown::Markdown;
@@ -248,7 +245,7 @@ impl Adapter for Qq {
         _: &'a Source,
         _: &'a Event,
         _: Vec<Said>,
-    ) -> Answer<'a, Result<(), Failure>> {
+    ) -> Answer<'a, Result<Option<String>, Failure>> {
         Box::pin(async {
             Err(Failure::unsupported(
                 "QQ's bot API can't edit a message; recall it and say it again",
@@ -320,76 +317,15 @@ impl Qq {
             self.take(&source.native_id)?;
         }
         let token = self.client.token().await.map_err(|error| failure(&error))?;
-        let mut request = self
-            .http
-            .request(call.method.clone(), format!("{}{}", self.base, call.path))
-            .header(header::AUTHORIZATION, format!("QQBot {token}"))
-            .body(call.body.clone());
-        if let Some(kind) = call.headers.get(header::CONTENT_TYPE) {
-            request = request.header(header::CONTENT_TYPE, kind);
-        }
-        let response = request.send().await.map_err(|error| {
-            Failure::unknown(format!(
-                "QQ never answered, so what it did isn't known: {error}"
-            ))
-        })?;
-        let status =
-            StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-        let mut headers = HeaderMap::new();
-        if let Some(kind) = response.headers().get(reqwest::header::CONTENT_TYPE)
-            && let Ok(kind) = HeaderValue::from_bytes(kind.as_bytes())
-        {
-            headers.insert(header::CONTENT_TYPE, kind);
-        }
-        let body: Bytes = response
-            .bytes()
-            .await
-            .map_err(|error| Failure::unknown(format!("QQ's answer broke off: {error}")))?;
-        let sent = (status.is_success() && sends)
-            .then(|| self.sent(source, &call.body, &body))
-            .flatten();
-        Ok(NativeAnswer {
-            status,
-            headers,
-            body,
-            sent,
-        })
-    }
-
-    /// The message a native send made, from what was sent and what QQ
-    /// answered.
-    fn sent(&self, source: &Source, request: &[u8], answer: &[u8]) -> Option<Inbound> {
-        let request: Value = serde_json::from_slice(request).ok()?;
-        let mut answer: Value = serde_json::from_slice(answer).ok()?;
-        let native_id = answer.get("id")?.as_str()?.to_owned();
-        let quote_id = answer
-            .pointer("/ext_info/ref_idx")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let text = request
-            .pointer("/markdown/content")
-            .or_else(|| request.get("content"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        answer["request"] = request;
-        Some(Inbound {
-            chat: place(source),
-            at: Utc::now(),
-            kind: Kind::Message,
-            sender: Speaker {
-                native_id: self.me.id.clone(),
-                name: self.me.name.clone(),
-                role: None,
-            },
-            addressed: false,
-            target: None,
-            said: vec![Said::Text(text)],
-            files: Vec::new(),
-            native_id: Some(native_id),
-            quote_id,
-            raw: answer,
-        })
+        forward_native(
+            &self.http,
+            "QQ",
+            &format!("{}{}", self.base, call.path),
+            &format!("QQBot {token}"),
+            &call,
+            &[],
+        )
+        .await
     }
 }
 
@@ -416,15 +352,6 @@ fn chat(source: &Source) -> Chat<'_> {
         Chat::User(&source.native_id)
     } else {
         Chat::Group(&source.native_id)
-    }
-}
-
-fn place(source: &Source) -> Place {
-    Place {
-        native_id: source.native_id.clone(),
-        direct: source.direct,
-        scope: source.scope.clone(),
-        title: source.title.clone(),
     }
 }
 
