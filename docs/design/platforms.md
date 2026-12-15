@@ -53,6 +53,7 @@ Built on `twilight` (gateway, HTTP client, models), with raw `reqwest` calls for
 - **Limits**: no recall window, and edits, reactions, silent sends and typing all work.
 - **Native calls**: only `POST /channels/<c>/messages`, `PATCH`/`DELETE /channels/<c>/messages/<m>`, `POST /channels/<c>/threads` and `/channels/<c>/messages/<m>/threads` for the source's channel. A timeout is `PATCH /guilds/<g>/members/<u>` whose body has only `communication_disabled_until`. Every segment is alphanumeric or `_`. `Content-Type` and `X-Audit-Log-Reason` pass through. Calls are forwarded unchanged; messages, edits and deletes enter the ledger through the gateway echo.
 - **Sessions**: the saved session is taken and forgotten on start, so a crash, which saves nothing, doesn't replay reactions on the next resume.
+- **Guilds**: what a message doesn't say of its guild (its name, owner and admin roles, role and channel names, and which role is the bot's, whose mention addresses the bot) is kept from `GUILD_CREATE` and the role and channel events. A resume brings no `GUILD_CREATE`, so before one the bot's guilds are read over REST (the guild, its channels and active threads) into the same place.
 
 ## File Fetching and SSRF Protection
 

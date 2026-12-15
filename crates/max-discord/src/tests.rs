@@ -1,5 +1,6 @@
 use axum::Router;
-use axum::routing::post;
+use axum::http::HeaderMap;
+use axum::routing::{get, post};
 use max::source::Said;
 use serde_json::json;
 
@@ -192,6 +193,76 @@ fn native_calls_stay_in_their_channel() {
     ] {
         assert!(!allowed(&source, method, path, body), "{method} {path}");
     }
+}
+
+/// A resume brings no `GUILD_CREATE`: the guilds read over REST before
+/// it are what a mention of the bot's role and the owner are known by.
+#[tokio::test]
+async fn a_resume_knows_the_guilds_it_read() {
+    let authorized = |headers: &HeaderMap| headers["authorization"] == "Bot TOKEN";
+    let answer = move |value: Value| {
+        move |headers: HeaderMap| async move {
+            assert!(authorized(&headers));
+            axum::Json(value)
+        }
+    };
+    let discord = Router::new()
+        .route("/users/@me/guilds", get(answer(json!([{ "id": "10" }]))))
+        .route(
+            "/guilds/10",
+            get(answer(json!({
+                "id": "10", "name": "测试服", "owner_id": "1",
+                "roles": [
+                    { "id": "20", "name": "管理", "permissions": "8" },
+                    { "id": "21", "name": "maxx", "permissions": "0", "tags": { "bot_id": "900" } }
+                ]
+            }))),
+        )
+        .route(
+            "/guilds/10/channels",
+            get(answer(json!([{ "id": "30", "name": "闲聊", "type": 0 }]))),
+        )
+        .route(
+            "/guilds/10/threads/active",
+            get(answer(json!({ "threads": [], "members": [] }))),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    let mut scope = Scope::new();
+    scope.spawn(move |_| async move { axum::serve(listener, discord).await.unwrap() });
+    let reader = Listener {
+        me: me(),
+        guilds: Arc::default(),
+        http: reqwest::Client::new(),
+        api,
+    };
+    reader.read_guilds("TOKEN").await;
+
+    let d = json!({
+        "id": "500", "channel_id": "30", "guild_id": "10", "type": 0,
+        "author": { "id": "1", "username": "laowang" },
+        "member": { "roles": [] },
+        "content": "<@&21> 在吗 <@&20>",
+        "mentions": [],
+        "timestamp": "2026-12-01T10:00:00+00:00"
+    });
+    let got = gateway::inbound("MESSAGE_CREATE", &d, &me(), &reader.guilds);
+    let [got] = got.as_slice() else {
+        panic!("one event: {got:?}")
+    };
+    assert!(got.addressed);
+    assert_eq!(got.sender.role, Some(max_wire::Role::Owner));
+    assert_eq!(got.chat.title.as_deref(), Some("测试服 #闲聊"));
+    assert_eq!(
+        got.said,
+        [
+            Said::Mention {
+                native_id: "900".into(),
+                name: "maxx".into()
+            },
+            Said::Text(" 在吗 @管理".into()),
+        ]
+    );
 }
 
 #[tokio::test]

@@ -111,6 +111,7 @@ Every `timeout(`, `timeout_at(`, `sleep(`, `sleep_until(` and `interval(` in the
 | `max/src/llm.rs` | client connect timeout | 10 s |
 | `max/src/api.rs` | `timeout` on the response headers (`IDLE`) and each chunk | 60 s; connect 10 s |
 | `max/src/search.rs` | client connect / whole request (`ANSWER`) | 10 s / 30 s |
+| `max-discord/src/lib.rs` | whole request reading a guild over REST before a resume (`READ`) | 10 s |
 | `max/src/fetch.rs` | `timeout_at` over a file's budget, both tries | pictures 10 s, other files 20 s; connect 5 s |
 | `max/src/fetch.rs` | `sleep` before the one retry (`AGAIN`) | 500 ms |
 | `max/src/scope.rs` | `timeout(grace)` in `Scope::close` | caller's grace |

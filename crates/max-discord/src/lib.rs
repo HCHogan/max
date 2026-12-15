@@ -12,6 +12,7 @@ mod tests;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::http::{Method, header};
 use chrono::Utc;
@@ -49,6 +50,8 @@ const SUPPRESS_NOTIFICATIONS: u32 = 1 << 12;
 /// The interaction callback that says the click was taken, changing
 /// nothing.
 const DEFERRED_UPDATE_MESSAGE: u8 = 6;
+/// The longest a read of a guild over REST takes before a resume.
+const READ: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -553,8 +556,14 @@ struct Listener {
 
 impl Listener {
     async fn listen(self, token: String, inbox: &Inbox, stop: CancellationToken) -> Result<()> {
+        let saved = inbox.resumable().await;
+        if saved.is_some() {
+            // A resume brings no GUILD_CREATE: the guilds are read first,
+            // so that what it replays knows them too.
+            self.read_guilds(&token).await;
+        }
         let mut config = ConfigBuilder::new(token, INTENTS);
-        if let Some(saved) = inbox.resumable().await {
+        if let Some(saved) = saved {
             info!(seq = saved.seq, "resuming the Discord gateway session");
             let seq = u64::try_from(saved.seq).unwrap_or_default();
             config = config.session(Session::new(seq, saved.session_id));
@@ -598,6 +607,50 @@ impl Listener {
             )),
             Some(None) => Err(eyre!("Discord closed the gateway for good")),
         }
+    }
+
+    /// Reads the bot's guilds over REST into what `GUILD_CREATE` keeps:
+    /// without it a guild's owner, its admins' roles, its role and
+    /// channel names and the bot's own role, which a mention of addresses
+    /// the bot by, are unknown.
+    async fn read_guilds(&self, token: &str) {
+        let guilds = match self.get(token, "/users/@me/guilds").await {
+            Ok(guilds) => guilds,
+            Err(error) => {
+                warn!(%error, "couldn't read the bot's Discord guilds");
+                return;
+            }
+        };
+        for guild in guilds.as_array().into_iter().flatten() {
+            let id = guild["id"].as_str().unwrap_or_default();
+            match self.guild(token, id).await {
+                Ok(guild) => self.guilds.apply("GUILD_CREATE", &guild, &self.me.id),
+                Err(error) => warn!(%error, guild = id, "couldn't read a Discord guild"),
+            }
+        }
+    }
+
+    /// A guild as `GUILD_CREATE` tells it: with its roles, channels and
+    /// active threads.
+    async fn guild(&self, token: &str, id: &str) -> reqwest::Result<Value> {
+        let mut guild = self.get(token, &format!("/guilds/{id}")).await?;
+        guild["channels"] = self.get(token, &format!("/guilds/{id}/channels")).await?;
+        let mut threads = self
+            .get(token, &format!("/guilds/{id}/threads/active"))
+            .await?;
+        guild["threads"] = threads["threads"].take();
+        Ok(guild)
+    }
+
+    async fn get(&self, token: &str, path: &str) -> reqwest::Result<Value> {
+        (self.http.get(format!("{}{path}", self.api)))
+            .header(header::AUTHORIZATION, format!("Bot {token}"))
+            .timeout(READ)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await
     }
 
     /// Hands a dispatch's events to `inbox`; for a click, says which
