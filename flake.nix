@@ -64,13 +64,15 @@
           craneLib = (crane.mkLib pkgs).overrideToolchain (_: toolchain);
           # Cargo's sources plus what the build reads besides: insta's
           # snapshots, max-db's migrations and its offline query data,
-          # and max-agent's recorded responses.
+          # and max-agent's recorded responses and prompts.
+          agentPrompts = path: pkgs.lib.hasInfix "/crates/max-agent/prompts" (toString path);
           src = pkgs.lib.cleanSourceWith {
             src = ./.;
             name = "source";
             filter =
               path: type:
               craneLib.filterCargoSources path type
+              || agentPrompts path
               || pkgs.lib.hasSuffix ".snap" path
               || pkgs.lib.hasSuffix ".sql" path
               || pkgs.lib.hasSuffix ".sse" path
@@ -134,7 +136,7 @@
                     let
                       rel = pkgs.lib.removePrefix (toString ./. + "/") (toString path);
                     in
-                    craneLib.filterCargoSources path type
+                    (craneLib.filterCargoSources path type || agentPrompts path)
                     && (
                       rel == "Cargo.toml"
                       || rel == "Cargo.lock"
