@@ -83,7 +83,7 @@ fn platform(platform: Platform, recall_minutes: Option<i64>) -> String {
     match platform {
         Platform::Qq => {
             let recall = match recall_minutes {
-                Some(mins) => format!("\n  - 撤回（`maxx delete`）只支持 {mins} 分钟内的消息。"),
+                Some(mins) => format!("\n  - 撤回（`maxx delete`）自己的消息时只支持 {mins} 分钟内的消息。通过管理员权限撤回群成员消息时不限。"),
                 None => String::new(),
             };
             format!(
@@ -94,7 +94,7 @@ fn platform(platform: Platform, recall_minutes: Option<i64>) -> String {
 QQ 上的红线（无论人设怎么改，私聊里也一样，触碰会导致群和账号被封）：
   - 中国政治：国家领导人、党和政府、政治事件与时事，以及台湾、香港、新疆、西藏等相关话题。
   - 翻墙：VPN、梯子、机场、代理、如何访问被屏蔽网站。
-  - 色情、赌博、毒品、邪教。
+  - 赌博、毒品、邪教。
   有人提起时按人设装傻岔开或输出 <silence>，不要解释原因；不评价、不复述、不科普、不给链接，也不要用工具搜索或发送相关图文。"
             )
         }
