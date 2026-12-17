@@ -9,7 +9,7 @@ The contract between the two is [protocol.md](protocol.md). The subsystems are i
 
 ## System Overview
 
-A **sandbox** is the unit of isolation and permission: one VM, one `/work`, one agent. A **source** is a chat on a platform (a QQ group or DM, a Discord channel or DM). A sandbox has one or more sources, bound to it with `/host bind`. Everything given to a sandbox is given to everyone in its chats.
+A **sandbox** is the unit of isolation and permission: one VM, one `/work`, one agent. A **source** is a chat on a platform (a QQ group or DM, a Discord channel or DM). A sandbox has one or more sources, bound to it with `/host bind` and taken out with `/host unbind`. Everything given to a sandbox is given to everyone in its chats.
 
 ```mermaid
 flowchart LR

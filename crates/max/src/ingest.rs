@@ -192,7 +192,7 @@ async fn run(hub: Arc<Hub>, mut arrivals: UnboundedReceiver<Arrival>, stop: Canc
         // recorded (for example, the bot's own sends).
         if let Some(native_id) = &inbound.native_id
             && let Ok(mut conn) = hub.db.read().await
-            && max_db::events::by_native(&mut conn, &source.id, native_id)
+            && max_db::events::by_native(&mut conn, &source, native_id)
                 .await
                 .ok()
                 .flatten()

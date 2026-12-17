@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "update sources set unbound = 1 where id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "47ea27fad1eb6425ebde8b3f6f46a3d474d26e51be516c50d92cc5ba0220ea89"
+}

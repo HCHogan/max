@@ -69,7 +69,7 @@ impl Hub {
         let mut conn = self.db.write().await?;
         let platform = source.platform;
         let target = match &inbound.target {
-            Some(native) => events::by_native(&mut conn, &source.id, native).await?,
+            Some(native) => events::by_native(&mut conn, source, native).await?,
             None => None,
         };
         if target.is_none() && !matches!(inbound.kind, Kind::Message | Kind::Other) {

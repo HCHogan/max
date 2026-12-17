@@ -1,6 +1,6 @@
 //! The host's commands, `/host ...`: what only the host can do for a
-//! chat, which is to bind it, link its VM to another's, and stop, start,
-//! restart and look after its VM. Everything else written with a `/` is the
+//! chat, which is to bind and unbind it, link its VM to another's, and
+//! stop, start, restart and look after its VM. Everything else written with a `/` is the
 //! guest's. A command and its answer are recorded as any message is.
 
 use std::collections::HashMap;
@@ -23,7 +23,7 @@ use crate::source::{Inbound, Said};
 /// How long a code is good for.
 const VALID: Duration = Duration::from_secs(600);
 
-const HELP: &str = "/host bind [code] · /host link [code] · /host unlink c#N · \
+const HELP: &str = "/host bind [code] · /host unbind · /host link [code] · /host unlink c#N · \
 /host stop · /host start · /host restart · /host status · /host usage · /host fallback";
 
 /// The one-time codes out: binding a chat to a sandbox (`None` for a new
@@ -154,6 +154,24 @@ async fn run(hub: &Hub, source: &Source, words: &[&str]) -> sqlx::Result<String>
             format!(
                 "bind code {code}, good for 10 minutes: /host bind {code} in a chat joins it to {joins}"
             )
+        }
+        ["unbind"] => {
+            sandboxes::unbind(&mut conn, &source.id).await?;
+            if sandboxes::sources(&mut conn, sandbox).await?.is_empty() {
+                // No chat is left to start it again, or to stop it.
+                sandboxes::set_enabled(&mut conn, sandbox, false).await?;
+                drop(conn);
+                if let Some(vms) = vms {
+                    vms.stop(sandbox);
+                }
+                format!(
+                    "this chat has left c#{sandbox}, which has no chat left and is stopped; /host bind <code> here binds it again"
+                )
+            } else {
+                format!(
+                    "this chat has left c#{sandbox}, where what was said here stays; /host bind <code> here binds it again"
+                )
+            }
         }
         ["link"] => {
             let code = issue(&hub.codes.links, sandbox);

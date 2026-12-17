@@ -54,6 +54,7 @@ Text starting with `/host` (after an optional mention of the bot) is the host's,
 | --- | --- |
 | `/host bind` | Issues a 10-digit code, valid for 10 minutes. In a group it joins the redeeming chat to this sandbox. In a DM it makes a new sandbox for the redeeming chat. |
 | `/host bind <code>` | In an unbound chat, redeems a code. |
+| `/host unbind` | Takes this chat out of its sandbox: what it says is no longer recorded, and what it said stays in the sandbox. A sandbox left with no chat is stopped. `/host bind <code>` binds the chat again, to any sandbox. |
 | `/host link` | Issues a code that lets the redeeming sandbox's VM `ssh` into this one. |
 | `/host link <code>` | Redeems it. A sandbox's own code is refused. |
 | `/host unlink c#N` | Removes the links in both directions. |

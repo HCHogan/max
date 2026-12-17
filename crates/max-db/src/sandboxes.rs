@@ -95,6 +95,8 @@ pub async fn set_enabled(conn: &mut Conn, id: SandboxId, enabled: bool) -> sqlx:
     Ok(changed.rows_affected() > 0)
 }
 
+/// Binds a chat to `source.sandbox`: a new one, or one unbound before,
+/// which joins it as if new.
 pub async fn bind(conn: &mut Conn, source: &Source) -> sqlx::Result<()> {
     let platform = platform_name(source.platform);
     let scope = crate::json(&source.scope)?;
@@ -102,7 +104,11 @@ pub async fn bind(conn: &mut Conn, source: &Source) -> sqlx::Result<()> {
     let at = now();
     sqlx::query!(
         "insert into sources (id, sandbox_id, platform, direct, native_id, scope, title, created_at)
-        values (?, ?, ?, ?, ?, ?, ?, ?)",
+        values (?, ?, ?, ?, ?, ?, ?, ?)
+        on conflict (platform, native_id) do update set sandbox_id = excluded.sandbox_id,
+            scope = excluded.scope, title = excluded.title, created_at = excluded.created_at,
+            unbound = 0
+        where unbound",
         source.id,
         source.sandbox,
         platform,
@@ -148,7 +154,7 @@ pub async fn source_by_id(conn: &mut Conn, id: &str) -> sqlx::Result<Option<Sour
     sqlx::query_as!(
         Row,
         r#"select id as "id!", sandbox_id, platform, direct as "direct: bool", native_id,
-            scope, title from sources where id = ?"#,
+            scope, title from sources where id = ? and not unbound"#,
         id
     )
     .fetch_optional(conn)
@@ -167,7 +173,7 @@ pub async fn source_by_native(
     sqlx::query_as!(
         Row,
         r#"select id as "id!", sandbox_id, platform, direct as "direct: bool", native_id,
-            scope, title from sources where platform = ? and native_id = ?"#,
+            scope, title from sources where platform = ? and native_id = ? and not unbound"#,
         name,
         native_id
     )
@@ -181,7 +187,7 @@ pub async fn sources(conn: &mut Conn, sandbox: SandboxId) -> sqlx::Result<Vec<So
     sqlx::query_as!(
         Row,
         r#"select id as "id!", sandbox_id, platform, direct as "direct: bool", native_id,
-            scope, title from sources where sandbox_id = ? order by created_at"#,
+            scope, title from sources where sandbox_id = ? and not unbound order by created_at"#,
         sandbox
     )
     .fetch_all(conn)
@@ -189,6 +195,15 @@ pub async fn sources(conn: &mut Conn, sandbox: SandboxId) -> sqlx::Result<Vec<So
     .into_iter()
     .map(Source::try_from)
     .collect()
+}
+
+/// Takes a chat out of its sandbox: until it is bound again, it is no
+/// sandbox's source and what it says isn't recorded.
+pub async fn unbind(conn: &mut Conn, id: &str) -> sqlx::Result<()> {
+    sqlx::query!("update sources set unbound = 1 where id = ?", id)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 pub async fn set_title(conn: &mut Conn, id: &str, title: &str) -> sqlx::Result<()> {

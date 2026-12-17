@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "insert into sources (id, sandbox_id, platform, direct, native_id, scope, title, created_at)\n        values (?, ?, ?, ?, ?, ?, ?, ?)\n        on conflict (platform, native_id) do update set sandbox_id = excluded.sandbox_id,\n            scope = excluded.scope, title = excluded.title, created_at = excluded.created_at,\n            unbound = 0\n        where unbound",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "449e77f5ed65269d684e4d09a2361a9fd45337f9453051a24f51d0b44befa26d"
+}

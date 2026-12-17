@@ -8,7 +8,7 @@ The host is a set of long-lived tasks in one `Scope` that move events from the g
 
 Each adapter's gateway sends `Inbound` messages to an inbox. For each message, ingest:
 
-1. **Binds** it to a sandbox (`bound`). A known source goes to its sandbox. In an unbound chat, a DM from a bot owner or an account in `direct_file` creates a new sandbox, `/host bind <code>` redeems a code, and everything else is dropped. Binding has the VM owner keep the sandbox's VM on.
+1. **Binds** it to a sandbox (`bound`). A known source goes to its sandbox. In an unbound chat (never bound, or taken out with `/host unbind`), a DM from a bot owner or an account in `direct_file` creates a new sandbox, `/host bind <code>` redeems a code, and everything else is dropped. Binding has the VM owner keep the sandbox's VM on.
 2. **Fetches** its files concurrently, each within its budget (see [platforms.md](platforms.md#file-fetching-and-ssrf-protection)). A file that fails is recorded as `sha256: null` with an `error`. The message is kept.
 3. **Queues** it on its sandbox's queue, which writes events strictly in arrival order once their files are in. A slow file delays only its own sandbox.
 4. **Records** it in the ledger (idempotent on the platform id) and moves the hub's `head` watch. If the event is new and starts with `/host`, `host::heard` answers it (see [operations.md](operations.md#host-commands)).

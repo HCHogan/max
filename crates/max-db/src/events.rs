@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use max_wire::{Attachment, Event, EventId, Kind, PrincipalId, SandboxId, Sender};
 use serde_json::Value;
 
+use crate::sandboxes::Source;
 use crate::{Conn, at, begin, json, micros, parse, role, role_name, text, unknown, value};
 
 /// An event to record.
@@ -239,16 +240,20 @@ pub async fn get(conn: &mut Conn, sandbox: SandboxId, id: EventId) -> sqlx::Resu
     .transpose()
 }
 
-/// The event a source's platform id, or the id it is quoted by, names.
+/// The event a source's platform id, or the id it is quoted by, names,
+/// among the source's events in its sandbox now: a chat bound to another
+/// sandbox has left its events in the one before.
 pub async fn by_native(
     conn: &mut Conn,
-    source: &str,
+    source: &Source,
     native_id: &str,
 ) -> sqlx::Result<Option<EventId>> {
     sqlx::query_scalar!(
         r#"select id as "id!" from events
-        where source_id = ?1 and (native_id = ?2 or quote_id = ?2) order by id limit 1"#,
-        source,
+        where source_id = ?1 and sandbox_id = ?2 and (native_id = ?3 or quote_id = ?3)
+        order by id limit 1"#,
+        source.id,
+        source.sandbox,
         native_id
     )
     .fetch_optional(conn)

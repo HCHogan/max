@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "select id as \"id!\", sandbox_id, platform, direct as \"direct: bool\", native_id,\n            scope, title from sources where sandbox_id = ? order by created_at",
+  "query": "select id as \"id!\", sandbox_id, platform, direct as \"direct: bool\", native_id,\n            scope, title from sources where platform = ? and native_id = ? and not unbound",
   "describe": {
     "columns": [
       {
@@ -82,7 +82,7 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
       false,
@@ -94,5 +94,5 @@
       true
     ]
   },
-  "hash": "cfc3a36a2ef424a6270d3abee49c9ffae7e5984210d505380f1e0fbacee69f05"
+  "hash": "b3858a47270d737b193947b49a284f70158ac2a913f227790d282f960aa67584"
 }

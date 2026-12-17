@@ -494,6 +494,99 @@ async fn a_slow_file_keeps_the_order_and_the_resume_point(pool: SqlitePool) {
     host.close().await;
 }
 
+/// `/host unbind` takes a chat out of its sandbox, which, with no chat
+/// left, stops: what the chat says next isn't recorded, until a bind code
+/// binds it again, to the code's sandbox, where a reaction to what it said
+/// before names nothing.
+#[sqlx::test(migrations = false)]
+async fn an_unbound_chat_is_heard_again_only_once_bound(pool: SqlitePool) {
+    let host = harness(&pool, None).await;
+    let before = host.source.sandbox;
+    let owner = Speaker {
+        role: Some(Role::Owner),
+        ..member("U_XH", "小红")
+    };
+    let message = |native: &str, text: &str| Inbound {
+        native_id: Some(native.into()),
+        ..said(&host.source, &owner, text)
+    };
+    host.inbox.push(message("C1", "/host unbind"), None);
+    host.written(2).await;
+    let (_, _, info) = host.call("GET", "/info", None).await;
+    assert_eq!(info["sources"], json!([]));
+    host.inbox.push(message("C2", "还在吗"), None);
+    // A code from the owner's direct chat binds to a new sandbox.
+    let direct = Inbound {
+        chat: Chat {
+            native_id: "U_OWNER".into(),
+            direct: true,
+            scope: json!({ "openid": "U_OWNER" }),
+            title: None,
+        },
+        sender: member("U_OWNER", "主人"),
+        ..message("D1", "/host bind")
+    };
+    host.inbox.push(direct, None);
+    host.written(4).await;
+    let mut conn = host.hub.db.read().await.unwrap();
+    let dm = sandboxes::source_by_native(&mut conn, Platform::Qq, "U_OWNER")
+        .await
+        .unwrap()
+        .unwrap();
+    let answer = max_db::events::get(&mut conn, dm.sandbox, 4)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(conn);
+    let code = &answer.text[answer.text.find("bind code ").unwrap() + 10..][..10];
+    host.inbox
+        .push(message("C3", &format!("/host bind {code}")), None);
+    let react = Inbound {
+        kind: Kind::React,
+        target: Some("C1".into()),
+        said: vec![Said::Text("👍".into())],
+        ..message("C4", "")
+    };
+    host.inbox.push(react, None);
+    host.inbox.push(message("C5", "回来了"), None);
+    host.written(7).await;
+
+    let events = host.events().await;
+    let texts: Vec<&str> = events.iter().map(|event| event.text.as_str()).collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(
+        texts[1].starts_with(&format!(
+            "```text\nthis chat has left c#{before}, which has no chat left"
+        )),
+        "{texts:?}"
+    );
+    let mut conn = host.hub.db.read().await.unwrap();
+    let stopped = sandboxes::get(&mut conn, before).await.unwrap().unwrap();
+    assert!(!stopped.enabled);
+    let now = sandboxes::source_by_native(&mut conn, Platform::Qq, "G_TEST")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(now.sandbox != before && now.sandbox != dm.sandbox);
+    let mut texts = Vec::new();
+    for id in 5..=7 {
+        let event = max_db::events::get(&mut conn, now.sandbox, id)
+            .await
+            .unwrap();
+        texts.push(event.map(|event| event.text));
+    }
+    assert_eq!(
+        texts,
+        [
+            Some(format!("/host bind {code}")),
+            Some(format!("```text\nthis chat is in c#{}\n```", now.sandbox)),
+            Some("回来了".to_owned()),
+        ]
+    );
+    drop(conn);
+    host.close().await;
+}
+
 /// `/host stop` and `/host start` are the group owner's; starting marks
 /// where the backlog ends, and the commands and their answers are
 /// recorded.

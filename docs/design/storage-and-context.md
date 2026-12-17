@@ -9,7 +9,7 @@ One SQLite file (`database.path`) in WAL mode, opened with 8 read connections an
 | Table | Holds |
 | --- | --- |
 | `sandboxes` | `id`, `enabled`, `resumed_after` (the newest event when it was last started), `created_at`. |
-| `sources` | A chat: text id (`qq-g-…`, `qq-d-…`, `dc-c-…`, `dc-d-…` + native id), its sandbox, platform, `direct`, native id, `scope` (what the adapter needs to address it, as JSON), title. Unique per platform and native id. |
+| `sources` | A chat: text id (`qq-g-…`, `qq-d-…`, `dc-c-…`, `dc-d-…` + native id), its sandbox, platform, `direct`, native id, `scope` (what the adapter needs to address it, as JSON), title, and whether it is `unbound`. Unique per platform and native id. |
 | `principals` | A person: `id` and a name. |
 | `identities` | A platform account → its principal. An account seen for the first time gets a new principal. |
 | `events` | The timeline (see below). |
@@ -36,6 +36,7 @@ Files are stored under `media.dir` by SHA-256: fetched attachments, and uploads 
 
 - **Bot owners** are listed in `owners_file`, one `platform:native_id` per line. They may run `/host` commands anywhere, and their events carry `is_owner`.
 - **Direct chats** become sandboxes on their own only for owners and the accounts in `direct_file`. Every other chat needs a code: `/host bind` issues a 10-digit code valid for 10 minutes, and `/host bind <code>` in an unbound chat joins that chat to the issuing sandbox, or to a new one when the code was issued in a DM.
+- **Unbinding**: `/host unbind` marks the chat's source `unbound`, which makes it an unbound chat again: it is in no sandbox's sources, nothing it says is recorded, and a code binds it again, to the code's sandbox, reusing the row. Its events stay in the sandbox they were written in, and a reply, edit or reaction finds what it names only among the events of the source's sandbox now, so a chat bound elsewhere doesn't point into its old sandbox. A sandbox left with no chat is stopped, since no chat is left to stop or start it.
 - **The permission unit is the sandbox.** Anything one person in its chats can make Max do, everyone can. The host doesn't gate any act by who asked for it. Who may run `/host` commands is the host's only rank: the group's owner, anyone in a DM, and the bot's owners. The default agent keeps its setting-changing commands to the chat's owner and admins as well (see [runtime.md](runtime.md)), as a guard against slips rather than a permission.
 
 ## The Agent's Database (`/work/.max/agent.db`)

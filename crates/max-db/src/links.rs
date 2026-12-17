@@ -48,6 +48,7 @@ pub async fn of(conn: &mut Conn, sandbox: SandboxId) -> sqlx::Result<max_wire::L
         r#"select l.from_id as "from_id!", l.to_id as "to_id!", (
             select title from sources s
             where s.sandbox_id = case when l.from_id = ?1 then l.to_id else l.from_id end
+                and not s.unbound
             order by s.created_at limit 1
         ) as title
         from links l where l.from_id = ?1 or l.to_id = ?1 order by l.made_at"#,
