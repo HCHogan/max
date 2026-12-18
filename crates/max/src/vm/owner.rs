@@ -79,6 +79,8 @@ struct Service {
     stopping: HashMap<SandboxId, BoxFuture<'static, ()>>,
     /// The sandboxes whose VM is to be on.
     on: BTreeSet<SandboxId>,
+    /// Those taken out of `on` because their VM kept failing to boot.
+    broken: BTreeSet<SandboxId>,
     queued: VecDeque<SandboxId>,
     cold: usize,
     failed: HashMap<SandboxId, Vec<Instant>>,
@@ -102,6 +104,7 @@ pub(super) async fn run(
         lost,
         stopping: HashMap::new(),
         on: BTreeSet::new(),
+        broken: BTreeSet::new(),
         queued: VecDeque::new(),
         cold: 0,
         failed: HashMap::new(),
@@ -153,12 +156,14 @@ impl Service {
             Some(State::Running(running)) => Seen::Running(running.lend()),
             Some(State::Booting { .. }) => Seen::Booting,
             None if self.on.contains(&sandbox) => Seen::Down,
+            None if self.broken.contains(&sandbox) => Seen::Broken,
             None => Seen::Off,
         }
     }
 
     fn keep(&mut self, sandbox: SandboxId) {
         self.on.insert(sandbox);
+        self.broken.remove(&sandbox);
         if !self.vms.contains_key(&sandbox) && !self.queued.contains(&sandbox) {
             self.queued.push_back(sandbox);
         }
@@ -169,6 +174,7 @@ impl Service {
     /// when it is done.
     fn stop(&mut self, sandbox: SandboxId) {
         self.on.remove(&sandbox);
+        self.broken.remove(&sandbox);
         self.queued.retain(|queued| *queued != sandbox);
         if let Some(State::Running(running)) = self.vms.get(&sandbox) {
             self.free.push(running.slot);
@@ -345,6 +351,11 @@ impl Service {
                     // Booted without its units and failed still: it waits
                     // for a start.
                     self.on.remove(&sandbox);
+                    self.broken.insert(sandbox);
+                    warn!(
+                        sandbox,
+                        "a VM is left off: it failed to boot without its units too"
+                    );
                 }
                 match unusable {
                     Unusable::Failed => {

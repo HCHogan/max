@@ -104,7 +104,9 @@ pub async fn redeemed(
     }
 }
 
-/// Answers `inbound`, just recorded in `source`, if it is a command.
+/// Answers `inbound`, just recorded in `source`, if it is a command, or
+/// if it addresses the bot while the sandbox's VM is left off for failing
+/// to boot: nothing else would answer it.
 pub async fn heard(hub: &Hub, source: &Source, inbound: &Inbound) {
     let Some(adapter) = hub.adapter(source.platform) else {
         return;
@@ -115,6 +117,15 @@ pub async fn heard(hub: &Hub, source: &Source, inbound: &Inbound) {
         return;
     }
     let Some(words) = command(inbound, &adapter.me().id) else {
+        if inbound.addressed
+            && let Some(vms) = &hub.vms
+            && vms.broken(source.sandbox).await
+        {
+            let sandbox = source.sandbox;
+            let line =
+                format!("c#{sandbox}'s VM failed to boot and is off; /host start boots it again");
+            answer(hub, source, &line).await;
+        }
         return;
     };
     let account = (source.platform, inbound.sender.native_id.clone());
@@ -132,10 +143,14 @@ pub async fn heard(hub: &Hub, source: &Source, inbound: &Inbound) {
             }
         },
     };
+    self::answer(hub, source, &answer).await;
+}
+
+async fn answer(hub: &Hub, source: &Source, answer: &str) {
     // Fenced, as the agent's answers to its own commands are.
     let answer = format!("```text\n{answer}\n```");
     if let Err(failure) = post::say(hub, source, &answer).await {
-        warn!(source = source.id, %failure, "couldn't answer a host command");
+        warn!(source = source.id, %failure, "couldn't answer as the host");
     }
 }
 
@@ -217,11 +232,14 @@ async fn run(hub: &Hub, source: &Source, words: &[&str]) -> sqlx::Result<String>
             drop(conn);
             match vms {
                 Some(vms) => {
+                    let broken = vms.broken(sandbox).await;
                     vms.keep(sandbox);
                     if started {
                         format!(
                             "c#{sandbox}'s VM is starting; what was said while it was stopped is there to read, and not answered"
                         )
+                    } else if broken {
+                        format!("c#{sandbox}'s VM is booting again")
                     } else {
                         "it is on".into()
                     }

@@ -145,6 +145,9 @@ enum Seen {
     Booting,
     /// To be on, and not running: it boots at the next sweep.
     Down,
+    /// Left off after it failed to boot, without its units too: it waits
+    /// for `/host start`.
+    Broken,
     Off,
 }
 
@@ -233,8 +236,13 @@ impl Vms {
     pub async fn get(&self, sandbox: SandboxId) -> Result<Vm, NoVm> {
         match self.peek(sandbox).await? {
             Seen::Running(vm) => Ok(vm),
-            Seen::Booting | Seen::Down | Seen::Off => Err(NoVm::NotRunning),
+            Seen::Booting | Seen::Down | Seen::Broken | Seen::Off => Err(NoVm::NotRunning),
         }
+    }
+
+    /// Whether `sandbox`'s VM was left off for failing to boot.
+    pub async fn broken(&self, sandbox: SandboxId) -> bool {
+        matches!(self.peek(sandbox).await, Ok(Seen::Broken))
     }
 
     /// How `sandbox`'s VM is, in a line.
@@ -246,6 +254,7 @@ impl Vms {
             },
             Ok(Seen::Booting) => "booting".into(),
             Ok(Seen::Down) => "down; it boots again within a minute".into(),
+            Ok(Seen::Broken) => "off: it failed to boot; /host start boots it again".into(),
             Ok(Seen::Off) => "off".into(),
             Err(stopped) => stopped.to_string(),
         }
