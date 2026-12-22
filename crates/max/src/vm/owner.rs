@@ -74,6 +74,8 @@ struct Service {
     boots: Scope,
     booted: UnboundedSender<(SandboxId, Result<Machine, Unusable>)>,
     lost: UnboundedSender<SandboxId>,
+    /// VMs of `broken` that run all the same.
+    risen: UnboundedSender<SandboxId>,
     /// `systemctl stop`s not yet taken by systemd; a boot of the same VM
     /// waits for its stop first, so the stop can't cancel it.
     stopping: HashMap<SandboxId, BoxFuture<'static, ()>>,
@@ -94,6 +96,7 @@ pub(super) async fn run(
 ) {
     let (booted, mut booted_rx) = mpsc::unbounded_channel();
     let (lost, mut lost_rx) = mpsc::unbounded_channel();
+    let (risen, mut risen_rx) = mpsc::unbounded_channel();
     let mut service = Service {
         free: (0..config.slots.len()).rev().collect(),
         config,
@@ -102,6 +105,7 @@ pub(super) async fn run(
         boots: Scope::new(),
         booted,
         lost,
+        risen,
         stopping: HashMap::new(),
         on: BTreeSet::new(),
         broken: BTreeSet::new(),
@@ -143,6 +147,7 @@ pub(super) async fn run(
             },
             Some((sandbox, result)) = booted_rx.recv() => service.booted(sandbox, result),
             Some(sandbox) = lost_rx.recv() => service.reattach(sandbox),
+            Some(sandbox) = risen_rx.recv() => service.risen(sandbox),
             _ = sweep.tick() => service.sweep(),
         }
     }
@@ -292,6 +297,18 @@ impl Service {
         self.begin_attach(sandbox, running.slot, running.units);
     }
 
+    /// Boots a VM left off for failing that something other than max started:
+    /// it runs on a slot max may have given away, so it can't be attached to.
+    fn risen(&mut self, sandbox: SandboxId) {
+        if self.broken.contains(&sandbox) {
+            warn!(
+                sandbox,
+                "a VM left off was started outside max; booting it again on a slot of its own"
+            );
+            self.keep(sandbox);
+        }
+    }
+
     fn begin_attach(&mut self, sandbox: SandboxId, slot: usize, units: bool) {
         self.vms.insert(
             sandbox,
@@ -400,6 +417,21 @@ impl Service {
             });
             join_all(asked).await;
         });
+        // One whose stop systemd hasn't taken yet may still look active.
+        let broken: Vec<(SandboxId, Machine)> = (self.broken.iter())
+            .filter(|sandbox| !self.stopping.contains_key(sandbox))
+            .map(|&sandbox| (sandbox, Machine::of(&self.config, sandbox)))
+            .collect();
+        if !broken.is_empty() {
+            let risen = self.risen.clone();
+            self.boots.spawn(move |_| async move {
+                for (sandbox, machine) in broken {
+                    if machine.active().await {
+                        let _ = risen.send(sandbox);
+                    }
+                }
+            });
+        }
         let down: Vec<SandboxId> = (self.on.iter())
             .filter(|sandbox| !self.vms.contains_key(sandbox) && !self.queued.contains(sandbox))
             .copied()

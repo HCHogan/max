@@ -158,7 +158,7 @@ impl Machine {
     }
 
     /// Returns whether the systemd unit is currently active.
-    async fn active(&self) -> bool {
+    pub(super) async fn active(&self) -> bool {
         systemd::active(&self.systemd, &self.unit).await
     }
 
@@ -267,6 +267,10 @@ pub(super) async fn whose(config: &config::Vm, pid: i32) -> Option<SandboxId> {
 
 /// Boots `sandbox`'s VM on `(index, slot)`. Passes `max.units=off` when
 /// `units` is `false`.
+///
+/// Stops the unit first: one started by hand runs on the slot its last boot
+/// was given, which may be another VM's by now, and `systemctl start` would
+/// leave it running there.
 pub(super) async fn boot(
     config: &config::Vm,
     guest: &Guest,
@@ -276,6 +280,7 @@ pub(super) async fn boot(
 ) -> Result<Machine> {
     let machine = Machine::of(config, sandbox);
     let dir = &machine.dir;
+    machine.stopped().await;
     fs::create_dir_all(dir.join("work")).await?;
     disk(config, &dir.join("nix.img")).await?;
     calls(dir)
