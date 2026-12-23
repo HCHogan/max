@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "select id as \"id!\", text, attachments from events\n        where source_id = ? and sandbox_id = ? and kind = 'message'\n        order by id desc limit ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "text",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "text"
+          }
+        }
+      },
+      {
+        "name": "attachments",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "attachments"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "125710d3d70915bf49bc3155c0630712086f86fddf492427901e152156027499"
+}

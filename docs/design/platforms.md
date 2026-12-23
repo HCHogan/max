@@ -17,7 +17,8 @@ Each `Inbound` holds:
 - the chat: native id, `direct`, a `scope` JSON for addressing it later, and a title;
 - the time, the kind, and the sender (native id, name, chat role);
 - `addressed`: whether the platform says the message is for the bot;
-- the target, for edits, deletes and reactions;
+- the target, for edits, deletes, reactions and quotes;
+- for a quote, what the platform shows of the quoted message (its text and its files' names);
 - the text as pieces (text, mentions of an account, mention of all);
 - the files to fetch;
 - the platform's id and quote id;
@@ -27,6 +28,12 @@ The host gives each chat a source id from the platform and native id (`qq-g-<ope
 
 Errors are the protocol's codes ([protocol.md](../protocol.md#errors)): `unsupported` for what the platform can't do, `rate_limited` with seconds to wait, `delivery_unknown` when the message may have arrived, `forbidden` for a refusal of permission, and `upstream_failed` for the rest.
 
+### Quotes
+
+A quote's target is the event the platform's id names. Where the ledger has no such id, the host looks through the source's latest 1000 messages for what the platform shows of the quoted one, the newest first: by a file's name, then by the text, compared without mentions, faces, Markdown and whitespace. A message that quotes one of the bot's is `addressed`, with or without a mention. When nothing is found, the message's text starts with `[引用：…]`, what the quote shows, so an agent still sees what it is about; a command is left as it is.
+
+QQ needs this. It names about a third of quoted messages by another `msg_idx` than the one it delivered them with, and one that itself quotes or holds a forward by a `TMP_` id. The part of the id that tells messages apart is encrypted, no route gives a message by its id, and the quoted author isn't told, so what the quote shows is all there is to go by. Where the id does match, looking by content chooses the same message. The same text or file sent twice is taken for the later one.
+
 ### Mentions
 
 Text from a guest carries `<@principal>` and `<@all>` (`max-wire`'s mention syntax, ignored inside code). On the way out, the host turns each into the account's native mention on that platform. A person with no account there becomes `@name`, and an unknown principal stays as written. On the way in, native mentions become `<@principal>`, with the names in `mentions`.
@@ -35,7 +42,7 @@ Text from a guest carries `<@principal>` and `<@all>` (`max-wire`'s mention synt
 
 Built on the `qqbot` crate: the WebSocket gateway with the group and C2C intents, and the REST API.
 
-- **Chats**: groups by `group_openid` and DMs by user `openid`. A message is `addressed` when it is a DM, when QQ delivers it as an @ of the bot, or when it mentions or quotes the bot.
+- **Chats**: groups by `group_openid` and DMs by user `openid`. A message is `addressed` when it is a DM, when QQ delivers it as an @ of the bot, or when it mentions the bot. One that quotes the bot's message is `addressed` by the host, as below.
 - **Sending**: every message is proactive, rate-limited to 60 a minute for the bot and 20 a minute per chat. A send over either limit fails fast with `rate_limited` and the seconds to wait. A 429 from QQ means 60 s. Text goes as Markdown, and goes again as plain text when QQ's refusal may be about the Markdown. DMs have no mentions, and `<@all>` becomes @全体成员 in a group.
 - **Files**: one file per message, and WebP pictures are refused. Only a picture carries the text as its caption: with a voice message or other file, the text isn't sent.
 - **Limits**: recall within 2 minutes, with no edits, reactions, silent sends or typing.

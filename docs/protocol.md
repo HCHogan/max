@@ -70,7 +70,7 @@ Each `Event` is:
 | `id`, `source`, `at` | Ledger id, source id, RFC 3339 time. |
 | `kind` | `message`, `edit`, `delete`, `react`, `unreact`, or `event` (anything else, such as a Discord component click). |
 | `sender` | `{principal, name, role?, is_owner}`. `role` is the chat's (`owner`, `admin`, `member`). `is_owner` marks the bot's owners. |
-| `addressed` | The platform says it addresses the bot (a mention, a reply to the bot, a DM, a click). |
+| `addressed` | It addresses the bot: a mention, a reply to the bot, a DM, a click. |
 | `target?` | The event id an edit, delete, reaction, or reply points at. |
 | `text` | The text. Mentions are written `<@principal>` and `<@all>`. For a reaction it is the emoji, and for an `event` the control's id. |
 | `mentions` | `{principal: name}` for the mentions in `text`. Omitted when empty. |

@@ -84,6 +84,15 @@ impl fmt::Debug for Remote {
     }
 }
 
+/// What a platform shows of the message one quotes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Quoted {
+    /// Its text, without mentions.
+    pub text: String,
+    /// The names of its files.
+    pub files: Vec<String>,
+}
+
 /// Something that happened in a chat, as the platform told it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Inbound {
@@ -91,10 +100,14 @@ pub struct Inbound {
     pub at: DateTime<Utc>,
     pub kind: Kind,
     pub sender: Speaker,
-    /// Whether it was said to the bot: a mention, a reply, a direct chat.
+    /// Whether the platform says it was said to the bot: a mention, a reply,
+    /// a direct chat.
     pub addressed: bool,
     /// The message an edit, recall or reaction is of, or a message quotes.
     pub target: Option<String>,
+    /// What the message quoted shows, where the platform's `target` may be
+    /// an id it never gave the message.
+    pub quoted: Option<Quoted>,
     pub said: Vec<Said>,
     pub files: Vec<Remote>,
     pub native_id: Option<String>,

@@ -260,6 +260,39 @@ pub async fn by_native(
     .await
 }
 
+/// What a message shows: its text, and its files' names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub id: EventId,
+    pub text: String,
+    pub files: Vec<String>,
+}
+
+/// What the latest `limit` messages of a source show, the newest first,
+/// among its events in its sandbox now.
+pub async fn latest(conn: &mut Conn, source: &Source, limit: i64) -> sqlx::Result<Vec<Shown>> {
+    let rows = sqlx::query!(
+        r#"select id as "id!", text, attachments from events
+        where source_id = ? and sandbox_id = ? and kind = 'message'
+        order by id desc limit ?"#,
+        source.id,
+        source.sandbox,
+        limit
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let attachments: Vec<Attachment> = parse("attachments", &row.attachments)?;
+            Ok(Shown {
+                id: row.id,
+                text: row.text,
+                files: attachments.into_iter().filter_map(|a| a.name).collect(),
+            })
+        })
+        .collect()
+}
+
 /// A sandbox's newest event, or 0 before its first.
 pub async fn head(conn: &mut Conn, sandbox: SandboxId) -> sqlx::Result<EventId> {
     sqlx::query_scalar!(

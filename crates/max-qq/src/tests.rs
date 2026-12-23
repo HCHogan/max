@@ -2,7 +2,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::routing::{get, post};
-use max::source::Speaker;
+use max::source::{Quoted, Speaker};
 use serde_json::json;
 
 use super::*;
@@ -84,10 +84,28 @@ fn a_group_message_is_what_the_ledger_records() {
     assert_eq!(got.native_id.as_deref(), Some("ROBOT1.0_MSG1"));
     assert_eq!(got.quote_id.as_deref(), Some("IDX9"));
     assert_eq!(got.target.as_deref(), Some("IDX8"));
+    let quoted = |text: &str, files: &[&str]| Quoted {
+        text: text.into(),
+        files: files.iter().map(|&name| name.to_owned()).collect(),
+    };
+    assert_eq!(got.quoted, Some(quoted("早", &[])));
     assert_eq!(got.files.len(), 1);
     assert_eq!(got.files[0].url, "https://example.com/a.png");
     assert_eq!(got.at.to_rfc3339(), "2026-10-29T02:00:00+00:00");
     assert_eq!(got.raw, data);
+
+    // A quoted message that quotes another comes as a dump, under an id
+    // made for it: its own text and files are what it shows.
+    let mut nested = data;
+    nested["message_scene"]["ext"] = json!(["msg_idx=IDX10", "ref_msg_idx=TMP_1"]);
+    nested["msg_elements"] = json!([{ "content": "=== 消息 1 ===\n[消息内容] <@BOT> 这张呢\n[消息类型] 引用消息\n[附件1] 类型:图片 文件名:b.png 尺寸:10x10\n[关联消息]\n--- 第1条 ---\n    [消息内容] 早\n    [附件1] 类型:图片 文件名:c.png 尺寸:10x10" }]);
+    let mut dispatch = qqbot::Dispatch {
+        event: qqbot::Event::parse(kind, &nested),
+        data: nested,
+        ..dispatch
+    };
+    let got = inbound::inbound(&mut dispatch, &me(), Utc::now()).unwrap();
+    assert_eq!(got.quoted, Some(quoted("这张呢", &["b.png"])));
 }
 
 fn said(data: &serde_json::Value) -> Vec<Said> {

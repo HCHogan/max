@@ -1,14 +1,15 @@
 //! What the gateway's messages are as [`Inbound`]s: QQ's markup made
-//! pieces, its attachments files to fetch. Everything else QQ says, a
-//! quoted message's preview, a forward's transcript, a card's fields,
-//! stays in `raw`; a forward and a card are said as a line of text in
-//! place of their content.
+//! pieces, its attachments files to fetch, and what it shows of a quoted
+//! message, by which the ledger finds one QQ names by another id.
+//! Everything else QQ says, a forward's transcript, a card's fields, stays
+//! in `raw`; a forward and a card are said as a line of text in place of
+//! their content.
 
 use chrono::{DateTime, Utc};
-use max::source::{Bot, Chat, Inbound, Remote, Said, Speaker};
+use max::source::{Bot, Chat, Inbound, Quoted, Remote, Said, Speaker};
 use max_wire::{Kind, MediaKind, Role};
 use qqbot::content::{self, Segment};
-use qqbot::event::{self, AttachmentKind, Message};
+use qqbot::event::{self, AttachmentKind, Element, Message};
 use qqbot::{Dispatch, Event};
 use serde_json::{Value, json};
 
@@ -56,9 +57,10 @@ pub(crate) fn inbound(dispatch: &mut Dispatch, me: &Bot, now: DateTime<Utc>) -> 
     let mentions_me = said
         .iter()
         .any(|piece| matches!(piece, Said::Mention { native_id, .. } if *native_id == me.id));
-    let quotes_me = (message.quoted())
-        .and_then(|quoted| quoted.author.as_ref())
-        .is_some_and(|author| author.is_you);
+    // The element of a quote with an id made for the occasion has no type.
+    let quoted = (message.quotes())
+        .and_then(|_| message.quoted().or_else(|| message.msg_elements.first()))
+        .map(shown);
     let at = (message.timestamp.as_deref())
         .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
         .map_or(now, |at| at.to_utc());
@@ -81,7 +83,7 @@ pub(crate) fn inbound(dispatch: &mut Dispatch, me: &Bot, now: DateTime<Utc>) -> 
         })
         .collect();
     Some(Inbound {
-        addressed: at_me || mentions_me || quotes_me,
+        addressed: at_me || mentions_me,
         chat,
         at,
         kind: Kind::Message,
@@ -94,6 +96,7 @@ pub(crate) fn inbound(dispatch: &mut Dispatch, me: &Bot, now: DateTime<Utc>) -> 
             role,
         },
         target: message.quotes().map(str::to_owned),
+        quoted,
         said,
         files,
         native_id: Some(message.id.clone()),
@@ -120,12 +123,65 @@ fn said(message: &Message, me: &Bot) -> Vec<Said> {
                         .unwrap_or_else(|| "某人".to_owned()),
                 },
             },
-            Segment::Face(face) => Said::Text(match face.name {
-                Some(name) => format!("[{name}]"),
-                None => "[表情]".to_owned(),
-            }),
+            Segment::Face(face) => Said::Text(self::face(face.name.as_deref())),
         })
         .collect()
+}
+
+/// How a quoted message that itself quotes, or holds a forward, comes: as a
+/// dump of it, not as its text.
+///
+/// ```text
+/// === 消息 1 ===
+/// [消息内容] its text
+/// [消息类型] 引用消息
+/// [附件1] 类型:图片 文件名:0FD9….jpg 尺寸:3072x4096 …
+/// [关联消息]
+/// --- 第1条 ---
+///     [消息内容] what it quotes, indented
+/// ```
+const DUMP: &str = "=== 消息 1 ===";
+
+/// What QQ shows of a quoted message: of a dump, the message's own text and
+/// files, not those of what it quotes in turn.
+fn shown(quoted: &Element) -> Quoted {
+    let content = quoted.content.as_deref().unwrap_or_default();
+    let mut files: Vec<String> = (quoted.attachments.iter())
+        .filter_map(|attachment| attachment.filename.clone())
+        .collect();
+    let text = match content.strip_prefix(DUMP) {
+        Some(dump) => {
+            let own = dump.split("\n[关联消息]").next().unwrap_or_default();
+            files.extend(
+                own.lines()
+                    .filter(|line| line.starts_with("[附件"))
+                    .filter_map(|line| line.split_once("文件名:"))
+                    .filter_map(|(_, rest)| rest.split_whitespace().next())
+                    .map(str::to_owned),
+            );
+            (own.split_once("[消息内容]"))
+                .and_then(|(_, rest)| rest.split("\n[消息类型]").next())
+                .unwrap_or_default()
+        }
+        None => content,
+    };
+    let text: String = content::parse(text)
+        .into_iter()
+        .filter_map(|segment| match segment {
+            Segment::Text(text) => Some(text),
+            Segment::Face(face) => Some(self::face(face.name.as_deref())),
+            Segment::At(_) | Segment::AtAll => None,
+        })
+        .collect();
+    Quoted {
+        text: text.trim().to_owned(),
+        files,
+    }
+}
+
+/// A face as text.
+fn face(name: Option<&str>) -> String {
+    name.map_or_else(|| "[表情]".to_owned(), |name| format!("[{name}]"))
 }
 
 /// A forward's messages, a line each, without what they forward in turn.

@@ -134,6 +134,7 @@ pub(crate) fn inbound(kind: &str, d: &Value, me: &Bot, guilds: &Guilds) -> Vec<I
         files: Vec::new(),
         native_id: None,
         quote_id: None,
+        quoted: None,
         raw: d.clone(),
     };
     let nobody = || Speaker {
@@ -314,6 +315,7 @@ pub(crate) fn message(d: &Value, chat: Chat, me: &Bot, guilds: &Guilds) -> Inbou
         files,
         native_id: Some(str_of(d, "id").to_owned()),
         quote_id: None,
+        quoted: None,
         raw: d.clone(),
     }
 }

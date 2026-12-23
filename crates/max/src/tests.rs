@@ -28,8 +28,8 @@ use crate::hub::Hub;
 use crate::ingest::{self, Inbox};
 use crate::scope::Scope;
 use crate::source::{
-    Adapter, Answer, Bot, Chat, Inbound, NativeAnswer, NativeCall, Outgoing, Remote, Said, Sent,
-    Speaker,
+    Adapter, Answer, Bot, Chat, Inbound, NativeAnswer, NativeCall, Outgoing, Quoted, Remote, Said,
+    Sent, Speaker,
 };
 use crate::store::Store;
 
@@ -160,6 +160,7 @@ fn said(source: &Source, speaker: &Speaker, text: &str) -> Inbound {
         sender: speaker.clone(),
         addressed: true,
         target: None,
+        quoted: None,
         said: vec![Said::Text(text.into())],
         files: Vec::new(),
         native_id: None,
@@ -356,6 +357,67 @@ async fn a_message_sent_is_in_the_chat_and_the_ledger(pool: SqlitePool) {
     assert_eq!(
         (status, refused["error"]["code"].as_str()),
         (404, Some("not_found"))
+    );
+    host.close().await;
+}
+
+/// A quote by an id the ledger doesn't have is of the newest message that
+/// shows the same; one of the bot's own addresses it without a mention, and
+/// one that isn't found says what it shows.
+#[sqlx::test(migrations = false)]
+async fn a_quote_by_an_unknown_id_is_found_by_what_it_shows(pool: SqlitePool) {
+    let host = harness(&pool, None).await;
+    let body = json!({ "text": "**早饭**吃面，<@all> 呢" });
+    let (status, _, posted) = host
+        .call("POST", "/sources/qq-g-G_TEST/messages", Some(body))
+        .await;
+    assert_eq!(status, 200, "{posted}");
+    let picture = |native: &str| Inbound {
+        // Fetched from nowhere: the ledger keeps its name all the same.
+        files: vec![Remote {
+            kind: MediaKind::Image,
+            name: Some("A1.png".into()),
+            mime: None,
+            size: None,
+            url: "http://127.0.0.1:1/A1.png".into(),
+        }],
+        native_id: Some(native.into()),
+        addressed: false,
+        ..said(&host.source, &member("U_XM", "小明"), "看图")
+    };
+    host.inbox.push(picture("IN_2"), None);
+    host.inbox.push(picture("IN_3"), None);
+    let quote = |native: &str, text: &str, files: &[&str], says: &str| Inbound {
+        native_id: Some(native.into()),
+        addressed: false,
+        target: Some("REFIDX_UNKNOWN".into()),
+        quoted: Some(Quoted {
+            text: text.into(),
+            files: files.iter().map(|&name| name.to_owned()).collect(),
+        }),
+        ..said(&host.source, &member("U_XH", "小红"), says)
+    };
+    for inbound in [
+        quote("IN_4", "早饭吃面， 呢", &[], "真的吗"),
+        quote("IN_5", "", &["A1.png"], "这是什么"),
+        quote("IN_6", "上个月说的", &[], "还算数吗"),
+        quote("IN_7", "上个月说的", &[], "/status"),
+    ] {
+        host.inbox.push(inbound, None);
+    }
+    host.written(7).await;
+    let events = host.events().await;
+    let got: Vec<_> = (events[3..].iter())
+        .map(|event| (event.target, event.addressed, event.text.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (Some(1), true, "真的吗"),
+            (Some(3), false, "这是什么"),
+            (None, false, "[引用：上个月说的]\n还算数吗"),
+            (None, false, "/status"),
+        ]
     );
     host.close().await;
 }

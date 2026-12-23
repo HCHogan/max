@@ -15,6 +15,7 @@ use tokio::sync::watch;
 
 use crate::config::Price;
 use crate::host::Codes;
+use crate::quote;
 use crate::source::{Adapter, Adapters, Inbound, Said, Speaker};
 use crate::store::Store;
 use crate::vm::Vms;
@@ -56,6 +57,9 @@ impl Hub {
     /// Records `inbound`, in `source`, with its files as fetched; not an
     /// edit, recall or reaction of a message the ledger doesn't have. A
     /// recall told without who did it is put down to the message's sender.
+    /// A message that quotes the bot's addresses it, whether or not the
+    /// platform says so, and one whose quote isn't found starts with what
+    /// the quote shows.
     ///
     /// # Errors
     ///
@@ -68,10 +72,15 @@ impl Hub {
     ) -> sqlx::Result<Option<Recorded>> {
         let mut conn = self.db.write().await?;
         let platform = source.platform;
-        let target = match &inbound.target {
+        let mut target = match &inbound.target {
             Some(native) => events::by_native(&mut conn, source, native).await?,
             None => None,
         };
+        if target.is_none()
+            && let Some(quoted) = &inbound.quoted
+        {
+            target = quote::find(&mut conn, source, quoted).await?;
+        }
         if target.is_none() && !matches!(inbound.kind, Kind::Message | Kind::Other) {
             return Ok(None);
         }
@@ -85,7 +94,19 @@ impl Hub {
             Some(event) => event.sender,
             None => self.sender(&mut conn, platform, &inbound.sender).await?,
         };
+        let addressed = inbound.addressed
+            || self
+                .quotes_me(&mut conn, source, inbound.kind, target, &sender)
+                .await?;
         let mut text = String::new();
+        // A command is known by how its message starts.
+        if target.is_none()
+            && !is_command(&inbound.said)
+            && let Some(line) = inbound.quoted.as_ref().and_then(quote::line)
+        {
+            text.push_str(&line);
+            text.push('\n');
+        }
         let mut mentions = BTreeMap::new();
         for piece in &inbound.said {
             match piece {
@@ -105,7 +126,7 @@ impl Hub {
             at: inbound.at,
             kind: inbound.kind,
             sender: &sender,
-            addressed: inbound.addressed,
+            addressed,
             target,
             text: &text,
             mentions: &mentions,
@@ -115,6 +136,29 @@ impl Hub {
             raw: &inbound.raw,
         };
         self.write(&mut conn, &event).await.map(Some)
+    }
+
+    /// Whether an event of `kind` by `sender` is a message that quotes one of
+    /// the bot's, `target`.
+    async fn quotes_me(
+        &self,
+        conn: &mut Conn,
+        source: &Source,
+        kind: Kind,
+        target: Option<EventId>,
+        sender: &Sender,
+    ) -> sqlx::Result<bool> {
+        let (Kind::Message, Some(target), Some(adapter)) =
+            (kind, target, self.adapter(source.platform))
+        else {
+            return Ok(false);
+        };
+        let me = self.me(conn, adapter).await?;
+        if sender.principal == me {
+            return Ok(false);
+        }
+        let quoted = events::get(conn, source.sandbox, target).await?;
+        Ok(quoted.is_some_and(|quoted| quoted.sender.principal == me))
     }
 
     /// Writes `event` and tells the streams of it.
@@ -195,4 +239,15 @@ impl Hub {
         mine.get(&(adapter.platform(), adapter.me().id.clone()))
             .copied()
     }
+}
+
+/// Whether a message is a command, the agent's or the host's: it starts with
+/// a slash, after any mentions.
+fn is_command(said: &[Said]) -> bool {
+    (said.iter())
+        .find_map(|piece| match piece {
+            Said::Text(text) => Some(text.trim_start()).filter(|text| !text.is_empty()),
+            Said::Mention { .. } | Said::All => None,
+        })
+        .is_some_and(|text| text.starts_with('/'))
 }

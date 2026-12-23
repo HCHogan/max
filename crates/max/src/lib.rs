@@ -14,6 +14,7 @@ pub mod hub;
 pub mod ingest;
 pub mod llm;
 pub mod post;
+pub mod quote;
 pub mod routes;
 pub mod scope;
 pub mod source;
