@@ -79,7 +79,7 @@ A model call streams through a splitter:
 - `<silence>` says nothing.
 - `<@N>` stays in the text, and the host turns it into a mention.
 
-Each message is posted as soon as it is complete. Where the source shows typing, the sign is renewed every 5 s while the turn works on a wake from the chat, or after it has said something since it last waited; a program's wake shows none until Max speaks, as it often comes to nothing. A call that fails before streaming any text is retried up to the model's `retries`. Once anything has been said, it isn't retried. A send the host refuses is fed back to the model as `（这条没发出去：…）`, waking it (up to twice in a row) if the round would otherwise go idle.
+Each message is posted as soon as it is complete. Where the source shows typing, the sign is renewed every 5 s while the turn works on a wake from the chat, or after it has said something since it last waited; a program's wake shows none until Max speaks, as it often comes to nothing. A call that fails before streaming any text is retried up to the model's `retries`, after 1 s, 4 s, then 16 s each time. Once anything has been said, it isn't retried. A send the host refuses is fed back to the model as `（这条没发出去：…）`, waking it (up to twice in a row) if the round would otherwise go idle.
 
 ### Failure and Fallback
 
@@ -125,6 +125,7 @@ Every `timeout(`, `timeout_at(`, `sleep(`, `sleep_until(` and `interval(` in the
 | `max-db/src/db.rs` | SQLite busy timeout / pool acquire timeout | 5 s / 30 s (10 s in tests) |
 | `max-agent/src/agent.rs` | `sleep_until` the waiting turn's idle deadline | `/idle` or the model's `idle_window_secs` |
 | `max-agent/src/agent.rs` | `sleep` before following the events again | 2 s |
+| `max-agent/src/speak.rs` | `sleep` before a failed model call is tried again | 1 s, 4 s, then 16 s |
 | `max-agent/src/agent/follow.rs` | `interval` renewing the typing sign (`TYPING`) | 5 s |
 | `max-agent/src/watchdog.rs` | `interval` of the watchdog's beats | a third of `WatchdogSec`, 100 s |
 | `max-agent/src/agent.rs` | LLM client idle timeout per chunk | 120 s |
