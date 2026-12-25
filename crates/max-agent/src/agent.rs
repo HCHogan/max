@@ -7,7 +7,12 @@
 //! the last before the sandbox was last started: the backlog of a stop, or
 //! a database rebuilt from the start, is read but wakes nothing. With no
 //! cursor yet, the cursor is the head at boot. The cursor stays before a
-//! wake no turn has answered, so a wake outlives a restart of the agent.
+//! wake no turn has answered, and an agent that starts follows the events
+//! from there, so a wake outlives the agent, killed or not. What an
+//! earlier agent kept and this one reads again wakes Max once more at
+//! most: once its turn begins the cursor passes it, so that a message
+//! whose turn kills the agent isn't answered for ever. A command isn't
+//! carried out twice.
 
 use std::collections::HashSet;
 use std::os::unix::fs::PermissionsExt as _;
@@ -192,9 +197,11 @@ pub struct Agent {
     client: Arc<Client>,
     /// The last event taken in.
     cursor: EventId,
-    /// The newest event kept, and the head when the agent started: no turn
-    /// begins before the one reaches the other, so that a turn doesn't cut
-    /// its tail in the middle of a database being rebuilt.
+    /// The newest event an earlier agent kept.
+    seen: EventId,
+    /// The newest event followed, and the head when the agent started: no
+    /// turn begins before the one reaches the other, so that a turn doesn't
+    /// cut its tail in the middle of a database being rebuilt.
     kept: EventId,
     head: EventId,
     saved: EventId,
@@ -240,7 +247,8 @@ async fn serve_until(
     };
     let _ = std::fs::remove_file(&config.socket);
     let listener = UnixListener::bind(&config.socket)?;
-    let kept = db.last_event().await?;
+    let seen = db.last_event().await?;
+    let kept = seen.min(cursor);
     let head = info.head;
     let mut events = config.host.events(kept).await?;
     let client = Arc::new(Client::new(
@@ -254,6 +262,7 @@ async fn serve_until(
         info,
         client,
         cursor,
+        seen,
         kept,
         head,
         saved: cursor,
@@ -355,7 +364,9 @@ impl Agent {
             _ => None,
         };
         if let Some(command) = command {
-            self.command(command, &event, live, tasks).await?;
+            if event.id > self.seen {
+                self.command(command, &event, live, tasks).await?;
+            }
         } else if !me && live {
             let retract = self.may_retract(&event).await;
             if event.addressed {
@@ -368,7 +379,8 @@ impl Agent {
         self.save_cursor().await
     }
 
-    /// Keeps the cursor before the first wake no turn has answered.
+    /// Keeps the cursor before the first wake no turn has answered, but
+    /// for one an earlier agent had, once this one's turn has it.
     async fn save_cursor(&mut self) -> Result<(), Error> {
         let mut first = self.queue.iter().filter_map(|waking| match waking {
             Waking::Event(event) => Some(event.id),
@@ -380,7 +392,8 @@ impl Agent {
             let ids = unhandled
                 .iter()
                 .filter(|wake| wake.direct)
-                .flat_map(|wake| &wake.ids);
+                .flat_map(|wake| &wake.ids)
+                .filter(|id| **id > self.seen);
             floor = floor.into_iter().chain(ids.copied()).min();
         }
         let cursor = floor.map_or(self.cursor, |id| (id - 1).min(self.cursor));

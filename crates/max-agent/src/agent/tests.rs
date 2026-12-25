@@ -53,6 +53,18 @@ async fn start(
     answers: Vec<Answer>,
     cursor: Option<i64>,
 ) -> Harness {
+    start_again(info, backlog, answers, cursor, 0).await
+}
+
+/// [`start`], where an earlier agent has kept the first `kept` events of
+/// the backlog.
+async fn start_again(
+    info: Info,
+    backlog: Vec<Event>,
+    answers: Vec<Answer>,
+    cursor: Option<i64>,
+    kept: usize,
+) -> Harness {
     static RUNS: AtomicUsize = AtomicUsize::new(0);
     let run = RUNS.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("max-agent-{}-{run}", std::process::id()));
@@ -70,6 +82,10 @@ async fn start(
     let db = Db::open(&db_path).await.unwrap();
     if let Some(cursor) = cursor {
         db.set("cursor", Some(&cursor.to_string())).await.unwrap();
+    }
+    let earlier = shared.0.lock().unwrap().events[..kept].to_vec();
+    for event in &earlier {
+        db.add_event(event).await.unwrap();
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -246,6 +262,31 @@ async fn the_backlog_wakes_nothing() {
         harness.db.get("cursor").await.unwrap().as_deref(),
         Some("7")
     );
+    let _ = std::fs::remove_dir_all(&harness.dir);
+}
+
+/// An agent killed in a turn had kept the mention at 2 and carried out the
+/// command at 3, and its cursor is before both: the next agent answers the
+/// mention, and leaves the command. While that turn runs the cursor is
+/// past the mention, so a third agent wouldn't take it up again.
+#[tokio::test]
+async fn a_mention_outlives_a_killed_agent() {
+    let backlog = vec![
+        message(0, at(4, 0), "早"),
+        addressed("<@1> 在吗"),
+        message(0, at(4, 0), "/clear"),
+    ];
+    let answers = vec![Answer::Hang];
+    let harness = start_again(sandbox(), backlog.clone(), answers, Some(1), 3).await;
+    harness.until(|host| host.requests.len() == 1).await;
+    let asked = harness.requests()[0]["messages"].to_string();
+    let new = &asked[asked.find("[新消息]").unwrap()..];
+    assert!(new.contains("<@1> 在吗"), "{new}");
+    assert_eq!(
+        harness.db.get("cursor").await.unwrap().as_deref(),
+        Some("3")
+    );
+    assert!(harness.sent().is_empty(), "{:?}", harness.sent());
     let _ = std::fs::remove_dir_all(&harness.dir);
 }
 

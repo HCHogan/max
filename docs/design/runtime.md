@@ -48,7 +48,7 @@ An event is *live* when its id is past `info.resumed_after`. Events from before 
 - **Programs** wake Max with `maxx wake`, which writes a wake row with its source (`--source`, else the calling unit, else `program`) and pokes the socket. Background commands report their end this way; program wakes wait for any in-flight model call to finish rather than taking it back.
 - A **failed turn** with no event to reply to leaves a wake row saying so, which the next turn reads.
 
-The saved cursor stays before the first direct wake no turn has answered, so a wake survives an agent restart.
+The saved cursor stays before the first direct wake no turn has answered, and an agent that starts follows the events from there, so a wake survives an agent that was killed. An event the earlier agent had kept already wakes Max once more at most: the cursor passes it when its turn begins, so a message whose turn takes the agent or the VM down isn't replayed for ever. Commands among the replayed events aren't carried out again.
 
 ### Commands
 
