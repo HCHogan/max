@@ -1,7 +1,9 @@
 //! A `shell` call, run as a unit of the VM's systemd by `maxx jobs`
 //! (`nix/max-jobs.sh`): `run` waits for a call's end and prints a line of
 //! JSON, `start` starts a background command and prints its unit's name.
-//! The call's caller holds the command's input open while it waits:
+//! What to run is a line on its input, in no process's arguments, where a
+//! `pkill -f` of the command's own would find it.
+//! The call's caller holds that input open while it waits:
 //! when the turn is killed the process is dropped, its input closes, and
 //! the unit is stopped.
 
@@ -11,7 +13,7 @@ use std::time::Duration;
 use avouch::Part;
 use serde::Deserialize;
 use serde_json::json;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::item::VIDEO_TOKENS_PER_SECOND;
@@ -88,7 +90,7 @@ async fn ran(jobs: &[String], call: &Call, video: bool) -> Result<Ran, String> {
     let mut child = Command::new(program)
         .args(args)
         .arg(verb)
-        .arg(asked.to_string())
+        .arg("-")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -96,7 +98,9 @@ async fn ran(jobs: &[String], call: &Call, video: bool) -> Result<Ran, String> {
         .spawn()
         .map_err(|error| format!("maxx jobs didn't start: {error}"))?;
     // Held until the call ends: its end is the caller gone.
-    let _input = child.stdin.take();
+    let mut input = child.stdin.take().ok_or("no input")?;
+    // One that ended without reading it says why itself.
+    let _ = input.write_all(format!("{asked}\n").as_bytes()).await;
     let mut out = Vec::new();
     let mut err = Vec::new();
     let mut stdout = child.stdout.take().ok_or("no output")?;

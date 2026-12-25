@@ -138,6 +138,16 @@ pkgs.testers.runNixOSTest {
         )
         return json.loads(line)
 
+    def asked(verb, **arguments):
+        # As the agent asks: the object on the input, which it then holds,
+        # and in no process's arguments, the test's own included.
+        import base64
+        line = base64.b64encode((json.dumps(arguments) + "\n").encode()).decode()
+        return machine.succeed(
+            f"echo {line} | base64 -d > /run/asked;"
+            f" maxx jobs {verb} - < <(cat /run/asked; exec sleep 300 2> /dev/null)"
+        )
+
     def start(command, **options):
         # A background command: its unit's name.
         options = {"limit": 60} | options
@@ -251,6 +261,17 @@ pkgs.testers.runNixOSTest {
             "f=1; for g in a b; do echo \"[''${f}''${g}]\"; done; test $$ -gt 1 && echo pid; cat <<\\EOT\n[reply#''${id}] it's\nEOT",
         )
         assert said["out"]["head"] == "[1a]\n[1b]\npid\n[reply#''${id}] it's\n", said
+
+    with subtest("a call that kills by a pattern isn't what the pattern finds"):
+        json.loads(asked("start", command="exec -a server.js bash -c 'while true; do sleep 1; done'", limit=60))
+        machine.wait_until_succeeds("pgrep -f '^server.js'")
+        said = json.loads(asked("run", command="pkill -f server.js; echo $?; echo \"$# $0\"", limit=30, shown=100))
+        assert (said["result"], said["out"]["head"]) == ("success", "0\n0 bash\n"), said
+        machine.wait_until_fails("pgrep -f '^server.js'")
+        notice = woken(1)
+        assert "ended by SIGTERM" in notice, notice
+        machine.wait_until_succeeds("test -z \"$(ls /run/max/jobs)\"")
+        machine.succeed("sqlite3 /work/.max/agent.db 'delete from wakes'")
 
     with subtest("a call that removes its own directory still says how it ended"):
         machine.succeed("mkdir -p /work/tmp/gone")

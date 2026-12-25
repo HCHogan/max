@@ -15,14 +15,19 @@
 #       told of its end, unless it was stopped on request.
 #   maxx jobs ended UNIT       the unit's ExecStopPost=
 #   maxx jobs notify UNIT      max-notify@UNIT.service's
+#   JSON is the object, or - for a line of it on the input.
 #   maxx jobs idle SECONDS     max-trim.service's: succeeds if none runs,
 #                              and none has begun or ended in that long
 #
 # The object: .command, what bash -lc runs; .limit, the seconds it may
 # run; .workdir, /work without it, and under /work if it isn't absolute;
 # and for a call, .shown, how many bytes of its output the line carries.
-# What it is, in systemd's list and in the notice, is the command's first
-# line.
+# What a background command is, in systemd's list and in the notice, is
+# its first line.
+#
+# The command is in no process's arguments while it runs, but in a file its
+# bash reads: `pkill -f server.js` in a call would find the call's own bash
+# and systemd-run by it, and end the call instead.
 #
 # A unit is a call or a background command from its start to its end,
 # which its name says, and neither becomes the other. What it is and when
@@ -85,7 +90,10 @@ took() {
 # object asks for it.
 launch() {
   local kind=$1 parsed
-  local command="" title="" workdir="" limit=0 shown=0
+  local command="" title="" workdir="" limit=0 shown=0 asked=$2
+  if [ "$asked" = - ]; then
+    IFS= read -r asked || true
+  fi
   # A title is the command's first line, as a shell shows a command:
   # enough of it to tell runs of one program apart by their arguments.
   if ! parsed=$(jq -r '
@@ -96,7 +104,7 @@ launch() {
       | (text("command") | sub("^\\s+"; "") | split("\n")[0] // "") as $line
       | ("$ " + $line[:200] + (if ($line | length) > 200 then "…" else "" end)) as $title
       | @sh "command=\(text("command")) title=\($title) workdir=\(text("workdir")) limit=\(count("limit")) shown=\(count("shown"))"
-    ' <<< "$2" 2>&1); then
+    ' <<< "$asked" 2>&1); then
     usage "${parsed#jq: error (at <stdin>:*): }"
   fi
   eval "$parsed"
@@ -125,10 +133,8 @@ launch() {
   mkdir -p "$jobs" "$out"
   local args=(
     --quiet --collect --unit="$unit" --slice=max-jobs.slice
-    --description="$title"
-    # The command as it was written: systemd would put the unit's
-    # environment in for each ${…} in it, and make each $$ a $, before
-    # bash saw it (a heredoc's quotes don't keep it out).
+    # What bash is to run is as it was written: systemd would put the
+    # unit's environment in for each ${…}.
     --expand-environment=no
     # Not needed by the end: a command that removed its own directory
     # would have the hook fail there, and end with nothing said.
@@ -138,16 +144,22 @@ launch() {
     --property=ExecStopPost="$self ended $unit"
   )
 
+  # Reads the command from its file, named by its one argument, and is
+  # then as if it had been given it.
+  # shellcheck disable=SC2016
+  local run=(bash -lc 'command=$(< "$1"); shift; eval "$command"' bash)
+
   if [ "$kind" != call ]; then
     # Something of Max's has begun: see idle.
-    touch "$jobs"
-    systemd-run --no-block "${args[@]}" -- bash -lc "$command"
+    printf '%s\n' "$command" > "$jobs/$unit.sh"
+    systemd-run --no-block --description="$title" "${args[@]}" -- "${run[@]}" "$jobs/$unit.sh"
     jq -nc --arg unit "$unit" --arg out "$out/$unit.txt" '{unit: $unit, out: $out}'
     return
   fi
 
   local dir=$jobs/$unit
   mkdir "$dir"
+  printf '%s\n' "$command" > "$dir/command"
   # What earlier calls left in /work for the model to see, which the host
   # has read long since: a call is over within minutes.
   find /work/.max/shown -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf {} + 2> /dev/null || true
@@ -182,7 +194,7 @@ launch() {
   fi
   # It returns once the unit has ended and its hook has run. The unit's
   # own status is in what the hook wrote.
-  systemd-run --wait "${args[@]}" -- bash -lc "$command" < /dev/null > /dev/null 2> "$dir/failed" 9>&- || true
+  systemd-run --wait --description="$unit" "${args[@]}" -- "${run[@]}" "$dir/command" < /dev/null > /dev/null 2> "$dir/failed" 9>&- || true
   [ -z "$caller" ] || kill "$caller" 2> /dev/null || true
   if [ -e "$dir/gone" ]; then
     # Its caller is gone: clear its run directory and say nothing.
@@ -292,6 +304,7 @@ ended() {
       # Something of Max's has ended: see idle.
       mkdir -p "$jobs"
       touch "$jobs"
+      rm -f "$jobs/$unit.sh"
       # Stopped on request: whoever asked knows.
       ! stopping "$unit" || return 0
       notice "$unit" "${SERVICE_RESULT:-}" "${EXIT_CODE:-}" "${EXIT_STATUS:-}" > "$jobs/$unit.json.new"

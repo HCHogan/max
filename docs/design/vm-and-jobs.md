@@ -78,7 +78,7 @@ All work in a guest is systemd units (`nix/max-jobs.sh`, `nix/max-units.sh`, `ni
 
 ### Calls and Background Commands (`max-jobs.slice`)
 
-- **A call** (`maxx jobs run`, the `shell` tool) is a transient `max-call-<hex>` unit with its `RuntimeMaxSec` (120 s default, 600 s max) and `/run/max/jobs/<unit>/` as `MAX_CALL`, where `maxx show` leaves pictures. Its full output is saved in `/work/.max/out/<unit>.txt`, and shown up to 16 KiB as head and tail. The caller holds the call's stdin, and the unit stops when it closes, so a turn that ends stops its calls.
+- **A call** (`maxx jobs run`, the `shell` tool) is a transient `max-call-<hex>` unit with its `RuntimeMaxSec` (120 s default, 600 s max) and `/run/max/jobs/<unit>/` as `MAX_CALL`, where `maxx show` leaves pictures. Its full output is saved in `/work/.max/out/<unit>.txt`, and shown up to 16 KiB as head and tail. The caller holds the call's stdin, and the unit stops when it closes, so a turn that ends stops its calls. What to run comes as a line on that stdin and reaches bash through a file, never as an argument, so a `pkill -f` in a call doesn't match the call itself.
 - **A background command** (`maxx jobs start`, `shell` with `background: true`) is a `max-job-<hex>` unit with a 6 h limit by default and 24 h at most, and returns at once with the unit and its output file. When it ends, `max-notify@` wakes Max with `[<unit> 完成] <title>`, the exit status, how long it ran, and the end of its output (at most 3000 characters), as the job's own unit. An explicit stop (`systemctl stop`, `/kill`) sends no notice.
 
 ### Background Coding Agents (`fx`)
