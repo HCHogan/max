@@ -110,26 +110,6 @@ impl Machine {
         }
     }
 
-    /// Requests `systemctl stop --no-block` and removes the GC root immediately.
-    /// The returned future resolves once `systemctl` accepts the stop request;
-    /// a subsequent boot of the same VM awaits it so the stop cannot race with
-    /// and cancel the new start.
-    pub(super) fn stop(&self) -> impl Future<Output = ()> + Send + use<> {
-        let stopping = self
-            .systemctl(&["stop", "--no-block"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        self.unroot();
-        let unit = self.unit.clone();
-        async move {
-            if let Err(error) = stopping.await {
-                warn!(%unit, %error, "couldn't ask systemd to stop a VM");
-            }
-        }
-    }
-
     /// Synchronously unlinks the Nix GC root for this VM so it cannot race
     /// with a subsequent boot's `keep`.
     pub(super) fn unroot(&self) {
@@ -149,7 +129,8 @@ impl Machine {
         }
     }
 
-    /// Stops the unit synchronously and removes its GC root.
+    /// Stops the unit, whose guest shuts down first, and removes its GC root
+    /// once it has ended.
     pub(super) async fn stopped(&self) {
         if let Err(error) = self.run(&["stop"]).await {
             warn!(unit = %self.unit, error = format!("{error:#}"), "couldn't stop a VM");

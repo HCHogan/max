@@ -8,8 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::FutureExt;
-use futures_util::future::{BoxFuture, join_all};
+use futures_util::future::join_all;
 use max_wire::SandboxId;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
@@ -40,6 +39,10 @@ enum State {
         attached: bool,
     },
     Running(Box<Running>),
+    /// Its guest is shutting down, on the slot until it has.
+    Stopping {
+        slot: usize,
+    },
 }
 
 struct Running {
@@ -76,9 +79,8 @@ struct Service {
     lost: UnboundedSender<SandboxId>,
     /// VMs of `broken` that run all the same.
     risen: UnboundedSender<SandboxId>,
-    /// `systemctl stop`s not yet taken by systemd; a boot of the same VM
-    /// waits for its stop first, so the stop can't cancel it.
-    stopping: HashMap<SandboxId, BoxFuture<'static, ()>>,
+    /// VMs whose stop is done.
+    stopped: UnboundedSender<SandboxId>,
     /// The sandboxes whose VM is to be on.
     on: BTreeSet<SandboxId>,
     /// Those taken out of `on` because their VM kept failing to boot.
@@ -97,6 +99,7 @@ pub(super) async fn run(
     let (booted, mut booted_rx) = mpsc::unbounded_channel();
     let (lost, mut lost_rx) = mpsc::unbounded_channel();
     let (risen, mut risen_rx) = mpsc::unbounded_channel();
+    let (stopped, mut stopped_rx) = mpsc::unbounded_channel();
     let mut service = Service {
         free: (0..config.slots.len()).rev().collect(),
         config,
@@ -106,7 +109,7 @@ pub(super) async fn run(
         booted,
         lost,
         risen,
-        stopping: HashMap::new(),
+        stopped,
         on: BTreeSet::new(),
         broken: BTreeSet::new(),
         queued: VecDeque::new(),
@@ -115,17 +118,21 @@ pub(super) async fn run(
     };
     let running = machine::running(&service.config).await;
     machine::unroot_ended(&service.config, &running);
+    // Stopped together, since each guest takes its time to shut down, and
+    // before any boots: they are on slots that count as free.
+    let mut unwanted = Vec::new();
     for sandbox in running {
-        if on.contains(&sandbox) {
-            service.attach(sandbox).await;
-        } else {
+        if !on.contains(&sandbox) {
             warn!(
                 sandbox,
                 "a VM runs whose sandbox is stopped; it is stopped too"
             );
-            Machine::of(&service.config, sandbox).stopped().await;
+        } else if service.attach(sandbox).await {
+            continue;
         }
+        unwanted.push(Machine::of(&service.config, sandbox));
     }
+    join_all(unwanted.iter().map(Machine::stopped)).await;
     for sandbox in on {
         service.keep(sandbox);
     }
@@ -148,6 +155,7 @@ pub(super) async fn run(
             Some((sandbox, result)) = booted_rx.recv() => service.booted(sandbox, result),
             Some(sandbox) = lost_rx.recv() => service.reattach(sandbox),
             Some(sandbox) = risen_rx.recv() => service.risen(sandbox),
+            Some(sandbox) = stopped_rx.recv() => service.stopped(sandbox),
             _ = sweep.tick() => service.sweep(),
         }
     }
@@ -160,6 +168,8 @@ impl Service {
         match self.vms.get(&sandbox) {
             Some(State::Running(running)) => Seen::Running(running.lend()),
             Some(State::Booting { .. }) => Seen::Booting,
+            Some(State::Stopping { .. }) if self.on.contains(&sandbox) => Seen::Booting,
+            Some(State::Stopping { .. }) => Seen::Off,
             None if self.on.contains(&sandbox) => Seen::Down,
             None if self.broken.contains(&sandbox) => Seen::Broken,
             None => Seen::Off,
@@ -175,18 +185,38 @@ impl Service {
         self.pump();
     }
 
-    /// Stops `sandbox`'s VM and keeps it off. A boot under way is stopped
-    /// when it is done.
+    /// Stops `sandbox`'s VM and keeps it off, unless it is kept again
+    /// meanwhile. A boot under way is stopped when it is done.
     fn stop(&mut self, sandbox: SandboxId) {
         self.on.remove(&sandbox);
         self.broken.remove(&sandbox);
         self.queued.retain(|queued| *queued != sandbox);
         if let Some(State::Running(running)) = self.vms.get(&sandbox) {
-            self.free.push(running.slot);
-            self.vms.remove(&sandbox);
-            let machine = Machine::of(&self.config, sandbox);
-            self.stopping.insert(sandbox, machine.stop().boxed());
+            let slot = running.slot;
+            self.shut(sandbox, slot);
             info!(sandbox, "a VM is stopped");
+        }
+    }
+
+    /// Stops `sandbox`'s unit, which holds `slot` until it has ended:
+    /// another VM on it meanwhile would share its tap.
+    fn shut(&mut self, sandbox: SandboxId, slot: usize) {
+        self.vms.insert(sandbox, State::Stopping { slot });
+        let machine = Machine::of(&self.config, sandbox);
+        let stopped = self.stopped.clone();
+        self.boots.spawn(move |_| async move {
+            machine.stopped().await;
+            let _ = stopped.send(sandbox);
+        });
+    }
+
+    /// Takes the slot of a VM that has ended back, for whichever waits for
+    /// one, this one's next boot among them.
+    fn stopped(&mut self, sandbox: SandboxId) {
+        if let Some(&State::Stopping { slot }) = self.vms.get(&sandbox) {
+            self.vms.remove(&sandbox);
+            self.free.push(slot);
+            self.queue_down();
         }
     }
 
@@ -229,11 +259,7 @@ impl Service {
         );
         let (config, guest) = (Arc::clone(&self.config), Arc::clone(&self.guest));
         let booted = self.booted.clone();
-        let stopping = self.stopping.remove(&sandbox);
         self.boots.spawn(move |_| async move {
-            if let Some(stopping) = stopping {
-                stopping.await;
-            }
             let started = Instant::now();
             let slot = (slot, &config.slots[slot]);
             let booting = machine::boot(&config, &guest, sandbox, slot, units);
@@ -256,8 +282,9 @@ impl Service {
     }
 
     /// Attaches to `sandbox`'s VM if it booted max's image and its slot is
-    /// free; stops it otherwise, to be booted on the image max boots.
-    async fn attach(&mut self, sandbox: SandboxId) {
+    /// free; `false` if it is to be stopped, and booted on the image max
+    /// boots.
+    async fn attach(&mut self, sandbox: SandboxId) -> bool {
         let machine = Machine::of(&self.config, sandbox);
         let usable = match Boot::read(&machine.dir).await {
             Err(error) => Err(format!("{error:#}")),
@@ -275,26 +302,30 @@ impl Service {
             },
         };
         match usable {
-            Ok(boot) => self.begin_attach(sandbox, boot.slot, boot.units),
+            Ok(boot) => {
+                self.begin_attach(sandbox, boot.slot, boot.units);
+                true
+            }
             Err(why) => {
                 warn!(
                     sandbox,
                     why, "a VM that runs can't be attached to, and is stopped"
                 );
-                machine.stopped().await;
+                false
             }
         }
     }
 
     fn reattach(&mut self, sandbox: SandboxId) {
-        let Some(State::Running(running)) = self.vms.remove(&sandbox) else {
+        let Some(State::Running(running)) = self.vms.get(&sandbox) else {
             return;
         };
+        let (slot, units) = (running.slot, running.units);
         warn!(
             sandbox,
             "a VM's guest doesn't answer; attaching to it again"
         );
-        self.begin_attach(sandbox, running.slot, running.units);
+        self.begin_attach(sandbox, slot, units);
     }
 
     /// Boots a VM left off for failing that something other than max started:
@@ -355,14 +386,11 @@ impl Service {
         let machine = match result {
             Ok(machine) if self.on.contains(&sandbox) => machine,
             // Stopped while it booted.
-            Ok(machine) => {
-                self.free.push(slot);
-                self.stopping.insert(sandbox, machine.stop().boxed());
+            Ok(_) => {
+                self.shut(sandbox, slot);
                 return;
             }
             Err(unusable) => {
-                let machine = Machine::of(&self.config, sandbox);
-                self.free.push(slot);
                 self.failed.entry(sandbox).or_default().push(Instant::now());
                 if !units {
                     // Booted without its units and failed still: it waits
@@ -375,12 +403,11 @@ impl Service {
                     );
                 }
                 match unusable {
-                    Unusable::Failed => {
-                        self.stopping.insert(sandbox, machine.stop().boxed());
-                    }
+                    Unusable::Failed => self.shut(sandbox, slot),
                     Unusable::Gone => {
                         warn!(sandbox, "a VM that ran has ended by itself");
-                        machine.unroot();
+                        self.free.push(slot);
+                        Machine::of(&self.config, sandbox).unroot();
                     }
                 }
                 return;
@@ -397,12 +424,10 @@ impl Service {
     }
 
     fn sweep(&mut self) {
-        self.stopping
-            .retain(|_, stopping| stopping.as_mut().now_or_never().is_none());
         let running: Vec<(SandboxId, Arc<Path>)> = (self.vms.iter())
             .filter_map(|(&sandbox, state)| match state {
                 State::Running(running) => Some((sandbox, Arc::clone(&running.vsock))),
-                State::Booting { .. } => None,
+                State::Booting { .. } | State::Stopping { .. } => None,
             })
             .collect();
         let lost = self.lost.clone();
@@ -417,9 +442,9 @@ impl Service {
             });
             join_all(asked).await;
         });
-        // One whose stop systemd hasn't taken yet may still look active.
+        // One that is still being stopped may look active.
         let broken: Vec<(SandboxId, Machine)> = (self.broken.iter())
-            .filter(|sandbox| !self.stopping.contains_key(sandbox))
+            .filter(|sandbox| !self.vms.contains_key(sandbox))
             .map(|&sandbox| (sandbox, Machine::of(&self.config, sandbox)))
             .collect();
         if !broken.is_empty() {
@@ -432,6 +457,11 @@ impl Service {
                 }
             });
         }
+        self.queue_down();
+    }
+
+    /// Boots the VMs that are to be on and aren't.
+    fn queue_down(&mut self) {
         let down: Vec<SandboxId> = (self.on.iter())
             .filter(|sandbox| !self.vms.contains_key(sandbox) && !self.queued.contains(sandbox))
             .copied()

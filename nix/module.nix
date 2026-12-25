@@ -203,6 +203,12 @@ let
         local log=$1
         shift
         ${lib.getExe pkgs.virtiofsd} "$@" > "$log" 2>&1 || true
+        # A guest that powered off takes cloud-hypervisor with it, a moment
+        # after the shares.
+        for _ in $(seq 20); do
+          kill -0 $$ 2> /dev/null || return 0
+          sleep 0.1
+        done
         if kill -0 $$ 2> /dev/null; then
           echo "virtiofsd ended ($log) under a VM that ran: the guest reset, or virtiofsd failed, and the VM ends with it" >&2
           kill -KILL $$
@@ -238,6 +244,41 @@ let
         --fs "socket=$dir/store.sock,tag=store" "socket=$dir/work.sock,tag=work" \
         --net "mac=02:00:00:00:00:01,num_queues=$((2 * CPUS)),tap=$TAP" \
         > cloud-hypervisor.log 2>&1
+    '';
+  };
+
+  # The unit's stop: the guest's systemd is asked to power off, at its
+  # Varlink socket as max asks it, so that the agent ends its turn, and
+  # databases and Max's programs are closed, rather than all of it cut off.
+  # cloud-hypervisor ends with its guest. One that doesn't take it within 5
+  # seconds, or isn't done in 30, systemd ends by SIGTERM, which is a power
+  # cut to the guest.
+  vmStop = pkgs.writeShellApplication {
+    name = "${name}-vm-stop";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.gnugrep
+      pkgs.socat
+    ];
+    text = ''
+      # It has ended by itself.
+      [ -n "''${MAINPID:-}" ] || exit 0
+      cd "$1"
+      rm -f poweroff.log
+      call='{"method":"io.systemd.Unit.StartTransient","parameters":{"context":{"ID":"max-poweroff-'$$'.service","Service":{"Type":"oneshot","ExecStart":[{"path":"/run/current-system/sw/bin/systemctl","arguments":["systemctl","poweroff"]}]}}}}'
+      # The connection is kept open: an end of input would close it before
+      # the answer.
+      { printf 'CONNECT 7778\n%s\0' "$call"; sleep 30; } \
+        | socat - UNIX-CONNECT:notify.vsock > poweroff.log 2>&1 &
+      for n in $(seq 150); do
+        kill -0 "$MAINPID" 2> /dev/null || exit 0
+        if [ "$n" = 25 ] && ! grep -aq '"parameters"' poweroff.log; then
+          echo "the guest didn't take the power-off, and is cut off: $(tr -d '\0' < poweroff.log)" >&2
+          exit 0
+        fi
+        sleep 0.2
+      done
+      echo "the guest hasn't powered off in 30 seconds, and is cut off" >&2
     '';
   };
 
@@ -648,7 +689,9 @@ in
         ExecStart = "${vmStart}/bin/${name}-vm ${vmDir}/%I";
         # Not what the VM needs to run: a failure is only logged.
         ExecStartPost = "-+${vmRegister} %i";
-        TimeoutStopSec = 10;
+        ExecStop = "${lib.getExe vmStop} ${vmDir}/%I";
+        # For the guest to power off, and again for what is left then.
+        TimeoutStopSec = 40;
       };
     };
     environment.systemPackages = [ dbShell ] ++ lib.optional vm vmSsh;

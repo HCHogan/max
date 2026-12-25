@@ -101,6 +101,8 @@ let
   probeUnit = pkgs.writeText "probe.service" ''
     [Service]
     ExecStart=/bin/sh /work/probe.sh
+    # What a program does as it is stopped, which a power cut leaves out.
+    ExecStop=/bin/sh -c "sleep 1; echo closed >> /work/closed"
     Restart=always
 
     [Install]
@@ -331,6 +333,9 @@ pkgs.testers.runNixOSTest {
     assert machine.succeed("systemctl show -P MainPID maxx-vm@7.service").strip() != pid
     pid = machine.succeed("systemctl show -P MainPID maxx-vm@7.service").strip()
     boot = machine.succeed(f"{last} | cut -d' ' -f1").strip()
+    # The guest it stopped shut down, its units with it, and wasn't cut off.
+    assert machine.succeed(f"cat {work}/closed") == "closed\n"
+    machine.fail("journalctl -u 'maxx-vm@*' -o cat | grep -E 'cut off|virtiofsd ended'")
     # What it boots now is what is rooted.
     second = machine.succeed(rooted).strip()
     assert second != first and "max-guest.json" in second, (first, second)
