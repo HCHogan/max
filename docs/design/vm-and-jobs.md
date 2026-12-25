@@ -64,7 +64,7 @@ The guest's `ssh_config` has `Host *.max` with `ProxyCommand maxx connect %h`. `
 | `max-notify@.service` | Delivers a background command's end as a wake, retrying from 2 s up to every 60 s. |
 | `sshd` | On vsock 22, for links and the operator. |
 
-Guest systemd's `DefaultEnvironment` sets `HOME=/work`. `/dev/net/tun` is there, so Max can run `tailscaled` as a resident unit to reach a tailnet.
+Guest systemd's `DefaultEnvironment` sets `HOME=/work` and `MAX_URL`. `/dev/net/tun` is there, so Max can run `tailscaled` as a resident unit to reach a tailnet.
 
 ### The Agent Unit and Its Fallback
 

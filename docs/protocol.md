@@ -154,4 +154,4 @@ These are the image's, not the host's: the host knows nothing of them.
 - **Paths**: `/work` is the sandbox's persistent directory and `HOME`. `/work/.max/` holds the default agent's database (`agent.db`), its memory (`memory.md`), job output (`out/`), and resident units (`systemd/`).
 - **The agent's socket**: `/run/max/agent.sock`. `maxx wake` writes a wake into the agent's database and connects here to tell the agent to read it. A replacement agent is free to ignore both.
 - **Web search**: `maxx web-search` asks Exa's keyless MCP endpoint from the VM, and when that refuses or fails, Exa's search API through the host's API named `exa`.
-- **Environment**: `MAX_URL` (default `http://127.0.0.1:7777`) is where the default agent and `maxx` reach the host.
+- **Environment**: `MAX_URL`, `http://127.0.0.1:7777`, is set for every unit, calls and background commands among them. It is where the default agent and `maxx` reach the host, and they take that address without it too.

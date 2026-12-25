@@ -432,8 +432,9 @@ in
   # commands; NixOS's own units each set one. Nor does systemd give a unit
   # without User= a HOME, so the commands' login shells built PATH out of
   # /.nix-profile/bin and the like (2026-11-05). Home is /work, so what Max
-  # keeps in ~ outlives the VM.
-  systemd.settings.Manager.DefaultEnvironment = "PATH=/run/wrappers/bin:/run/current-system/sw/bin HOME=/work";
+  # keeps in ~ outlives the VM. MAX_URL is where the host is (max-host),
+  # as the prompt and docs/protocol.md name it.
+  systemd.settings.Manager.DefaultEnvironment = "PATH=/run/wrappers/bin:/run/current-system/sw/bin HOME=/work MAX_URL=http://127.0.0.1:7777";
   users.users.root.home = lib.mkForce "/work";
 
   # systemd-ssh-generator puts sshd on vsock port 22. Nothing reaches the

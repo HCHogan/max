@@ -58,7 +58,7 @@ let
   '';
   # A call, as the guest's agent runs one.
   call = pkgs.writeText "call.sh" ''
-    exec maxx jobs run '{"limit": 10, "shown": 100, "command": "echo ran"}' < /dev/null
+    exec maxx jobs run '{"limit": 10, "shown": 100, "command": "echo ran $MAX_URL"}' < /dev/null
   '';
   # A page in the browser, by a program, as Max opens one.
   page = pkgs.writeText "page.js" ''
@@ -247,7 +247,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("maxx-ssh 7 'systemctl is-active max-agent.service' < /dev/null")
     assert machine.succeed("maxx-ssh 7 'jq -r .model /etc/max/agent.json' < /dev/null").strip() == "local/small"
     ran = machine.succeed("maxx-ssh 7 'env -i $(systemctl show -P Environment max-agent.service) /bin/sh /work/call.sh' < /dev/null")
-    assert '"status":"0"' in ran and '"head":"ran\\n"' in ran, ran
+    assert '"status":"0"' in ran and '"head":"ran http://127.0.0.1:7777\\n"' in ran, ran
     # An agent of Max's own at /work/.max/agent runs in place of the
     # image's; one that keeps failing gives way to the image's fallback,
     # which starting max-agent again stops.
