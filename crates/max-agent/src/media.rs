@@ -253,17 +253,24 @@ fn extension_for_mime(mime: &str) -> Option<&'static str> {
 
 /// `bytes` as a video for the model, with its seconds: an MP4 within
 /// [`VIDEO_BYTES`] only.
-#[must_use]
-pub fn video(bytes: Vec<u8>) -> Option<(Media, f64)> {
+///
+/// # Errors
+///
+/// Why it can't be shown, for the model.
+pub fn video(bytes: Vec<u8>) -> Result<(Media, f64), String> {
     if bytes.len() > VIDEO_BYTES {
-        return None;
+        return Err(format!(
+            "it is {} MiB and a video may be {} at most; ffmpeg can make it smaller or cut it",
+            bytes.len().div_ceil(1 << 20),
+            VIDEO_BYTES >> 20
+        ));
     }
-    let seconds = mp4_seconds(&bytes)?;
+    let seconds = mp4_seconds(&bytes).ok_or("it isn't an MP4; ffmpeg can make one of it")?;
     let media = Media {
         mime: "video/mp4".to_owned(),
         data: bytes.into(),
     };
-    Some((media, seconds))
+    Ok((media, seconds))
 }
 
 /// The length of an MP4 in seconds, from its movie header.

@@ -190,15 +190,25 @@ async fn told(ended: Ended, limit: Duration, video: bool) -> Ran {
                     extra_tokens.saturating_add(secs.saturating_mul(VIDEO_TOKENS_PER_SECOND));
                 Part::Video { media }
             }),
-            "video" => None,
+            "video" => Err(
+                "the model you run on watches no videos; ffmpeg can take frames of it as pictures"
+                    .to_owned(),
+            ),
             _ => tokio::task::spawn_blocking(move || media::picture(bytes))
                 .await
                 .ok()
                 .flatten()
-                .map(|media| Part::Image { media }),
+                .map(|media| Part::Image { media })
+                .ok_or_else(|| {
+                    let most = media::PICTURE_BYTES >> 20;
+                    format!("it isn't a picture that can be read, or is over {most} MiB")
+                }),
         };
-        let left_out = format!("[{} can't be shown]", shown.path);
-        parts.push(part.unwrap_or_else(|| Part::text(left_out)));
+        parts.push(
+            part.unwrap_or_else(|why| {
+                Part::text(format!("[{} can't be shown: {why}]", shown.path))
+            }),
+        );
     }
     let more = ended.shown.len().saturating_sub(SHOWN_FILES);
     if more > 0 {

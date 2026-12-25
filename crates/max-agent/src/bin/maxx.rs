@@ -4,8 +4,8 @@
 //! `maxx --outcome NAME -` reads a command's arguments as one JSON object
 //! of its options' names on stdin, and prints `{"ok": true, "value": …}`
 //! or `{"ok": false, "error": {"code", "message"}}`: how `tools.js` calls.
-//! `maxx jobs` and `maxx units` are the image's scripts, which `bin/maxx`
-//! runs before this.
+//! `maxx jobs` and `maxx units apply` are the image's scripts, which
+//! `bin/maxx` runs before this; the latter is declared here for its help.
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -56,8 +56,18 @@ enum Command {
     WebSearch(Words),
     /// Wakes Max with a line only Max reads.
     Wake(Wake),
+    /// The resident programs and timers of /work/.max/systemd.
+    #[command(subcommand)]
+    Units(Units),
     /// Prints a detailed manual for a topic (units, agent, browser, discord).
     Help(Help),
+}
+
+#[derive(Subcommand)]
+enum Units {
+    /// Installs and starts the units there are, and removes those gone;
+    /// how to write one is in `maxx help units`.
+    Apply,
 }
 
 #[derive(Subcommand)]
@@ -151,7 +161,7 @@ struct Events {
 struct MediaGet {
     /// The file's SHA-256, or the start of it.
     sha256: String,
-    /// Where to save it; /work/chat/ by default.
+    /// Where to save it, a file or a directory; /work/chat/ by default.
     path: Option<String>,
 }
 
@@ -391,6 +401,7 @@ async fn call(command: Command) -> Result<Value, Failure> {
             }
         }
         Command::Wake(args) => wake(args).await,
+        Command::Units(Units::Apply) => Err(bad("only a VM's own maxx applies units")),
         Command::Help(args) => Ok(json!({"text": help_text(args)?})),
     }
 }
@@ -610,10 +621,12 @@ async fn follow(args: Events) -> ExitCode {
 
 async fn media_get(host: &Host, args: MediaGet) -> Result<Value, Failure> {
     let (bytes, mime) = host.media_with_mime(&args.sha256).await?;
+    let into = |path: &str| path.ends_with('/') || std::path::Path::new(path).is_dir();
     let path = match args.path {
-        Some(path) => path,
-        None => {
+        Some(path) if !into(&path) => path,
+        dir => {
             let work = std::env::var("MAX_WORK").unwrap_or("/work".to_owned());
+            let dir = dir.unwrap_or(format!("{work}/chat"));
             let known = open_db().await?.media(&args.sha256).await?;
             let (hash, stored_name) = match known {
                 Some((sha256, _, name)) => (sha256, name),
@@ -621,7 +634,7 @@ async fn media_get(host: &Host, args: MediaGet) -> Result<Value, Failure> {
             };
             let filename =
                 media::default_download_name(&hash, stored_name.as_deref(), mime.as_deref());
-            format!("{work}/chat/{filename}")
+            format!("{}/{filename}", dir.trim_end_matches('/'))
         }
     };
     if let Some(dir) = std::path::Path::new(&path).parent() {
