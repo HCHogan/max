@@ -19,7 +19,7 @@ use crate::media;
 use crate::tools::{Call, SHOWN_BYTES};
 
 /// The most pictures and videos one call shows.
-pub const SHOWN_FILES: usize = 4;
+pub const SHOWN_FILES: usize = 16;
 
 /// What a call gave: its result's parts, extra estimated tokens (such as video
 /// duration), and whether it failed.

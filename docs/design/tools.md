@@ -8,7 +8,7 @@ The default agent gives the model one tool, `shell`. Everything Max can do beyon
 
 - **Foreground**: 120 s by default, at most 600 s. The call is a `max-call-*` unit, and it stops when the turn lets go of it.
 - **Background**: 6 h by default, at most 24 h. The call is a `max-job-*` unit whose name comes back at once. Its end comes back as a wake, `[max-job-… 完成]`.
-- **Pictures and video**: `maxx show <path>…` attaches files from `/work` to the call's result, so the model sees them and the chat doesn't. A call shows 4 at most, and says how many it left out. A video is shown only to a model with `video`.
+- **Pictures and video**: `maxx show <path>…` attaches files from `/work` to the call's result, so the model sees them and the chat doesn't. A call shows 16 at most, and says how many it left out. A video is shown only to a model with `video`.
 - **Malformed calls**: a call to an unknown tool, bad arguments, or an empty command is answered as the call's result with the reason, and the turn goes on.
 
 Calls in one output run concurrently. A login shell reads `/work/.profile`, so what Max puts there applies to every call.
