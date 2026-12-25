@@ -150,17 +150,17 @@ impl Speaker {
                 self.host
                     .react(&source, target, emoji)
                     .await
-                    .map(|done| done.id)
+                    .map(drop)
                     .map_err(|error| error.to_string())
             }
         };
         match sent {
-            Ok(_) => {}
+            Ok(()) => {}
             Err(error) => said.failed.push(error),
         }
     }
 
-    async fn post(&self, message: Message) -> Result<EventId, String> {
+    async fn post(&self, message: Message) -> Result<(), String> {
         let source = match message.reply_to {
             Some(target) => self.source_of(target).await,
             None => self.source.clone(),
@@ -180,9 +180,9 @@ impl Speaker {
             silent: false,
         };
         self.host
-            .post(&source, &message)
+            .send(&source, message)
             .await
-            .map(|posted| posted.id)
+            .map(drop)
             .map_err(|error| error.to_string())
     }
 

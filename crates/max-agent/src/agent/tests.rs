@@ -308,7 +308,8 @@ async fn a_follow_up_retakes_the_call() {
 }
 
 /// `<media:/work/...>` uploads a local file automatically with its filename
-/// and inferred kind preserved.
+/// and inferred kind preserved. QQ shows no text under a file that isn't a
+/// picture, so the text goes ahead of it.
 #[tokio::test]
 async fn media_tag_uploads_local_path_with_filename() {
     let harness = start(
@@ -323,15 +324,17 @@ async fn media_tag_uploads_local_path_with_filename() {
     harness.ended(&["answered"]).await;
     let host = harness.shared.0.lock().unwrap();
     assert_eq!(host.media_uploads, 1);
-    assert_eq!(host.posts.len(), 1);
+    assert_eq!(host.posts.len(), 2);
     assert_eq!(host.posts[0].text, "报告好了");
-    assert_eq!(host.posts[0].attachments.len(), 1);
+    assert!(host.posts[0].attachments.is_empty());
+    assert_eq!(host.posts[1].text, "");
+    assert_eq!(host.posts[1].attachments.len(), 1);
     assert_eq!(
-        host.posts[0].attachments[0].name.as_deref(),
+        host.posts[1].attachments[0].name.as_deref(),
         Some("report.pdf")
     );
     assert_eq!(
-        host.posts[0].attachments[0].kind,
+        host.posts[1].attachments[0].kind,
         max_wire::UploadKind::File
     );
     drop(host);

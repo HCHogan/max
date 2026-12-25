@@ -20,7 +20,7 @@ Calls in one output run concurrently. A login shell reads `/work/.profile`, so w
 | Command | Does |
 | --- | --- |
 | `history [words…] [--who] [--after] [--before] [--limit]`, `history --id N [--raw]` | Searches or reads the agent's copy of the events (see [storage-and-context.md](storage-and-context.md#memory-and-history)). |
-| `send [--to source] [--reply-to N] [--media path_or_prefix]… [--silent] text` | Posts a message, written as Max writes replies. `--to` takes a source's id or its tag, here and in `native`. Local file paths, relative to the caller's working directory, are uploaded automatically with their filename preserved; only SILK audio goes as a voice message, other audio as a file. Defaults to the sandbox's first source. |
+| `send [--to source] [--reply-to N] [--media path_or_prefix]… [--silent] text` | Posts a message, written as Max writes replies. `--to` takes a source's id or its tag, here and in `native`. Local file paths, relative to the caller's working directory, are uploaded automatically with their filename preserved; only SILK audio goes as a voice message, other audio as a file. Defaults to the sandbox's first source. What the platform doesn't take as one message goes as several: QQ takes one file a message, with text only under a picture. Prints the first message's ids, and the rest as `more`; when one isn't sent, the error names those that were. |
 | `react N emoji`, `edit N text`, `delete N` | Acts on a message, in the source it belongs to. |
 | `native [--to source] METHOD path [JSON]` | Calls the platform's own API inside the chat. Prints `{body}`. |
 | `events [--after N]` | Follows the event stream and prints one line per event, from the head or after `N`. When the stream ends it follows again after 2 s. |

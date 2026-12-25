@@ -75,7 +75,7 @@ A model call streams through a splitter:
 - A blank line outside code ends a message.
 - `<reply:N>` makes the message a reply to event `N`. It is posted to `N`'s source; untagged messages go to the source of the event that last addressed Max.
 - `<react:N:emoji>` reacts to `N`.
-- `<media:path_or_prefix>` attaches a local file (auto-uploaded with its filename preserved) or a file already in the sandbox by SHA-256 prefix.
+- `<media:path_or_prefix>` attaches a local file (auto-uploaded with its filename preserved) or a file already in the sandbox by SHA-256 prefix. A message may have several, sent as several messages where the platform takes only one each, as `maxx send` does.
 - `<silence>` says nothing.
 - `<@N>` stays in the text, and the host turns it into a mention.
 

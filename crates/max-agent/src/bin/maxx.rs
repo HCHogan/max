@@ -100,7 +100,8 @@ struct Send {
     to: Option<String>,
     #[arg(long)]
     reply_to: Option<EventId>,
-    /// A file to attach, by its SHA-256 or the start of it.
+    /// A file to attach: a path, or the start of its SHA-256. Once for each
+    /// file; QQ gets several as messages of their own.
     #[arg(long)]
     media: Vec<String>,
     /// Without notifying, where the platform can.
@@ -540,7 +541,16 @@ async fn send(host: &Host, args: Send) -> Result<Value, Failure> {
         attachments,
         silent: args.silent,
     };
-    Ok(json!(host.post(&source, &message).await?))
+    let sent = host.send(&source, message).await.map_err(|unsent| {
+        let code = unsent.error.code();
+        Failure::new(code, unsent.to_string())
+    })?;
+    // The first is the message; what went as more is beside it.
+    let mut said = json!(sent.first());
+    if sent.len() > 1 {
+        said["more"] = json!(sent[1..]);
+    }
+    Ok(said)
 }
 
 async fn native(host: &Host, args: Native) -> Result<Value, Failure> {
