@@ -200,6 +200,12 @@ async fn told(ended: Ended, limit: Duration, video: bool) -> Ran {
         let left_out = format!("[{} can't be shown]", shown.path);
         parts.push(part.unwrap_or_else(|| Part::text(left_out)));
     }
+    let more = ended.shown.len().saturating_sub(SHOWN_FILES);
+    if more > 0 {
+        parts.push(Part::text(format!(
+            "[{more} more not shown: a call shows {SHOWN_FILES} files at most, so show the rest in another]"
+        )));
+    }
     Ran {
         parts,
         extra_tokens,

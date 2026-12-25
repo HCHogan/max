@@ -50,7 +50,7 @@ enum Command {
     /// Files of the sandbox's.
     #[command(subcommand)]
     Media(Media),
-    /// Shows a picture or a video to the model, after this shell call's result.
+    /// Shows pictures and videos to the model, after this shell call's result.
     Show(Show),
     /// Searches the web.
     WebSearch(Words),
@@ -161,7 +161,24 @@ struct Path {
 
 #[derive(clap::Args, Deserialize)]
 struct Show {
-    path: String,
+    /// The files to show, in order.
+    #[arg(required = true)]
+    #[serde(deserialize_with = "one_or_more")]
+    path: Vec<String>,
+}
+
+/// A path, or a list of them: a program may give either.
+fn one_or_more<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Paths {
+        One(String),
+        More(Vec<String>),
+    }
+    Ok(match Paths::deserialize(value)? {
+        Paths::One(path) => vec![path],
+        Paths::More(paths) => paths,
+    })
 }
 
 #[derive(clap::Args, Deserialize, Default)]
@@ -627,25 +644,31 @@ fn upload_failure(error: media::UploadError) -> Failure {
     }
 }
 
-/// Writes a line for the call's result to show the file: `nix/max-jobs.sh`
-/// reads `$MAX_CALL/shown`.
+/// Writes a line for each file, for the call's result to show it:
+/// `nix/max-jobs.sh` reads `$MAX_CALL/shown`. With one that isn't there,
+/// none is shown.
 fn show(args: Show) -> Result<Value, Failure> {
     let call = std::env::var("MAX_CALL")
         .map_err(|_| bad("show works in a turn's shell call only: nobody else would see it"))?;
-    let path = std::fs::canonicalize(&args.path)
-        .map_err(|_| Failure::new(ErrorCode::NotFound, format!("{} doesn't exist", args.path)))?;
-    let video = matches!(
-        path.extension().and_then(|ext| ext.to_str()),
-        Some("mp4" | "webm" | "mov" | "mkv")
-    );
-    let kind = if video { "video" } else { "image" };
-    let line = json!({"kind": kind, "path": path});
+    let mut paths = Vec::new();
+    let mut lines = String::new();
+    for path in args.path {
+        let path = std::fs::canonicalize(&path)
+            .map_err(|_| Failure::new(ErrorCode::NotFound, format!("{path} doesn't exist")))?;
+        let video = matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("mp4" | "webm" | "mov" | "mkv")
+        );
+        let kind = if video { "video" } else { "image" };
+        lines.push_str(&format!("{}\n", json!({"kind": kind, "path": path})));
+        paths.push(path);
+    }
     let mut shown = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(format!("{call}/shown"))?;
-    writeln!(shown, "{line}")?;
-    Ok(json!({"shown": path}))
+    shown.write_all(lines.as_bytes())?;
+    Ok(json!({"shown": paths}))
 }
 
 async fn wake(args: Wake) -> Result<Value, Failure> {

@@ -8,7 +8,7 @@ The default agent gives the model one tool, `shell`. Everything Max can do beyon
 
 - **Foreground**: 120 s by default, at most 600 s. The call is a `max-call-*` unit, and it stops when the turn lets go of it.
 - **Background**: 6 h by default, at most 24 h. The call is a `max-job-*` unit whose name comes back at once. Its end comes back as a wake, `[max-job-… 完成]`.
-- **Pictures and video**: `maxx show <path>` attaches up to 4 files from `/work` to the call's result, so the model sees them and the chat doesn't. A video is shown only to a model with `video`.
+- **Pictures and video**: `maxx show <path>…` attaches files from `/work` to the call's result, so the model sees them and the chat doesn't. A call shows 4 at most, and says how many it left out. A video is shown only to a model with `video`.
 - **Malformed calls**: a call to an unknown tool, bad arguments, or an empty command is answered as the call's result with the reason, and the turn goes on.
 
 Calls in one output run concurrently. A login shell reads `/work/.profile`, so what Max puts there applies to every call.
@@ -25,7 +25,7 @@ Calls in one output run concurrently. A login shell reads `/work/.profile`, so w
 | `native [--to source] METHOD path [JSON]` | Calls the platform's own API inside the chat. Prints `{body}`. |
 | `events [--after N]` | Follows the event stream and prints one line per event, from the head or after `N`. When the stream ends it follows again after 2 s. |
 | `media get prefix [path]`, `media put path` | Downloads a file of the sandbox (to `/work/chat/` by default), or uploads one and prints its sha256. |
-| `show path` | Attaches a picture or video to the current call's result. Works only inside a call. |
+| `show path…` | Attaches pictures or videos to the current call's result, or none if one of them isn't there. Works only inside a call. |
 | `web-search words [--limit N]` | Searches the web (see below). |
 | `wake [--source name] text` | Writes a wake for the agent and pokes its socket. The source defaults to the calling unit, else `program`. |
 | `help [topic]` | Prints an on-demand manual (`units`, `agent`, `browser`, `discord`) kept out of the system prompt. |
